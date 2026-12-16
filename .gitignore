@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.log
 .superpowers/
+local/test/fijos/.envoltura-*
+local/test/fijos/.mysql-real-*

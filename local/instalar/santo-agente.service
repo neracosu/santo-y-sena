@@ -1,0 +1,62 @@
+# Servicio de santo: guarda la boveda y ejecuta los usos como el usuario santo.
+# instalar.sh lleva este mismo texto fijo (heredoc UNIDAD) y lo escribe en /etc/systemd/system/;
+# este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
+[Unit]
+Description=Santo y Sena: agente de credenciales (nivel Blindado)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=santo
+Group=santo
+# santo-uso: el agente pasa el socket a ese grupo (chgrp) y para eso debe pertenecer a el
+SupplementaryGroups=santo-uso
+Environment=HOME=/var/lib/santo
+Environment=SANTO_ESTADO=/var/lib/santo SANTO_SOCKET=/run/santo/agente.sock
+# /usr/bin/node existe en este servidor (enlace a nsolid)
+ExecStart=/usr/bin/node /opt/santo/local/bin/santo.mjs agente
+# /run/santo queda santo:santo 0750; se pasa a santo-uso para que micuenta llegue al socket
+# (el socket mismo lo deja el agente en 0660 santo:santo-uso)
+ExecStartPre=/usr/bin/chgrp santo-uso /run/santo
+Restart=on-failure
+RestartSec=5
+
+RuntimeDirectory=santo
+RuntimeDirectoryMode=0750
+StateDirectory=santo
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/santo
+UMask=0007
+LimitCORE=0
+
+# Endurecimiento. Sin PrivateDevices: /dev/shm debe quedar escribible (credencial de mysqldump
+# por archivo anonimo). Sin MemoryDenyWriteExecute: el JIT de Node necesita W+X. Sin ProcSubset=pid:
+# Node, ssh y mysqldump leen /proc/meminfo, /proc/stat, /proc/cpuinfo y /proc/filesystems.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_NETLINK: getaddrinfo (Node y ssh) lo usa para resolver nombres con AI_ADDRCONFIG
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# @system-service ya trae @process y @network-io; pkey_* lo pide V8 al arrancar. Lo que quede
+# fuera falla con EPERM en vez de matar el proceso.
+SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

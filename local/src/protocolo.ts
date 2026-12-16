@@ -1,0 +1,96 @@
+import { connect, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
+import type { Entrada } from './boveda.js';
+
+export const TOPE_LINEA = 1024 * 1024;
+
+export type UsoTipo = 'ssh' | 'ssh-envoltura' | 'mysql' | 'mysqldump' | 'http';
+
+export type Pedido =
+  | { op: 'estado' }
+  | { op: 'lista' }
+  | { op: 'registro'; ultimos: number }
+  | { op: 'bloquear' }
+  | { op: 'iniciar' | 'desbloquear'; frase: string }
+  | { op: 'agregar'; frase: string; entrada: Entrada }
+  | { op: 'quitar'; frase: string; alias: string }
+  | { op: 'permitir'; frase: string; alias: string; minutos?: number }
+  | { op: 'revocar'; alias: string }
+  | {
+      op: 'usar';
+      alias: string;
+      uso: UsoTipo;
+      args: string[];
+      origen: 'cli' | 'mcp';
+      limiteMs?: number;
+    };
+
+export type Respuesta = { t: 'respuesta'; ok: true; datos?: unknown } | { t: 'respuesta'; ok: false; mensaje: string };
+
+export type Mensaje =
+  | { t: 'entrada'; d: string }
+  | { t: 'fin-entrada' }
+  | { t: 'salida'; d: string }
+  | { t: 'error'; d: string }
+  | { t: 'codigo'; n: number }
+  | Respuesta;
+
+// Lee JSON por lineas. Si una linea pasa de TOPE_LINEA, destruye el socket y lanza error.
+// Una linea que no es JSON lanza SyntaxError sin cerrar el socket: quien llama puede responder
+// y debe cerrarlo el mismo (salir del bucle tampoco lo cierra).
+export async function* lineas(socket: Duplex): AsyncIterable<unknown> {
+  let pendiente = Buffer.alloc(0);
+  for await (const trozo of socket.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer | string>) {
+    pendiente = Buffer.concat([pendiente, typeof trozo === 'string' ? Buffer.from(trozo) : trozo]);
+    let i: number;
+    while ((i = pendiente.indexOf(0x0a)) >= 0) {
+      const linea = pendiente.subarray(0, i);
+      pendiente = pendiente.subarray(i + 1);
+      if (linea.length > TOPE_LINEA) return excede(socket);
+      if (linea.length === 0) continue;
+      yield JSON.parse(linea.toString('utf8'));
+    }
+    if (pendiente.length > TOPE_LINEA) return excede(socket);
+  }
+  if (pendiente.length > 0) yield JSON.parse(pendiente.toString('utf8'));
+}
+
+function excede(socket: Duplex): never {
+  socket.destroy();
+  throw new Error('linea demasiado larga (tope 1 MiB)');
+}
+
+export function enviar(socket: Duplex, msg: object): void {
+  socket.write(JSON.stringify(msg) + '\n');
+}
+
+function conectar(rutaSocket: string): Promise<Socket> {
+  return new Promise((res, rej) => {
+    const s = connect(rutaSocket);
+    s.once('connect', () => {
+      s.removeListener('error', rej);
+      res(s);
+    });
+    s.once('error', rej);
+  });
+}
+
+// Una conexion por pedido; devuelve la primera respuesta.
+export async function pedir(rutaSocket: string, p: Pedido): Promise<Respuesta> {
+  const s = await conectar(rutaSocket);
+  try {
+    enviar(s, p);
+    for await (const m of lineas(s)) {
+      if (m && typeof m === 'object' && (m as { t?: unknown }).t === 'respuesta') return m as Respuesta;
+    }
+    throw new Error('el agente cerro la conexion sin responder');
+  } finally {
+    s.destroy();
+  }
+}
+
+export async function abrirUso(rutaSocket: string, p: Pedido & { op: 'usar' }): Promise<Duplex> {
+  const s = await conectar(rutaSocket);
+  enviar(s, p);
+  return s;
+}

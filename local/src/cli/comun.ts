@@ -1,0 +1,112 @@
+import type { Readable, Writable } from 'node:stream';
+import { pedir, type Pedido, type Respuesta } from '../protocolo.js';
+import { rutas } from '../config.js';
+
+// ---- entrada y salida de la CLI (inyectables en las pruebas) ----
+
+export type Io = {
+  entrada: Readable;
+  salida: Writable;
+  error: Writable;
+  // lee de la terminal sin eco (frases, claves); lanza ErrorSinTerminal si no hay terminal
+  leerOculto: (pregunta: string) => Promise<string>;
+  // lee de la terminal con eco (datos de la plantilla); por defecto la terminal real
+  preguntar?: (pregunta: string) => Promise<string>;
+  // corre ssh-keyscan y devuelve su salida; por defecto el ssh-keyscan del sistema
+  escanear?: (host: string, puerto: number) => Promise<string>;
+  // corta el uso en curso o detiene el agente; por defecto Ctrl+C (y SIGTERM en el agente)
+  interrumpir?: AbortSignal;
+  // archivo de grupos donde santo agente busca santo-uso; por defecto /etc/group (las pruebas lo cambian)
+  archivoGrupos?: string;
+};
+
+export type IoCompleta = Required<Omit<Io, 'interrumpir' | 'archivoGrupos'>> & { interrumpir?: AbortSignal; archivoGrupos?: string };
+
+// ---- errores con su codigo de salida ----
+
+export const MENSAJE_SIN_TERMINAL = 'Este comando necesita tu terminal; córrelo en una sesión SSH tuya, no dentro de la IA.';
+
+export const AVISO_NIVEL =
+  'Nivel Blindado: tus claves viven en el usuario «santo» y nunca llegan a este usuario. Mientras un permiso esté vigente, cualquier programa que corra como este usuario (la IA o un sitio) puede usarlo.';
+
+export class ErrorSinTerminal extends Error {
+  constructor() {
+    super(MENSAJE_SIN_TERMINAL);
+    this.name = 'ErrorSinTerminal';
+  }
+}
+
+export class ErrorCancelado extends Error {
+  constructor() {
+    super('Cancelado.');
+    this.name = 'ErrorCancelado';
+  }
+}
+
+// Error que se muestra tal cual y termina con su codigo (1 por defecto; 2 = uso incorrecto).
+export class ErrorCli extends Error {
+  constructor(
+    msg: string,
+    readonly codigo = 1,
+  ) {
+    super(msg);
+    this.name = 'ErrorCli';
+  }
+}
+
+// ---- utilidades ----
+
+export function linea(w: Writable, t: string): void {
+  w.write(t + '\n');
+}
+
+export const ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function validarAlias(alias: string | undefined, uso: string): string {
+  if (alias === undefined) throw new ErrorCli(`Falta el alias. Uso: ${uso}`, 2);
+  if (!ALIAS.test(alias)) throw new ErrorCli(`Alias no válido: «${alias}» (letras, números, punto, guion y guion bajo; hasta 64).`, 2);
+  return alias;
+}
+
+export const PERMISO_MAX_MIN = 720;
+
+/** 30m, 2h, 90m... entre 1 minuto y 12 h. Devuelve minutos o undefined si no vale. */
+export function duracionAMinutos(d: string): number | undefined {
+  const m = /^([0-9]{1,4})([mh])$/.exec(d);
+  if (!m) return undefined;
+  const n = Number(m[1]) * (m[2] === 'h' ? 60 : 1);
+  return n >= 1 && n <= PERMISO_MAX_MIN ? n : undefined;
+}
+
+export function noConecta(socket: string): ErrorCli {
+  return new ErrorCli(`No se pudo conectar con el agente en ${socket}. ¿Está corriendo el servicio santo-agente?`);
+}
+
+export function rutaSocket(): string {
+  return rutas().socket;
+}
+
+// Pedido simple al agente; un fallo de conexion se vuelve un ErrorCli legible.
+export async function pedirAgente(p: Pedido): Promise<Respuesta> {
+  const socket = rutaSocket();
+  try {
+    return await pedir(socket, p);
+  } catch {
+    throw noConecta(socket);
+  }
+}
+
+// Pide y exige ok; si el agente rechaza, su mensaje termina el comando con codigo 1.
+export async function pedirOk(p: Pedido): Promise<unknown> {
+  const r = await pedirAgente(p);
+  if (!r.ok) throw new ErrorCli(r.mensaje);
+  return r.datos;
+}
+
+export function hora(iso: string): string {
+  return new Date(iso).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+export function esSi(r: string): boolean {
+  return /^(s|si|sí)$/i.test(r.trim());
+}
