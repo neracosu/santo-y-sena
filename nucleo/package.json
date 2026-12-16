@@ -3,9 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./primitivas": {
+      "types": "./src/primitivas.ts",
+      "default": "./dist/primitivas.js"
+    }
+  },
   "scripts": {
     "test": "vitest run",
     "tipos": "tsc --noEmit",
+    "construir": "tsc -p tsconfig.build.json",
     "vectores": "node scripts/vectores.mjs"
   },
   "dependencies": {

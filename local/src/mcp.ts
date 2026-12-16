@@ -16,14 +16,12 @@ const TIEMPO_MAX_S = 600;
 const CODIGO_TIEMPO = 124;
 
 function version(): string {
-  // en src esta en ../package.json; compilado queda en dist/local/src
-  for (const r of ['../package.json', '../../../local/package.json']) {
-    try {
-      const v = (JSON.parse(readFileSync(new URL(r, import.meta.url), 'utf8')) as { version?: unknown }).version;
-      if (typeof v === 'string') return v;
-    } catch {
-      // probar la siguiente
-    }
+  // tanto desde src/ como desde dist/ el package.json queda en ../package.json
+  try {
+    const v = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown }).version;
+    if (typeof v === 'string') return v;
+  } catch {
+    // sin package.json legible se informa 0.0.0
   }
   return '0.0.0';
 }

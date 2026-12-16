@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Lanzador de santo: carga la CLI compilada (npm run construir la deja en dist/).
-// rootDir del build es la raiz del repo (local importa nucleo), por eso dist/local/src.
-import { principal, ioDeProceso } from '../dist/local/src/cli.js';
+import { principal, ioDeProceso } from '../dist/cli.js';
 
 // si quien lee la salida se va (santo ... | head), se termina sin ruido; el agente aborta el uso
 for (const s of [process.stdout, process.stderr]) {

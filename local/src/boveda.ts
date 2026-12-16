@@ -1,5 +1,5 @@
 import { argon2id } from '@noble/hashes/argon2.js';
-import { cifrar, descifrar, azar, concatenar } from '@santo-y-sena/nucleo/src/primitivas';
+import { cifrar, descifrar, azar, concatenar } from '@santo-y-sena/nucleo/primitivas';
 import { existsSync } from 'node:fs';
 import { open, readFile, rename, copyFile, unlink, chmod } from 'node:fs/promises';
 import { dirname, basename, join } from 'node:path';
