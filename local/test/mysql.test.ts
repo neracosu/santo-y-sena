@@ -149,6 +149,12 @@ describe('mysql con mysql2 (conexion falsa)', () => {
     expect(registro.configs).toEqual([{ usuario: 'lector', clave: CLAVE, base: 'tienda', host: 'db.ejemplo.test', puerto: 3307 }]);
     expect(registro.cerrada).toBe(true);
   });
+  it('sin base en los argumentos usa la primera base de la plantilla (la base por defecto)', async () => {
+    const { conectar, registro } = conexionFalsa();
+    expect(await ejecutarMysql(ent(), ['-e', 'select 1'], flujo().f, { conectar })).toBe(0);
+    expect(await ejecutarMysql(ent(), ['-e', 'select 1', 'otra'], flujo().f, { conectar })).toBe(0);
+    expect(registro.configs.map((c) => c.base)).toEqual(['tienda', 'otra']);
+  });
   it('host localhost o sin host va por el socket (como el cliente mysql); socket de la plantilla si hay', () => {
     const e = (p: PlantillaMysql) => ent(p) as Entrada & { tipo: 'mysql' };
     expect(configConexion(e(P), 'tienda')).toEqual({ usuario: 'lector', clave: CLAVE, base: 'tienda', socket: '/run/mysqld/mysqld.sock' });
