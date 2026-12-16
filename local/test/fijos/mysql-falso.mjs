@@ -6,6 +6,7 @@ try { fd3 = readFileSync('/dev/fd/3', 'utf8'); } catch (e) { fd3 = 'ERROR:' + e.
 const trozos = [];
 process.stdin.on('data', (d) => trozos.push(d));
 process.stdin.on('end', () => {
-  process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), fd3, stdin: Buffer.concat(trozos).toString('utf8') }));
-  process.exit(process.env.FALSO_SALIDA ? Number(process.env.FALSO_SALIDA) : 0);
+  process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), fd3, env: process.env, stdin: Buffer.concat(trozos).toString('utf8') }));
+  const m = process.argv.slice(2).find((a) => a.startsWith('salir:'));
+  process.exit(m ? Number(m.slice(6)) : 0);
 });
