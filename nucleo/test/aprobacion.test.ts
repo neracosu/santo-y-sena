@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { aprobar, abrir, derivarK, olvidarAprobacion, rechazar } from "../src/aprobacion.js";
 import { crearInvitacion, cabecera } from "../src/invitacion.js";
 import { iniciarApertura, nuevoReto, calcularCodigo } from "../src/codigo.js";
-import { cifrar, descifrar, fijarAzar, firmaNueva, azar } from "../src/primitivas.js";
+import { cifrar, descifrar, fijarAzar, firmaNueva, azar, sha256 } from "../src/primitivas.js";
 import { ErrorAprobacion, ErrorCifrado, ErrorCodigo, ErrorServidor } from "../src/errores.js";
 
 afterEach(() => fijarAzar(null));
@@ -137,6 +137,17 @@ describe("reglas de E", () => {
     await expect(aprobar({ ...base, emisor: firmaNueva(), codigoEscrito: codigo })).rejects.toBeInstanceOf(ErrorAprobacion);
     await expect(aprobar({ ...base, registro: { ...base.registro, emisorPublica: firmaNueva().publica }, codigoEscrito: codigo })).rejects.toBeInstanceOf(ErrorAprobacion);
   });
+  it("cifrado o nonce distintos de los que creo E -> registro-ajeno, sin contar fallo", async () => {
+    const { codigo, base } = await escenario();
+    const cifrado = base.registro.cifrado.slice(); cifrado[0]! ^= 1;
+    const nonce = base.registro.nonce.slice(); nonce[0]! ^= 1;
+    await expect(aprobar({ ...base, registro: { ...base.registro, cifrado }, codigoEscrito: codigo }))
+      .rejects.toMatchObject({ name: "ErrorAprobacion", motivo: "registro-ajeno" });
+    await expect(aprobar({ ...base, registro: { ...base.registro, nonce }, codigoEscrito: codigo }))
+      .rejects.toMatchObject({ name: "ErrorAprobacion", motivo: "registro-ajeno" });
+    expect(base.guardado.fallos).toBe(0);
+    expect(base.guardado.aprobadaPara).toBeNull();
+  });
   it("S no puede alargar la vida: registro.vence distinto del guardado -> error; vencida usa el guardado", async () => {
     const { codigo, base } = await escenario();
     const largo = { ...base.registro, vence: base.registro.vence + 1000 };
@@ -182,6 +193,7 @@ describe("limites de R y errores tipados", () => {
     const K = derivarK(inv.fragmento.kEnlace, inv.guardado.kAprob, inv.registro.id);
     const { nonce, cifrado } = cifrar(K, m, cabecera(1, inv.registro.id, inv.registro.emisorPublica));
     const registro = { ...inv.registro, nonce, cifrado };
+    inv.guardado.hashCifrado = sha256(nonce, cifrado); // E creo este cifrado: lo guarda como suyo
     const e = await aprobar({ ...base, registro, codigoEscrito: codigo });
     return { registro, fragmento: inv.fragmento, estado: r.estado, entrega: e, ahora: AHORA + 2000 };
   }

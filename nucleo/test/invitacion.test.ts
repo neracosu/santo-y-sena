@@ -51,6 +51,7 @@ describe("crearInvitacion", () => {
     expect(guardado.vence).toBe(registro.vence);
     expect(guardado.fallos).toBe(0);
     expect(guardado.aprobadaPara).toBeNull();
+    expect(guardado.hashCifrado).toEqual(sha256(registro.nonce, registro.cifrado));
   });
   it("usa azar() (determinista con fuente fijada)", () => {
     const mk = () => { let c = 0; fijarAzar((n) => new Uint8Array(n).fill(++c)); return crearInvitacion("x", emisor, AHORA); };

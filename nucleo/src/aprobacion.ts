@@ -76,7 +76,7 @@ export async function aprobar(p: {
   // El registro viene de S (no confiable): debe coincidir con lo guardado por E.
   if (
     guardado.id !== registro.id || !igualesBytes(registro.emisorPublica, p.emisor.publica) ||
-    registro.vence !== guardado.vence
+    registro.vence !== guardado.vence || !igualesBytes(sha256(registro.nonce, registro.cifrado), guardado.hashCifrado)
   ) {
     throw new ErrorAprobacion("registro-ajeno");
   }

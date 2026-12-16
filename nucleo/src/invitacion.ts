@@ -26,6 +26,7 @@ export interface GuardadoEmisor {
   agotada: boolean; // true si la destruccion fue por el tope de fallos (si no, por acuse o vencimiento)
   vence: number; // segundos Unix, del guardado propio de E: S no puede alargarlo
   aprobadaPara: Bytes | null; // pk_R ya aprobada: una sola aprobacion por invitacion
+  hashCifrado: Bytes; // SHA-256(nonce || c) del cifrado que creo E: el registro de S debe coincidir
 }
 
 const LARGO_ID = 16;
@@ -91,7 +92,10 @@ export function crearInvitacion(
   return {
     registro: { version: 1, id, cifrado, nonce, emisorPublica: emisor.publica, creada, vence },
     fragmento: { kEnlace, huellaEmisor: huella(emisor.publica) },
-    guardado: { id, kAprob, fallos: 0, destruida: false, agotada: false, vence, aprobadaPara: null },
+    guardado: {
+      id, kAprob, fallos: 0, destruida: false, agotada: false, vence, aprobadaPara: null,
+      hashCifrado: sha256(nonce, cifrado),
+    },
   };
 }
 
