@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { iniciarApertura, nuevoReto, verificarRevelacion, calcularCodigo, normalizarCodigo } from "../src/codigo.js";
+import { iniciarApertura, nuevoReto, verificarRevelacion, calcularCodigo, codigoReceptor, normalizarCodigo } from "../src/codigo.js";
+import { crearInvitacion } from "../src/invitacion.js";
 import { azar, b64u, fijarAzar, firmaNueva, sha256 } from "../src/primitivas.js";
 import { ETIQUETA_CODIGO } from "../src/constantes.js";
 
@@ -68,6 +69,27 @@ describe("codigo", () => {
   });
   it("id invalido lanza", () => {
     expect(() => calcularCodigo("corto", ik, new Uint8Array(32), new Uint8Array(32), new Uint8Array(32))).toThrow();
+  });
+});
+
+describe("codigoReceptor", () => {
+  it("con la huella del enlace correcta da el mismo codigo que E", async () => {
+    const emisor = firmaNueva();
+    const inv = crearInvitacion("x", emisor, 1_800_000_000_000);
+    const { estado } = await iniciarApertura();
+    const nE = nuevoReto();
+    expect(codigoReceptor(inv.registro, inv.fragmento, estado, nE))
+      .toBe(calcularCodigo(inv.registro.id, emisor.publica, estado.publica, nE, estado.nR));
+  });
+  it("IK_E ajeno a la huella del enlace -> ErrorAprobacion('huella'), antes de calcular", async () => {
+    const inv = crearInvitacion("x", firmaNueva(), 1_800_000_000_000);
+    const { estado } = await iniciarApertura();
+    const ajeno = { ...inv.registro, emisorPublica: firmaNueva().publica };
+    expect(() => codigoReceptor(ajeno, inv.fragmento, estado, nuevoReto()))
+      .toThrow(expect.objectContaining({ name: "ErrorAprobacion", motivo: "huella" }));
+    // n_E invalido haria lanzar a calcularCodigo; la huella se revisa primero.
+    expect(() => codigoReceptor(ajeno, inv.fragmento, estado, new Uint8Array(3)))
+      .toThrow(expect.objectContaining({ name: "ErrorAprobacion", motivo: "huella" }));
   });
 });
 

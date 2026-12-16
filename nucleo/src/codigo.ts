@@ -1,6 +1,7 @@
 // Compromiso previo y codigo de 4 digitos. Ver protocolo/ESPECIFICACION.md seccion 5, pasos 1 a 4.
 import { ETIQUETA_COMPROMISO, ETIQUETA_CODIGO } from "./constantes.js";
-import { idCrudo } from "./invitacion.js";
+import { ErrorAprobacion } from "./errores.js";
+import { huella, idCrudo, type FragmentoEnlace, type RegistroInvitacion } from "./invitacion.js";
 import { azar, hpkeNuevo, sha256, type Bytes } from "./primitivas.js";
 
 export interface EstadoReceptor { publica: Bytes; par: CryptoKeyPair; nR: Bytes }
@@ -40,6 +41,17 @@ export function calcularCodigo(id: string, emisorPublica: Bytes, publicaR: Bytes
   const h = sha256(utf8(ETIQUETA_CODIGO), idCrudo(id), emisorPublica, publicaR, nE, nR);
   const n = ((h[0]! << 24) | (h[1]! << 16) | (h[2]! << 8) | h[3]!) >>> 0;
   return String(n % 10000).padStart(4, "0");
+}
+
+/**
+ * Paso 4 de R: comprueba huella(IK_E del registro) == huella del enlace ANTES de calcular el codigo
+ * (spec seccion 5, paso 4). Si no coincide lanza ErrorAprobacion('huella') y no calcula nada.
+ */
+export function codigoReceptor(registro: RegistroInvitacion, fragmento: FragmentoEnlace, estado: EstadoReceptor, nE: Bytes): string {
+  const h = huella(registro.emisorPublica);
+  const esperada = fragmento.huellaEmisor;
+  if (h.length !== esperada.length || h.some((v, i) => v !== esperada[i])) throw new ErrorAprobacion("huella");
+  return calcularCodigo(registro.id, registro.emisorPublica, estado.publica, nE, estado.nR);
 }
 
 /** Quita espacios y '-'; exactamente 4 digitos ASCII o null. */

@@ -3,7 +3,7 @@ import vectoresGuardados from "../../protocolo/vectores-v1.json";
 import { ServidorMemoria } from "../src/servidor-memoria.js";
 import { crearInvitacion, formatearEnlace, leerEnlace } from "../src/invitacion.js";
 import { aprobar, abrir, liberarSolicitud, olvidarAprobacion, recibirSolicitud } from "../src/aprobacion.js";
-import { iniciarApertura, calcularCodigo } from "../src/codigo.js";
+import { iniciarApertura, calcularCodigo, codigoReceptor } from "../src/codigo.js";
 import { firmaNueva, hpkeNuevoDesde, hpkeSellar, hpkeAbrir } from "../src/primitivas.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -39,7 +39,8 @@ describe("flujo normal", () => {
     expect(s.estado(id)).toBe("pendiente");
     // S reenvia C a E; E genera n_E recien ahora y lo guarda con C.
     const nE = recibirSolicitud(inv.guardado, R.compromiso, T0);
-    const codigo = calcularCodigo(id, emisor.publica, R.estado.publica, nE, R.estado.nR);
+    // R calcula el codigo con el registro (copia de lo que sirve S) y la huella de su enlace: la verifica primero.
+    const codigo = codigoReceptor({ ...inv.registro }, leerEnlace(enlace).fragmento, R.estado, nE);
     const entrega = await aprobar({
       emisor, guardado: inv.guardado, registro: inv.registro, publicaR: R.estado.publica, nR: R.estado.nR,
       codigoEscrito: codigo, ahora: T0,
