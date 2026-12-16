@@ -214,6 +214,7 @@ describe('iniciar y desbloquear', () => {
 
     const mala = await op({ op: 'desbloquear', frase: 'otra frase' });
     expect(mala.ok).toBe(false);
+    avanzar(1000); // pasa la demora tras el fallo
     expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
 
     expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
@@ -223,10 +224,61 @@ describe('iniciar y desbloquear', () => {
   it('iniciar falla si la boveda ya existe', async () => {
     await arrancar();
     expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
-    const otra = await op({ op: 'iniciar', frase: 'otra frase' });
+    const otra = await op({ op: 'iniciar', frase: 'otra frase bastante larga' });
     expect(otra.ok).toBe(false);
     // la boveda original sigue abriendo con su frase
     await expect(abrirBoveda(r.boveda, FRASE)).resolves.toEqual({ entradas: [] });
+  });
+
+  it('iniciar exige una frase de al menos 12 caracteres', async () => {
+    await arrancar();
+    expect(await op({ op: 'iniciar', frase: 'once-chars!' })).toEqual({
+      t: 'respuesta',
+      ok: false,
+      mensaje: 'La frase debe tener al menos 12 caracteres.',
+    });
+    expect(existsSync(r.boveda)).toBe(false);
+    expect((await op({ op: 'iniciar', frase: 'doce-chars!!' })).ok).toBe(true);
+  });
+
+  it('frases malas seguidas frenan con demora creciente; una buena reinicia el contador', async () => {
+    await arrancar();
+    await preparar();
+    const espera = (n: number) => `Demasiados intentos con la frase. Espera ${n} s y vuelve a intentarlo.`;
+    expect(await op({ op: 'desbloquear', frase: 'mala uno' })).toMatchObject({ ok: false, mensaje: 'La frase no abre la bóveda.' });
+    // dentro del primer segundo: frenado, aunque la frase sea buena y la operacion otra
+    expect(await op({ op: 'permitir', frase: FRASE, alias: 'api' })).toEqual({ t: 'respuesta', ok: false, mensaje: espera(1) });
+    avanzar(1000);
+    expect(await op({ op: 'agregar', frase: 'mala dos', entrada: ENT_SQL })).toMatchObject({ ok: false, mensaje: 'La frase no abre la bóveda.' });
+    avanzar(500);
+    // tercer intento antes de 2 s
+    expect(await op({ op: 'quitar', frase: 'mala tres', alias: 'api' })).toEqual({ t: 'respuesta', ok: false, mensaje: espera(2) });
+    avanzar(1500);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    // contador reiniciado: un fallo nuevo vuelve a 1 s
+    expect((await op({ op: 'desbloquear', frase: 'mala cuatro' })).ok).toBe(false);
+    expect(await op({ op: 'desbloquear', frase: FRASE })).toEqual({ t: 'respuesta', ok: false, mensaje: espera(1) });
+    avanzar(1000);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    const filas = readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(filas).toEqual([
+      expect.objectContaining({ alias: '-', uso: 'permitir', destino: '-', resultado: 'rechazado', codigo: null }),
+      expect.objectContaining({ alias: '-', uso: 'quitar', destino: '-', resultado: 'rechazado', codigo: null }),
+      expect.objectContaining({ alias: '-', uso: 'desbloquear', destino: '-', resultado: 'rechazado', codigo: null }),
+    ]);
+  });
+
+  it('la demora llega como maximo a 300 s', async () => {
+    await arrancar();
+    await preparar();
+    for (let i = 0; i < 12; i++) {
+      expect(await op({ op: 'desbloquear', frase: 'mala' })).toMatchObject({ mensaje: 'La frase no abre la bóveda.' });
+      avanzar(300_000);
+    }
+    expect((await op({ op: 'desbloquear', frase: 'mala' })).ok).toBe(false);
+    expect(await op({ op: 'desbloquear', frase: FRASE })).toMatchObject({
+      mensaje: 'Demasiados intentos con la frase. Espera 300 s y vuelve a intentarlo.',
+    });
   });
 
   it('bloquear no pide frase y deja la boveda bloqueada', async () => {
@@ -373,6 +425,43 @@ describe('permisos y usar', () => {
     soltar!();
     expect((await largo).codigo).toBe(0);
     expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+
+  it('un uso en curso cuenta como actividad: no se bloquea a las 2 h mientras corre', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    const fin = new Promise<void>((res) => (soltar = res));
+    await arrancar({
+      http: async () => {
+        empezo();
+        await fin;
+        return 0;
+      },
+    });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 720 })).ok).toBe(true);
+    const largo = usar('api');
+    await empezado;
+    avanzar(3 * HORA);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: true } });
+    soltar!();
+    expect((await largo).codigo).toBe(0);
+    // al terminar cuenta como uso: sigue desbloqueada hasta 2 h despues
+    avanzar(HORA);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: true } });
+    avanzar(HORA);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
+  });
+
+  it('permitir y agregar con la frase cuentan como actividad', async () => {
+    await arrancar();
+    await preparar();
+    avanzar(HORA + 30 * MIN);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api' })).ok).toBe(true);
+    avanzar(HORA + 30 * MIN);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: ENT_SQL })).ok).toBe(true);
+    avanzar(HORA + 30 * MIN);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: true } });
   });
 
   it('limiteMs aborta el uso por la senal', async () => {
@@ -538,6 +627,7 @@ describe('lista, agregar, revocar y quitar', () => {
     await preparar([ENT_HTTP, ENT_SQL]);
     expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 60 })).ok).toBe(true);
     expect((await op({ op: 'quitar', frase: 'mala', alias: 'api' })).ok).toBe(false);
+    avanzar(1000); // pasa la demora tras el fallo
     expect((await op({ op: 'quitar', alias: 'api' })).ok).toBe(false);
     expect((await op({ op: 'quitar', frase: FRASE, alias: 'api' })).ok).toBe(true);
     expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_SQL] });

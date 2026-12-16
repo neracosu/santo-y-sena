@@ -40,6 +40,9 @@ export const BLOQUEO_INACTIVO_MS = 2 * 60 * MIN;
 export const PERMISO_DEFECTO_MIN = 120;
 export const PERMISO_MAX_MIN = 720;
 export const LIMITE_MAX_MS = 600_000;
+export const FRASE_MIN = 12;
+export const DEMORA_FRASE_BASE_MS = 1000;
+export const DEMORA_FRASE_MAX_MS = 300_000;
 const TOPE_COLA_ENTRADA = 8 * 1024 * 1024;
 const REVISION_MS = 30_000;
 
@@ -49,6 +52,8 @@ export const mensajeFaltaPermiso = (alias: string) =>
   `Falta permiso para «${alias}». Pídele a la persona que corra en su terminal: santo permitir ${alias} 2h`;
 const PEDIDO_INVALIDO = 'Pedido inválido';
 const FRASE_MALA = 'La frase no abre la bóveda.';
+const FRASE_CORTA = `La frase debe tener al menos ${FRASE_MIN} caracteres.`;
+const demasiados = (s: number) => `Demasiados intentos con la frase. Espera ${s} s y vuelve a intentarlo.`;
 const SIN_BOVEDA = 'Todavía no hay bóveda. Créala en tu terminal con: santo iniciar';
 const noExiste = (alias: string) =>
   `No hay ninguna credencial con el alias «${alias}». Mira las disponibles con: santo lista`;
@@ -214,6 +219,9 @@ export class Agente {
 
   private entradas: EntradaMem[] | null = null; // null = bloqueada
   private desbloqueadaEn = 0;
+  // freno a quien adivina frases: un contador comun a todas las operaciones con frase
+  private fallosFrase = 0;
+  private fraseEsperaHasta = 0;
   private ultimoUso = 0;
   private readonly permisos = new Map<string, number>();
 
@@ -282,7 +290,9 @@ export class Agente {
     const t = this.ahora();
     if (
       this.entradas !== null &&
-      (t - this.desbloqueadaEn >= BLOQUEO_TOTAL_MS || t - this.ultimoUso >= BLOQUEO_INACTIVO_MS)
+      (t - this.desbloqueadaEn >= BLOQUEO_TOTAL_MS ||
+        // un uso en curso cuenta como actividad
+        (this.enCurso.size === 0 && t - this.ultimoUso >= BLOQUEO_INACTIVO_MS))
     ) {
       this.bloquear();
     }
@@ -307,12 +317,33 @@ export class Agente {
   }
 
   // Comprueba la frase abriendo la boveda del disco. Devuelve el contenido o un mensaje.
-  private async abrirConFrase(frase: string): Promise<Contenido | string> {
+  // Mientras corre la demora tras un fallo, rechaza sin hacer trabajo de Argon2.
+  private async abrirConFrase(frase: string, op: string): Promise<Contenido | string> {
+    const t = this.ahora();
+    if (t < this.fraseEsperaHasta) {
+      this.anotarSeguro({
+        hora: new Date(t).toISOString(),
+        alias: '-',
+        uso: op,
+        destino: '-',
+        codigo: null,
+        origen: '-',
+        resultado: 'rechazado',
+      });
+      return demasiados(Math.ceil((this.fraseEsperaHasta - t) / 1000));
+    }
     if (!existsSync(this.r.boveda)) return SIN_BOVEDA;
     try {
-      return await abrirBoveda(this.r.boveda, frase);
+      const c = await abrirBoveda(this.r.boveda, frase);
+      this.fallosFrase = 0;
+      this.fraseEsperaHasta = 0;
+      return c;
     } catch (e) {
-      return e instanceof ErrorFrase ? FRASE_MALA : 'No se pudo leer la bóveda.';
+      if (!(e instanceof ErrorFrase)) return 'No se pudo leer la bóveda.';
+      this.fallosFrase++;
+      const demora = Math.min(DEMORA_FRASE_BASE_MS * 2 ** (this.fallosFrase - 1), DEMORA_FRASE_MAX_MS);
+      this.fraseEsperaHasta = this.ahora() + demora;
+      return FRASE_MALA;
     }
   }
 
@@ -409,6 +440,7 @@ export class Agente {
   }
 
   private async iniciar(frase: string): Promise<Respuesta> {
+    if ([...frase].length < FRASE_MIN) return falla(FRASE_CORTA);
     if (existsSync(this.r.boveda)) return falla('Ya existe una bóveda; no se crea otra encima.');
     try {
       await crearBoveda(this.r.boveda, frase);
@@ -419,7 +451,7 @@ export class Agente {
   }
 
   private async desbloquear(frase: string): Promise<Respuesta> {
-    const c = await this.abrirConFrase(frase);
+    const c = await this.abrirConFrase(frase, 'desbloquear');
     if (typeof c === 'string') return falla(c);
     const nuevas = c.entradas.map((e) => this.aMemoria(e));
     if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
@@ -429,7 +461,7 @@ export class Agente {
   }
 
   private async agregar(frase: string, entrada: Entrada): Promise<Respuesta> {
-    const c = await this.abrirConFrase(frase);
+    const c = await this.abrirConFrase(frase, 'agregar');
     if (typeof c === 'string') return falla(c);
     if (c.entradas.some((e) => e.alias === entrada.alias)) {
       return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
@@ -442,13 +474,14 @@ export class Agente {
     }
     if (this.entradas) {
       this.entradas.push(this.aMemoria(entrada));
+      this.ultimoUso = this.ahora();
       this.permisos.delete(entrada.alias);
     }
     return ok();
   }
 
   private async quitar(frase: string, alias: string): Promise<Respuesta> {
-    const c = await this.abrirConFrase(frase);
+    const c = await this.abrirConFrase(frase, 'quitar');
     if (typeof c === 'string') return falla(c);
     const i = c.entradas.findIndex((e) => e.alias === alias);
     if (i < 0) return falla(noExiste(alias));
@@ -476,7 +509,7 @@ export class Agente {
     }
     this.revisar();
     if (!this.entradas) return falla(MENSAJE_BLOQUEADA);
-    const c = await this.abrirConFrase(frase);
+    const c = await this.abrirConFrase(frase, 'permitir');
     if (typeof c === 'string') return falla(c);
     // la boveda pudo bloquearse mientras se comprobaba la frase
     this.revisar();
@@ -484,6 +517,7 @@ export class Agente {
     if (!this.entradas.some((e) => e.alias === alias)) return falla(noExiste(alias));
     const vence = this.ahora() + min * MIN;
     this.permisos.set(alias, vence);
+    this.ultimoUso = this.ahora();
     return ok({ alias, vence: new Date(vence).toISOString() });
   }
 
