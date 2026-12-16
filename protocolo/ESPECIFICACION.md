@@ -109,7 +109,8 @@ servida NO DEBE enviar el fragmento a ningún origen (sin analíticas ni «refer
 
 Lectura del enlace por R (estricta; cualquier desviación se rechaza como enlace inválido):
 
-- `<base>` no termina en `/`; la ruta es exactamente `/i/<id>` y hay un único `#`.
+- `<base>` es solo un origen: `http://` o `https://` (en minúsculas) seguido de `host[:puerto]`, sin ruta, sin `/` final y sin `?`,
+  `#` ni espacios. La ruta es exactamente `/i/<id>` y hay un único `#`.
 - El fragmento contiene exactamente un `.`, con `k_enlace` antes (43 caracteres) y `huella` después (22 caracteres);
   `id` mide 22 caracteres. Todo en base64url sin relleno, canónico (los bits sobrantes del último carácter son cero).
 
@@ -135,8 +136,8 @@ E NO DEBE revelar `n_E` antes de tener `C`. R NO DEBE enviar `pk_R` ni `n_R` ant
 
 ### Paso 3: revelación de R
 
-R revela `pk_R` y `n_R`. E recalcula `C` y verifica igualdad en tiempo constante. Si no coincide, E aborta
-y cuenta un fallo (§7).
+R revela `pk_R` y `n_R`. E recalcula `C` con el `C` de su solicitud activa (§7) y verifica igualdad en tiempo
+constante. Si no coincide, E responde `rechazo` con motivo `codigo`, cuenta un fallo y cierra la solicitud (§7).
 
 ### Paso 4: código
 
@@ -174,17 +175,18 @@ enc, ct = HPKE.SealBase(pkR = pk_R,
 ```
 
 `id` aparece dos veces en `A` (dentro de `cabecera` y suelto) a propósito: el formato es fijo y no hay
-ambigüedad. `info` usa `id` crudo (16 bytes). E envía `{firma, enc, ct}` a S, que los retransmite a R. El mensaje `aprobacion` NO lleva `vence`:
-R usa el `vence` del registro, y es la firma sobre `A` la que lo liga.
+ambigüedad. `info` usa `id` crudo (16 bytes). E envía `{aprobado, firma, enc, ct}` a S, con `aprobado = A`, y S los
+retransmite a R. El mensaje `aprobacion` no lleva `vence` como campo aparte: va dentro de `A`. R reconstruye `A` con el
+`vence` del registro y lo compara con `aprobado` (paso 6); es la firma sobre `A` la que liga `vence`.
 `enc` mide 32 bytes; `ct` mide 32 + 16 = 48 bytes.
 
 ### Paso 6: verificación y apertura de R
 
-R, con el registro de S (`version, id, c, nonce, IK_E, vence`) y `{firma, enc, ct}`:
+R, con el registro de S (`version, id, c, nonce, IK_E, vence`) y `{aprobado, firma, enc, ct}`:
 
 1. Comprueba `SHA-256(IK_E)[0..16] == huella` del enlace. Si falla, aborta.
-2. Reconstruye `A` con SU `pk_R`, `SHA-256(nonce || c)` calculado sobre el `nonce` y `c` del registro recibido y el `vence` del registro; verifica `firma` con `IK_E`
-   sobre `"SyS v1 aprobacion" || A`. Si falla, aborta.
+2. Reconstruye `A` con SU `pk_R`, `SHA-256(nonce || c)` calculado sobre el `nonce` y `c` del registro recibido y el `vence` del registro.
+   Si difiere de `aprobado`, aborta. Verifica `firma` con `IK_E` sobre `"SyS v1 aprobacion" || A`. Si falla, aborta.
 3. Comprueba que `vence` no ha pasado. R NO verifica `vence - creada <= 7 días`: `creada` no va firmada, y ese
    tope lo hace cumplir E al crear (paso 0/4 de §4).
 4. `k_aprob = HPKE.OpenBase(sk_R, enc, info = "SyS v1 entrega" || id, aad = A, ct)`. Si falla, aborta.
@@ -210,7 +212,7 @@ Todos los mensajes son JSON UTF-8. Los bytes van en base64url sin relleno. Todo 
 | `solicitud` | R → S → E | `version, id, compromiso` (`C`) |
 | `reto` | E → S → R | `version, id, n_e` |
 | `revelacion` | R → S → E | `version, id, pk_r, n_r` |
-| `aprobacion` | E → S → R | `version, id, firma, enc, ct` |
+| `aprobacion` | E → S → R | `version, id, aprobado, firma, enc, ct` (`aprobado` es `A`, 137 bytes) |
 | `acuse` | R → S → E | `version, id` |
 | `rechazo` | E → S → R | `version, id, motivo` (`"codigo"` o `"rechazado-por-emisor"`) |
 
@@ -225,13 +227,22 @@ hace E, porque `k_aprob` solo existe en los dispositivos de E.
 ### Normativo para E
 
 - E lleva su propio **contador de fallos por `id`**, con tope 5. Cuenta como fallo: código tecleado que no
-  coincide (`rechazo` motivo `codigo`), compromiso `C` que no coincide en el paso 3, y rechazo manual de E
-  (`rechazado-por-emisor`). Un «código inválido» por formato (§5 paso 4) no cuenta.
-- E acepta **una sola solicitud activa** a la vez por `id`. Una segunda `solicitud` mientras hay una activa
-  se ignora y E avisa al usuario «posiblemente filtrada»: alguien más tiene el enlace.
-- Al **5.º fallo**, al recibir el `acuse` o al pasar `vence`, E **borra `k_aprob`**. Eso es lo que destruye de
-  verdad el secreto: sin `k_aprob` nadie puede derivar `K`.
-- **Vencimiento de la solicitud**: 24 horas desde el paso 1; pasado ese plazo E la descarta (sin contar fallo).
+  coincide (`rechazo` motivo `codigo`), compromiso `C` que no coincide en el paso 3 (también `rechazo` motivo
+  `codigo`), y rechazo manual de E (`rechazado-por-emisor`). Un «código inválido» por formato (§5 paso 4) no
+  cuenta.
+- E acepta **una sola solicitud activa** a la vez por `id` y la guarda en su propio estado como `{C, n_E, desde}`
+  (en el código de referencia: `solicitudActiva`, que llena `recibirSolicitud`). Al recibir `C`, y solo entonces,
+  E genera `n_E` al azar (paso 2) y lo guarda junto con `C`; en los pasos 3 y 4 E usa ese `C` y ese `n_E`, nunca
+  valores que lleguen de la red. Sin solicitud activa E no aprueba (no cuenta fallo).
+- Una segunda `solicitud` mientras hay una activa no genera `n_E`: E la ignora y avisa al usuario «posiblemente
+  filtrada» (alguien más tiene el enlace). E puede descartar la solicitud activa sospechosa (`liberarSolicitud`),
+  sin contar fallo; eso también quita el aviso.
+- Todo fallo y toda aprobación cierran la solicitud activa: para otro intento R empieza de cero con un `pk_R` nuevo
+  (paso 1). Un «código inválido» por formato no la cierra.
+- Al **5.º fallo**, al recibir el `acuse` o al pasar `vence`, E **borra `k_aprob`** (y la solicitud activa). Eso es lo
+  que destruye de verdad el secreto: sin `k_aprob` nadie puede derivar `K`.
+- **Vencimiento de la solicitud**: 24 horas desde que E la recibió (paso 2). Pasado ese plazo E la descarta sin contar
+  fallo: no aprueba con ella y una `solicitud` nueva la reemplaza sin aviso de «posiblemente filtrada».
 - E NO DEBE crear invitaciones con `vence - creada` mayor a 7 días (604800 s).
 
 ### Defensa adicional en S (no confiable)
@@ -263,7 +274,9 @@ que está en la llamada** (cierra el caso de un atacante que tiene el enlace y p
 - **P2 (aprobación exacta).** Formalmente:
   `R_acepta(id, IK_E, pk_R, H(nonce || c))  =>  E_aprueba(id, IK_E, pk_R, H(nonce || c))`, con los mismos
   valores, y con `vence` del registro. Razón: `firma` cubre `A` (con `pk_R`, `SHA-256(nonce || c)` y `vence`), HPKE
-  liga `A` como `aad` y `id` en `info`, y la huella del enlace ancla `IK_E`. El compromiso `C` impide que un
+  liga `A` como `aad`, y la huella del enlace ancla `IK_E`. El `id` en el `info` de HPKE es defensa en profundidad
+  (separación de dominios), no una condición de P1 ni de P2: `A` ya lleva `id`, y el modelo sin `id` en `info`
+  (mutante `sin-id-en-info`) también prueba todas las propiedades. El compromiso `C` impide que un
   atacante en medio elija `pk_R` después de ver `n_E` para forzar un código que coincida.
 - **P3 (S solo no obtiene `m`).** El servidor, sin el enlace ni la aprobación, no puede obtener `m`,
   ni siquiera ofreciendo versiones alteradas de `c`, `IK_E` o `pk_R`.
@@ -288,5 +301,16 @@ Adivinar el código es un intento de 1 entre 10 000 por solicitud, y E limita lo
 
 ## 10. Vectores de prueba
 
-Las tareas posteriores (modelo y código) generan vectores deterministas a partir de entradas fijas y los
-publican en `protocolo/vectores-v1.json`. Una implementación v1 conforme DEBE reproducirlos byte a byte.
+Los vectores se publican en `protocolo/vectores-v1.json`. Una implementación v1 conforme DEBE reproducir byte a
+byte todos los valores que trae.
+
+- **Azar determinista.** Solo para los vectores, el CSPRNG se sustituye por un generador SHA-256 en modo contador a
+  partir de una `semilla` de 32 bytes: bloque `i = SHA-256(semilla || uint32_be(i))`, con `i` desde 0, consumido como
+  un flujo continuo (lo que sobra de un bloque se usa en la extracción siguiente).
+- **Orden de extracción** del flujo: `sk_E` (32, semilla Ed25519), `id` (16), `k_enlace` (32), `k_aprob` (32),
+  `nonce` (24), `ikm_R` (32), `n_R` (32), `n_E` (32). `pk_R = DeriveKeyPair(ikm_R)` de HPKE (RFC 9180, KEM
+  `0x0020`). `n_E` sale último porque E lo genera al recibir `C` (paso 2).
+- **Sin `enc` ni `ct` de HPKE.** La clave efímera de `SealBase` la genera WebCrypto y no se puede fijar sin alterar la
+  biblioteca, así que los vectores no traen `enc` ni `ct`. En su lugar traen `pk_R` (con `ikm_R`), el `info`
+  (`hpke_info`), el `aad` (`hpke_aad`, igual a `A`) y el texto plano (`hpke_plano`, igual a `k_aprob`): una
+  implementación conforme debe poder sellar con ellos y abrir con `sk_R`. `A` y `firma` no dependen de `enc` ni `ct`.
