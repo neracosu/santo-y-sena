@@ -578,6 +578,24 @@ describe('tachado inyectable', () => {
   });
 });
 
+describe('tachado por defecto', () => {
+  it('el agente sin opcion tachar tacha el secreto que imprime un ejecutor', async () => {
+    await arrancar({
+      http: async (e, _a, f) => {
+        f.salida(new TextEncoder().encode('token=' + e.secreto));
+        f.error(new TextEncoder().encode('b64=' + Buffer.from('u:' + e.secreto).toString('base64')));
+        return 0;
+      },
+    });
+    await preparar([ENT_HTTP]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    const res = await usar('api');
+    expect(res.salida).toBe('token=****');
+    expect(res.error).toContain('****');
+    expect(res.error).not.toContain(SECRETO_HTTP);
+  });
+});
+
 describe('lista, agregar, revocar y quitar', () => {
   it('lista devuelve alias, tipo, destino y vencimiento, sin secretos', async () => {
     await arrancar();

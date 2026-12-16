@@ -1,3 +1,4 @@
+import { crearTachador } from './tachado.js';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { existsSync, lstatSync, unlinkSync, chmodSync } from 'node:fs';
 import { z } from 'zod';
@@ -19,7 +20,7 @@ export type Ejecutores = {
   [uso in UsoTipo]: (e: Entrada, args: string[], flujo: FlujoUso) => Promise<number>;
 };
 
-// Envoltorio de salida: la Tarea 4 conecta aqui el tachado real.
+// Envoltorio de salida: por defecto el tachado real (tachado.ts); sinTachar para mysqldump y --salida.
 export type Tachador = { pasar(b: Uint8Array): Uint8Array; terminar(): Uint8Array };
 export type CrearTachador = (secretos: Uint8Array[]) => Tachador;
 
@@ -235,7 +236,7 @@ export class Agente {
     this.r = o.rutas;
     this.reloj = o.reloj ?? Date.now;
     this.ejecutores = o.ejecutores;
-    this.tachar = o.tachar ?? sinTachar;
+    this.tachar = o.tachar ?? crearTachador;
   }
 
   async escuchar(): Promise<void> {
