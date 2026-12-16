@@ -360,7 +360,7 @@ describe('usos: entrada y salida', () => {
     const tty = new PassThrough(); // nunca termina
     const r = await correr(['mysql', 'bd', '-N', '-e', 'select 1'], { entrada: tty, tty: true });
     expect(r.codigo).toBe(0);
-    expect(r.salida).toBe('select 1\t****\tNULL\n');
+    expect(r.salida).toBe('select 1\t****\ttienda\n');
   });
 
   it('el codigo de salida del uso se devuelve', async () => {
