@@ -6,7 +6,7 @@ import ssh2 from 'ssh2';
 import type { ParsedKey } from 'ssh2';
 import type { Entrada, PlantillaSsh } from '../boveda.js';
 import type { FlujoUso } from '../agente.js';
-import { ErrorUso } from './mysql.js';
+import { ErrorUso } from './error.js';
 import { correrProceso } from './proceso.js';
 
 const { AgentProtocol, utils } = ssh2;

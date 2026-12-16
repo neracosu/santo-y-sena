@@ -1,6 +1,6 @@
 import type { Entrada, PlantillaHttp } from '../boveda.js';
 import type { FlujoUso } from '../agente.js';
-import { ErrorUso } from './mysql.js';
+import { ErrorUso } from './error.js';
 
 const METODOS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
 const MAX_REDIRECCIONES = 5;

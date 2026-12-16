@@ -14,6 +14,7 @@ import { abrirBoveda, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { pedir } from '../src/protocolo.js';
 import { ejecutarHttp } from '../src/usos/http.js';
 import { ejecutarMysql } from '../src/usos/mysql.js';
+import { conexionFalsa } from './fijos/conexion-falsa.js';
 import { ejecutarSsh, ejecutarSshEnvoltura } from '../src/usos/ssh.js';
 import { principal, crearEjecutores, ErrorSinTerminal, ErrorCancelado, type Io } from '../src/cli.js';
 import { duracionAMinutos } from '../src/cli/comun.js';
@@ -73,14 +74,15 @@ afterAll(() => rmSync(dirSshFalso, { recursive: true, force: true }));
 const aHttp = (e: Entrada): Entrada =>
   e.tipo === 'http' ? { ...e, plantilla: { ...e.plantilla, base: e.plantilla.base.replace(/^https:/, 'http:') } } : e;
 
-// ejecutores reales, salvo http por http (servidor falso sin TLS), mysql con el cliente falso y ssh con el eco
+// ejecutores reales, salvo http por http (servidor falso sin TLS), mysql con la conexion falsa (eco),
+// mysqldump con el cliente falso y ssh con el eco
 function ejecutoresPrueba(): Ejecutores {
   return {
     ...crearEjecutores(),
     http: (e: Entrada, a: string[], f: FlujoUso) => ejecutarHttp(aHttp(e), a, f, { permitirHttp: true }),
     ssh: (e: Entrada, a: string[], f: FlujoUso) => ejecutarSsh(e, a, f, { binario: FALSO_SSH }),
     'ssh-envoltura': (e: Entrada, a: string[], f: FlujoUso) => ejecutarSshEnvoltura(e, a, f, { binario: FALSO_SSH }),
-    mysql: (e: Entrada, a: string[], f: FlujoUso) => ejecutarMysql(e, a, f, { binario: FALSO_MYSQL }),
+    mysql: (e: Entrada, a: string[], f: FlujoUso) => ejecutarMysql(e, a, f, { conectar: conexionFalsa().conectar }),
     mysqldump: (e: Entrada, a: string[], f: FlujoUso) => ejecutarMysql(e, a, f, { binario: FALSO_MYSQL, dump: true }),
   };
 }
@@ -336,11 +338,13 @@ describe('usos: entrada y salida', () => {
     const r = await correr(['mysql', 'bd', 'tienda'], { entrada: createReadStream(arch) });
     expect(r.error).toBe('');
     expect(r.codigo).toBe(0);
-    if (!r.salida.endsWith('}')) throw new Error(`salida cortada: ${r.salida.length} ${JSON.stringify(r.salida.slice(-200))}`);
-    const j = JSON.parse(r.salida) as { argv: string[]; stdin: string; fd3: string };
-    expect(j.stdin).toBe(sql);
-    expect(j.argv).toContain('tienda');
-    expect(j.fd3).toContain('****');
+    // eco de la conexion falsa: sql, clave y base, por lotes (los saltos van escapados)
+    const [cab, fila] = r.salida.split('\n');
+    expect(cab).toBe('sql\tclave\tbase');
+    const [s, clave, base] = fila!.split('\t');
+    expect(s!.replaceAll('\\n', '\n')).toBe(sql);
+    expect(base).toBe('tienda');
+    expect(clave).toBe('****');
   });
 
   it('con stdin en terminal manda fin-entrada de una vez', async () => {
@@ -348,9 +352,9 @@ describe('usos: entrada y salida', () => {
     await agregarMysql();
     await permitir('bd');
     const tty = new PassThrough(); // nunca termina
-    const r = await correr(['mysql', 'bd', '-e', 'select 1'], { entrada: tty, tty: true });
+    const r = await correr(['mysql', 'bd', '-N', '-e', 'select 1'], { entrada: tty, tty: true });
     expect(r.codigo).toBe(0);
-    expect((JSON.parse(r.salida) as { stdin: string }).stdin).toBe('');
+    expect(r.salida).toBe('select 1\t****\tNULL\n');
   });
 
   it('el codigo de salida del uso se devuelve', async () => {
@@ -375,7 +379,7 @@ describe('usos: entrada y salida', () => {
     ac.abort();
     const r = await p;
     expect(r.codigo).toBe(130);
-    // el agente anota el uso abortado (el falso murio con SIGTERM)
+    // el agente anota el uso abortado (143: el ejecutor vio la senal)
     const reg = join(dir, 'registro.jsonl');
     const leer = () => (existsSync(reg) ? readFileSync(reg, 'utf8') : '');
     for (let i = 0; i < 100 && !leer().includes('"codigo":143'); i++) await new Promise((x) => setTimeout(x, 50));
@@ -891,11 +895,9 @@ describe('--salida solo apaga el tachado en http', () => {
     await preparar();
     await agregarMysql();
     await permitir('bd');
-    const r = await correr(['mysql', 'bd', '-e', '--salida', 'tienda'], { entrada: '' });
+    const r = await correr(['mysql', 'bd', '-N', '-e', '--salida', 'tienda'], { entrada: '' });
     expect(r.codigo).toBe(0);
-    const j = JSON.parse(r.salida) as { argv: string[]; fd3: string };
-    expect(j.argv).toContain('--salida');
-    expect(j.fd3).toContain('****');
+    expect(r.salida).toBe('--salida\t****\ttienda\n');
   });
 });
 
