@@ -20,6 +20,28 @@ falla() {
 [ "$(id -u)" -eq 0 ] || falla "hay que correrlo como root."
 [ "$#" -eq 0 ] || falla "no lleva argumentos."
 
+# este script debe ser de root (copiado a una carpeta de root, ver LEEME.md)
+ESTE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+for r in "$(dirname "$ESTE")" "$ESTE"; do
+  m="$(stat -c '%u %a' -- "$r")"
+  [ ! -L "$r" ] && [ "${m%% *}" -eq 0 ] && [ $((8#${m##* } & 8#022)) -eq 0 ] ||
+    falla "$r no es de root o lo pueden escribir otros; copia local/instalar/ a una carpeta de root (ver LEEME.md)."
+done
+
+SYS_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { print $2 }' /etc/login.defs 2> /dev/null || true)"
+case "$SYS_UID_MAX" in '' | *[!0-9]*) SYS_UID_MAX=999 ;; esac
+
+# 0 si el usuario santo es el que crea instalar.sh: de sistema, sin shell, hogar /var/lib/santo
+es_nuestro_usuario() {
+  local nombre clave uid gid gecos home shell
+  IFS=: read -r nombre clave uid gid gecos home shell <<< "$(getent passwd "$USUARIO")"
+  case "$uid" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$uid" -gt 0 ] && [ "$uid" -le "$SYS_UID_MAX" ] || return 1
+  [ "$home" = "$HOGAR" ] || return 1
+  case "$shell" in /usr/sbin/nologin | /bin/false) ;; *) return 1 ;; esac
+  [ "$(id -gn "$USUARIO")" = "$USUARIO" ]
+}
+
 # pregunta "texto": 0 si la respuesta es si
 pregunta() {
   local r
@@ -50,13 +72,16 @@ elif [ -e "$ENLACE_BIN" ]; then
   echo "AVISO: $ENLACE_BIN existe y no es un enlace; no se toca."
 fi
 
-if [ -d "$DESTINO" ]; then
-  rm -rf "$DESTINO"
+if [ -e "$DESTINO" ] || [ -L "$DESTINO" ]; then
+  rm -rf -- "$DESTINO"
   echo "Borrado $DESTINO."
 fi
+rm -rf -- "$DESTINO.nuevo" "$DESTINO.anterior"
 
 echo
-if [ -d "$HOGAR" ]; then
+if [ -L "$HOGAR" ]; then
+  echo "AVISO: $HOGAR es un enlace; no se toca."
+elif [ -d "$HOGAR" ]; then
   echo "La bóveda está en $HOGAR (con su copia .bak y el registro de usos)."
   echo "Borrarla es irreversible: las credenciales guardadas se pierden."
   if pregunta "¿Borrar $HOGAR?"; then
@@ -71,8 +96,12 @@ echo
 if id "$USUARIO" > /dev/null 2>&1 || getent group "$GRUPO_USO" > /dev/null; then
   if pregunta "¿Borrar el usuario $USUARIO y el grupo $GRUPO_USO?"; then
     if id "$USUARIO" > /dev/null 2>&1; then
-      userdel "$USUARIO"
-      echo "Borrado el usuario $USUARIO."
+      if es_nuestro_usuario; then
+        userdel "$USUARIO"
+        echo "Borrado el usuario $USUARIO."
+      else
+        echo "AVISO: el usuario $USUARIO no es el que crea instalar.sh (uid, shell u hogar distintos); no se borra. Revísalo a mano."
+      fi
     fi
     if getent group "$GRUPO_USO" > /dev/null; then
       groupdel "$GRUPO_USO"

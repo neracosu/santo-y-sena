@@ -32,44 +32,69 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 
    La carpeta no puede estar bajo `/tmp`: en este servidor es `noexec` y la prueba no correría.
 
-2. Como root:
+2. Como root, primero se pasan los scripts a una carpeta de root. `local/instalar/` es de `micuenta`:
+   si algo corriera como `micuenta` (un sitio comprometido, por ejemplo), podría cambiar
+   `instalar.sh` o la unidad (`User=root`, otro `ExecStart`) justo antes de que root los use.
+   `instalar.sh` y `desinstalar.sh` se niegan a correr si su carpeta, ellos mismos o la unidad no
+   son de root o si otros los pueden escribir.
 
    ```bash
-   /home/micuenta/santo-y-sena/local/instalar/instalar.sh ~micuenta/.cache/santo-staging
+   install -d -m 700 /root/santo-instalar
+   cp /home/micuenta/santo-y-sena/local/instalar/{instalar.sh,desinstalar.sh,santo-agente.service} /root/santo-instalar/
+   chown -R root:root /root/santo-instalar
+   chmod 700 /root/santo-instalar/*.sh
+   chmod 644 /root/santo-instalar/santo-agente.service
+   less /root/santo-instalar/instalar.sh /root/santo-instalar/santo-agente.service   # leerlos ahí, antes de correr
+   /root/santo-instalar/instalar.sh ~micuenta/.cache/santo-staging
    ```
 
-   Muestra cada paso y pide confirmación antes de hacerlo (con `--si` no pregunta). Los pasos:
+   Muestra cada paso y pide confirmación antes de hacerlo (con `--si` no pregunta; úsalo solo si ya
+   leíste los scripts y la unidad en `/root/santo-instalar`). Antes de cambiar nada comprueba que un
+   usuario `santo` o un grupo `santo-uso` que ya existan sean los esperados (usuario de sistema, sin
+   shell, hogar `/var/lib/santo`; en el grupo solo `micuenta` y `santo`) y que la unidad sea válida.
+   Los pasos:
 
    1. Crea el usuario de sistema `santo`, sin shell de entrada, con hogar `/var/lib/santo` (`700`)
       y sin `~/.ssh`.
    2. Crea el grupo `santo-uso` y mete en él a `micuenta` y a `santo`. Ese grupo es el que deja hablar
       con el socket `/run/santo/agente.sock`.
-   3. Copia la carpeta de preparación a `/opt/santo` con dueño root (carpetas `755`, archivos `644`,
-      `local/bin/santo.mjs` `755`). Así un sitio comprometido no puede cambiar el programa para robar
-      la frase. Si algún enlace apunta fuera de `/opt/santo`, se detiene.
+   3. Copia la carpeta de preparación: la lee `micuenta` (con `tar`, root nunca la recorre), se arma en
+      `/opt/santo.nuevo`, se revisa (solo archivos, carpetas y enlaces; enlaces solo dentro de
+      `node_modules` y sin salir de la copia), queda de root (carpetas `755`, archivos `644`,
+      `local/bin/santo.mjs` `755`) y solo entonces reemplaza `/opt/santo`. Si algo falla, `/opt/santo`
+      queda como estaba. Si no hay diferencias, no toca nada.
    4. Crea el enlace `/usr/local/bin/santo` → `/opt/santo/local/bin/santo.mjs`.
-   5. Instala `santo-agente.service`, corre `systemctl daemon-reload` y `systemctl enable --now`. Si el
-      servicio ya corría y hubo cambios, lo reinicia (la bóveda queda bloqueada).
+   5. Muestra la unidad (o sus diferencias con la instalada), la valida (`User=santo`, `Group=santo`,
+      el `ExecStart` exacto, ningún `Exec*` con `+`, `!` o `@`) y la instala; corre
+      `systemctl daemon-reload` y `systemctl enable --now`. Si el servicio ya corría y hubo cambios, lo
+      reinicia (la bóveda queda bloqueada).
    6. Comprueba como `micuenta` que `santo estado` responde.
    7. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
       `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`.
 
+   **Una vez instalado**, el programa en `/opt/santo` y `/usr/local/bin/santo` es de root: un sitio
+   comprometido ya no puede cambiarlo para robar la frase. **Al instalar**, en cambio, hay que confiar
+   en la carpeta de preparación y en los scripts: por eso se pasan a una carpeta de root, se leen, y
+   el instalador muestra y valida cada paso.
+
 3. Sal de la sesión SSH y entra de nuevo: las sesiones abiertas antes del paso 2 no tienen el grupo
    `santo-uso` y no llegan al socket. Lo mismo para Claude Code: ábrelo desde una sesión nueva.
 
-Para actualizar: repetir 1 y 2. Después hay que desbloquear de nuevo.
+Para actualizar: repetir 1 y 2 (copiando de nuevo los scripts a `/root/santo-instalar`). Si hubo
+cambios, después hay que desbloquear de nuevo.
 
 ## Desinstalar
 
-Como root:
+Como root, desde la copia de root (ver el paso 2):
 
 ```bash
-/home/micuenta/santo-y-sena/local/instalar/desinstalar.sh
+/root/santo-instalar/desinstalar.sh
 ```
 
 Detiene y deshabilita el servicio y borra `/opt/santo`, `/usr/local/bin/santo` y la unidad. Luego
 pregunta **aparte** si borra `/var/lib/santo` (la bóveda: se pierden las credenciales) y si borra el
-usuario `santo` y el grupo `santo-uso`. Si agregaste `/run/santo` a CageFS, quítalo a mano.
+usuario `santo` y el grupo `santo-uso` (el usuario solo se borra si es el que creó `instalar.sh`:
+de sistema, sin shell y con hogar `/var/lib/santo`). Si agregaste `/run/santo` a CageFS, quítalo a mano.
 
 ## Uso diario
 

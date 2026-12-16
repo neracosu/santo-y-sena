@@ -15,10 +15,14 @@ const TIEMPO_DEFECTO_S = 120;
 const TIEMPO_MAX_S = 600;
 const CODIGO_TIEMPO = 124;
 
+/** Ruta del package.json de local: tanto desde src/ como desde dist/ queda en ../package.json. */
+export function rutaPaquete(base: string | URL = import.meta.url): URL {
+  return new URL('../package.json', base);
+}
+
 function version(): string {
-  // tanto desde src/ como desde dist/ el package.json queda en ../package.json
   try {
-    const v = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown }).version;
+    const v = (JSON.parse(readFileSync(rutaPaquete(), 'utf8')) as { version?: unknown }).version;
     if (typeof v === 'string') return v;
   } catch {
     // sin package.json legible se informa 0.0.0

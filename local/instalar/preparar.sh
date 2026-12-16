@@ -86,4 +86,5 @@ node --input-type=module -e "await import(process.argv[1]);" "$STAGING/local/dis
 
 echo
 echo "Listo: $STAGING"
-echo "Siguiente paso, como root: $RAIZ/local/instalar/instalar.sh $STAGING"
+echo "Siguiente paso, como root: copiar local/instalar/ a /root/santo-instalar y correr desde ahí"
+echo "  /root/santo-instalar/instalar.sh $STAGING   (ver local/instalar/LEEME.md, paso 2)"

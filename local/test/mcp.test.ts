@@ -8,7 +8,8 @@ import { Agente, type Ejecutores, type FlujoUso } from '../src/agente.js';
 import { opcionesArgon, type Entrada } from '../src/boveda.js';
 import { pedir } from '../src/protocolo.js';
 import { PassThrough } from 'node:stream';
-import { crearServidorMcp } from '../src/mcp.js';
+import { crearServidorMcp, rutaPaquete } from '../src/mcp.js';
+import { fileURLToPath } from 'node:url';
 import { principal } from '../src/cli.js';
 
 const FRASE = 'frase de prueba larga';
@@ -285,5 +286,16 @@ describe('servidor mcp', () => {
     expect(r.result.serverInfo.name).toBe('santo');
     entrada.end();
     expect(await fin).toBe(0);
+  });
+});
+
+describe('version del paquete', () => {
+  const paquete = fileURLToPath(new URL('../package.json', import.meta.url));
+  it('desde dist/mcp.js (compilado) apunta a local/package.json', () => {
+    expect(fileURLToPath(rutaPaquete(new URL('../dist/mcp.js', import.meta.url)))).toBe(paquete);
+  });
+  it('desde src/mcp.ts (fuente) apunta al mismo archivo', () => {
+    expect(fileURLToPath(rutaPaquete(new URL('../src/mcp.ts', import.meta.url)))).toBe(paquete);
+    expect(fileURLToPath(rutaPaquete())).toBe(paquete);
   });
 });
