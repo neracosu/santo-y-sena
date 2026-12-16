@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { connect } from 'node:net';
 import { Agente, type Ejecutores, type FlujoUso } from '../src/agente.js';
 import { anotar } from '../src/registro.js';
+import { ErrorUso } from '../src/usos/error.js';
 import { abrirBoveda, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { pedir, abrirUso, lineas, enviar, type Pedido, type Respuesta, type Mensaje, type UsoTipo } from '../src/protocolo.js';
 
@@ -380,51 +381,131 @@ describe('permisos y usar', () => {
     expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
   });
 
-  it('un uso largo termina aunque el permiso venza en medio; el siguiente se rechaza', async () => {
+  // Ruling 14: el permiso es el limite del uso. Un ejecutor que espera hasta que lo aborten.
+  function esperarAborto(empezo: () => void, alias: string[] = []) {
+    return (e: Entrada, _a: string[], f: FlujoUso) =>
+      new Promise<number>((res) => {
+        alias.push(e.alias);
+        empezo();
+        f.senal.addEventListener('abort', () => res(143), { once: true });
+      });
+  }
+
+  it('al vencer el permiso se aborta el uso en curso; el siguiente se rechaza', async () => {
     let empezo!: () => void;
     const empezado = new Promise<void>((res) => (empezo = res));
-    const fin = new Promise<void>((res) => (soltar = res));
-    await arrancar({
-      http: async (_e, _a, f) => {
-        empezo();
-        await fin;
-        f.salida(new TextEncoder().encode('tarde'));
-        return 7;
-      },
-    });
+    await arrancar({ http: esperarAborto(() => empezo()) });
     await preparar();
     expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
     const largo = usar('api');
     await empezado;
-    avanzar(31 * MIN);
-    soltar!();
-    const res = await largo;
-    expect(res.salida).toBe('tarde');
-    expect(res.codigo).toBe(7);
+    avanzar(29 * MIN);
+    expect((await op({ op: 'estado' })).ok).toBe(true);
+    avanzar(2 * MIN);
+    // cualquier pedido revisa los permisos (tambien el reloj de 30 s y el temporizador del uso)
+    expect((await op({ op: 'estado' })).ok).toBe(true);
+    expect((await largo).codigo).toBe(143);
     expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FALTA('api') });
   });
 
-  it('un uso largo termina aunque la boveda se bloquee en medio', async () => {
+  it('el temporizador del uso lo aborta al vencer el permiso aunque nadie pida nada', async () => {
     let empezo!: () => void;
     const empezado = new Promise<void>((res) => (empezo = res));
-    const fin = new Promise<void>((res) => (soltar = res));
-    await arrancar({
-      http: async (_e, _a, f) => {
-        empezo();
-        await fin;
-        f.salida(new TextEncoder().encode('tarde'));
-        return 0;
-      },
-    });
+    // reloj que avanza con el tiempo real; se adelanta hasta 200 ms antes del vencimiento
+    let desfase = 0;
+    agente = new Agente({ rutas: r, reloj: () => Date.now() + desfase, ejecutores: ejecutores({ http: esperarAborto(() => empezo()) }) });
+    await agente.escuchar();
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 1 })).ok).toBe(true);
+    desfase = MIN - 200;
+    const t0 = Date.now();
+    const largo = usar('api');
+    await empezado;
+    expect((await largo).codigo).toBe(143);
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+
+  it('el bloqueo automatico (8 h) aborta los usos en curso', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    await arrancar({ http: esperarAborto(() => empezo()) });
     await preparar();
     expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 720 })).ok).toBe(true);
     const largo = usar('api');
     await empezado;
     avanzar(9 * HORA);
     expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
-    soltar!();
-    expect((await largo).codigo).toBe(0);
+    expect((await largo).codigo).toBe(143);
     expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+
+  it('revocar aborta de inmediato los usos de ese alias y no los de otros', async () => {
+    let n = 0;
+    let dos!: () => void;
+    const empezados = new Promise<void>((res) => (dos = res));
+    const vistos: string[] = [];
+    const ej = esperarAborto(() => ++n === 2 && dos(), vistos);
+    await arrancar({ http: ej, mysql: ej });
+    await preparar([ENT_HTTP, ENT_SQL]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'bd', minutos: 30 })).ok).toBe(true);
+    let bdTermino = false;
+    const api = usar('api');
+    const bd = usar('bd', { uso: 'mysql', args: [] }).then((x) => {
+      bdTermino = true;
+      return x;
+    });
+    await empezados;
+    expect((await op({ op: 'revocar', alias: 'api' })).ok).toBe(true);
+    expect((await api).codigo).toBe(143);
+    await pausa(50);
+    expect(bdTermino).toBe(false);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect((await bd).codigo).toBe(143);
+  });
+
+  it('bloquear aborta todos los usos en curso', async () => {
+    let n = 0;
+    let dos!: () => void;
+    const empezados = new Promise<void>((res) => (dos = res));
+    const ej = esperarAborto(() => ++n === 2 && dos());
+    await arrancar({ http: ej, mysql: ej });
+    await preparar([ENT_HTTP, ENT_SQL]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'bd', minutos: 30 })).ok).toBe(true);
+    const api = usar('api');
+    const bd = usar('bd', { uso: 'mysql', args: [] });
+    await empezados;
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect((await api).codigo).toBe(143);
+    expect((await bd).codigo).toBe(143);
+  });
+
+  it('quitar aborta los usos en curso de ese alias', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    await arrancar({ http: esperarAborto(() => empezo()) });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
+    const largo = usar('api');
+    await empezado;
+    expect((await op({ op: 'quitar', frase: FRASE, alias: 'api' })).ok).toBe(true);
+    expect((await largo).codigo).toBe(143);
+  });
+
+  it('un ErrorUso del ejecutor sale por errores con codigo 2 (mal escrito)', async () => {
+    await arrancar({
+      http: async () => {
+        throw new ErrorUso('El argumento «--host=x» no está permitido.');
+      },
+    });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    const res = await usar('api');
+    expect(res.codigo).toBe(2);
+    expect(res.error).toBe('El argumento «--host=x» no está permitido.\n');
+    const reg = readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { codigo: number | null; resultado: string });
+    expect(reg.at(-1)).toMatchObject({ codigo: 2, resultado: 'rechazado' });
   });
 
   it('un uso en curso cuenta como actividad: no se bloquea a las 2 h mientras corre', async () => {

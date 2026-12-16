@@ -363,8 +363,9 @@ describe('usos: entrada y salida', () => {
     await permitir('bd');
     const r = await correr(['mysql', 'bd', '-e', 'x', 'tienda'], { entrada: '' });
     expect(r.codigo).toBe(0);
+    // argumento rechazado por la lista blanca: mal escrito, codigo 2 (como dice la ayuda)
     const m = await correr(['mysql', 'bd', '--host=otro'], { entrada: '' });
-    expect(m.codigo).toBe(1);
+    expect(m.codigo).toBe(2);
     expect(m.error).toMatch(/no está permitido/);
   });
 

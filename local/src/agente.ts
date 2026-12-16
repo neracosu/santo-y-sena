@@ -6,6 +6,7 @@ import { crearBoveda, abrirBoveda, guardarBoveda, ErrorFrase, type Entrada, type
 import { lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
 import type { rutas as rutasFn } from './config.js';
+import { ErrorUso } from './usos/error.js';
 
 // ---- tipos publicos ----
 
@@ -230,7 +231,8 @@ export class Agente {
   private servidor: Server | undefined;
   private temporizador: NodeJS.Timeout | undefined;
   private readonly conexiones = new Set<Socket>();
-  private readonly enCurso = new Set<AbortController>();
+  // usos en curso y su alias: revocar, quitar, vencer el permiso o bloquear los aborta (Ruling 14)
+  private readonly enCurso = new Map<AbortController, string>();
   private serieActual: Promise<unknown> = Promise.resolve();
 
   constructor(o: OpcionesAgente) {
@@ -273,7 +275,7 @@ export class Agente {
   async cerrar(): Promise<void> {
     if (this.temporizador) clearInterval(this.temporizador);
     this.temporizador = undefined;
-    for (const ac of this.enCurso) ac.abort();
+    this.abortarUsos();
     for (const s of this.conexiones) s.destroy();
     const srv = this.servidor;
     this.servidor = undefined;
@@ -287,7 +289,8 @@ export class Agente {
     return this.reloj();
   }
 
-  // Bloquea si toca y borra los permisos vencidos. Se llama antes de cada pedido y cada 30 s.
+  // Bloquea si toca y borra los permisos vencidos (abortando sus usos en curso). Se llama antes de
+  // cada pedido, cada 30 s y cuando vence el permiso de un uso en curso.
   private revisar(): void {
     const t = this.ahora();
     if (
@@ -298,10 +301,21 @@ export class Agente {
     ) {
       this.bloquear();
     }
-    for (const [alias, vence] of this.permisos) if (t >= vence) this.permisos.delete(alias);
+    for (const [alias, vence] of this.permisos) {
+      if (t >= vence) {
+        this.permisos.delete(alias);
+        this.abortarUsos(alias);
+      }
+    }
+  }
+
+  // Aborta los usos en curso de un alias, o todos si no se dice.
+  private abortarUsos(alias?: string): void {
+    for (const [ac, a] of this.enCurso) if (alias === undefined || a === alias) ac.abort();
   }
 
   private bloquear(): void {
+    this.abortarUsos();
     if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
     this.entradas = null;
     this.permisos.clear();
@@ -409,6 +423,7 @@ export class Agente {
         return ok();
       case 'revocar':
         this.permisos.delete(p.alias);
+        this.abortarUsos(p.alias);
         return ok();
       case 'iniciar':
         return this.enSerie(() => this.iniciar(p.frase));
@@ -494,6 +509,7 @@ export class Agente {
       return falla('No se pudo guardar la bóveda.');
     }
     this.permisos.delete(alias);
+    this.abortarUsos(alias);
     if (this.entradas) {
       const j = this.entradas.findIndex((e) => e.alias === alias);
       if (j >= 0) {
@@ -549,7 +565,8 @@ export class Agente {
     if (TIPO_DE_USO[p.uso] !== mem.tipo) {
       return rechazar(`La credencial «${p.alias}» es de tipo ${mem.tipo}; no sirve para ${p.uso}.`);
     }
-    if (!this.permisos.has(p.alias)) return rechazar(mensajeFaltaPermiso(p.alias));
+    const vence = this.permisos.get(p.alias);
+    if (vence === undefined) return rechazar(mensajeFaltaPermiso(p.alias));
 
     this.ultimoUso = this.ahora();
     // copias propias: si la boveda se bloquea a mitad, el tachado de este uso sigue sirviendo
@@ -565,12 +582,16 @@ export class Agente {
     const ac = new AbortController();
     const cola = new ColaBytes();
     let terminado = false;
-    this.enCurso.add(ac);
+    this.enCurso.set(ac, p.alias);
     s.once('close', () => {
       cola.cerrar();
       if (!terminado) ac.abort();
     });
     const limite = p.limiteMs !== undefined ? setTimeout(() => ac.abort(), Math.min(p.limiteMs, LIMITE_MAX_MS)) : undefined;
+    // el permiso (o el bloqueo de las 8 h) es el limite del uso: al llegar, revisar() lo aborta
+    const hasta = Math.min(vence, this.desbloqueadaEn + BLOQUEO_TOTAL_MS);
+    const finPermiso = setTimeout(() => this.revisar(), Math.min(Math.max(0, hasta - this.ahora()) + 50, 2 ** 31 - 1));
+    finPermiso.unref();
     const escribir = (t: 'salida' | 'error', b: Uint8Array) => {
       if (b.length > 0 && !s.destroyed && s.writable) enviar(s, { t, d: Buffer.from(b).toString('base64') });
     };
@@ -592,7 +613,13 @@ export class Agente {
         resultado = 'rechazado';
         const t = this.tachar(secretos);
         const texto = e instanceof Error && e.message ? e.message : 'El uso falló.';
-        final = falla(dec.decode(concatenar(t.pasar(cod.encode(texto)), t.terminar())));
+        const tachado = dec.decode(concatenar(t.pasar(cod.encode(texto)), t.terminar()));
+        if (e instanceof ErrorUso) {
+          // argumentos o plantilla no aceptados: «mal escrito», codigo 2 (M1)
+          escribir('error', cod.encode(tachado + '\n'));
+          codigo = 2;
+          final = { t: 'codigo', n: 2 };
+        } else final = falla(tachado);
       }
       try {
         escribir('salida', tOut.terminar());
@@ -600,6 +627,7 @@ export class Agente {
       } finally {
         terminado = true;
         if (limite) clearTimeout(limite);
+        clearTimeout(finPermiso);
         this.enCurso.delete(ac);
         for (const x of secretos) x.fill(0);
         if (this.entradas) this.ultimoUso = this.ahora();
