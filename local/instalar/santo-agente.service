@@ -1,5 +1,6 @@
 # Servicio de santo: guarda la boveda y ejecuta los usos como el usuario santo.
-# Lo instala instalar.sh en /etc/systemd/system/. No es PM2.
+# instalar.sh lleva este mismo texto fijo (heredoc UNIDAD) y lo escribe en /etc/systemd/system/;
+# este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
 [Unit]
 Description=Santo y Sena: agente de credenciales (nivel Blindado)
 After=network-online.target

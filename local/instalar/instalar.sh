@@ -3,8 +3,9 @@
 # Se corre como root. Es idempotente: se puede repetir (por ejemplo, para actualizar).
 # Muestra cada paso y pide confirmacion antes de hacerlo, salvo con --si.
 #
-# Este script y la unidad deben ser de root: copiar antes local/instalar/ a una carpeta de
-# root (ver LEEME.md). La carpeta de preparacion es de micuenta: se lee como micuenta (tar),
+# Este script debe correr desde una carpeta bajo /root (copiarlo antes, ver LEEME.md). La
+# unidad de systemd va fija aqui dentro (unidad_fijada); santo-agente.service en el repo es
+# solo la copia de referencia y una prueba de vitest exige que sean identicas. La carpeta de preparacion es de micuenta: se lee como micuenta (tar),
 # se arma aparte en /opt/santo.nuevo, se revisa y normaliza, y solo entonces reemplaza
 # /opt/santo. Nunca se hace chmod/chown a traves de un enlace.
 #
@@ -23,7 +24,6 @@ ENLACE_BIN=/usr/local/bin/santo
 UNIDAD=santo-agente.service
 RUTA_UNIDAD=/etc/systemd/system/$UNIDAD
 SOCKET=/run/santo/agente.sock
-EXEC_START='ExecStart=/usr/bin/node /opt/santo/local/bin/santo.mjs agente'
 
 falla() {
   echo "instalar.sh: $*" >&2
@@ -48,36 +48,76 @@ done
 # la ruta debe ser de root, no un enlace y sin escritura para grupo ni otros
 de_root() {
   local m
-  [ ! -L "$1" ] || falla "$1 es un enlace; copia local/instalar/ a una carpeta de root (ver LEEME.md)."
+  [ ! -L "$1" ] || falla "$1 es un enlace; copia instalar.sh a /root/santo-instalar (ver LEEME.md)."
   m="$(stat -c '%u %a' -- "$1")"
   [ "${m%% *}" -eq 0 ] && [ $((8#${m##* } & 8#022)) -eq 0 ] ||
-    falla "$1 no es de root o lo pueden escribir otros; copia local/instalar/ a una carpeta de root (ver LEEME.md)."
+    falla "$1 no es de root o lo pueden escribir otros; copia instalar.sh a /root/santo-instalar (ver LEEME.md)."
 }
 
-DIR_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-de_root "$DIR_SCRIPT"
+# el script corre desde /root/...: el y cada carpeta hasta / son de root y nadie mas los escribe
+DIR_SCRIPT="$(realpath -e -- "$(dirname "${BASH_SOURCE[0]}")")"
+case "$DIR_SCRIPT/" in
+  /root/*) ;;
+  *) falla "instalar.sh debe correr desde una carpeta bajo /root (está en $DIR_SCRIPT); ver LEEME.md." ;;
+esac
 de_root "$DIR_SCRIPT/$(basename "${BASH_SOURCE[0]}")"
-[ -f "$DIR_SCRIPT/$UNIDAD" ] || falla "falta $DIR_SCRIPT/$UNIDAD"
-de_root "$DIR_SCRIPT/$UNIDAD"
+d="$DIR_SCRIPT"
+while :; do
+  de_root "$d"
+  [ "$d" != / ] || break
+  d="$(dirname "$d")"
+done
 
-# la unidad no puede cambiar de usuario ni pedir privilegios
-validar_unidad() {
-  local f="$1" n
-  if grep -qE '\\[[:space:]]*$' "$f"; then falla "la unidad tiene líneas con continuación (\\); no se acepta."; fi
-  n="$(grep -cE '^[[:space:]]*User[[:space:]]*=' "$f" || true)"
-  [ "$n" -eq 1 ] && grep -qx 'User=santo' "$f" || falla "la unidad debe tener una sola línea User=, y ser User=santo."
-  n="$(grep -cE '^[[:space:]]*Group[[:space:]]*=' "$f" || true)"
-  [ "$n" -eq 1 ] && grep -qx 'Group=santo' "$f" || falla "la unidad debe tener una sola línea Group=, y ser Group=santo."
-  n="$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=' "$f" || true)"
-  [ "$n" -eq 1 ] && grep -qxF "$EXEC_START" "$f" || falla "la unidad debe tener una sola línea ExecStart= y ser: $EXEC_START"
-  if grep -nE '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=[[:space:]]*[-@:+!]*[+!@]' "$f"; then
-    falla "la unidad tiene Exec* con prefijo +, ! o @ (privilegios o argv[0] cambiado); no se acepta."
-  fi
-  if grep -nE '^[[:space:]]*(DynamicUser|AmbientCapabilities|CapabilityBoundingSet|PermissionsStartOnly|RootDirectory|RootImage)[[:space:]]*=' "$f"; then
-    falla "la unidad tiene opciones de privilegios o raíz que no corresponden; no se acepta."
-  fi
+# la unidad de systemd, fija: nunca se lee de un archivo
+unidad_fijada() {
+  cat << 'UNIDAD'
+# Servicio de santo: guarda la boveda y ejecuta los usos como el usuario santo.
+# instalar.sh lleva este mismo texto fijo (heredoc UNIDAD) y lo escribe en /etc/systemd/system/;
+# este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
+[Unit]
+Description=Santo y Sena: agente de credenciales (nivel Blindado)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=santo
+Group=santo
+# santo-uso: el agente pasa el socket a ese grupo (chgrp) y para eso debe pertenecer a el
+SupplementaryGroups=santo-uso
+Environment=HOME=/var/lib/santo
+Environment=SANTO_ESTADO=/var/lib/santo SANTO_SOCKET=/run/santo/agente.sock
+# /usr/bin/node existe en este servidor (enlace a nsolid)
+ExecStart=/usr/bin/node /opt/santo/local/bin/santo.mjs agente
+# /run/santo queda santo:santo 0750; se pasa a santo-uso para que micuenta llegue al socket
+# (el socket mismo lo deja el agente en 0660 santo:santo-uso)
+ExecStartPre=/usr/bin/chgrp santo-uso /run/santo
+Restart=on-failure
+RestartSec=5
+
+RuntimeDirectory=santo
+RuntimeDirectoryMode=0750
+StateDirectory=santo
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/santo
+UMask=0007
+LimitCORE=0
+
+# Endurecimiento. Sin PrivateDevices: /dev/shm debe quedar escribible (credencial de mysql
+# por archivo anonimo). Sin MemoryDenyWriteExecute: el JIT de Node necesita W+X.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIDAD
 }
-validar_unidad "$DIR_SCRIPT/$UNIDAD"
 
 SYS_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { print $2 }' /etc/login.defs 2> /dev/null || true)"
 case "$SYS_UID_MAX" in '' | *[!0-9]*) SYS_UID_MAX=999 ;; esac
@@ -122,6 +162,11 @@ id "$USUARIO_IA" > /dev/null 2>&1 || falla "no existe el usuario $USUARIO_IA"
 DUENO="$(stat -c %U -- "$STAGING")"
 [ "$DUENO" != root ] || falla "la carpeta de preparación es de root; debe armarla $USUARIO_IA con preparar.sh."
 [ "$DUENO" = "$USUARIO_IA" ] || falla "la carpeta de preparación es de $DUENO; se espera $USUARIO_IA."
+# lo lee el dueno, no root: la marca de preparar.sh y las dependencias ya instaladas
+for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs; do
+  runuser -u "$DUENO" -- test "${f%%:*}" "$STAGING/${f#*:}" ||
+    falla "falta $STAGING/${f#*:}: no es una carpeta de preparación completa (corre de nuevo preparar.sh)."
+done
 [ ! -L "$DESTINO" ] || falla "$DESTINO es un enlace; revísalo a mano."
 if [ -e "$ANTERIOR" ]; then
   [ -d "$DESTINO" ] || falla "existe $ANTERIOR y no $DESTINO (un cambio quedó a medias): restáuralo a mano."
@@ -194,10 +239,35 @@ raro="$(find "$NUEVO" ! -type f ! -type d ! -type l -print -quit)"
 raro="$(find "$NUEVO" -type l ! -path "$NUEVO/*/node_modules/*" -print -quit)"
 [ -z "$raro" ] || falla "enlace fuera de node_modules: ${raro#"$NUEVO"/}"
 while IFS= read -r -d '' l; do
+  destino="$(readlink -- "$l")"
+  case "$destino" in
+    /*) falla "el enlace ${l#"$NUEVO"/} es absoluto ($destino); npm no hace esos. Revisa la carpeta de preparación." ;;
+  esac
+  # como texto, relativo a la raiz de la copia: los '..' van solo al principio del destino (como
+  # los hace npm; asi no se sube a traves de otro enlace) y no suben por encima de la raiz (ni
+  # para volver a entrar: al mover la copia a /opt/santo el nombre de la raiz cambia)
+  pila=0
+  IFS=/ read -r -a partes <<< "$(dirname -- "${l#"$NUEVO"/}")"
+  for c in "${partes[@]}"; do
+    case "$c" in '' | .) ;; *) pila=$((pila + 1)) ;; esac
+  done
+  bajando=0
+  IFS=/ read -r -a partes <<< "$destino"
+  for c in "${partes[@]}"; do
+    case "$c" in
+      '' | .) ;;
+      ..)
+        pila=$((pila - 1))
+        [ "$bajando" -eq 0 ] && [ "$pila" -ge 0 ] ||
+          falla "el enlace ${l#"$NUEVO"/} ($destino) sale de la instalación o sube después de bajar. Revisa la carpeta de preparación."
+        ;;
+      *) pila=$((pila + 1)); bajando=1 ;;
+    esac
+  done
   real="$(realpath -m -- "$l")"
   case "$real" in
     "$NUEVO"/*) ;;
-    *) falla "el enlace ${l#"$NUEVO"/} apunta fuera de la instalación ($real). Revisa la carpeta de preparación." ;;
+    *) falla "el enlace ${l#"$NUEVO"/} ($destino) sale de la instalación. Revisa la carpeta de preparación." ;;
   esac
 done < <(find "$NUEVO" -type l -print0)
 # 3) normalizar (sin seguir enlaces: chown -h, find no los recorre; 644 quita setuid/setgid)
@@ -237,22 +307,24 @@ ls -l "$ENLACE_BIN"
 echo
 CAMBIO_UNIDAD=0
 if [ -f "$RUTA_UNIDAD" ]; then
-  if cmp -s "$DIR_SCRIPT/$UNIDAD" "$RUTA_UNIDAD"; then
-    echo "La unidad instalada ya es igual a $DIR_SCRIPT/$UNIDAD."
+  if unidad_fijada | cmp -s - "$RUTA_UNIDAD"; then
+    echo "La unidad instalada ya es igual a la de este instalador."
   else
     CAMBIO_UNIDAD=1
     echo "Cambios de la unidad respecto de la instalada:"
-    diff -u "$RUTA_UNIDAD" "$DIR_SCRIPT/$UNIDAD" || true
+    diff -u "$RUTA_UNIDAD" <(unidad_fijada) || true
   fi
 else
   CAMBIO_UNIDAD=1
-  echo "Unidad que se va a instalar ($DIR_SCRIPT/$UNIDAD):"
-  cat "$DIR_SCRIPT/$UNIDAD"
+  echo "Unidad que se va a instalar:"
+  unidad_fijada
 fi
-paso "Instalar $RUTA_UNIDAD (validada: User=santo, Group=santo, Exec sin + ! @), systemctl daemon-reload y enable --now (si ya corría y hubo cambios, se reinicia y la bóveda queda bloqueada)"
+paso "Instalar $RUTA_UNIDAD (la que va fija en este instalador), systemctl daemon-reload y enable --now (si ya corría y hubo cambios, se reinicia y la bóveda queda bloqueada)"
 if [ "$CAMBIO_UNIDAD" -eq 1 ]; then
-  validar_unidad "$DIR_SCRIPT/$UNIDAD"
-  install -o root -g root -m 644 "$DIR_SCRIPT/$UNIDAD" "$RUTA_UNIDAD"
+  TMP_UNIDAD="$(mktemp)"
+  unidad_fijada > "$TMP_UNIDAD"
+  install -o root -g root -m 644 "$TMP_UNIDAD" "$RUTA_UNIDAD"
+  rm -f -- "$TMP_UNIDAD"
   echo "Unidad instalada."
 fi
 systemctl daemon-reload

@@ -20,12 +20,19 @@ falla() {
 [ "$(id -u)" -eq 0 ] || falla "hay que correrlo como root."
 [ "$#" -eq 0 ] || falla "no lleva argumentos."
 
-# este script debe ser de root (copiado a una carpeta de root, ver LEEME.md)
-ESTE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
-for r in "$(dirname "$ESTE")" "$ESTE"; do
+# el script corre desde /root/...: el y cada carpeta hasta / son de root y nadie mas los escribe
+DIR_SCRIPT="$(realpath -e -- "$(dirname "${BASH_SOURCE[0]}")")"
+case "$DIR_SCRIPT/" in
+  /root/*) ;;
+  *) falla "desinstalar.sh debe correr desde una carpeta bajo /root (está en $DIR_SCRIPT); ver LEEME.md." ;;
+esac
+r="$DIR_SCRIPT/$(basename "${BASH_SOURCE[0]}")"
+while :; do
   m="$(stat -c '%u %a' -- "$r")"
   [ ! -L "$r" ] && [ "${m%% *}" -eq 0 ] && [ $((8#${m##* } & 8#022)) -eq 0 ] ||
-    falla "$r no es de root o lo pueden escribir otros; copia local/instalar/ a una carpeta de root (ver LEEME.md)."
+    falla "$r no es de root o lo pueden escribir otros; copia desinstalar.sh a /root/santo-instalar (ver LEEME.md)."
+  [ "$r" != / ] || break
+  r="$(dirname "$r")"
 done
 
 SYS_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { print $2 }' /etc/login.defs 2> /dev/null || true)"

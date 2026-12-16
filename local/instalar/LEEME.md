@@ -19,7 +19,7 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 |---|---|---|
 | `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo` y `local` y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/` y solo las dependencias de producción (`npm ci --omit=dev`). Al final prueba `santo ayuda` desde esa carpeta. |
 | `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo`, crea el usuario y el grupo, instala el servicio y lo arranca. Se puede repetir sin daño. |
-| `santo-agente.service` | (lo instala `instalar.sh`) | La unidad de systemd del agente, endurecida. |
+| `santo-agente.service` | (referencia) | La unidad de systemd del agente, endurecida. `instalar.sh` lleva una copia fija dentro y nunca lee este archivo; una prueba exige que las dos sean idénticas. |
 | `desinstalar.sh` | root | Quita el servicio y el programa. Pregunta aparte antes de borrar la bóveda y el usuario. |
 
 ## Orden
@@ -34,24 +34,24 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 
 2. Como root, primero se pasan los scripts a una carpeta de root. `local/instalar/` es de `micuenta`:
    si algo corriera como `micuenta` (un sitio comprometido, por ejemplo), podría cambiar
-   `instalar.sh` o la unidad (`User=root`, otro `ExecStart`) justo antes de que root los use.
-   `instalar.sh` y `desinstalar.sh` se niegan a correr si su carpeta, ellos mismos o la unidad no
-   son de root o si otros los pueden escribir.
+   `instalar.sh` (y con él la unidad, que va fija dentro del script) justo antes de que root lo use.
+   `instalar.sh` y `desinstalar.sh` se niegan a correr si no están en una carpeta bajo `/root`, o si
+   ellos mismos o alguna carpeta desde la suya hasta `/` no son de root o los pueden escribir otros.
 
    ```bash
    install -d -m 700 /root/santo-instalar
-   cp /home/micuenta/santo-y-sena/local/instalar/{instalar.sh,desinstalar.sh,santo-agente.service} /root/santo-instalar/
+   cp /home/micuenta/santo-y-sena/local/instalar/{instalar.sh,desinstalar.sh} /root/santo-instalar/
    chown -R root:root /root/santo-instalar
    chmod 700 /root/santo-instalar/*.sh
-   chmod 644 /root/santo-instalar/santo-agente.service
-   less /root/santo-instalar/instalar.sh /root/santo-instalar/santo-agente.service   # leerlos ahí, antes de correr
+   less /root/santo-instalar/instalar.sh /root/santo-instalar/desinstalar.sh   # leerlos ahí (la unidad va dentro de instalar.sh)
    /root/santo-instalar/instalar.sh ~micuenta/.cache/santo-staging
    ```
 
    Muestra cada paso y pide confirmación antes de hacerlo (con `--si` no pregunta; úsalo solo si ya
-   leíste los scripts y la unidad en `/root/santo-instalar`). Antes de cambiar nada comprueba que un
-   usuario `santo` o un grupo `santo-uso` que ya existan sean los esperados (usuario de sistema, sin
-   shell, hogar `/var/lib/santo`; en el grupo solo `micuenta` y `santo`) y que la unidad sea válida.
+   leíste los scripts en `/root/santo-instalar`). Antes de cambiar nada comprueba que un usuario
+   `santo` o un grupo `santo-uso` que ya existan sean los esperados (usuario de sistema, sin shell,
+   hogar `/var/lib/santo`; en el grupo solo `micuenta` y `santo`) y, leyendo como `micuenta`, que la
+   carpeta de preparación esté completa.
    Los pasos:
 
    1. Crea el usuario de sistema `santo`, sin shell de entrada, con hogar `/var/lib/santo` (`700`)
@@ -60,13 +60,12 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
       con el socket `/run/santo/agente.sock`.
    3. Copia la carpeta de preparación: la lee `micuenta` (con `tar`, root nunca la recorre), se arma en
       `/opt/santo.nuevo`, se revisa (solo archivos, carpetas y enlaces; enlaces solo dentro de
-      `node_modules` y sin salir de la copia), queda de root (carpetas `755`, archivos `644`,
+      `node_modules`, relativos y sin salir de la copia), queda de root (carpetas `755`, archivos `644`,
       `local/bin/santo.mjs` `755`) y solo entonces reemplaza `/opt/santo`. Si algo falla, `/opt/santo`
       queda como estaba. Si no hay diferencias, no toca nada.
    4. Crea el enlace `/usr/local/bin/santo` → `/opt/santo/local/bin/santo.mjs`.
-   5. Muestra la unidad (o sus diferencias con la instalada), la valida (`User=santo`, `Group=santo`,
-      el `ExecStart` exacto, ningún `Exec*` con `+`, `!` o `@`) y la instala; corre
-      `systemctl daemon-reload` y `systemctl enable --now`. Si el servicio ya corría y hubo cambios, lo
+   5. Muestra la unidad que va fija en `instalar.sh` (o sus diferencias con la instalada) y la
+      instala; corre `systemctl daemon-reload` y `systemctl enable --now`. Si el servicio ya corría y hubo cambios, lo
       reinicia (la bóveda queda bloqueada).
    6. Comprueba como `micuenta` que `santo estado` responde.
    7. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
@@ -74,8 +73,8 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 
    **Una vez instalado**, el programa en `/opt/santo` y `/usr/local/bin/santo` es de root: un sitio
    comprometido ya no puede cambiarlo para robar la frase. **Al instalar**, en cambio, hay que confiar
-   en la carpeta de preparación y en los scripts: por eso se pasan a una carpeta de root, se leen, y
-   el instalador muestra y valida cada paso.
+   en la carpeta de preparación y en los scripts: por eso los scripts se pasan a una carpeta de root
+   y se leen, y el instalador revisa la copia y muestra cada paso.
 
 3. Sal de la sesión SSH y entra de nuevo: las sesiones abiertas antes del paso 2 no tienen el grupo
    `santo-uso` y no llegan al socket. Lo mismo para Claude Code: ábrelo desde una sesión nueva.
