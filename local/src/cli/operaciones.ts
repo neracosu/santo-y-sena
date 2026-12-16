@@ -55,18 +55,18 @@ export async function quitar(args: string[], io: IoCompleta): Promise<number> {
   return 0;
 }
 
-type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null };
+export type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null };
+
+export function textoLista(filas: FilaLista[]): string {
+  if (filas.length === 0) return 'No hay credenciales. Agrega una con: santo agregar <ssh|mysql|http> <alias>';
+  return filas
+    .map((f) => `${f.alias}  ${f.tipo}  ${f.destino}  ${f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso'}`)
+    .join('\n');
+}
 
 export async function lista(io: IoCompleta): Promise<number> {
   const filas = (await pedirOk({ op: 'lista' })) as FilaLista[];
-  if (filas.length === 0) {
-    linea(io.salida, 'No hay credenciales. Agrega una con: santo agregar <ssh|mysql|http> <alias>');
-    return 0;
-  }
-  for (const f of filas) {
-    const permiso = f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso';
-    linea(io.salida, `${f.alias}  ${f.tipo}  ${f.destino}  ${permiso}`);
-  }
+  linea(io.salida, textoLista(filas));
   return 0;
 }
 

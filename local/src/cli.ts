@@ -5,6 +5,7 @@ import { agregar, escanearReal } from './cli/agregar.js';
 import { correrUso } from './cli/uso.js';
 import { correrAgente } from './cli/agente.js';
 import { AYUDA } from './cli/ayuda.js';
+import { correrMcp } from './cli/mcp.js';
 import * as ops from './cli/operaciones.js';
 
 export { ErrorSinTerminal, ErrorCancelado, type Io } from './cli/comun.js';
@@ -75,9 +76,7 @@ export async function principal(argv: string[], io: Io): Promise<number> {
       case 'registro':
         return await ops.registro(args, c);
       case 'mcp':
-        // lo conecta la Tarea 9 (servidor MCP)
-        linea(io.error, 'santo mcp todavía no está disponible en esta versión.');
-        return 1;
+        return await correrMcp(io);
       default: {
         if (USOS.has(cmd as UsoTipo)) {
           const { senal, soltar } = senalDeCorte(io, ['SIGINT']);

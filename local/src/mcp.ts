@@ -1,0 +1,180 @@
+import { readFileSync } from 'node:fs';
+import type { Duplex } from 'node:stream';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { abrirUso, lineas, pedir, type Mensaje, type UsoTipo } from './protocolo.js';
+import { mandar, mandarBytes } from './cli/uso.js';
+import { textoLista, type FilaLista } from './cli/operaciones.js';
+import { noConecta } from './cli/comun.js';
+
+const DESCRIPCION =
+  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema.';
+
+export const TOPE_SALIDA = 100 * 1024;
+const TIEMPO_DEFECTO_S = 120;
+const TIEMPO_MAX_S = 600;
+const CODIGO_TIEMPO = 124;
+
+function version(): string {
+  // en src esta en ../package.json; compilado queda en dist/local/src
+  for (const r of ['../package.json', '../../../local/package.json']) {
+    try {
+      const v = (JSON.parse(readFileSync(new URL(r, import.meta.url), 'utf8')) as { version?: unknown }).version;
+      if (typeof v === 'string') return v;
+    } catch {
+      // probar la siguiente
+    }
+  }
+  return '0.0.0';
+}
+
+type Resultado = { content: { type: 'text'; text: string }[]; isError?: boolean };
+const texto = (t: string, error = false): Resultado => ({ content: [{ type: 'text', text: t }], ...(error ? { isError: true } : {}) });
+
+const tiempo_s = z
+  .number()
+  .int()
+  .min(1)
+  .max(TIEMPO_MAX_S)
+  .optional()
+  .describe(`Tiempo máximo en segundos (por defecto ${TIEMPO_DEFECTO_S}, máximo ${TIEMPO_MAX_S}).`);
+
+type Uso = { alias: string; uso: UsoTipo; args: string[]; entrada: string; tiempoS: number | undefined };
+
+// Corre un uso por el agente y arma el texto de respuesta. Nunca cierra el socket por su cuenta
+// (el agente toma el cierre como abandono): manda fin-entrada y lo destruye al terminar.
+async function usar(ruta: string, u: Uso): Promise<Resultado> {
+  const segundos = u.tiempoS ?? TIEMPO_DEFECTO_S;
+  let s: Duplex;
+  try {
+    s = await abrirUso(ruta, { op: 'usar', alias: u.alias, uso: u.uso, args: u.args, origen: 'mcp', limiteMs: segundos * 1000 });
+  } catch {
+    return texto(noConecta(ruta).message, true);
+  }
+  s.on('error', () => {});
+  let agotado = false;
+  const reloj = setTimeout(() => {
+    agotado = true;
+    s.destroy();
+  }, segundos * 1000);
+
+  mandarBytes(s, Buffer.from(u.entrada));
+  mandar(s, { t: 'fin-entrada' });
+
+  const salida: Buffer[] = [];
+  const errores: Buffer[] = [];
+  let usados = 0;
+  let cortado = false;
+  let codigo: number | undefined;
+  let rechazo: string | undefined;
+  const guardar = (a: Buffer[], b: Buffer) => {
+    if (cortado) return; // se sigue leyendo hasta el final, sin guardar
+    const queda = TOPE_SALIDA - usados;
+    if (b.length > queda) {
+      if (queda > 0) a.push(b.subarray(0, queda));
+      usados = TOPE_SALIDA;
+      cortado = true;
+    } else {
+      a.push(b);
+      usados += b.length;
+    }
+  };
+  try {
+    for await (const m of lineas(s)) {
+      const msg = m as Mensaje;
+      if (msg.t === 'salida') guardar(salida, Buffer.from(msg.d, 'base64'));
+      else if (msg.t === 'error') guardar(errores, Buffer.from(msg.d, 'base64'));
+      else if (msg.t === 'codigo') {
+        codigo = msg.n;
+        break;
+      } else if (msg.t === 'respuesta') {
+        if (msg.ok) codigo = 0;
+        else rechazo = msg.mensaje;
+        break;
+      }
+    }
+  } catch {
+    // el socket se corto: por el tope de tiempo o porque el agente se fue
+  } finally {
+    clearTimeout(reloj);
+    s.destroy();
+  }
+
+  if (rechazo !== undefined) return texto(rechazo, true);
+  if (agotado) codigo = CODIGO_TIEMPO;
+  else if (codigo === undefined) return texto('Se perdió la conexión con el agente.', true);
+
+  const partes = [`código: ${codigo}`];
+  if (agotado) partes.push(`[tiempo agotado tras ${segundos} s]`);
+  partes.push('--- salida ---', Buffer.concat(salida).toString('utf8'));
+  if (errores.length > 0) partes.push('--- errores ---', Buffer.concat(errores).toString('utf8'));
+  if (cortado) partes.push('[salida cortada en 100 KB]');
+  return texto(partes.join('\n'), codigo !== 0);
+}
+
+export function crearServidorMcp(rutaSocket: string): McpServer {
+  const server = new McpServer({ name: 'santo', version: version() }, { instructions: DESCRIPCION });
+
+  server.registerTool(
+    'lista',
+    { description: 'Lista las credenciales (alias, tipo, destino y si hay permiso vigente). Nunca muestra valores.' },
+    async () => {
+      try {
+        const r = await pedir(rutaSocket, { op: 'lista' });
+        if (!r.ok) return texto(r.mensaje, true);
+        return texto(textoLista(r.datos as FilaLista[]));
+      } catch {
+        return texto(noConecta(rutaSocket).message, true);
+      }
+    },
+  );
+
+  server.registerTool(
+    'ssh',
+    {
+      description: 'Corre un comando en el servidor de un alias ssh. La clave la pone el agente; no la ves.',
+      inputSchema: { alias: z.string(), comando: z.string().describe('Comando remoto, como una sola cadena.'), tiempo_s },
+    },
+    ({ alias, comando, tiempo_s: t }) => usar(rutaSocket, { alias, uso: 'ssh', args: [comando], entrada: '', tiempoS: t }),
+  );
+
+  server.registerTool(
+    'mysql',
+    {
+      description: 'Ejecuta SQL con un alias mysql. El sql se manda como entrada del cliente mysql.',
+      inputSchema: {
+        alias: z.string(),
+        sql: z.string(),
+        base: z.string().optional().describe('Base de datos.'),
+        opciones: z.array(z.string()).optional().describe('Opciones del cliente mysql, por ejemplo --batch.'),
+        tiempo_s,
+      },
+    },
+    ({ alias, sql, base, opciones, tiempo_s: t }) =>
+      usar(rutaSocket, { alias, uso: 'mysql', args: [...(opciones ?? []), ...(base !== undefined ? [base] : [])], entrada: sql, tiempoS: t }),
+  );
+
+  server.registerTool(
+    'http',
+    {
+      description:
+        'Hace una petición http con un alias http; el agente pone la autenticación. La ruta es la ruta completa en el host, incluido el prefijo base (por ejemplo /v1/clientes si la base termina en /v1).',
+      inputSchema: {
+        alias: z.string(),
+        metodo: z.string().describe('GET, POST, PUT, PATCH, DELETE...'),
+        ruta: z.string().describe('Ruta completa en el host, incluido el prefijo base.'),
+        cuerpo: z.string().optional(),
+        cabeceras: z.record(z.string(), z.string()).optional(),
+        tiempo_s,
+      },
+    },
+    ({ alias, metodo, ruta, cuerpo, cabeceras, tiempo_s: t }) => {
+      const args = [metodo, ruta];
+      if (cuerpo !== undefined) args.push('--cuerpo', '-');
+      for (const [k, v] of Object.entries(cabeceras ?? {})) args.push('--cabecera', `${k}:${v}`);
+      return usar(rutaSocket, { alias, uso: 'http', args, entrada: cuerpo ?? '', tiempoS: t });
+    },
+  );
+
+  return server;
+}

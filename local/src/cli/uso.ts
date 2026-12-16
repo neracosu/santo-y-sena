@@ -59,12 +59,12 @@ async function planHttp(args: string[]): Promise<Plan> {
   return { args: fuera, entrada, ...(salidaArchivo !== undefined ? { salidaArchivo } : {}) };
 }
 
-function mandar(s: Duplex, msg: object): boolean {
+export function mandar(s: Duplex, msg: object): boolean {
   if (s.destroyed || !s.writable) return true;
   return s.write(JSON.stringify(msg) + '\n');
 }
 
-function mandarBytes(s: Duplex, b: Buffer): boolean {
+export function mandarBytes(s: Duplex, b: Buffer): boolean {
   let ok = true;
   for (let i = 0; i < b.length; i += TROZO) ok = mandar(s, { t: 'entrada', d: b.subarray(i, i + TROZO).toString('base64') }) && ok;
   return ok;
