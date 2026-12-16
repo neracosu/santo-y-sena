@@ -29,11 +29,11 @@ El atacante:
 
 | Uso | Algoritmo |
 |---|---|
-| Firma | Ed25519 (RFC 8032) |
+| Firma | Ed25519 puro (RFC 8032, sin prehash ni contexto) con verificacion estricta: se rechazan firmas no canonicas (`S >= L`), claves de orden pequeno y codificaciones no canonicas |
 | Hash | SHA-256 |
 | Derivación | HKDF-SHA256 (RFC 5869) |
 | AEAD del secreto | XChaCha20-Poly1305, nonce de 24 bytes |
-| Entrega de `k_aprob` | HPKE (RFC 9180), modo base, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305 |
+| Entrega de `k_aprob` | HPKE (RFC 9180), modo base (`0x00`), `kem_id = 0x0020` (DHKEM(X25519, HKDF-SHA256)), `kdf_id = 0x0001` (HKDF-SHA256), `aead_id = 0x0003` (ChaCha20-Poly1305) |
 
 Convenciones de codificación:
 
@@ -69,7 +69,7 @@ Convenciones de codificación:
 | `k_aprob` | 32 | al azar |
 | `K` | 32 | derivada |
 | `nonce` | 24 | al azar, único por cifrado |
-| `huella` | 8 | primeros 8 bytes de `SHA-256(IK_E)`; en texto: 11 caracteres |
+| `huella` | 16 | `SHA-256(IK_E)[0..16]`; en texto: 22 caracteres |
 | `pk_R` | 32 | clave pública X25519 cruda |
 | `n_R`, `n_E` | 32 | al azar |
 | `C` | 32 | salida de SHA-256 |
@@ -84,16 +84,19 @@ cabecera = uint8(version) || id || IK_E        (1 + 16 + 32 = 49 bytes)
 
 ## 4. Creación (E)
 
+0. E DEBE rechazar `m` vacío y `|m| > 65536` bytes (64 KiB). R aplica la misma regla al abrir: tras descifrar,
+   si `|m| = 0` o `|m| > 65536`, aborta. Como `|c| = |m| + 16`, también rechaza `c` de más de 65552 bytes antes de descifrar.
 1. E elige `id` (16 bytes) y `k_enlace`, `k_aprob` (32 bytes cada uno), todos al azar e independientes.
 2. `K = HKDF-SHA256(ikm = k_enlace || k_aprob, salt = id, info = "SyS v1 secreto", L = 32)`.
    `ikm` mide 64 bytes: primero `k_enlace`, después `k_aprob`.
 3. `nonce` = 24 bytes al azar.
    `c = XChaCha20-Poly1305.Seal(K, nonce, m, aad = cabecera)` con `cabecera` de 3.2 (`version = 1`).
    `c` incluye la etiqueta de autenticación de 16 bytes al final.
-4. E fija `creada` y `vence` (ver §7).
+4. E fija `creada` y `vence` (ver §7). E DEBE cumplir `vence - creada <= 7 días` (604800 s); por omisión 72 h.
 5. E sube a S el registro `{version, id, c, nonce, IK_E, creada, vence}`.
    `k_enlace` y `k_aprob` NO se suben nunca.
 6. E conserva localmente `{id, k_aprob}`. `k_enlace` solo viaja en el enlace.
+   E borra `k_aprob` al recibir el `acuse`, al quinto fallo (§7) o al pasar `vence`, lo que ocurra primero.
 7. Enlace:
 
 ```
@@ -101,8 +104,14 @@ cabecera = uint8(version) || id || IK_E        (1 + 16 + 32 = 49 bytes)
 ```
 
 con `id` en base64url (22 caracteres), `k_enlace` en base64url (43 caracteres) y `huella` en base64url
-(11 caracteres). Todo lo que sigue a `#` es el fragmento: el navegador no lo envía al servidor. La página
+(22 caracteres). Todo lo que sigue a `#` es el fragmento: el navegador no lo envía al servidor. La página
 servida NO DEBE enviar el fragmento a ningún origen (sin analíticas ni «referrer» con fragmento).
+
+Lectura del enlace por R (estricta; cualquier desviación se rechaza como enlace inválido):
+
+- `<base>` no termina en `/`; la ruta es exactamente `/i/<id>` y hay un único `#`.
+- El fragmento contiene exactamente un `.`, con `k_enlace` antes (43 caracteres) y `huella` después (22 caracteres);
+  `id` mide 22 caracteres. Todo en base64url sin relleno, canónico (los bits sobrantes del último carácter son cero).
 
 ## 5. Apertura
 
@@ -144,15 +153,18 @@ Se muestra en decimal con 4 dígitos y ceros a la izquierda (`0042`).
 Para R, `IK_E` es el que le entregó S, verificado contra la huella del enlace (paso 6). Si R aún no pudo
 verificarlo, DEBE verificar la huella antes de mostrar el código.
 
-R y E se dictan el código por la llamada de voz. E teclea el código que le dice R. Si coincide con el suyo,
-E continúa; si no, E rechaza (cuenta un fallo).
+R y E se dictan el código por la llamada de voz, que es el canal autenticado E↔R (§2). E teclea el código que le dice R.
+
+Entrada del código: se quitan espacios y guiones `-`; lo que queda DEBE ser exactamente 4 dígitos decimales
+(`0-9`). Si no, la entrada es «código inválido» y NO gasta intento. Si son 4 dígitos y coinciden con el código
+propio, E continúa; si no coinciden, E rechaza con `rechazo` motivo `codigo` y cuenta un fallo (§7).
 
 ### Paso 5: aprobación de E
 
 Solo si E escribió correctamente el código:
 
 ```
-A      = cabecera || id || pk_R || SHA-256(c) || vence
+A      = cabecera || id || pk_R || SHA-256(nonce || c) || vence
          (49 + 16 + 32 + 32 + 8 = 137 bytes)
 firma  = Ed25519.Sign(IK_E, "SyS v1 aprobacion" || A)
 enc, ct = HPKE.SealBase(pkR = pk_R,
@@ -162,23 +174,29 @@ enc, ct = HPKE.SealBase(pkR = pk_R,
 ```
 
 `id` aparece dos veces en `A` (dentro de `cabecera` y suelto) a propósito: el formato es fijo y no hay
-ambigüedad. `info` usa `id` crudo (16 bytes). E envía `{firma, enc, ct}` y `vence` a S, que los retransmite a R.
+ambigüedad. `info` usa `id` crudo (16 bytes). E envía `{firma, enc, ct}` a S, que los retransmite a R. El mensaje `aprobacion` NO lleva `vence`:
+R usa el `vence` del registro, y es la firma sobre `A` la que lo liga.
 `enc` mide 32 bytes; `ct` mide 32 + 16 = 48 bytes.
 
 ### Paso 6: verificación y apertura de R
 
 R, con el registro de S (`version, id, c, nonce, IK_E, vence`) y `{firma, enc, ct}`:
 
-1. Comprueba `SHA-256(IK_E)[0..8] == huella` del enlace. Si falla, aborta.
-2. Reconstruye `A` con SU `pk_R`, `SHA-256(c)` recibido y `vence`; verifica `firma` con `IK_E`
+1. Comprueba `SHA-256(IK_E)[0..16] == huella` del enlace. Si falla, aborta.
+2. Reconstruye `A` con SU `pk_R`, `SHA-256(nonce || c)` calculado sobre el `nonce` y `c` del registro recibido y el `vence` del registro; verifica `firma` con `IK_E`
    sobre `"SyS v1 aprobacion" || A`. Si falla, aborta.
-3. Comprueba que `vence` no ha pasado.
+3. Comprueba que `vence` no ha pasado. R NO verifica `vence - creada <= 7 días`: `creada` no va firmada, y ese
+   tope lo hace cumplir E al crear (paso 0/4 de §4).
 4. `k_aprob = HPKE.OpenBase(sk_R, enc, info = "SyS v1 entrega" || id, aad = A, ct)`. Si falla, aborta.
 5. `K = HKDF-SHA256(ikm = k_enlace || k_aprob, salt = id, info = "SyS v1 secreto", L = 32)`.
 6. `m = XChaCha20-Poly1305.Open(K, nonce, c, aad = cabecera)`. Si falla, aborta.
 7. Envía un **acuse** a S, que lo reenvía a E y borra `c` (§7).
 
 Ante cualquier aborto R NO DEBE mostrar contenido parcial.
+
+Si E rechaza (`rechazo`), R recibe el `rechazo` reenviado por S, descarta `sk_R`, cierra la solicitud y muestra
+«La aprobación no fue concedida» (sin distinguir el motivo ante el usuario). Para un nuevo intento R empieza de cero
+con un `pk_R` nuevo (paso 1) y gasta el cupo de §7.
 
 ## 6. Mensajes
 
@@ -194,21 +212,38 @@ Todos los mensajes son JSON UTF-8. Los bytes van en base64url sin relleno. Todo 
 | `revelacion` | R → S → E | `version, id, pk_r, n_r` |
 | `aprobacion` | E → S → R | `version, id, firma, enc, ct` |
 | `acuse` | R → S → E | `version, id` |
+| `rechazo` | E → S → R | `version, id, motivo` (`"codigo"` o `"rechazado-por-emisor"`) |
 
 `creada` y `vence` van como enteros JSON (segundos Unix). S enlaza cada mensaje con su solicitud por `id`
 y por el orden de los pasos; un mensaje fuera de orden se descarta.
 
-## 7. Reglas del servidor y vencimientos
+## 7. Reglas de E, del servidor y vencimientos
 
-- **Una solicitud pendiente** por invitación. Una segunda solicitud mientras hay una pendiente se rechaza
-  y a E se le avisa «posiblemente filtrada»: alguien más tiene el enlace.
-- **5 fallos por invitación** (código mal tecleado, compromiso que no coincide, solicitud abandonada o
-  rechazada) destruyen `c`: S borra el cifrado y la invitación queda inservible.
-- **Vencimiento de la invitación**: 72 horas por defecto, máximo 7 días desde `creada`. `vence` es parte de
-  `A`: S no puede alargarlo sin que la firma falle en R.
-- **Vencimiento de la solicitud**: 24 horas desde el paso 1.
-- **Al entregar** (recibir el `acuse`), S borra `c` y `nonce`. Pasado `vence`, también.
-- S NO DEBE aceptar `registro` con `vence - creada` mayor a 7 días.
+S es el atacante del modelo (§2): sus reglas NO son la defensa. Lo que protege el secreto es lo que
+hace E, porque `k_aprob` solo existe en los dispositivos de E.
+
+### Normativo para E
+
+- E lleva su propio **contador de fallos por `id`**, con tope 5. Cuenta como fallo: código tecleado que no
+  coincide (`rechazo` motivo `codigo`), compromiso `C` que no coincide en el paso 3, y rechazo manual de E
+  (`rechazado-por-emisor`). Un «código inválido» por formato (§5 paso 4) no cuenta.
+- E acepta **una sola solicitud activa** a la vez por `id`. Una segunda `solicitud` mientras hay una activa
+  se ignora y E avisa al usuario «posiblemente filtrada»: alguien más tiene el enlace.
+- Al **5.º fallo**, al recibir el `acuse` o al pasar `vence`, E **borra `k_aprob`**. Eso es lo que destruye de
+  verdad el secreto: sin `k_aprob` nadie puede derivar `K`.
+- **Vencimiento de la solicitud**: 24 horas desde el paso 1; pasado ese plazo E la descarta (sin contar fallo).
+- E NO DEBE crear invitaciones con `vence - creada` mayor a 7 días (604800 s).
+
+### Defensa adicional en S (no confiable)
+
+- Una solicitud pendiente por invitación; la segunda se rechaza y se marca «posiblemente filtrada» para avisar a E.
+- Tras 5 fallos por invitación, S borra `c` y `nonce` y la invitación queda inservible.
+- Vencimiento: pasado `vence`, S borra `c` y `nonce`. Al recibir el `acuse`, S borra `c` y `nonce`.
+- S NO DEBE aceptar `registro` con `vence - creada` mayor a 7 días ni con `|c|` fuera de límites (§4).
+- Un `id` inexistente se trata exactamente como uno vencido: mismo error (`vencida`) y mismo mensaje, para no
+  revelar si una invitación existió.
+
+Si S miente o no cumple estas reglas, la seguridad no cambia: P1 y P2 dependen solo de E y de R.
 
 ### Lo que el servidor ve (se declara)
 
@@ -218,18 +253,22 @@ Ver DISENO §9.
 
 ## 8. Propiedades buscadas
 
-- **P1 (secreto frente a S y a un enlace filtrado).** Un atacante que controla S y conoce el enlace
-  completo, pero al que E no aprobó, no obtiene información sobre `m` más allá de su longitud
-  aproximada. Razón: `K` exige `k_aprob`, que solo viaja cifrada bajo `pk_R` tras la aprobación de E.
-- **P2 (aprobación exacta).** Si R acepta `m`, entonces E aprobó exactamente ese `pk_R` para ese `id`,
-  ese `c` y ese `vence`. Razón: `firma` cubre `A` (con `pk_R`, `SHA-256(c)` y `vence`), HPKE liga `A`
-  como `aad` y `id` en `info`, y la huella del enlace ancla `IK_E`. El compromiso `C` impide que un
+Supuestos de modelado: la llamada de voz es un canal autenticado E↔R que transporta el código (y nada más);
+el atacante controla red y S (§2). El **código aporta una propiedad concreta: E aprueba solo el `pk_R` del R
+que está en la llamada** (cierra el caso de un atacante que tiene el enlace y pide su propia aprobación).
+
+- **P1 (secreto de `m`).** Si E solo aprueba el `pk_R` del R honesto que está en la llamada, un atacante que
+  controla S y conoce el enlace completo no obtiene información sobre `m`, salvo su longitud exacta (§9). Razón:
+  `K` exige `k_aprob`, que solo viaja cifrada bajo un `pk_R` aprobado.
+- **P2 (aprobación exacta).** Formalmente:
+  `R_acepta(id, IK_E, pk_R, H(nonce || c))  =>  E_aprueba(id, IK_E, pk_R, H(nonce || c))`, con los mismos
+  valores, y con `vence` del registro. Razón: `firma` cubre `A` (con `pk_R`, `SHA-256(nonce || c)` y `vence`), HPKE
+  liga `A` como `aad` y `id` en `info`, y la huella del enlace ancla `IK_E`. El compromiso `C` impide que un
   atacante en medio elija `pk_R` después de ver `n_E` para forzar un código que coincida.
 - **P3 (S solo no obtiene `m`).** El servidor, sin el enlace ni la aprobación, no puede obtener `m`,
   ni siquiera ofreciendo versiones alteradas de `c`, `IK_E` o `pk_R`.
 
-El compromiso hace que adivinar el código sea un intento de 1 entre 10 000 por solicitud, y las reglas de
-§7 limitan los intentos a 5 por invitación.
+Adivinar el código es un intento de 1 entre 10 000 por solicitud, y E limita los intentos a 5 por invitación (§7).
 
 ## 9. Lo que NO cubre
 
@@ -240,7 +279,7 @@ El compromiso hace que adivinar el código sea un intento de 1 entre 10 000 por 
 - **Llamada de voz comprometida.** Si el atacante suplanta la voz de R ante E, E puede aprobar a un
   impostor. El protocolo supone que E reconoce a R.
 - **Disponibilidad.** S puede negarse a servir, borrar o retrasar mensajes (denegación de servicio).
-- **Longitud de `m`.** `c` revela aproximadamente cuánto mide `m`.
+- **Longitud de `m`.** Se revela exacta: `|c| = |m| + 16`.
 - **Confianza inicial en el enlace.** Si el enlace llega por un canal que el atacante reemplazó entero
   (enlace y huella), R verifica contra la huella equivocada. La huella protege contra un `IK_E`
   falso con enlace verdadero, no contra un enlace falso.
@@ -250,4 +289,4 @@ El compromiso hace que adivinar el código sea un intento de 1 entre 10 000 por 
 ## 10. Vectores de prueba
 
 Las tareas posteriores (modelo y código) generan vectores deterministas a partir de entradas fijas y los
-publican en `protocolo/vectores/`. Una implementación v1 conforme DEBE reproducirlos byte a byte.
+publican en `protocolo/vectores-v1.json`. Una implementación v1 conforme DEBE reproducirlos byte a byte.
