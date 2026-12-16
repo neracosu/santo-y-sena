@@ -45,6 +45,8 @@ const MENSAJES_CODIGO: Record<string, string> = {
   agotada: "Se agotaron los intentos. Esta invitación ya no puede aprobarse.",
   cerrada: "Esta invitación ya no puede aprobarse.",
   "ya-aprobada": "Esta invitación ya fue aprobada para otro dispositivo.",
+  "posiblemente-filtrada": "Llegó otra solicitud mientras había una abierta: posiblemente alguien más tiene el enlace.",
+  "sin-solicitud": "No hay una solicitud abierta. Pídele a la otra persona que empiece de nuevo.",
 };
 export class ErrorCodigo extends ErrorProtocolo {
   constructor(motivo: string) {

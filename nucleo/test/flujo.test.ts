@@ -2,8 +2,8 @@ import { describe, it, expect } from "vitest";
 import vectoresGuardados from "../../protocolo/vectores-v1.json";
 import { ServidorMemoria } from "../src/servidor-memoria.js";
 import { crearInvitacion, formatearEnlace, leerEnlace } from "../src/invitacion.js";
-import { aprobar, abrir, olvidarAprobacion } from "../src/aprobacion.js";
-import { iniciarApertura, nuevoReto, calcularCodigo } from "../src/codigo.js";
+import { aprobar, abrir, liberarSolicitud, olvidarAprobacion, recibirSolicitud } from "../src/aprobacion.js";
+import { iniciarApertura, calcularCodigo } from "../src/codigo.js";
 import { firmaNueva, hpkeNuevoDesde, hpkeSellar, hpkeAbrir } from "../src/primitivas.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -37,11 +37,12 @@ describe("flujo normal", () => {
     const R = await iniciarApertura();
     const { solicitud } = s.solicitar(id, R.compromiso);
     expect(s.estado(id)).toBe("pendiente");
-    const nE = nuevoReto();
+    // S reenvia C a E; E genera n_E recien ahora y lo guarda con C.
+    const nE = recibirSolicitud(inv.guardado, R.compromiso, T0);
     const codigo = calcularCodigo(id, emisor.publica, R.estado.publica, nE, R.estado.nR);
     const entrega = await aprobar({
-      emisor, guardado: inv.guardado, registro: inv.registro, publicaR: R.estado.publica, nE, nR: R.estado.nR,
-      compromiso: R.compromiso, codigoEscrito: codigo, ahora: T0,
+      emisor, guardado: inv.guardado, registro: inv.registro, publicaR: R.estado.publica, nR: R.estado.nR,
+      codigoEscrito: codigo, ahora: T0,
     });
     const { registro, entrega: entregaS } = s.entregar(id, solicitud, entrega);
     expect(s.estado(id)).toBe("usada");
@@ -52,10 +53,11 @@ describe("flujo normal", () => {
     olvidarAprobacion(inv.guardado);
     expect(s._bytesAlmacenados(id)).toBeUndefined();
     expect(await motivo(() => s.solicitar(id, R.compromiso))).toBe("usada");
+    expect(await motivo(() => recibirSolicitud(inv.guardado, R.compromiso, T0))).toBe("cerrada");
     expect(
       await motivo(() => aprobar({
-        emisor, guardado: inv.guardado, registro: inv.registro, publicaR: R.estado.publica, nE, nR: R.estado.nR,
-        compromiso: R.compromiso, codigoEscrito: codigo, ahora: T0,
+        emisor, guardado: inv.guardado, registro: inv.registro, publicaR: R.estado.publica, nR: R.estado.nR,
+        codigoEscrito: codigo, ahora: T0,
       })),
     ).toBe("cerrada");
   });
@@ -68,37 +70,37 @@ describe("flujo grupo filtrado", () => {
     const copiaK = kAprobRef.slice();
     expect(copiaK.some((b) => b !== 0)).toBe(true);
 
-    // Nota: la revelacion (pk_R, n_R) y n_E viajan por un canal que ServidorMemoria aun no modela; aqui se pasan
+    // Nota: la revelacion (pk_R, n_R) viaja por un canal que ServidorMemoria aun no modela; aqui se pasa
     // directo a E. E usa su propio registro (inv.registro), que es lo que aprobar exige que coincida con lo guardado.
-    // El intruso pide primero; Carlos despues: S marca posiblemente-filtrada.
+    // El intruso pide primero; Carlos despues: S marca posiblemente-filtrada y E tambien.
     const intruso = await iniciarApertura();
     s.solicitar(id, intruso.compromiso);
+    recibirSolicitud(inv.guardado, intruso.compromiso, T0);
     const carlos = await iniciarApertura();
     expect(await motivo(() => s.solicitar(id, carlos.compromiso))).toBe("posiblemente-filtrada");
     expect(s.estado(id)).toBe("posiblemente-filtrada");
-    s.liberar(id); // E descarta la solicitud sospechosa
+    expect(await motivo(() => recibirSolicitud(inv.guardado, carlos.compromiso, T0))).toBe("posiblemente-filtrada");
+    expect(inv.guardado.posiblementeFiltrada).toBe(true);
+    // E descarta la solicitud sospechosa, en su estado y en S.
+    liberarSolicitud(inv.guardado);
+    s.liberar(id);
     expect(s.estado(id)).toBe("abierta");
+    expect(inv.guardado.solicitudActiva).toBeNull();
 
-    // 5 retos y sus codigos correctos; el intruso escribe 5 codigos al azar, distintos entre si y de todos los correctos.
-    const retos = Array.from({ length: MAX_INTENTOS }, () => nuevoReto());
-    const correctos = new Set(retos.map((nE) => calcularCodigo(id, emisor.publica, intruso.estado.publica, nE, intruso.estado.nR)));
-    const malos = new Set<string>();
-    while (malos.size < MAX_INTENTOS) {
-      const c = String(randomInt(0, 10000)).padStart(4, "0");
-      if (!correctos.has(c)) malos.add(c);
-    }
-    const lista = [...malos];
-    expect(new Set(lista).size).toBe(MAX_INTENTOS);
-    for (const c of lista) expect(correctos.has(c)).toBe(false);
-
+    // 5 rondas: E genera un n_E nuevo por solicitud; el intruso escribe un codigo al azar distinto del correcto.
     for (let i = 0; i < MAX_INTENTOS; i++) {
       s.solicitar(id, intruso.compromiso);
+      const nE = recibirSolicitud(inv.guardado, intruso.compromiso, T0);
+      const correcto = calcularCodigo(id, emisor.publica, intruso.estado.publica, nE, intruso.estado.nR);
+      let malo = correcto;
+      while (malo === correcto) malo = String(randomInt(0, 10000)).padStart(4, "0");
       expect(
         await motivo(() => aprobar({
-          emisor, guardado: inv.guardado, registro: inv.registro, publicaR: intruso.estado.publica, nE: retos[i]!,
-          nR: intruso.estado.nR, compromiso: intruso.compromiso, codigoEscrito: lista[i]!, ahora: T0,
+          emisor, guardado: inv.guardado, registro: inv.registro, publicaR: intruso.estado.publica,
+          nR: intruso.estado.nR, codigoEscrito: malo, ahora: T0,
         })),
       ).toBe("no-coincide");
+      expect(inv.guardado.solicitudActiva).toBeNull();
       expect(s.registrarFallo(id)).toBe(i + 1);
     }
 
@@ -112,19 +114,18 @@ describe("flujo grupo filtrado", () => {
     // Carlos no obtiene el secreto por ningun camino.
     expect(await motivo(() => s.solicitar(id, carlos.compromiso))).toBe("destruida");
     expect(await motivo(() => s.entregar(id, "x".repeat(22), { version: 1, aprobado: new Uint8Array(137), firma: new Uint8Array(64), enc: new Uint8Array(32), ct: new Uint8Array(48) }))).toBe("destruida");
-    const nE = nuevoReto();
-    const codigoBueno = calcularCodigo(id, emisor.publica, carlos.estado.publica, nE, carlos.estado.nR);
+    expect(await motivo(() => recibirSolicitud(inv.guardado, carlos.compromiso, T0))).toBe("agotada");
     expect(
       await motivo(() => aprobar({
-        emisor, guardado: inv.guardado, registro: inv.registro, publicaR: carlos.estado.publica, nE, nR: carlos.estado.nR,
-        compromiso: carlos.compromiso, codigoEscrito: codigoBueno, ahora: T0,
+        emisor, guardado: inv.guardado, registro: inv.registro, publicaR: carlos.estado.publica, nR: carlos.estado.nR,
+        codigoEscrito: "0000", ahora: T0,
       })),
     ).toBe("agotada");
-    // Intento real de Carlos de abrir con lo que tiene (enlace + una entrega inventada): falla.
+    // Intento real de Carlos de abrir con lo que tiene (enlace + una entrega inventada): la firma no verifica.
     const falsa = { version: 1 as const, aprobado: new Uint8Array(137), firma: new Uint8Array(64), enc: new Uint8Array(32), ct: new Uint8Array(48) };
     expect(
       await motivo(() => abrir({ registro: inv.registro, fragmento: inv.fragmento, estado: carlos.estado, entrega: falsa, ahora: T0 })),
-    ).toBeDefined();
+    ).toBe("firma");
   });
 });
 

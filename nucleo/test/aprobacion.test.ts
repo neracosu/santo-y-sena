@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { aprobar, abrir, derivarK, olvidarAprobacion, rechazar } from "../src/aprobacion.js";
+import { aprobar, abrir, derivarK, liberarSolicitud, olvidarAprobacion, rechazar, recibirSolicitud } from "../src/aprobacion.js";
 import { crearInvitacion, cabecera } from "../src/invitacion.js";
-import { iniciarApertura, nuevoReto, calcularCodigo } from "../src/codigo.js";
+import { iniciarApertura, calcularCodigo } from "../src/codigo.js";
 import { cifrar, descifrar, fijarAzar, firmaNueva, azar, sha256 } from "../src/primitivas.js";
-import { ErrorAprobacion, ErrorCifrado, ErrorCodigo, ErrorServidor } from "../src/errores.js";
+import { ErrorAprobacion, ErrorCifrado, ErrorCodigo } from "../src/errores.js";
+import { VIGENCIA_SOLICITUD_MS } from "../src/constantes.js";
 
 afterEach(() => fijarAzar(null));
 const SECRETO = "Clave: ñandú 🔑 áéí";
@@ -13,13 +14,15 @@ async function escenario() {
   const emisor = firmaNueva();
   const inv = crearInvitacion(SECRETO, emisor, AHORA);
   const r = await iniciarApertura();
-  const nE = nuevoReto();
+  const nE = recibirSolicitud(inv.guardado, r.compromiso, AHORA);
   const codigo = calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, nE, r.estado.nR);
   const base = {
-    emisor, guardado: inv.guardado, registro: inv.registro, publicaR: r.estado.publica, nE,
-    nR: r.estado.nR, compromiso: r.compromiso, ahora: AHORA + 1000,
+    emisor, guardado: inv.guardado, registro: inv.registro, publicaR: r.estado.publica, nR: r.estado.nR, ahora: AHORA + 1000,
   };
-  return { emisor, inv, r, nE, codigo, base };
+  // Nueva solicitud del mismo R (tras un fallo, que cierra la activa): devuelve el codigo nuevo.
+  const otraRonda = (): string =>
+    calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, recibirSolicitud(inv.guardado, r.compromiso, AHORA), r.estado.nR);
+  return { emisor, inv, r, nE, codigo, base, otraRonda };
 }
 const malo = (c: string) => (c === "0000" ? "0001" : "0000");
 
@@ -88,47 +91,66 @@ describe("aprobacion y apertura", () => {
 
 describe("reglas de E", () => {
   it("codigo equivocado -> no-coincide; '42a1' -> invalido sin contar", async () => {
-    const { codigo, base } = await escenario();
+    const { codigo, base, otraRonda } = await escenario();
     await expect(aprobar({ ...base, codigoEscrito: malo(codigo) })).rejects.toMatchObject({ name: "ErrorCodigo", motivo: "no-coincide" });
     expect(base.guardado.fallos).toBe(1);
+    otraRonda();
     await expect(aprobar({ ...base, codigoEscrito: "42a1" })).rejects.toMatchObject({ motivo: "invalido" });
     expect(base.guardado.fallos).toBe(1);
   });
-  it("invalidos no cuentan: muchos seguidos y luego aprueba", async () => {
+  it("invalidos no cuentan ni cierran la solicitud: muchos seguidos y luego aprueba", async () => {
     const { codigo, base } = await escenario();
     for (let i = 0; i < 10; i++) await expect(aprobar({ ...base, codigoEscrito: "12" })).rejects.toBeInstanceOf(ErrorCodigo);
     expect(base.guardado.fallos).toBe(0);
+    expect(base.guardado.solicitudActiva).not.toBeNull();
     await aprobar({ ...base, codigoEscrito: codigo });
   });
   it("5 fallos destruyen k_aprob; el 6.o intento con el codigo correcto da agotada", async () => {
-    const { codigo, base } = await escenario();
+    const { codigo, base, otraRonda } = await escenario();
     const k = base.guardado.kAprob;
-    for (let i = 0; i < 5; i++) await expect(aprobar({ ...base, codigoEscrito: malo(codigo) })).rejects.toMatchObject({ motivo: "no-coincide" });
+    let c = codigo;
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) c = otraRonda();
+      await expect(aprobar({ ...base, codigoEscrito: malo(c) })).rejects.toMatchObject({ motivo: "no-coincide" });
+    }
     expect(k.every((v) => v === 0)).toBe(true);
     expect(base.guardado.kAprob.length).toBe(0);
-    await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ name: "ErrorCodigo", motivo: "agotada" });
+    expect(base.guardado.solicitudActiva).toBeNull();
+    await expect(aprobar({ ...base, codigoEscrito: c })).rejects.toMatchObject({ name: "ErrorCodigo", motivo: "agotada" });
+    expect(() => recibirSolicitud(base.guardado, new Uint8Array(32), AHORA)).toThrow(expect.objectContaining({ motivo: "agotada" }));
   });
-  it("compromiso que no coincide cuenta fallo y lanza 'compromiso'", async () => {
-    const { codigo, base } = await escenario();
+  it("compromiso que no coincide cuenta fallo, cierra la solicitud y lanza 'compromiso'", async () => {
+    const { inv, emisor, r, base } = await escenario();
+    liberarSolicitud(base.guardado);
     const otro = (await iniciarApertura()).compromiso;
-    await expect(aprobar({ ...base, compromiso: otro, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "compromiso" });
-    expect(base.guardado.fallos).toBe(1);
-    for (let i = 0; i < 4; i++) await expect(aprobar({ ...base, compromiso: otro, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "compromiso" });
-    await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "agotada" });
+    for (let i = 0; i < 5; i++) {
+      // S entrega a E un C ajeno; la revelacion es la de R: no coincide.
+      const nE = recibirSolicitud(base.guardado, otro, AHORA);
+      const c = calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, nE, r.estado.nR);
+      await expect(aprobar({ ...base, codigoEscrito: c })).rejects.toMatchObject({ name: "ErrorCodigo", motivo: "compromiso" });
+      expect(base.guardado.fallos).toBe(i + 1);
+      expect(base.guardado.solicitudActiva).toBeNull();
+    }
+    await expect(aprobar({ ...base, codigoEscrito: "0000" })).rejects.toMatchObject({ motivo: "agotada" });
   });
   it("vencida: lanza vencida y borra k_aprob", async () => {
     const { codigo, base } = await escenario();
     await expect(aprobar({ ...base, ahora: base.registro.vence * 1000, codigoEscrito: codigo }))
       .rejects.toMatchObject({ name: "ErrorServidor", motivo: "vencida" });
     expect(base.guardado.kAprob.length).toBe(0);
+    expect(base.guardado.solicitudActiva).toBeNull();
     await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "cerrada" });
   });
-  it("olvidarAprobacion borra y bloquea", async () => {
+  it("olvidarAprobacion borra y bloquea, tambien la solicitud activa", async () => {
     const { codigo, base } = await escenario();
     const k = base.guardado.kAprob;
+    const nE = base.guardado.solicitudActiva!.nE;
     olvidarAprobacion(base.guardado);
     expect(k.every((v) => v === 0)).toBe(true);
+    expect(nE.every((v) => v === 0)).toBe(true);
+    expect(base.guardado.solicitudActiva).toBeNull();
     await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "cerrada" });
+    expect(() => recibirSolicitud(base.guardado, new Uint8Array(32), AHORA)).toThrow(expect.objectContaining({ motivo: "cerrada" }));
   });
 
   it("registro ajeno al guardado o a la identidad -> ErrorAprobacion", async () => {
@@ -154,36 +176,129 @@ describe("reglas de E", () => {
     await expect(aprobar({ ...base, registro: largo, ahora: base.registro.vence * 1000 + 1, codigoEscrito: codigo })).rejects.toMatchObject({ name: "ErrorAprobacion" });
     expect(base.guardado.kAprob.length).toBe(32);
   });
-  it("una sola aprobacion: segunda pk_R no obtiene entrega ni cuenta fallo", async () => {
+  it("una sola aprobacion: segunda pk_R no obtiene solicitud ni entrega ni cuenta fallo", async () => {
     const { codigo, base, emisor, inv, nE } = await escenario();
     await aprobar({ ...base, codigoEscrito: codigo });
+    expect(base.guardado.solicitudActiva).toBeNull();
     const r2 = await iniciarApertura();
+    expect(() => recibirSolicitud(base.guardado, r2.compromiso, AHORA)).toThrow(expect.objectContaining({ name: "ErrorCodigo", motivo: "ya-aprobada" }));
     const c2 = calcularCodigo(inv.registro.id, emisor.publica, r2.estado.publica, nE, r2.estado.nR);
-    await expect(aprobar({ ...base, publicaR: r2.estado.publica, nR: r2.estado.nR, compromiso: r2.compromiso, codigoEscrito: c2 }))
+    await expect(aprobar({ ...base, publicaR: r2.estado.publica, nR: r2.estado.nR, codigoEscrito: c2 }))
       .rejects.toMatchObject({ name: "ErrorCodigo", motivo: "ya-aprobada" });
     expect(base.guardado.fallos).toBe(0);
     await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "ya-aprobada" });
   });
-  it("concurrencia: dos receptores distintos, solo uno obtiene entrega", async () => {
-    const { base, emisor, inv, nE, codigo } = await escenario();
-    const r2 = await iniciarApertura();
-    const c2 = calcularCodigo(inv.registro.id, emisor.publica, r2.estado.publica, nE, r2.estado.nR);
-    const res = await Promise.allSettled([
-      aprobar({ ...base, codigoEscrito: codigo }),
-      aprobar({ ...base, publicaR: r2.estado.publica, nR: r2.estado.nR, compromiso: r2.compromiso, codigoEscrito: c2 }),
-    ]);
+  it("concurrencia: dos aprobaciones sobre la misma solicitud, solo una obtiene entrega", async () => {
+    const { base, codigo } = await escenario();
+    const res = await Promise.allSettled([aprobar({ ...base, codigoEscrito: codigo }), aprobar({ ...base, codigoEscrito: codigo })]);
     expect(res.filter((x) => x.status === "fulfilled").length).toBe(1);
     const rech = res.find((x) => x.status === "rejected") as PromiseRejectedResult;
     expect(rech.reason).toMatchObject({ name: "ErrorCodigo", motivo: "ya-aprobada" });
   });
-  it("rechazar cuenta fallo; al 5.o destruye k_aprob", async () => {
-    const { codigo, base } = await escenario();
-    for (let i = 0; i < 4; i++) rechazar(base.guardado);
+  it("rechazar cuenta fallo y cierra la solicitud; al 5.o destruye k_aprob", async () => {
+    const { codigo, base, otraRonda } = await escenario();
+    rechazar(base.guardado);
+    expect(base.guardado.solicitudActiva).toBeNull();
+    for (let i = 0; i < 3; i++) { otraRonda(); rechazar(base.guardado); }
     expect(base.guardado.fallos).toBe(4);
     expect(base.guardado.kAprob.length).toBe(32);
     rechazar(base.guardado);
     expect(base.guardado.kAprob.length).toBe(0);
     await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "agotada" });
+  });
+});
+
+describe("solicitud activa de E", () => {
+  it("n_E sale de azar() al recibir C y queda en el estado de E con C", async () => {
+    const emisor = firmaNueva();
+    const inv = crearInvitacion("x", emisor, AHORA);
+    const C = (await iniciarApertura()).compromiso;
+    const pedidos: number[] = [];
+    fijarAzar((n) => { pedidos.push(n); return new Uint8Array(n).fill(0xab); });
+    const nE = recibirSolicitud(inv.guardado, C, AHORA);
+    fijarAzar(null);
+    expect(pedidos).toEqual([32]);
+    expect(nE).toEqual(new Uint8Array(32).fill(0xab));
+    expect(inv.guardado.solicitudActiva).toEqual({ compromiso: C, nE, desde: AHORA });
+    // Lo devuelto es copia: alterarlo no cambia el estado de E.
+    nE.fill(0);
+    expect(inv.guardado.solicitudActiva!.nE).toEqual(new Uint8Array(32).fill(0xab));
+    C.fill(0);
+    expect(inv.guardado.solicitudActiva!.compromiso.some((b) => b !== 0)).toBe(true);
+  });
+  it("C de largo distinto de 32 se rechaza sin generar n_E", () => {
+    const inv = crearInvitacion("x", firmaNueva(), AHORA);
+    expect(() => recibirSolicitud(inv.guardado, new Uint8Array(31), AHORA)).toThrow(expect.objectContaining({ name: "ErrorCodigo", motivo: "compromiso" }));
+    expect(inv.guardado.solicitudActiva).toBeNull();
+    expect(inv.guardado.fallos).toBe(0);
+  });
+  it("segunda solicitud con una activa: no genera n_E, marca posiblemente filtrada y lanza", async () => {
+    const { base, inv } = await escenario();
+    const antes = { ...base.guardado.solicitudActiva! };
+    let pedidos = 0;
+    fijarAzar((n) => { pedidos++; return new Uint8Array(n); });
+    const intruso = (await iniciarApertura()).compromiso;
+    pedidos = 0;
+    expect(() => recibirSolicitud(inv.guardado, intruso, AHORA + 5000))
+      .toThrow(expect.objectContaining({ name: "ErrorCodigo", motivo: "posiblemente-filtrada" }));
+    fijarAzar(null);
+    expect(pedidos).toBe(0);
+    expect(inv.guardado.posiblementeFiltrada).toBe(true);
+    expect(inv.guardado.solicitudActiva).toEqual(antes);
+    expect(inv.guardado.fallos).toBe(0);
+  });
+  it("liberarSolicitud descarta la activa y el aviso; se puede pedir de nuevo", async () => {
+    const { base, inv, codigo } = await escenario();
+    expect(() => recibirSolicitud(inv.guardado, new Uint8Array(32), AHORA)).toThrow();
+    const nE = base.guardado.solicitudActiva!.nE;
+    liberarSolicitud(inv.guardado);
+    expect(nE.every((b) => b === 0)).toBe(true);
+    expect(inv.guardado.solicitudActiva).toBeNull();
+    expect(inv.guardado.posiblementeFiltrada).toBe(false);
+    expect(inv.guardado.fallos).toBe(0);
+    await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ name: "ErrorCodigo", motivo: "sin-solicitud" });
+    expect(inv.guardado.fallos).toBe(0);
+  });
+  it("una activa de 24 h caduca: aprobar da sin-solicitud sin contar fallo y una nueva la reemplaza", async () => {
+    const { base, inv, r } = await escenario();
+    const vieja = base.guardado.solicitudActiva!;
+    const casi = AHORA + VIGENCIA_SOLICITUD_MS - 1;
+    expect(() => recibirSolicitud(inv.guardado, r.compromiso, casi)).toThrow(expect.objectContaining({ motivo: "posiblemente-filtrada" }));
+    liberarSolicitud(inv.guardado);
+    const nE = recibirSolicitud(inv.guardado, r.compromiso, AHORA);
+    const c = calcularCodigo(inv.registro.id, base.emisor.publica, r.estado.publica, nE, r.estado.nR);
+    const vence = AHORA + VIGENCIA_SOLICITUD_MS;
+    await expect(aprobar({ ...base, ahora: vence, codigoEscrito: c })).rejects.toMatchObject({ name: "ErrorCodigo", motivo: "sin-solicitud" });
+    expect(base.guardado.fallos).toBe(0);
+    expect(base.guardado.solicitudActiva).toBeNull();
+    expect(vieja.nE.every((b) => b === 0)).toBe(true);
+    // Sin pasar por aprobar: la vencida tambien se reemplaza al llegar otra.
+    recibirSolicitud(inv.guardado, r.compromiso, AHORA);
+    const nE2 = recibirSolicitud(inv.guardado, r.compromiso, AHORA + VIGENCIA_SOLICITUD_MS);
+    expect(base.guardado.solicitudActiva!.desde).toBe(AHORA + VIGENCIA_SOLICITUD_MS);
+    expect(base.guardado.posiblementeFiltrada).toBe(false);
+    const c2 = calcularCodigo(inv.registro.id, base.emisor.publica, r.estado.publica, nE2, r.estado.nR);
+    await aprobar({ ...base, ahora: AHORA + VIGENCIA_SOLICITUD_MS + 1, codigoEscrito: c2 });
+  });
+  it("aprobar sin solicitud -> sin-solicitud, sin contar fallo", async () => {
+    const inv = crearInvitacion("x", firmaNueva(), AHORA);
+    const r = await iniciarApertura();
+    await expect(aprobar({ emisor: { publica: inv.registro.emisorPublica, privada: new Uint8Array(32) }, guardado: inv.guardado,
+      registro: inv.registro, publicaR: r.estado.publica, nR: r.estado.nR, codigoEscrito: "1234", ahora: AHORA }))
+      .rejects.toMatchObject({ name: "ErrorCodigo", motivo: "sin-solicitud" });
+    expect(inv.guardado.fallos).toBe(0);
+  });
+  it("aprobar ya no acepta n_E ni C externos: usa los de su solicitud activa", async () => {
+    const { base, inv, emisor, r } = await escenario();
+    // El atacante elige su propio n_E y calcula el codigo con el.
+    let nEfalso = azar(32);
+    const propio = calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, base.guardado.solicitudActiva!.nE, r.estado.nR);
+    while (calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, nEfalso, r.estado.nR) === propio) nEfalso = azar(32);
+    const forzado = calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, nEfalso, r.estado.nR);
+    const otroC = (await iniciarApertura()).compromiso;
+    // @ts-expect-error nE y compromiso ya no son parametros de aprobar
+    const p: Parameters<typeof aprobar>[0] = { ...base, nE: nEfalso, compromiso: otroC, codigoEscrito: forzado };
+    await expect(aprobar(p)).rejects.toMatchObject({ name: "ErrorCodigo", motivo: "no-coincide" });
   });
 });
 

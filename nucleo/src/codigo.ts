@@ -18,7 +18,7 @@ export async function iniciarApertura(): Promise<{ compromiso: Bytes; estado: Es
   return { compromiso: compromisoDe(publica, nR), estado: { publica, par, nR } };
 }
 
-/** Paso 2: n_E, 32 bytes al azar. */
+/** Paso 2: n_E, 32 bytes al azar. E no la usa directo: recibirSolicitud (aprobacion.ts) la llama despues de recibir C y guarda n_E. */
 export function nuevoReto(): Bytes {
   return azar(32);
 }

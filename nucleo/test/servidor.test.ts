@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { ServidorMemoria } from "../src/servidor-memoria.js";
 import { crearInvitacion } from "../src/invitacion.js";
-import { aprobar, abrir } from "../src/aprobacion.js";
-import { iniciarApertura, nuevoReto, calcularCodigo } from "../src/codigo.js";
+import { aprobar, abrir, recibirSolicitud } from "../src/aprobacion.js";
+import { iniciarApertura, calcularCodigo } from "../src/codigo.js";
 import { firmaNueva } from "../src/primitivas.js";
 import { ErrorServidor } from "../src/errores.js";
 import { MAX_INTENTOS, VIGENCIA_INVITACION_MS, VIGENCIA_SOLICITUD_MS } from "../src/constantes.js";
@@ -160,12 +160,12 @@ describe("ServidorMemoria", () => {
     const inv = crearInvitacion("hola", emisor, T0);
     s.registrar(inv.registro);
     const r = await iniciarApertura();
-    const nE = nuevoReto();
-    const codigo = calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, nE, r.estado.nR);
     const { solicitud } = s.solicitar(inv.registro.id, r.compromiso);
+    const nE = recibirSolicitud(inv.guardado, r.compromiso, T0);
+    const codigo = calcularCodigo(inv.registro.id, emisor.publica, r.estado.publica, nE, r.estado.nR);
     const ent = await aprobar({
-      emisor, guardado: inv.guardado, registro: inv.registro, publicaR: r.estado.publica, nE,
-      nR: r.estado.nR, compromiso: r.compromiso, codigoEscrito: codigo, ahora: T0 + 1000,
+      emisor, guardado: inv.guardado, registro: inv.registro, publicaR: r.estado.publica,
+      nR: r.estado.nR, codigoEscrito: codigo, ahora: T0 + 1000,
     });
     t = T0 + 2000;
     const out = s.entregar(inv.registro.id, solicitud, ent);

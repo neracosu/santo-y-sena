@@ -1,11 +1,13 @@
 // Aprobacion de E, entrega y apertura de R. Ver protocolo/ESPECIFICACION.md seccion 5 pasos 3 a 6 y seccion 7.
-import { VERSION, MAX_SECRETO, ETIQUETA_APROBACION, ETIQUETA_ENTREGA, ETIQUETA_SECRETO, MAX_INTENTOS } from "./constantes.js";
+import {
+  VERSION, MAX_SECRETO, ETIQUETA_APROBACION, ETIQUETA_ENTREGA, ETIQUETA_SECRETO, MAX_INTENTOS, VIGENCIA_SOLICITUD_MS,
+} from "./constantes.js";
 import { ErrorAprobacion, ErrorCifrado, ErrorCodigo, ErrorProtocolo, ErrorServidor } from "./errores.js";
 import {
   cabecera, huella, idCrudo,
   type FragmentoEnlace, type GuardadoEmisor, type IdentidadEmisor, type RegistroInvitacion,
 } from "./invitacion.js";
-import { verificarRevelacion, calcularCodigo, normalizarCodigo, type EstadoReceptor } from "./codigo.js";
+import { verificarRevelacion, calcularCodigo, normalizarCodigo, nuevoReto, type EstadoReceptor } from "./codigo.js";
 import { concatenar, descifrar, firmar, hkdf, hpkeAbrir, hpkeSellar, sha256, verificar, type Bytes } from "./primitivas.js";
 
 /** `aprobado` es A de la especificacion (137 bytes). */
@@ -34,14 +36,22 @@ export function derivarK(kEnlace: Bytes, kAprob: Bytes, id: string): Bytes {
   return hkdf(concatenar(kEnlace, kAprob), idCrudo(id), ETIQUETA_SECRETO, 32);
 }
 
-/** Borra k_aprob (acuse, vencimiento o 5.o fallo): sin ella nadie deriva K. */
+/** Borra k_aprob (acuse, vencimiento o 5.o fallo): sin ella nadie deriva K. Cierra tambien la solicitud activa. */
 export function olvidarAprobacion(guardado: GuardadoEmisor): void {
   guardado.kAprob.fill(0);
   guardado.kAprob = new Uint8Array(0);
   guardado.destruida = true;
+  cerrarSolicitud(guardado);
 }
 
+function cerrarSolicitud(guardado: GuardadoEmisor): void {
+  guardado.solicitudActiva?.nE.fill(0);
+  guardado.solicitudActiva = null;
+}
+
+// Un fallo cierra la solicitud activa: R debe empezar de cero con un pk_R nuevo (spec 5).
 function contarFallo(guardado: GuardadoEmisor): void {
+  cerrarSolicitud(guardado);
   guardado.fallos += 1;
   if (guardado.fallos >= MAX_INTENTOS) {
     olvidarAprobacion(guardado);
@@ -49,9 +59,50 @@ function contarFallo(guardado: GuardadoEmisor): void {
   }
 }
 
-/** Rechazo manual de E (rechazado-por-emisor): cuenta un fallo; al 5.o destruye k_aprob. */
+/** Rechazo manual de E (rechazado-por-emisor): cuenta un fallo y cierra la solicitud; al 5.o destruye k_aprob. */
 export function rechazar(guardado: GuardadoEmisor): void {
   if (!guardado.destruida) contarFallo(guardado);
+}
+
+/** E descarta la solicitud activa (por ejemplo, la sospechosa tras «posiblemente filtrada») y limpia el aviso. No cuenta fallo. */
+export function liberarSolicitud(guardado: GuardadoEmisor): void {
+  cerrarSolicitud(guardado);
+  guardado.posiblementeFiltrada = false;
+}
+
+function solicitudVencida(guardado: GuardadoEmisor, ahora: number): boolean {
+  const s = guardado.solicitudActiva;
+  return s !== null && ahora - s.desde >= VIGENCIA_SOLICITUD_MS;
+}
+
+// Comprobaciones comunes de E antes de atender una solicitud: invitacion viva y no aprobada.
+function exigirAbierta(guardado: GuardadoEmisor, ahora: number): void {
+  if (guardado.destruida || guardado.kAprob.length !== 32) throw new ErrorCodigo(guardado.agotada ? "agotada" : "cerrada");
+  if (ahora / 1000 >= guardado.vence) {
+    olvidarAprobacion(guardado);
+    throw new ErrorServidor("vencida");
+  }
+  // Una sola aprobacion por invitacion (spec 7): no cuenta fallo. Tampoco se reenvia a la misma pk_R;
+  // R que reintenta empieza de cero con un pk_R nuevo (spec 5).
+  if (guardado.aprobadaPara !== null) throw new ErrorCodigo("ya-aprobada");
+}
+
+/**
+ * Paso 2 de E. `ahora` en ms. Recibe C y SOLO ENTONCES genera n_E con azar(); guarda los dos como solicitud activa
+ * y devuelve una copia de n_E para el `reto`. Con otra activa de menos de 24 h no genera nada: marca
+ * posiblementeFiltrada y lanza ErrorCodigo('posiblemente-filtrada'). Una activa de 24 h o mas caduca y se reemplaza.
+ */
+export function recibirSolicitud(guardado: GuardadoEmisor, compromiso: Bytes, ahora: number): Bytes {
+  exigirAbierta(guardado, ahora);
+  if (compromiso.length !== 32) throw new ErrorCodigo("compromiso");
+  if (solicitudVencida(guardado, ahora)) cerrarSolicitud(guardado);
+  if (guardado.solicitudActiva !== null) {
+    guardado.posiblementeFiltrada = true;
+    throw new ErrorCodigo("posiblemente-filtrada");
+  }
+  const nE = nuevoReto();
+  guardado.solicitudActiva = { compromiso: compromiso.slice(), nE, desde: ahora };
+  return nE.slice();
 }
 
 const igualesBytes = (a: Bytes, b: Bytes): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -63,13 +114,15 @@ function igualesCT(a: string, b: string): boolean {
 }
 
 /**
- * Pasos 3 a 5 de E. `ahora` en ms. Fallos que cuentan: compromiso incorrecto y codigo que no coincide.
+ * Pasos 3 a 5 de E. `ahora` en ms. C y n_E NO son parametros: salen de guardado.solicitudActiva (recibirSolicitud).
+ * Sin solicitud activa, o con una de 24 h o mas, lanza ErrorCodigo('sin-solicitud') sin contar fallo.
+ * Fallos que cuentan (y cierran la solicitud): compromiso incorrecto y codigo que no coincide.
  * Mapeo al cable: ErrorCodigo('compromiso') y ErrorCodigo('no-coincide') se envian ambos como rechazo motivo "codigo".
- * ErrorCodigo('invalido') (formato) no cuenta ni rechaza.
+ * ErrorCodigo('invalido') (formato) no cuenta, no rechaza y deja la solicitud activa.
  */
 export async function aprobar(p: {
   emisor: IdentidadEmisor; guardado: GuardadoEmisor; registro: RegistroInvitacion;
-  publicaR: Bytes; nE: Bytes; nR: Bytes; compromiso: Bytes; codigoEscrito: string; ahora: number;
+  publicaR: Bytes; nR: Bytes; codigoEscrito: string; ahora: number;
 }): Promise<Entrega> {
   const { guardado, registro } = p;
   if (guardado.destruida || guardado.kAprob.length !== 32) throw new ErrorCodigo(guardado.agotada ? "agotada" : "cerrada");
@@ -80,20 +133,17 @@ export async function aprobar(p: {
   ) {
     throw new ErrorAprobacion("registro-ajeno");
   }
-  if (p.ahora / 1000 >= guardado.vence) {
-    olvidarAprobacion(guardado);
-    throw new ErrorServidor("vencida");
-  }
-  // Una sola aprobacion por invitacion (spec 7): no cuenta fallo. Tampoco se reenvia a la misma pk_R;
-  // R que reintenta empieza de cero con un pk_R nuevo (spec 5).
-  if (guardado.aprobadaPara !== null) throw new ErrorCodigo("ya-aprobada");
-  if (!verificarRevelacion(p.compromiso, p.publicaR, p.nR)) {
+  exigirAbierta(guardado, p.ahora);
+  if (solicitudVencida(guardado, p.ahora)) cerrarSolicitud(guardado);
+  const solicitud = guardado.solicitudActiva;
+  if (solicitud === null) throw new ErrorCodigo("sin-solicitud");
+  if (!verificarRevelacion(solicitud.compromiso, p.publicaR, p.nR)) {
     contarFallo(guardado);
     throw new ErrorCodigo("compromiso");
   }
   const escrito = normalizarCodigo(p.codigoEscrito);
   if (escrito === null) throw new ErrorCodigo("invalido");
-  const esperado = calcularCodigo(registro.id, registro.emisorPublica, p.publicaR, p.nE, p.nR);
+  const esperado = calcularCodigo(registro.id, registro.emisorPublica, p.publicaR, solicitud.nE, p.nR);
   if (!igualesCT(escrito, esperado)) {
     contarFallo(guardado);
     throw new ErrorCodigo("no-coincide");
@@ -109,6 +159,8 @@ export async function aprobar(p: {
     guardado.aprobadaPara = null;
     throw e;
   }
+  // Aprobada: la solicitud queda atendida. Si no sigue siendo la misma (p. ej. se olvido durante el await), no se toca.
+  if (guardado.solicitudActiva === solicitud) cerrarSolicitud(guardado);
   return { version: 1, aprobado: A, firma, enc, ct };
 }
 

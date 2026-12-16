@@ -4,7 +4,7 @@
 // enc y ct quedan fuera del JSON (ver campo "notas"). Todo lo demas es reproducible byte a byte.
 import { ETIQUETA_APROBACION, ETIQUETA_COMPROMISO, ETIQUETA_ENTREGA, VERSION } from "./constantes.js";
 import { calcularCodigo } from "./codigo.js";
-import { aprobar, derivarK } from "./aprobacion.js";
+import { aprobar, derivarK, recibirSolicitud } from "./aprobacion.js";
 import { cabecera, crearInvitacion, formatearEnlace, huella, idCrudo } from "./invitacion.js";
 import { azar, concatenar, fijarAzar, hpkeNuevoDesde, sha256, type Bytes } from "./primitivas.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
@@ -52,11 +52,12 @@ export async function generarVectores(semilla: Bytes): Promise<Record<string, un
     const R = await hpkeNuevoDesde(ikmR);
     const nR = azar(32);
     const compromiso = sha256(utf8(ETIQUETA_COMPROMISO), R.publica, nR);
-    const nE = azar(32);
+    // n_E lo genera E al recibir C (recibirSolicitud): mismo lugar en el flujo de azar que antes.
+    const nE = recibirSolicitud(guardado, compromiso, AHORA_VECTORES);
     const codigo = calcularCodigo(registro.id, emisor.publica, R.publica, nE, nR);
 
     const entrega = await aprobar({
-      emisor, guardado, registro, publicaR: R.publica, nE, nR, compromiso, codigoEscrito: codigo, ahora: AHORA_VECTORES,
+      emisor, guardado, registro, publicaR: R.publica, nR, codigoEscrito: codigo, ahora: AHORA_VECTORES,
     });
     const K = derivarK(kEnlace, kAprob, registro.id);
     const A = entrega.aprobado;

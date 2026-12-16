@@ -27,7 +27,13 @@ export interface GuardadoEmisor {
   vence: number; // segundos Unix, del guardado propio de E: S no puede alargarlo
   aprobadaPara: Bytes | null; // pk_R ya aprobada: una sola aprobacion por invitacion
   hashCifrado: Bytes; // SHA-256(nonce || c) del cifrado que creo E: el registro de S debe coincidir
+  // Una sola solicitud activa por invitacion (spec seccion 7). n_E nace en recibirSolicitud, despues de C.
+  solicitudActiva: SolicitudActiva | null;
+  posiblementeFiltrada: boolean; // llego una 2.a solicitud con otra activa: avisar al usuario; liberarSolicitud lo limpia
 }
+
+/** C recibido, n_E generado por E al recibirlo y `desde` (ms) para la caducidad de 24 h. */
+export interface SolicitudActiva { compromiso: Bytes; nE: Bytes; desde: number }
 
 const LARGO_ID = 16;
 const LARGO_CLAVE = 32;
@@ -94,7 +100,7 @@ export function crearInvitacion(
     fragmento: { kEnlace, huellaEmisor: huella(emisor.publica) },
     guardado: {
       id, kAprob, fallos: 0, destruida: false, agotada: false, vence, aprobadaPara: null,
-      hashCifrado: sha256(nonce, cifrado),
+      hashCifrado: sha256(nonce, cifrado), solicitudActiva: null, posiblementeFiltrada: false,
     },
   };
 }
