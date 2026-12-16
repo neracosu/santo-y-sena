@@ -1,0 +1,141 @@
+(* Santo y Sena: "apertura aprobada" v1 con CODIGO CORTO (4 digitos).
+   Igual que apertura-aprobada.pv, pero por la llamada de voz viaja solo
+   corto(h_codigo(...)), un valor de tipo codigo4 (10^4 valores), y E compara
+   corto(...). El atacante recibe ademas dos funciones de fuerza bruta que
+   modelan las 10^4 pruebas sobre el ULTIMO valor que elige:
+     forjar_nR: conocidos id, IK_E, pk_R, n_E y un codigo t, da un n_R tal
+                que el codigo resultante es t (R falso que elige n_R tarde);
+     forjar_nE: conocidos id, IK_E, pk_R, n_R y t, da un n_E tal que el
+                codigo resultante es t (E falso que elige n_E tarde).
+   Esto vuelve verificable el papel del compromiso previo C: R falso no puede
+   elegir n_R despues de ver n_E (C lo fija antes), y E falso no puede elegir
+   n_E despues de ver pk_R y n_R (R los revela despues de recibir n_E).
+   Lo que NO modela: acertar el codigo al azar (1 en 10^4 por intento) y el
+   tope de 5 intentos; eso sigue siendo argumento en papel.
+   Declaraciones comunes en comun.pvl (correr con -lib comun.pvl). *)
+
+(* Sin esta opcion ProVerif da "cannot be proved" en el secreto por un ataque
+   falso de la abstraccion: en las clausulas de Horn una misma sesion de R
+   puede "repetirse" con otro n_E despues de revelar n_R, y el atacante usa
+   forjar_nE con un n_R que en la ejecucion real aun no conoce. preciseActions
+   (opcion correcta: no pierde ataques) obliga a que cada entrada de una sesion
+   reciba un solo mensaje. *)
+set preciseActions = true.
+
+(* ---------- Codigo corto y fuerza bruta ---------- *)
+
+type codigo4.
+fun corto(bitstring): codigo4.     (* uint32_be(h[0..4]) mod 10000 *)
+
+fun forjar_nR(bitstring, spkey, pkey, bitstring, codigo4): bitstring.
+equation forall i: bitstring, k: spkey, p: pkey, ne: bitstring, t: codigo4;
+  corto(h_codigo(i, k, p, ne, forjar_nR(i, k, p, ne, t))) = t.
+
+fun forjar_nE(bitstring, spkey, pkey, bitstring, codigo4): bitstring.
+equation forall i: bitstring, k: spkey, p: pkey, nr: bitstring, t: codigo4;
+  corto(h_codigo(i, k, p, forjar_nE(i, k, p, nr, t), nr)) = t.
+
+(* ---------- Consultas ---------- *)
+
+(* P1 y P3: el atacante (red + S + enlace completo) no obtiene m *)
+query attacker(m_secreto).
+
+(* P2: R solo acepta un pk_R que E aprobo *)
+query x: pkey; event(ReceptorAcepta(x)) ==> event(EmisorAprueba(x)).
+
+(* P2 con los mismos valores que la especificacion: id, IK_E, pk_R, H(nonce || c) *)
+query i: bitstring, k: spkey, x: pkey, hc: bitstring;
+  event(ReceptorAceptaCompleto(i, k, x, hc)) ==> event(EmisorApruebaCompleto(i, k, x, hc)).
+
+(* P2 inyectiva: cada aceptacion de R corresponde a una aprobacion distinta de E *)
+query x: pkey; inj-event(ReceptorAcepta(x)) ==> inj-event(EmisorAprueba(x)).
+
+(* P2 a nivel de firma: si la firma de E verifica para el pk_R de R, E aprobo
+   ese pk_R (aunque R aun no haya abierto HPKE ni descifrado) *)
+query x: pkey; event(ReceptorFirmaValida(x)) ==> event(EmisorAprueba(x)).
+
+(* ---------- Emisor E ---------- *)
+
+let Emisor(ssk: sskey) =
+  let ik = spk(ssk) in
+  (* seccion 4: creacion *)
+  new id: bitstring;
+  new k_enlace: key;
+  new k_aprob: key;
+  new nonce: bitstring;
+  new vence: bitstring;
+  let cab = cabecera(v1, id, ik) in
+  let kk = hkdf_secreto(k_enlace, k_aprob, id) in
+  let cif = aead_cifrar(kk, nonce, m_secreto, cab) in
+  (* registro a S (al atacante) *)
+  out(c, (t_registro, v1, id, cif, nonce, ik, vence));
+  (* el enlace completo se filtra: el atacante lo tiene *)
+  out(c, (id, k_enlace, huella(ik)));
+  (
+    (* entrega autentica del mismo enlace al R honesto *)
+    (! out(enlace_r, (id, k_enlace, huella(ik))))
+  |
+    (* seccion 5: una sesion de apertura por solicitud (sin tope: mas fuerte) *)
+    ! (
+      in(c, (=t_solicitud, =v1, =id, compromiso: bitstring));
+      (* paso 2: n_E solo despues de recibir C *)
+      new nE: bitstring;
+      out(c, (t_reto, v1, id, nE));
+      (* paso 3: revelacion y verificacion del compromiso *)
+      in(c, (=t_revelacion, =v1, =id, pkR: pkey, nR: bitstring));
+      if compromiso = h_compromiso(pkR, nR) then
+      (* paso 4: E teclea el codigo que R le dicta por la llamada *)
+      in(voz, codigo: codigo4);
+      if codigo = corto(h_codigo(id, ik, pkR, nE, nR)) then
+      (* paso 5: aprobacion *)
+      let hc = h_cifrado(nonce, cif) in
+      let a = (cab, id, pkR, hc, vence) in
+      event EmisorAprueba(pkR);
+      event EmisorApruebaCompleto(id, ik, pkR, hc);
+      out(c, (t_aprobacion, v1, id,
+              firmar(ssk, (et_aprobacion, a)),
+              hpke_sellar(pkR, (et_entrega, id), a, k_aprob)))
+    )
+  ).
+
+(* ---------- Receptor R ---------- *)
+
+let Receptor =
+  (* R abre el enlace autentico *)
+  in(enlace_r, (id: bitstring, k_enlace: key, hu: bitstring));
+  (* registro que entrega S (el atacante puede alterarlo) *)
+  in(c, (=t_registro, =v1, =id, cif: bitstring, nonce: bitstring, ik: spkey, vence: bitstring));
+  (* paso 6.1 adelantado: huella antes de mostrar el codigo *)
+  if huella(ik) = hu then
+  (* paso 1: compromiso *)
+  new skR: skey;
+  new nR: bitstring;
+  let pkR = pk(skR) in
+  out(c, (t_solicitud, v1, id, h_compromiso(pkR, nR)));
+  (* paso 2: reto *)
+  in(c, (=t_reto, =v1, =id, nE: bitstring));
+  (* paso 3: revelacion *)
+  out(c, (t_revelacion, v1, id, pkR, nR));
+  (* paso 4: R dicta el codigo por la llamada *)
+  (* la voz no bloquea a R: dictar el codigo corre en paralelo *)
+  ( out(voz, corto(h_codigo(id, ik, pkR, nE, nR))) | (
+  (* paso 6: verificacion y apertura *)
+  in(c, (=t_aprobacion, =v1, =id, fir: bitstring, ct: bitstring));
+  let hc = h_cifrado(nonce, cif) in
+  let a = (cabecera(v1, id, ik), id, pkR, hc, vence) in
+  if verificar(ik, (et_aprobacion, a), fir) then
+  event ReceptorFirmaValida(pkR);
+  let k_aprob = hpke_abrir(skR, (et_entrega, id), a, ct) in
+  let kk = hkdf_secreto(k_enlace, k_aprob, id) in
+  let m = aead_abrir(kk, nonce, cif, cabecera(v1, id, ik)) in
+  event ReceptorAcepta(pkR);
+  event ReceptorAceptaCompleto(id, ik, pkR, hc);
+  (* paso 7: acuse *)
+  out(c, (t_acuse, v1, id)) ) ).
+
+(* ---------- Sistema ---------- *)
+
+process
+  new ssk_e: sskey;
+  out(c, spk(ssk_e));
+  ( (! Emisor(ssk_e)) | (! Receptor) )
