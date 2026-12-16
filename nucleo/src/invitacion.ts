@@ -26,7 +26,7 @@ const CHARS_ID = 22;
 const CHARS_K = 43;
 const CHARS_HUELLA = 22;
 
-function idCrudo(id: string): Bytes {
+export function idCrudo(id: string): Bytes {
   let b: Bytes;
   try {
     b = deB64u(id);
