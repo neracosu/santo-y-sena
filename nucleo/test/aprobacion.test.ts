@@ -153,6 +153,18 @@ describe("reglas de E", () => {
     expect(base.guardado.fallos).toBe(0);
     await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "ya-aprobada" });
   });
+  it("concurrencia: dos receptores distintos, solo uno obtiene entrega", async () => {
+    const { base, emisor, inv, nE, codigo } = await escenario();
+    const r2 = await iniciarApertura();
+    const c2 = calcularCodigo(inv.registro.id, emisor.publica, r2.estado.publica, nE, r2.estado.nR);
+    const res = await Promise.allSettled([
+      aprobar({ ...base, codigoEscrito: codigo }),
+      aprobar({ ...base, publicaR: r2.estado.publica, nR: r2.estado.nR, compromiso: r2.compromiso, codigoEscrito: c2 }),
+    ]);
+    expect(res.filter((x) => x.status === "fulfilled").length).toBe(1);
+    const rech = res.find((x) => x.status === "rejected") as PromiseRejectedResult;
+    expect(rech.reason).toMatchObject({ name: "ErrorCodigo", motivo: "ya-aprobada" });
+  });
   it("rechazar cuenta fallo; al 5.o destruye k_aprob", async () => {
     const { codigo, base } = await escenario();
     for (let i = 0; i < 4; i++) rechazar(base.guardado);
@@ -192,6 +204,7 @@ describe("limites de R y errores tipados", () => {
       const err = await abrir({ ...args, registro }).catch((x) => x);
       expect(err).toBeInstanceOf(Error);
       expect(err.motivo).toBeTypeOf("string");
+      if (err.motivo === "registro") expect(err.cause).toBeDefined();
     }
   });
 });

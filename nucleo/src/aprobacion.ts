@@ -107,8 +107,15 @@ export async function aprobar(p: {
   }
   const A = construirA(registro, p.publicaR);
   const firma = firmar(p.emisor.privada, concatenar(utf8(ETIQUETA_APROBACION), A));
-  const { enc, ct } = await hpkeSellar(p.publicaR, concatenar(utf8(ETIQUETA_ENTREGA), idCrudo(registro.id)), A, guardado.kAprob);
+  // Reserva sincrona (sin await entre las comprobaciones y esta linea): dos llamadas concurrentes no pasan ambas.
   guardado.aprobadaPara = p.publicaR.slice();
+  let enc: Bytes, ct: Bytes;
+  try {
+    ({ enc, ct } = await hpkeSellar(p.publicaR, concatenar(utf8(ETIQUETA_ENTREGA), idCrudo(registro.id)), A, guardado.kAprob));
+  } catch (e) {
+    guardado.aprobadaPara = null;
+    throw e;
+  }
   return { version: 1, aprobado: A, firma, enc, ct };
 }
 
@@ -122,7 +129,9 @@ export async function abrir(p: {
     return await abrirInterno(p, (k) => { kAprob = k; }, (k) => { K = k; });
   } catch (e) {
     if (e instanceof ErrorProtocolo) throw e;
-    throw new ErrorAprobacion("registro");
+    const err = new ErrorAprobacion("registro");
+    (err as Error & { cause?: unknown }).cause = e;
+    throw err;
   } finally {
     (kAprob as Bytes | null)?.fill(0);
     (K as Bytes | null)?.fill(0);
