@@ -2,9 +2,13 @@ import { describe, it, expect } from "vitest";
 import vectoresGuardados from "../../protocolo/vectores-v1.json";
 import { ServidorMemoria } from "../src/servidor-memoria.js";
 import { crearInvitacion, formatearEnlace, leerEnlace } from "../src/invitacion.js";
-import { aprobar, abrir, derivarK, olvidarAprobacion } from "../src/aprobacion.js";
+import { aprobar, abrir, olvidarAprobacion } from "../src/aprobacion.js";
 import { iniciarApertura, nuevoReto, calcularCodigo } from "../src/codigo.js";
 import { firmaNueva, hpkeNuevoDesde, hpkeSellar, hpkeAbrir } from "../src/primitivas.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { MAX_INTENTOS } from "../src/constantes.js";
 import { generarVectores, SEMILLA_V1, SECRETO_VECTORES } from "../src/vectores.js";
 
@@ -64,6 +68,8 @@ describe("flujo grupo filtrado", () => {
     const copiaK = kAprobRef.slice();
     expect(copiaK.some((b) => b !== 0)).toBe(true);
 
+    // Nota: la revelacion (pk_R, n_R) y n_E viajan por un canal que ServidorMemoria aun no modela; aqui se pasan
+    // directo a E. E usa su propio registro (inv.registro), que es lo que aprobar exige que coincida con lo guardado.
     // El intruso pide primero; Carlos despues: S marca posiblemente-filtrada.
     const intruso = await iniciarApertura();
     s.solicitar(id, intruso.compromiso);
@@ -114,13 +120,13 @@ describe("flujo grupo filtrado", () => {
         compromiso: carlos.compromiso, codigoEscrito: codigoBueno, ahora: T0,
       })),
     ).toBe("agotada");
-    expect(() => derivarK(leerFragmentoK(inv), inv.guardado.kAprob, id)).toThrow();
+    // Intento real de Carlos de abrir con lo que tiene (enlace + una entrega inventada): falla.
+    const falsa = { version: 1 as const, aprobado: new Uint8Array(137), firma: new Uint8Array(64), enc: new Uint8Array(32), ct: new Uint8Array(48) };
+    expect(
+      await motivo(() => abrir({ registro: inv.registro, fragmento: inv.fragmento, estado: carlos.estado, entrega: falsa, ahora: T0 })),
+    ).toBeDefined();
   });
 });
-
-function leerFragmentoK(inv: ReturnType<typeof crearInvitacion>): Uint8Array {
-  return inv.fragmento.kEnlace;
-}
 
 describe("vectores", () => {
   it("misma semilla, mismo JSON; el azar real queda restaurado", async () => {
@@ -136,7 +142,7 @@ describe("vectores", () => {
 
   it("incluye los campos exigidos", async () => {
     const v = await generarVectores(SEMILLA_V1);
-    for (const k of ["seed", "semilla", "id", "k_enlace", "k_aprob", "IK_E", "nonce", "c", "K", "pk_R", "n_R", "C", "n_E", "code", "A", "signature", "notas"]) {
+    for (const k of ["semilla", "id", "k_enlace", "k_aprob", "IK_E", "nonce", "c", "K", "pk_R", "n_R", "C", "n_E", "code", "A", "signature", "notas"]) {
       expect(v).toHaveProperty(k);
     }
     expect(v.secreto_texto).toBe(SECRETO_VECTORES);
@@ -156,9 +162,36 @@ describe("vectores", () => {
     expect(aHex(plano)).toBe(v.k_aprob);
   });
 
-  it("los vectores son reproducibles desde las entradas: K y firma", async () => {
-    const v = (await generarVectores(SEMILLA_V1)) as Record<string, string>;
-    const K = derivarK(deHex(v.k_enlace!), deHex(v.k_aprob!), v.id!);
+  it("el JSON guardado se recalcula con @noble y la especificacion, sin src/", () => {
+    const v = vectoresGuardados as unknown as Record<string, string>;
+    const h = (k: string): Uint8Array => deHex(v[k]!);
+    const u8 = (t: string): Uint8Array => new TextEncoder().encode(t);
+    const cat = (...p: Uint8Array[]): Uint8Array => { const o = new Uint8Array(p.reduce((a, x) => a + x.length, 0)); let n = 0; for (const x of p) { o.set(x, n); n += x.length; } return o; };
+    const id = h("id_hex");
+    // C = SHA-256("SyS v1 compromiso" || pk_R || n_R)
+    expect(aHex(sha256(cat(u8("SyS v1 compromiso"), h("pk_R"), h("n_R"))))).toBe(v.C);
+    // codigo: primeros 4 bytes de SHA-256(etiqueta || id || IK_E || pk_R || n_E || n_R), big-endian, mod 10000
+    const d = sha256(cat(u8("SyS v1 codigo"), id, h("IK_E"), h("pk_R"), h("n_E"), h("n_R")));
+    const n = ((d[0]! << 24) | (d[1]! << 16) | (d[2]! << 8) | d[3]!) >>> 0;
+    expect(String(n % 10000).padStart(4, "0")).toBe(v.code);
+    // cabecera = version(1) || id || IK_E
+    const cab = cat(Uint8Array.of(1), id, h("IK_E"));
+    expect(aHex(cab)).toBe(v.cabecera);
+    // A = cabecera || id || pk_R || SHA-256(nonce || c) || uint64_be(vence)
+    const vence = new Uint8Array(8);
+    new DataView(vence.buffer).setBigUint64(0, BigInt(vectoresGuardados.vence), false);
+    const A = cat(cab, id, h("pk_R"), sha256(cat(h("nonce"), h("c"))), vence);
+    expect(A.length).toBe(137);
+    expect(aHex(A)).toBe(v.A);
+    // firma Ed25519 sobre "SyS v1 aprobacion" || A
+    expect(ed25519.verify(h("signature"), cat(u8("SyS v1 aprobacion"), A), h("IK_E"), { zip215: false })).toBe(true);
+    expect(aHex(ed25519.getPublicKey(h("sk_E")))).toBe(v.IK_E);
+    // K = HKDF-SHA256(k_enlace || k_aprob, salt = id, info = "SyS v1 secreto")
+    const K = hkdf(sha256, cat(h("k_enlace"), h("k_aprob")), id, u8("SyS v1 secreto"), 32);
     expect(aHex(K)).toBe(v.K);
+    // c descifra (XChaCha20-Poly1305, aad = cabecera) al texto de muestra
+    const m = xchacha20poly1305(K, h("nonce"), cab).decrypt(h("c"));
+    expect(new TextDecoder().decode(m)).toBe(v.secreto_texto);
+    expect(v.hpke_aad).toBe(v.A);
   });
 });

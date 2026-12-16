@@ -45,6 +45,7 @@ export const SEMILLA_V1: Bytes = Uint8Array.from({ length: 32 }, (_, i) => i);
 export const SECRETO_VECTORES = "secreto de prueba (no es real)";
 export const AHORA_VECTORES = 1_800_000_000_000; // ms
 
+// No admite llamadas solapadas: fijarAzar es global; esperar (await) cada llamada antes de otra.
 export async function generarVectores(semilla: Bytes): Promise<Record<string, unknown>> {
   fijarAzar(generadorDesdeSemilla(semilla));
   try {
@@ -76,10 +77,9 @@ export async function generarVectores(semilla: Bytes): Promise<Record<string, un
         "k_aprob (32), nonce (24), ikm_R (32), n_R (32), n_E (32). pk_R = DeriveKeyPair(ikm_R) de HPKE (RFC 9180, 0x0020). " +
         "enc y ct de HPKE NO se incluyen: la clave efimera de Seal sale de WebCrypto y no se puede fijar sin alterar la " +
         "biblioteca. En su lugar van pk_R, info y aad de la entrega y plano (k_aprob): una implementacion conforme debe " +
-        "poder sellar y abrir con ellos (la prueba flujo.test.ts lo comprueba). A y la firma no dependen de enc ni ct. " +
+        "poder sellar y abrir con ellos (la prueba flujo.test.ts lo comprueba). A termina con vence como uint64 big-endian. A y la firma no dependen de enc ni ct. " +
         "Datos de prueba: ninguna clave ni secreto es real.",
       semilla: hex(semilla),
-      seed: hex(semilla),
       secreto_texto: SECRETO_VECTORES,
       ahora_ms: AHORA_VECTORES,
       id: registro.id,
