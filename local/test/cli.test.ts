@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, statSync, chmodSync, createReadStream } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, statSync, chmodSync, createReadStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import { abrirBoveda, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { pedir } from '../src/protocolo.js';
 import { ejecutarHttp } from '../src/usos/http.js';
 import { ejecutarMysql } from '../src/usos/mysql.js';
+import { ejecutarSsh, ejecutarSshEnvoltura } from '../src/usos/ssh.js';
 import { principal, crearEjecutores, ErrorSinTerminal, ErrorCancelado, type Io } from '../src/cli.js';
 import { duracionAMinutos } from '../src/cli/comun.js';
 import { ajustarGrupoSocket } from '../src/cli/agente.js';
@@ -62,11 +63,23 @@ let dir: string;
 let agente: Agente | undefined;
 const todoLoImpreso: string[] = [];
 
-// ejecutores reales, salvo http con permitirHttp (servidor falso sin TLS) y mysql con el cliente falso
+// ssh falso: imprime el comando remoto (ultimo argumento). Va junto a los fijos: /tmp puede ser noexec.
+const dirSshFalso = mkdtempSync(fileURLToPath(new URL('./fijos/.envoltura-', import.meta.url)));
+const FALSO_SSH = join(dirSshFalso, 'ssh-eco.sh');
+writeFileSync(FALSO_SSH, '#!/bin/sh\nfor a; do ultimo=$a; done\nprintf \'remoto:%s\\n\' "$ultimo"\n', { mode: 0o700 });
+afterAll(() => rmSync(dirSshFalso, { recursive: true, force: true }));
+
+// la CLI solo acepta bases https; el servidor falso no tiene TLS: el ejecutor de prueba pide por http
+const aHttp = (e: Entrada): Entrada =>
+  e.tipo === 'http' ? { ...e, plantilla: { ...e.plantilla, base: e.plantilla.base.replace(/^https:/, 'http:') } } : e;
+
+// ejecutores reales, salvo http por http (servidor falso sin TLS), mysql con el cliente falso y ssh con el eco
 function ejecutoresPrueba(): Ejecutores {
   return {
     ...crearEjecutores(),
-    http: (e: Entrada, a: string[], f: FlujoUso) => ejecutarHttp(e, a, f, { permitirHttp: true }),
+    http: (e: Entrada, a: string[], f: FlujoUso) => ejecutarHttp(aHttp(e), a, f, { permitirHttp: true }),
+    ssh: (e: Entrada, a: string[], f: FlujoUso) => ejecutarSsh(e, a, f, { binario: FALSO_SSH }),
+    'ssh-envoltura': (e: Entrada, a: string[], f: FlujoUso) => ejecutarSshEnvoltura(e, a, f, { binario: FALSO_SSH }),
     mysql: (e: Entrada, a: string[], f: FlujoUso) => ejecutarMysql(e, a, f, { binario: FALSO_MYSQL }),
     mysqldump: (e: Entrada, a: string[], f: FlujoUso) => ejecutarMysql(e, a, f, { binario: FALSO_MYSQL, dump: true }),
   };
@@ -116,6 +129,7 @@ type OpcIo = {
   tty?: boolean;
   escanear?: Io['escanear'];
   interrumpir?: AbortSignal;
+  archivoGrupos?: string;
 };
 
 function crearIo(o: OpcIo = {}) {
@@ -148,6 +162,7 @@ function crearIo(o: OpcIo = {}) {
       throw new Error('no se esperaba ssh-keyscan');
     }),
     ...(o.interrumpir ? { interrumpir: o.interrumpir } : {}),
+    ...(o.archivoGrupos ? { archivoGrupos: o.archivoGrupos } : {}),
   };
   return { io, salida, error, hechas, ocultos, preguntas };
 }
@@ -166,7 +181,7 @@ async function preparar(): Promise<void> {
 
 async function agregarHttp(alias = 'api'): Promise<void> {
   const r = await correr(['agregar', 'http', alias], {
-    preguntas: [`http://127.0.0.1:${puertoWeb}/api`, 'bearer'],
+    preguntas: [`https://127.0.0.1:${puertoWeb}/api`, 'bearer'],
     ocultos: [CLAVE_HTTP, FRASE],
   });
   expect(r.error).toBe('');
@@ -226,7 +241,7 @@ describe('flujo completo', () => {
     const l = await correr(['lista']);
     expect(l.codigo).toBe(0);
     expect(l.salida).toContain('api');
-    expect(l.salida).toContain(`http://127.0.0.1:${puertoWeb}/api`);
+    expect(l.salida).toContain(`https://127.0.0.1:${puertoWeb}/api`);
     expect((await correr(['revocar', 'api'])).codigo).toBe(0);
     expect((await correr(['http', 'api', 'GET', '/api/x'])).codigo).toBe(1);
     expect((await correr(['quitar', 'api'], { ocultos: [FRASE] })).codigo).toBe(0);
@@ -465,11 +480,19 @@ describe('cableado real (crearEjecutores)', () => {
     const sock = join(dir, 'real.sock');
     process.env.SANTO_SOCKET = sock;
     const ac = new AbortController();
-    const x = crearIo({ interrumpir: ac.signal });
+    const grupos = join(dir, 'group-sin');
+    writeFileSync(grupos, 'root:x:0:\n');
+    const x = crearIo({ interrumpir: ac.signal, archivoGrupos: grupos });
     const corriendo = principal(['agente'], x.io);
     for (let i = 0; i < 100 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 20));
     await preparar();
-    await agregarHttp();
+    // la CLI ya no deja agregar una base http:; se mete directo al agente, que la acepta
+    const ag = await pedir(sock, {
+      op: 'agregar',
+      frase: FRASE,
+      entrada: { alias: 'api', tipo: 'http', secreto: CLAVE_HTTP, plantilla: { base: `http://127.0.0.1:${puertoWeb}/api`, auth: { forma: 'bearer' } } },
+    });
+    expect(ag.ok).toBe(true);
     await permitir('api');
     const r = await correr(['http', 'api', 'GET', '/api/x']);
     expect(r.codigo).toBe(2);
@@ -498,12 +521,32 @@ describe('santo agente', () => {
     const sock = join(dir, 'otro.sock');
     process.env.SANTO_SOCKET = sock;
     const ac = new AbortController();
-    const x = crearIo({ interrumpir: ac.signal });
+    const grupos = join(dir, 'group-sin');
+    writeFileSync(grupos, 'root:x:0:\nsanto-usos:x:4242:\n');
+    const x = crearIo({ interrumpir: ac.signal, archivoGrupos: grupos });
     const corriendo = principal(['agente'], x.io);
     for (let i = 0; i < 100 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 20));
     const r = await pedir(sock, { op: 'estado' });
     expect(r.ok).toBe(true);
     // sin grupo santo-uso queda el modo que puso el agente
+    expect(statSync(sock).mode & 0o777).toBe(0o660);
+    ac.abort();
+    expect(await corriendo).toBe(0);
+  });
+
+  it('santo agente con el grupo santo-uso en el archivo de grupos: chgrp y 660', async () => {
+    await agente!.cerrar();
+    agente = undefined;
+    const sock = join(dir, 'grupo.sock');
+    process.env.SANTO_SOCKET = sock;
+    const gid = process.getgroups!().find((g) => g !== process.getegid!()) ?? process.getegid!();
+    const grupos = join(dir, 'group-con');
+    writeFileSync(grupos, `root:x:0:\nsanto-uso:x:${gid}:micuenta\n`);
+    const ac = new AbortController();
+    const x = crearIo({ interrumpir: ac.signal, archivoGrupos: grupos });
+    const corriendo = principal(['agente'], x.io);
+    for (let i = 0; i < 100 && !(existsSync(sock) && statSync(sock).gid === gid); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(statSync(sock).gid).toBe(gid);
     expect(statSync(sock).mode & 0o777).toBe(0o660);
     ac.abort();
     expect(await corriendo).toBe(0);
@@ -705,6 +748,19 @@ describe('agregar mysql y http', () => {
     expect(c.entradas[0]!.plantilla).toEqual({ base: 'https://servidor.ejemplo.test:2083/execute', auth: { forma: 'cpanel', usuario: 'neri' } });
   });
 
+  it('http con una base que no es https se rechaza al agregar', async () => {
+    await preparar();
+    const r = await correr(['agregar', 'http', 'api'], {
+      preguntas: [`http://127.0.0.1:${puertoWeb}/api`, 'bearer'],
+      ocultos: [CLAVE_HTTP, FRASE],
+    });
+    expect(r.codigo).toBe(1);
+    expect(r.error).toMatch(/https/);
+    expect(r.hechas.some((h) => h.startsWith('oculto:'))).toBe(false);
+    const c = await abrirBoveda(join(dir, 'boveda.syb'), FRASE);
+    expect(c.entradas).toEqual([]);
+  });
+
   it('tipo desconocido o alias invalido: uso incorrecto', async () => {
     expect((await correr(['agregar', 'ftp', 'x'])).codigo).toBe(2);
     expect((await correr(['agregar', 'http', '-mal'])).codigo).toBe(2);
@@ -717,6 +773,7 @@ describe('agregar mysql y http', () => {
       throw new ErrorSinTerminal();
     };
     const codigo = await principal(['agregar', 'http', 'api'], x.io);
+    todoLoImpreso.push(x.salida.texto(), x.error.texto());
     expect(codigo).toBe(2);
     expect(x.error.texto()).toBe(SIN_TERMINAL + '\n');
   });
@@ -799,5 +856,69 @@ describe('retransmision de la entrada', () => {
     const r = await p;
     expect(r.codigo).toBe(1);
     expect(r.error).toContain('Se perdió la conexión con el agente.');
+  });
+});
+
+describe('--salida solo apaga el tachado en http', () => {
+  async function conSsh(): Promise<void> {
+    await preparar();
+    await agregarHttp();
+    const llave = utils.generateKeyPairSync('ed25519');
+    const ag = await pedir(join(dir, 'a.sock'), {
+      op: 'agregar',
+      frase: FRASE,
+      entrada: { alias: 'prod', tipo: 'ssh', secreto: llave.private, plantilla: { host: '127.0.0.1', puerto: 22, usuario: 'u', huellaHost: '127.0.0.1 ssh-ed25519 AAAA' } },
+    });
+    expect(ag.ok).toBe(true);
+    await permitir('prod');
+  }
+
+  it('santo ssh x echo <secreto> --salida sigue tachado', async () => {
+    await conSsh();
+    const r = await correr(['ssh', 'prod', 'echo', CLAVE_HTTP, '--salida'], { entrada: '' });
+    expect(r.codigo).toBe(0);
+    expect(r.salida).toBe('remoto:echo **** --salida\n');
+  });
+
+  it('santo ssh-envoltura x host echo <secreto> --salida sigue tachado', async () => {
+    await conSsh();
+    const r = await correr(['ssh-envoltura', 'prod', 'cualquier-host', 'echo', CLAVE_HTTP, '--salida'], { entrada: '' });
+    expect(r.codigo).toBe(0);
+    expect(r.salida).toBe('remoto:echo **** --salida\n');
+  });
+
+  it('mysql con un argumento --salida sigue tachado', async () => {
+    await preparar();
+    await agregarMysql();
+    await permitir('bd');
+    const r = await correr(['mysql', 'bd', '-e', '--salida', 'tienda'], { entrada: '' });
+    expect(r.codigo).toBe(0);
+    const j = JSON.parse(r.salida) as { argv: string[]; fd3: string };
+    expect(j.argv).toContain('--salida');
+    expect(j.fd3).toContain('****');
+  });
+});
+
+describe('agregar: borrar el original', () => {
+  it('si no se puede borrar, avisa y sale con 0', async () => {
+    await preparar();
+    const sub = join(dir, 'sub');
+    mkdirSync(sub);
+    const arch = join(sub, 'clave.txt');
+    writeFileSync(arch, CLAVE_SQL + '\n');
+    chmodSync(sub, 0o500); // sin escritura en el directorio: unlink falla
+    try {
+      const r = await correr(['agregar', 'mysql', 'bd', '--archivo', arch], {
+        preguntas: ['', '', 'lector', 'tienda', 'n', 's'],
+        ocultos: [FRASE],
+      });
+      expect(r.codigo).toBe(0);
+      expect(r.error).toMatch(/no se pudo borrar/);
+      expect(existsSync(arch)).toBe(true);
+      const c = await abrirBoveda(join(dir, 'boveda.syb'), FRASE);
+      expect(c.entradas[0]!.alias).toBe('bd');
+    } finally {
+      chmodSync(sub, 0o700);
+    }
   });
 });

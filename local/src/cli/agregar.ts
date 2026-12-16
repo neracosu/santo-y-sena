@@ -121,7 +121,7 @@ async function plantillaHttp(io: IoCompleta): Promise<PlantillaHttp> {
   } catch {
     throw new ErrorCli('La base no es una URL válida.');
   }
-  if (u.protocol !== 'https:') linea(io.salida, 'Aviso: la base no usa https; el agente la rechazará al usarla.');
+  if (u.protocol !== 'https:') throw new ErrorCli('La base debe usar https (https://host/prefijo); no se agregó nada.');
   const forma = (await io.preguntar(`Autenticación (${FORMAS.join(', ')}): `)).trim() as (typeof FORMAS)[number];
   switch (forma) {
     case 'bearer':
@@ -175,7 +175,8 @@ export async function agregar(args: string[], io: IoCompleta): Promise<number> {
       unlinkSync(archivo);
       linea(io.salida, 'Archivo original borrado.');
     } catch {
-      throw new ErrorCli(`No se pudo borrar ${archivo}; bórralo tú.`);
+      // la credencial ya quedo guardada: es un aviso, no un fallo
+      linea(io.error, `Aviso: no se pudo borrar ${archivo}; bórralo tú.`);
     }
   }
   return 0;

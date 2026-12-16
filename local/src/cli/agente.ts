@@ -61,7 +61,7 @@ export async function correrAgente(io: IoCompleta, senal: AbortSignal): Promise<
     throw new ErrorCli(`No se pudo arrancar el agente: ${(e as Error).message}`);
   }
   try {
-    ajustarGrupoSocket(r.socket);
+    ajustarGrupoSocket(r.socket, io.archivoGrupos);
   } catch (e) {
     await agente.cerrar();
     throw e;

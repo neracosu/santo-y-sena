@@ -35,6 +35,7 @@ export async function principal(argv: string[], io: Io): Promise<number> {
     preguntar: io.preguntar ?? ((p) => real().preguntar(p)),
     escanear: io.escanear ?? escanearReal,
     ...(io.interrumpir ? { interrumpir: io.interrumpir } : {}),
+    ...(io.archivoGrupos !== undefined ? { archivoGrupos: io.archivoGrupos } : {}),
   };
   try {
     switch (cmd) {

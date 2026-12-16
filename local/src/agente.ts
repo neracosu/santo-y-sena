@@ -148,9 +148,10 @@ export function destino(e: Pick<Entrada, 'tipo' | 'plantilla'>): string {
   return (e.plantilla as Extract<Entrada, { tipo: 'http' }>['plantilla']).base;
 }
 
-// mysqldump y --salida no se tachan: el volcado o el archivo irian corruptos (Ruling 2).
+// mysqldump y http --salida no se tachan: el volcado o el archivo irian corruptos (Ruling 2).
+// Solo en http: en ssh o mysql un «--salida» es parte del comando o del SQL y no apaga nada.
 function salidaSinTachar(uso: UsoTipo, args: string[]): boolean {
-  return uso === 'mysqldump' || args.includes('--salida');
+  return uso === 'mysqldump' || (uso === 'http' && args.includes('--salida'));
 }
 
 function concatenar(a: Uint8Array, b: Uint8Array): Uint8Array {

@@ -16,9 +16,11 @@ export type Io = {
   escanear?: (host: string, puerto: number) => Promise<string>;
   // corta el uso en curso o detiene el agente; por defecto Ctrl+C (y SIGTERM en el agente)
   interrumpir?: AbortSignal;
+  // archivo de grupos donde santo agente busca santo-uso; por defecto /etc/group (las pruebas lo cambian)
+  archivoGrupos?: string;
 };
 
-export type IoCompleta = Required<Omit<Io, 'interrumpir'>> & { interrumpir?: AbortSignal };
+export type IoCompleta = Required<Omit<Io, 'interrumpir' | 'archivoGrupos'>> & { interrumpir?: AbortSignal; archivoGrupos?: string };
 
 // ---- errores con su codigo de salida ----
 
