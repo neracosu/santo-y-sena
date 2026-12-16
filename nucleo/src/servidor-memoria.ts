@@ -9,34 +9,56 @@ import { azar, b64u, type Bytes } from "./primitivas.js";
 
 export type EstadoInvitacion = "abierta" | "pendiente" | "posiblemente-filtrada" | "usada" | "destruida" | "vencida";
 
+interface Almacen { cifrado: Bytes; nonce: Bytes; emisorPublica: Bytes }
+
 interface Entrada {
-  registro: RegistroInvitacion | null; // null cuando el cifrado ya se borro
-  datos: Omit<RegistroInvitacion, "cifrado">;
+  almacen: Almacen | null; // copia propia de S; null cuando ya se borro
+  datos: { version: 1; id: string; creada: number; vence: number };
   estado: EstadoInvitacion;
   solicitud: { id: string; compromiso: Bytes; hecha: number } | null;
+  entregada: { solicitud: string; entrega: Entrega } | null; // para reintentos de R hasta el acuse
   fallos: number;
 }
 
+const copiaEntrega = (e: Entrega): Entrega => ({
+  version: 1, aprobado: e.aprobado.slice(), firma: e.firma.slice(), enc: e.enc.slice(), ct: e.ct.slice(),
+});
+
+/**
+ * Reglas de S en memoria. S COPIA el registro al registrar y solo borra (pone en cero) su propia copia.
+ * Nota para la capa de red (fuera del alcance de esta clase): solo E, autenticado, debe poder llamar
+ * registrarFallo, liberar y acusar, y no debe exponerse el `motivo` crudo de los errores a R.
+ * Una solicitud `posiblemente-filtrada` no caduca por tiempo: solo liberar() la limpia (o vence la invitacion).
+ */
 export class ServidorMemoria {
   private readonly entradas = new Map<string, Entrada>();
 
   /** `reloj` devuelve milisegundos (Date.now()); creada/vence del registro son segundos Unix. */
   constructor(private readonly reloj: () => number) {}
 
-  /** Rechaza duplicados, vigencia > 7 dias y |c| fuera de limites (spec seccion 7). */
+  /** Rechaza duplicados, vigencia > 7 dias, vence pasado, |c|, nonce o clave fuera de limites (spec seccion 7). */
   registrar(r: RegistroInvitacion): void {
     try { idCrudo(r.id); } catch { throw new ErrorServidor("registro-invalido"); }
     if (this.entradas.has(r.id)) throw new ErrorServidor("duplicado");
     if (
       r.version !== 1 || !Number.isFinite(r.creada) || !Number.isFinite(r.vence) ||
       r.vence <= r.creada || (r.vence - r.creada) * 1000 > VIGENCIA_MAXIMA_MS ||
-      r.cifrado.length < 17 || r.cifrado.length > MAX_SECRETO + 16
+      this.reloj() / 1000 >= r.vence ||
+      r.cifrado.length < 17 || r.cifrado.length > MAX_SECRETO + 16 ||
+      r.nonce.length !== 24 || r.emisorPublica.length !== 32
     ) {
       throw new ErrorServidor("registro-invalido");
     }
-    const { cifrado: _c, ...datos } = r;
-    // Se guarda la referencia recibida (sin copiar) para poder borrar esos mismos bytes de verdad.
-    this.entradas.set(r.id, { registro: r, datos, estado: "abierta", solicitud: null, fallos: 0 });
+    this.entradas.set(r.id, {
+      almacen: { cifrado: r.cifrado.slice(), nonce: r.nonce.slice(), emisorPublica: r.emisorPublica.slice() },
+      datos: { version: 1, id: r.id, creada: r.creada, vence: r.vence },
+      estado: "abierta", solicitud: null, entregada: null, fallos: 0,
+    });
+  }
+
+  /** @internal Solo pruebas: referencia interna de los bytes almacenados, o undefined si ya se borraron. */
+  _bytesAlmacenados(id: string): { cifrado: Bytes; nonce: Bytes; emisorPublica: Bytes } | undefined {
+    return this.entradas.get(id)?.almacen ?? undefined;
   }
 
   /** Un id inexistente se informa exactamente como uno vencido. */
@@ -79,19 +101,42 @@ export class ServidorMemoria {
     return e.fallos;
   }
 
+  /**
+   * Pasa a `usada` (ninguna solicitud nueva) pero conserva el cifrado hasta acusar() o hasta que venza (spec seccion 7).
+   * Repetir el mismo par (id, solicitud) antes del acuse devuelve la misma entrega (reintento de red de R).
+   * Todo lo devuelto es copia profunda.
+   */
   entregar(id: string, solicitud: string, entrega: Entrega): { registro: RegistroInvitacion; entrega: Entrega } {
+    const e0 = this.entradas.get(id);
+    if (!e0) throw new ErrorServidor("vencida");
+    this.tocar(e0);
+    if (e0.estado === "usada") {
+      if (e0.entregada && e0.entregada.solicitud === solicitud && e0.almacen) {
+        return this.salida(e0, e0.entregada.entrega);
+      }
+      throw new ErrorServidor("usada");
+    }
     const e = this.viva(id);
     if (e.estado === "posiblemente-filtrada") throw new ErrorServidor("posiblemente-filtrada");
-    if (e.estado !== "pendiente" || !e.solicitud || e.solicitud.id !== solicitud || !e.registro) {
+    if (e.estado !== "pendiente" || !e.solicitud || e.solicitud.id !== solicitud || !e.almacen) {
       throw new ErrorServidor("solicitud-invalida");
     }
     if (!entrega || entrega.version !== 1) throw new ErrorServidor("entrega-invalida");
-    // R recibe una copia; los bytes del almacen se ponen en cero y se suelta la referencia.
-    const registro: RegistroInvitacion = { ...e.registro, cifrado: e.registro.cifrado.slice() };
-    this.borrarCifrado(e);
+    e.entregada = { solicitud, entrega: copiaEntrega(entrega) };
     e.solicitud = null;
     e.estado = "usada";
-    return { registro, entrega };
+    return this.salida(e, e.entregada.entrega);
+  }
+
+  /** Acuse de R: borra el cifrado (cero y suelta). Idempotente para el mismo par (id, solicitud). */
+  acusar(id: string, solicitud: string): void {
+    const e = this.entradas.get(id);
+    if (!e) throw new ErrorServidor("vencida");
+    this.tocar(e);
+    if (e.estado !== "usada" || !e.entregada || e.entregada.solicitud !== solicitud) {
+      throw new ErrorServidor(e.estado === "vencida" || e.estado === "usada" || e.estado === "destruida" ? e.estado : "solicitud-invalida");
+    }
+    this.borrarCifrado(e);
   }
 
   /** El emisor descarta la solicitud sospechosa: vuelve a `abierta`. Lanza en estados no vivos. */
@@ -99,6 +144,17 @@ export class ServidorMemoria {
     const e = this.viva(id);
     e.solicitud = null;
     e.estado = "abierta";
+  }
+
+  private salida(e: Entrada, entrega: Entrega): { registro: RegistroInvitacion; entrega: Entrega } {
+    const a = e.almacen!;
+    return {
+      registro: {
+        version: 1, id: e.datos.id, cifrado: a.cifrado.slice(), nonce: a.nonce.slice(),
+        emisorPublica: a.emisorPublica.slice(), creada: e.datos.creada, vence: e.datos.vence,
+      },
+      entrega: copiaEntrega(entrega),
+    };
   }
 
   // Devuelve la entrada solo si esta viva (abierta, pendiente o filtrada); si no, lanza ErrorServidor.
@@ -110,16 +166,16 @@ export class ServidorMemoria {
     return e;
   }
 
-  // Aplica vencimientos: la invitacion (borra el cifrado) y la solicitud pendiente de mas de 24 h.
+  // Aplica vencimientos: la invitacion (borra el cifrado, tambien de una usada sin acuse) y la solicitud de mas de 24 h.
   private tocar(e: Entrada): void {
     const ahora = this.reloj();
-    if (e.estado === "abierta" || e.estado === "pendiente" || e.estado === "posiblemente-filtrada") {
-      if (ahora / 1000 >= e.datos.vence) {
-        this.borrarCifrado(e);
+    if (ahora / 1000 >= e.datos.vence) {
+      this.borrarCifrado(e);
+      if (e.estado === "abierta" || e.estado === "pendiente" || e.estado === "posiblemente-filtrada") {
         e.solicitud = null;
         e.estado = "vencida";
-        return;
       }
+      return;
     }
     if (e.estado === "pendiente" && e.solicitud && ahora - e.solicitud.hecha >= VIGENCIA_SOLICITUD_MS) {
       e.solicitud = null;
@@ -128,10 +184,11 @@ export class ServidorMemoria {
   }
 
   private borrarCifrado(e: Entrada): void {
-    if (e.registro) {
-      e.registro.cifrado.fill(0);
-      e.registro.nonce.fill(0);
-      e.registro = null;
+    if (e.almacen) {
+      e.almacen.cifrado.fill(0);
+      e.almacen.nonce.fill(0);
+      e.almacen.emisorPublica.fill(0);
+      e.almacen = null;
     }
   }
 }
