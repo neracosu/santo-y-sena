@@ -77,4 +77,46 @@ describe('tachado en flujo', () => {
     expect(tachar([pem], ['x AAAAB3NzaC1yc2EAAAADAQABAAABlineaDosDelCuerpo99 y'])).toBe('x **** y');
     expect(tachar([pem], ['x lineaDosDelCuerpo99 y'])).toBe('x **** y');
   });
+
+  it('tacha base64 partido entre trozos (en cada punto de corte)', () => {
+    const cod = Buffer.from('usuario:' + SEC).toString('base64');
+    const texto = 'Authorization: Basic ' + cod + ' fin';
+    const uno = tachar([SEC], [texto]);
+    expect(uno).toContain('****');
+    for (let i = 1; i < texto.length; i++) {
+      expect(tachar([SEC], [texto.slice(0, i), texto.slice(i)])).toBe(uno);
+    }
+  });
+
+  it('tacha el cuerpo base64 de una PEM partido entre trozos', () => {
+    const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3NzaC1yc2EAAAADAQABAAAB\nlineaDosDelCuerpo99\n-----END OPENSSH PRIVATE KEY-----\n';
+    for (const texto of ['x AAAAB3NzaC1yc2EAAAADAQABAAABlineaDosDelCuerpo99 y', 'pem:\n' + pem + 'fin']) {
+      const uno = tachar([pem], [texto]);
+      expect(uno).not.toContain('AAAAB3NzaC1yc2EAAAADAQABAAAB');
+      expect(uno).not.toContain('lineaDosDelCuerpo99');
+      for (let i = 1; i < texto.length; i++) {
+        expect(tachar([pem], [texto.slice(0, i), texto.slice(i)])).toBe(uno);
+      }
+    }
+  });
+
+  it('de a un byte por vez da lo mismo que en un solo trozo', () => {
+    const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3NzaC1yc2EAAAADAQABAAAB\nlineaDosDelCuerpo99\n-----END OPENSSH PRIVATE KEY-----\n';
+    const secretos = [SEC, pem, 'clave con/espacio&raro'];
+    const texto =
+      'a ' + SEC + ' b ' + Buffer.from('u:' + SEC).toString('base64') + ' c ' + Buffer.from(SEC).toString('hex').toUpperCase() +
+      ' d ' + encodeURIComponent('clave con/espacio&raro') + ' e ' + pem + ' f ñandú ' + Buffer.from(SEC).toString('base64url') + ' g';
+    const t1 = crearTachador(secretos.map(enc));
+    const uno = Buffer.concat([t1.pasar(enc(texto)), t1.terminar()]);
+    const t2 = crearTachador(secretos.map(enc));
+    const partes: Uint8Array[] = [];
+    for (const byte of enc(texto)) partes.push(t2.pasar(Uint8Array.of(byte)));
+    partes.push(t2.terminar());
+    const porByte = Buffer.concat(partes);
+    expect(porByte.equals(uno)).toBe(true);
+    const s = dec(uno);
+    expect(s).not.toContain(SEC);
+    expect(s).not.toContain('lineaDosDelCuerpo99');
+    expect(s).toContain('ñandú');
+  });
 });
