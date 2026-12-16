@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# preparar.sh: compila nucleo y local y arma la carpeta de preparacion (staging) que
+# despues instalar.sh copia a /opt/santo. Se corre como el usuario normal (micuenta),
+# nunca como root. Un build a la vez: no correrlo en paralelo con otro build.
+#
+# Uso: local/instalar/preparar.sh [carpeta]     (por defecto ~/.cache/santo-staging)
+#
+# Resultado:
+#   <carpeta>/nucleo/{package.json,package-lock.json,dist,node_modules}
+#   <carpeta>/local/{package.json,package-lock.json,dist,bin,node_modules}
+#   <carpeta>/local/node_modules/@santo-y-sena/nucleo -> ../../../nucleo
+set -euo pipefail
+
+MARCA=.santo-staging
+
+falla() {
+  echo "preparar.sh: $*" >&2
+  exit 1
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+  falla "no se corre como root; córrelo como tu usuario normal."
+fi
+
+RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+STAGING="${1:-$HOME/.cache/santo-staging}"
+PEDIDA="$STAGING"
+case "$STAGING" in
+  /*) ;;
+  *) STAGING="$PWD/$STAGING" ;;
+esac
+STAGING="${STAGING%/}"
+
+# /tmp y /var/tmp son noexec en este servidor: la prueba de humo no correria ahi
+case "$STAGING/" in
+  /tmp/* | /var/tmp/* | /dev/shm/*) falla "la carpeta no puede estar bajo /tmp, /var/tmp ni /dev/shm (son noexec): $STAGING" ;;
+esac
+case "$STAGING" in
+  "" | / | "$HOME" | "$RAIZ" | "$RAIZ"/*) falla "carpeta de preparación no válida: $PEDIDA" ;;
+esac
+
+for p in nucleo local; do
+  [ -d "$RAIZ/$p/node_modules" ] || falla "falta $RAIZ/$p/node_modules; corre antes npm ci en $p."
+done
+
+echo "== 1/5 Compilar nucleo"
+(cd "$RAIZ/nucleo" && rm -rf dist && npm run --silent construir)
+[ -f "$RAIZ/nucleo/dist/primitivas.js" ] || falla "nucleo no dejó dist/primitivas.js"
+
+echo "== 2/5 Compilar local"
+(cd "$RAIZ/local" && rm -rf dist && npm run --silent construir)
+[ -f "$RAIZ/local/dist/cli.js" ] || falla "local no dejó dist/cli.js"
+
+echo "== 3/5 Armar $STAGING"
+# solo se borra una carpeta que ya fue de preparacion (tiene la marca) o que esta vacia
+if [ -e "$STAGING" ]; then
+  if [ -f "$STAGING/$MARCA" ]; then
+    rm -rf "$STAGING"
+  elif [ -d "$STAGING" ] && [ -z "$(ls -A "$STAGING")" ]; then
+    rmdir "$STAGING"
+  else
+    falla "$STAGING existe y no es una carpeta de preparación (le falta $MARCA); no se toca."
+  fi
+fi
+mkdir -p "$STAGING/nucleo" "$STAGING/local"
+touch "$STAGING/$MARCA"
+cp "$RAIZ/nucleo/package.json" "$RAIZ/nucleo/package-lock.json" "$STAGING/nucleo/"
+cp -R "$RAIZ/nucleo/dist" "$STAGING/nucleo/dist"
+cp "$RAIZ/local/package.json" "$RAIZ/local/package-lock.json" "$STAGING/local/"
+cp -R "$RAIZ/local/dist" "$STAGING/local/dist"
+cp -R "$RAIZ/local/bin" "$STAGING/local/bin"
+chmod 755 "$STAGING/local/bin/santo.mjs"
+
+echo "== 4/5 Dependencias de producción (npm ci --omit=dev)"
+(cd "$STAGING/nucleo" && npm ci --omit=dev --no-audit --no-fund)
+(cd "$STAGING/local" && npm ci --omit=dev --no-audit --no-fund)
+ENLACE="$STAGING/local/node_modules/@santo-y-sena/nucleo"
+[ -L "$ENLACE" ] || falla "$ENLACE no es un enlace simbólico"
+[ "$(readlink "$ENLACE")" = "../../../nucleo" ] || falla "$ENLACE apunta a $(readlink "$ENLACE"), no a ../../../nucleo"
+
+echo "== 5/5 Prueba de humo desde la carpeta de preparación"
+node "$STAGING/local/bin/santo.mjs" ayuda > /dev/null || falla "santo ayuda falló desde $STAGING"
+# la ayuda podria no cargar nucleo: se carga la boveda para probar el export compilado
+node --input-type=module -e "await import(process.argv[1]);" "$STAGING/local/dist/boveda.js" ||
+  falla "no carga dist/boveda.js (export de nucleo)"
+
+echo
+echo "Listo: $STAGING"
+echo "Siguiente paso, como root: $RAIZ/local/instalar/instalar.sh $STAGING"
