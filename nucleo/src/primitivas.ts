@@ -8,6 +8,8 @@ import { CipherSuite } from "@hpke/core";
 import { DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/dhkem-x25519";
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 
+import { ErrorCifrado } from "./errores.js";
+
 export type Bytes = Uint8Array;
 
 // ---------- azar ----------
@@ -58,12 +60,7 @@ export function hkdf(ikm: Bytes, salt: Bytes, info: string | Bytes, largo: numbe
 
 // ---------- AEAD del secreto: XChaCha20-Poly1305 ----------
 
-export class ErrorCifrado extends Error {
-  constructor(mensaje = "no se pudo descifrar") {
-    super(mensaje);
-    this.name = "ErrorCifrado";
-  }
-}
+export { ErrorCifrado };
 
 export function cifrar(k: Bytes, texto: Bytes, aad: Bytes): { nonce: Bytes; cifrado: Bytes } {
   const nonce = azar(24);
