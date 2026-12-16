@@ -1,0 +1,39 @@
+export const AYUDA = `santo: usa credenciales por alias sin ver su valor (nivel Blindado).
+
+Para la persona (piden la frase de la bóveda en tu terminal, nunca dentro de la IA):
+  santo iniciar                         crea la bóveda (frase de 12 caracteres o más)
+  santo desbloquear                     abre la bóveda (se bloquea sola a las 8 h o tras 2 h sin uso)
+  santo bloquear                        la cierra y borra los permisos
+  santo agregar <ssh|mysql|http> <alias> [--archivo ruta]
+                                        agrega una credencial; el secreto se escribe sin eco o se lee
+                                        del archivo (después ofrece borrarlo)
+  santo permitir <alias> [duración]     da permiso de uso: 30m, 2h, 90m... (2 h si no dices; máximo 12 h)
+  santo revocar <alias>                 quita el permiso
+  santo quitar <alias>                  borra la credencial de la bóveda
+  santo lista                           alias, tipo, destino y permiso vigente (nunca valores)
+  santo estado                          estado de la bóveda y de los permisos
+  santo registro [n]                    los últimos n usos (20 si no dices)
+
+Usos (los puede pedir la IA mientras haya permiso):
+  santo ssh <alias> [comando remoto]
+  santo mysql <alias> [-e SQL] [-N] [-B] [-t] [-v] [base]      (el SQL también por la entrada: santo mysql x base < consulta.sql)
+  santo mysqldump <alias> [--single-transaction] <base> > respaldo.sql
+  santo http <alias> <MÉTODO> <ruta> [--cuerpo archivo|-] [--salida archivo] [--cabecera Nombre:valor]
+      <ruta> es la ruta completa en el host, incluido el prefijo de la base: si la base es
+      https://api.ejemplo.com/v1, se pide /v1/usuarios, no /usuarios.
+      --cuerpo - lee el cuerpo de la entrada estándar. --salida guarda el cuerpo tal cual (sin tachar)
+      en el archivo y deja en pantalla solo la línea «HTTP <estado>».
+
+Archivos por SSH con rsync, scp y git (la envoltura ignora el host que le pasen):
+  rsync -e "santo ssh-envoltura <alias>" -av carpeta/ servidor:/destino/
+  GIT_SSH_COMMAND="santo ssh-envoltura <alias>" GIT_SSH_VARIANT=ssh git pull
+      GIT_SSH_VARIANT=ssh hace falta para que git pase el puerto con -p y no con otras opciones.
+
+Otros:
+  santo agente                          el servicio (lo corre systemd como el usuario santo)
+  santo mcp                             servidor MCP por stdio para la IA
+  santo ayuda                           esta ayuda
+
+Códigos de salida: el del uso; 1 si el agente rechaza; 2 si el comando está mal escrito o falta la
+terminal; 130 si se corta con Ctrl+C.
+`;

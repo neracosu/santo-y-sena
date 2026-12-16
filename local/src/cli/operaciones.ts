@@ -1,0 +1,111 @@
+import { AVISO_NIVEL, ErrorCli, duracionAMinutos, hora, linea, pedirOk, validarAlias, type IoCompleta } from './comun.js';
+import type { FilaRegistro } from '../registro.js';
+
+// Operaciones de la persona que no son usos ni agregar.
+
+export async function iniciar(io: IoCompleta): Promise<number> {
+  const frase = await io.leerOculto('Frase nueva de la bóveda (12 caracteres o más): ');
+  const otra = await io.leerOculto('Repite la frase: ');
+  if (frase !== otra) throw new ErrorCli('Las frases no coinciden; no se creó nada.');
+  await pedirOk({ op: 'iniciar', frase });
+  linea(io.salida, 'Bóveda creada. Ábrela con: santo desbloquear');
+  return 0;
+}
+
+export async function desbloquear(io: IoCompleta): Promise<number> {
+  const frase = await io.leerOculto('Frase de la bóveda: ');
+  await pedirOk({ op: 'desbloquear', frase });
+  linea(io.salida, 'Bóveda desbloqueada.');
+  return 0;
+}
+
+export async function bloquear(io: IoCompleta): Promise<number> {
+  await pedirOk({ op: 'bloquear' });
+  linea(io.salida, 'Bóveda bloqueada; los permisos se borraron.');
+  return 0;
+}
+
+export async function permitir(args: string[], io: IoCompleta): Promise<number> {
+  const uso = 'santo permitir <alias> [duración]';
+  const alias = validarAlias(args[0], uso);
+  if (args.length > 2) throw new ErrorCli(`Sobran argumentos. Uso: ${uso}`, 2);
+  let minutos: number | undefined;
+  if (args[1] !== undefined) {
+    minutos = duracionAMinutos(args[1]);
+    if (minutos === undefined) throw new ErrorCli('La duración debe estar entre 1 minuto y 12 h (por ejemplo 30m, 2h o 90m).', 2);
+  }
+  const frase = await io.leerOculto('Frase de la bóveda: ');
+  const d = (await pedirOk({ op: 'permitir', frase, alias, ...(minutos !== undefined ? { minutos } : {}) })) as { vence?: string } | undefined;
+  linea(io.salida, `Permiso para «${alias}»${d?.vence ? ` hasta ${hora(d.vence)}` : ''}.`);
+  return 0;
+}
+
+export async function revocar(args: string[], io: IoCompleta): Promise<number> {
+  const alias = validarAlias(args[0], 'santo revocar <alias>');
+  await pedirOk({ op: 'revocar', alias });
+  linea(io.salida, `Permiso de «${alias}» revocado.`);
+  return 0;
+}
+
+export async function quitar(args: string[], io: IoCompleta): Promise<number> {
+  const alias = validarAlias(args[0], 'santo quitar <alias>');
+  const frase = await io.leerOculto('Frase de la bóveda: ');
+  await pedirOk({ op: 'quitar', frase, alias });
+  linea(io.salida, `Credencial «${alias}» quitada.`);
+  return 0;
+}
+
+type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null };
+
+export async function lista(io: IoCompleta): Promise<number> {
+  const filas = (await pedirOk({ op: 'lista' })) as FilaLista[];
+  if (filas.length === 0) {
+    linea(io.salida, 'No hay credenciales. Agrega una con: santo agregar <ssh|mysql|http> <alias>');
+    return 0;
+  }
+  for (const f of filas) {
+    const permiso = f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso';
+    linea(io.salida, `${f.alias}  ${f.tipo}  ${f.destino}  ${permiso}`);
+  }
+  return 0;
+}
+
+type Estado = {
+  hayBoveda: boolean;
+  desbloqueada: boolean;
+  bloqueaA: string | null;
+  permisos: { alias: string; vence: string | null }[];
+  secretosCortos: string[];
+};
+
+export async function estado(io: IoCompleta): Promise<number> {
+  const e = (await pedirOk({ op: 'estado' })) as Estado;
+  if (!e.hayBoveda) linea(io.salida, 'Bóveda: todavía no existe. Créala con: santo iniciar');
+  else if (!e.desbloqueada) linea(io.salida, 'Bóveda: bloqueada. Ábrela con: santo desbloquear');
+  else linea(io.salida, `Bóveda: desbloqueada${e.bloqueaA ? `; se bloquea sola a más tardar ${hora(e.bloqueaA)}` : ''}.`);
+  if (e.permisos.length === 0) linea(io.salida, 'Permisos vigentes: ninguno.');
+  else {
+    linea(io.salida, 'Permisos vigentes:');
+    for (const p of e.permisos) linea(io.salida, `  ${p.alias}${p.vence ? ` hasta ${hora(p.vence)}` : ''}`);
+  }
+  if (e.secretosCortos.length > 0) {
+    linea(io.salida, `Aviso: estos secretos tienen menos de 8 caracteres y no se tachan de la salida: ${e.secretosCortos.join(', ')}.`);
+  }
+  linea(io.salida, AVISO_NIVEL);
+  return 0;
+}
+
+export async function registro(args: string[], io: IoCompleta): Promise<number> {
+  let n = 20;
+  if (args[0] !== undefined) {
+    if (!/^[0-9]{1,6}$/.test(args[0]) || Number(args[0]) < 1 || Number(args[0]) > 100_000)
+      throw new ErrorCli('Uso: santo registro [n] (n entre 1 y 100000)', 2);
+    n = Number(args[0]);
+  }
+  const filas = (await pedirOk({ op: 'registro', ultimos: n })) as FilaRegistro[];
+  if (filas.length === 0) linea(io.salida, 'El registro está vacío.');
+  for (const f of filas) {
+    linea(io.salida, `${hora(f.hora)}  ${f.alias}  ${f.uso}  ${f.destino || '-'}  código ${f.codigo ?? '-'}  ${f.origen}  ${f.resultado}`);
+  }
+  return 0;
+}
