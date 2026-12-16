@@ -17,7 +17,7 @@ const SEC_HTTP = 'tok-secreto-mcp-inventado-111';
 const SEC_SQL = 'clave-sql-mcp-inventada-222';
 const SEC_SSH = 'clave-ssh-mcp-inventada-333';
 const DESCRIPCION =
-  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema.';
+  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema. Mientras un permiso esté vigente, cualquier programa que corra como este usuario puede usarlo.';
 
 const ENTRADAS: Entrada[] = [
   { alias: 'api', tipo: 'http', secreto: SEC_HTTP, plantilla: { base: 'https://ejemplo.test/v1', auth: { forma: 'bearer' } } },

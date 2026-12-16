@@ -96,7 +96,11 @@ async function plantillaMysql(io: IoCompleta): Promise<PlantillaMysql> {
     if (s !== '') p.socket = s;
   }
   p.usuario = requerido(await io.preguntar('Usuario: '), 'el usuario');
-  p.bases = (await io.preguntar('Bases permitidas (separadas por comas): '))
+  linea(
+    io.salida,
+    'Las bases son la base por defecto y la lista para elegir; lo que se puede leer o cambiar lo deciden los GRANT del usuario MySQL. Usa un usuario MySQL dedicado, con GRANT solo sobre esas bases.',
+  );
+  p.bases = (await io.preguntar('Bases (por defecto; separadas por comas): '))
     .split(',')
     .map((b) => b.trim())
     .filter((b) => b !== '');

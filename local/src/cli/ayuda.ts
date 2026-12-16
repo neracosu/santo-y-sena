@@ -1,14 +1,16 @@
 export const AYUDA = `santo: usa credenciales por alias sin ver su valor (nivel Blindado).
 
-Para la persona (piden la frase de la bóveda en tu terminal, nunca dentro de la IA):
+Para la persona (piden la frase de la bóveda en tu terminal, nunca dentro de la IA). Escribe la
+frase solo con /usr/local/bin/santo (ruta completa) desde una sesión SSH nueva: si algo tomó este
+usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo iniciar                         crea la bóveda (frase de 12 caracteres o más)
   santo desbloquear                     abre la bóveda (se bloquea sola a las 8 h o tras 2 h sin uso)
-  santo bloquear                        la cierra y borra los permisos
+  santo bloquear                        la cierra, borra los permisos y corta los usos en curso
   santo agregar <ssh|mysql|http> <alias> [--archivo ruta]
                                         agrega una credencial; el secreto se escribe sin eco o se lee
                                         del archivo (después ofrece borrarlo)
   santo permitir <alias> [duración]     da permiso de uso: 30m, 2h, 90m... (2 h si no dices; máximo 12 h)
-  santo revocar <alias>                 quita el permiso
+  santo revocar <alias>                 quita el permiso y corta los usos en curso de ese alias
   santo quitar <alias>                  borra la credencial de la bóveda
   santo lista                           alias, tipo, destino y permiso vigente (nunca valores)
   santo estado                          estado de la bóveda y de los permisos
@@ -17,6 +19,11 @@ Para la persona (piden la frase de la bóveda en tu terminal, nunca dentro de la
 Usos (los puede pedir la IA mientras haya permiso):
   santo ssh <alias> [comando remoto]
   santo mysql <alias> [-e SQL] [-N] [-B] [-t] [-v] [base]      (el SQL también por la entrada: santo mysql x base < consulta.sql)
+      El SQL va tal cual al servidor (una o varias sentencias); los comandos del cliente mysql
+      (connect, source, \r, \e...) no existen aquí. Salida por lotes con tabuladores;
+      -N sin cabecera, -t en tabla, -v con «Query OK».
+      La base es solo la base por defecto: el SQL puede tocar cualquier base que permitan los GRANT
+      del usuario MySQL. Usa un usuario MySQL por credencial, con GRANT solo sobre lo que haga falta.
   santo mysqldump <alias> [--single-transaction] <base> > respaldo.sql
   santo http <alias> <MÉTODO> <ruta> [--cuerpo archivo|-] [--salida archivo] [--cabecera Nombre:valor]
       <ruta> es la ruta completa en el host, incluido el prefijo de la base: si la base es

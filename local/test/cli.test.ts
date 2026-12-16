@@ -800,6 +800,19 @@ describe('ayuda', () => {
     expect(r.salida).toMatch(/ruta.*completa.*prefijo/is);
   });
 
+  it('mysql: las bases no son control de acceso (GRANT) y no hay comandos del cliente', async () => {
+    const r = await correr(['ayuda']);
+    expect(r.salida).toMatch(/GRANT/);
+    expect(r.salida).toMatch(/un usuario MySQL por credencial/);
+    expect(r.salida).toMatch(/connect.*no existen|no hay comandos del cliente/s);
+  });
+
+  it('la frase solo por /usr/local/bin/santo desde una sesion SSH nueva', async () => {
+    const r = await correr(['ayuda']);
+    expect(r.salida).toContain('/usr/local/bin/santo');
+    expect(r.salida).toMatch(/sesión SSH nueva/);
+  });
+
   it('sin comando muestra la ayuda; comando desconocido da 2', async () => {
     expect((await correr([])).salida).toContain('santo ssh-envoltura');
     const r = await correr(['volar']);

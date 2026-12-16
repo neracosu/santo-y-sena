@@ -8,7 +8,7 @@ import { textoLista, type FilaLista } from './cli/operaciones.js';
 import { noConecta } from './cli/comun.js';
 
 const DESCRIPCION =
-  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema.';
+  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema. Mientras un permiso esté vigente, cualquier programa que corra como este usuario puede usarlo.';
 
 export const TOPE_SALIDA = 100 * 1024;
 const TIEMPO_DEFECTO_S = 120;
@@ -143,12 +143,13 @@ export function crearServidorMcp(rutaSocket: string): McpServer {
   server.registerTool(
     'mysql',
     {
-      description: 'Ejecuta SQL con un alias mysql. El sql se manda como entrada del cliente mysql.',
+      description:
+        'Ejecuta SQL con un alias mysql. El sql va tal cual al servidor (una o varias sentencias); no hay comandos del cliente mysql (connect, source, \\r...). Salida por lotes con tabuladores, como mysql -B.',
       inputSchema: {
         alias: z.string(),
         sql: z.string(),
-        base: z.string().optional().describe('Base de datos.'),
-        opciones: z.array(z.string()).optional().describe('Opciones del cliente mysql, por ejemplo --batch.'),
+        base: z.string().optional().describe('Base de datos por defecto (una de las de la credencial).'),
+        opciones: z.array(z.string()).optional().describe('Opciones: -N (sin cabecera), -t (tabla), -v (Query OK).'),
         tiempo_s,
       },
     },
