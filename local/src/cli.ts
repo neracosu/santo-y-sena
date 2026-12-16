@@ -10,6 +10,7 @@ import * as ops from './cli/operaciones.js';
 
 export { ErrorSinTerminal, ErrorCancelado, type Io } from './cli/comun.js';
 export { crearEjecutores } from './cli/agente.js';
+export { fijarEntrada } from './config.js';
 
 const USOS = new Set<UsoTipo>(['ssh', 'ssh-envoltura', 'mysql', 'mysqldump', 'http']);
 

@@ -1,6 +1,10 @@
-#!/usr/bin/env node
+#!/usr/bin/node
 // Lanzador de santo: carga la CLI compilada (npm run construir la deja en dist/).
-import { principal, ioDeProceso } from '../dist/cli.js';
+// Instalado se corre por /usr/local/bin/santo (env -i y /usr/bin/node fijos, ver instalar.sh).
+import { principal, ioDeProceso, fijarEntrada } from '../dist/cli.js';
+
+// desde /opt/santo las rutas no se toman del entorno (SANTO_SOCKET, SANTO_ESTADO)
+fijarEntrada(import.meta.url);
 
 // si quien lee la salida se va (santo ... | head), se termina sin ruido; el agente aborta el uso
 for (const s of [process.stdout, process.stderr]) {

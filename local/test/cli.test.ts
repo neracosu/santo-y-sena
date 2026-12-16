@@ -275,6 +275,12 @@ describe('estado', () => {
     expect(r.salida).toMatch(/desbloqueada/i);
   });
 
+  it('dice cuando se creo la boveda', async () => {
+    await preparar();
+    const r = await correr(['estado']);
+    expect(r.salida).toMatch(/^Bóveda creada el .+\.$/m);
+  });
+
   it('sin agente avisa y termina con 1', async () => {
     await agente!.cerrar();
     agente = undefined;

@@ -8,7 +8,7 @@ USUARIO=santo
 GRUPO_USO=santo-uso
 HOGAR=/var/lib/santo
 DESTINO=/opt/santo
-ENLACE_BIN=/usr/local/bin/santo
+LANZADOR=/usr/local/bin/santo
 UNIDAD=santo-agente.service
 RUTA_UNIDAD=/etc/systemd/system/$UNIDAD
 
@@ -59,7 +59,7 @@ pregunta() {
   esac
 }
 
-echo "Se va a detener y deshabilitar $UNIDAD y borrar $DESTINO, $ENLACE_BIN y $RUTA_UNIDAD."
+echo "Se va a detener y deshabilitar $UNIDAD y borrar $DESTINO, $LANZADOR y $RUTA_UNIDAD."
 pregunta "¿Seguir?" || { echo "Cancelado."; exit 1; }
 
 if [ -f "$RUTA_UNIDAD" ]; then
@@ -72,11 +72,16 @@ else
   echo "No había unidad instalada."
 fi
 
-if [ -L "$ENLACE_BIN" ]; then
-  rm -f "$ENLACE_BIN"
-  echo "Borrado $ENLACE_BIN."
-elif [ -e "$ENLACE_BIN" ]; then
-  echo "AVISO: $ENLACE_BIN existe y no es un enlace; no se toca."
+# el lanzador de instalar.sh (archivo de root que llama a /opt/santo) o el enlace de versiones viejas
+if [ -L "$LANZADOR" ]; then
+  rm -f -- "$LANZADOR"
+  echo "Borrado $LANZADOR (enlace)."
+elif [ -f "$LANZADOR" ] && [ "$(stat -c %u -- "$LANZADOR")" -eq 0 ] &&
+  grep -qx 'exec /usr/bin/env -i .* /usr/bin/node /opt/santo/local/bin/santo.mjs "$@"' "$LANZADOR"; then
+  rm -f -- "$LANZADOR"
+  echo "Borrado $LANZADOR."
+elif [ -e "$LANZADOR" ]; then
+  echo "AVISO: $LANZADOR existe y no es el lanzador de santo; no se toca."
 fi
 
 if [ -e "$DESTINO" ] || [ -L "$DESTINO" ]; then

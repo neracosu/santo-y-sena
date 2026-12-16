@@ -1,6 +1,6 @@
 import { crearTachador } from './tachado.js';
 import { createServer, connect, type Server, type Socket } from 'node:net';
-import { existsSync, lstatSync, unlinkSync, chmodSync } from 'node:fs';
+import { existsSync, lstatSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import { crearBoveda, abrirBoveda, guardarBoveda, ErrorFrase, type Entrada, type Contenido, type Tipo } from './boveda.js';
 import { lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
@@ -453,7 +453,23 @@ export class Agente {
         : null,
       permisos: [...this.permisos.keys()].map((alias) => ({ alias, vence: this.venceIso(alias) })),
       secretosCortos: (this.entradas ?? []).filter((e) => e.secreto.length < 8).map((e) => e.alias),
+      creada: this.creada(),
     };
+  }
+
+  // Fecha de creacion de la boveda (M3): si la creo otro antes que la persona, se nota en estado.
+  private rutaCreada(): string {
+    return this.r.boveda + '.creada';
+  }
+
+  private creada(): string | null {
+    if (!existsSync(this.r.boveda)) return null;
+    try {
+      const t = readFileSync(this.rutaCreada(), 'utf8').trim();
+      return Number.isNaN(Date.parse(t)) ? null : new Date(t).toISOString();
+    } catch {
+      return null;
+    }
   }
 
   private async iniciar(frase: string): Promise<Respuesta> {
@@ -461,10 +477,17 @@ export class Agente {
     if (existsSync(this.r.boveda)) return falla('Ya existe una bóveda; no se crea otra encima.');
     try {
       await crearBoveda(this.r.boveda, frase);
-      return ok();
     } catch {
       return falla('No se pudo crear la bóveda.');
     }
+    const hora = new Date(this.ahora()).toISOString();
+    try {
+      writeFileSync(this.rutaCreada(), hora + '\n', { mode: 0o600 });
+    } catch (e) {
+      console.error('agente: no se pudo anotar la fecha de creacion:', (e as Error).message);
+    }
+    this.anotarSeguro({ hora, alias: '-', uso: 'iniciar', destino: '-', codigo: null, origen: '-', resultado: 'ok' });
+    return ok();
   }
 
   private async desbloquear(frase: string): Promise<Respuesta> {

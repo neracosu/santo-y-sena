@@ -222,6 +222,18 @@ describe('iniciar y desbloquear', () => {
     expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: true } });
   });
 
+  it('estado dice cuando se creo la boveda (M3) y el registro anota iniciar', async () => {
+    await arrancar();
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { creada: null } });
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { creada: new Date(ahora).toISOString() } });
+    expect(readFileSync(r.registro, 'utf8')).toContain('"uso":"iniciar"');
+    // un segundo iniciar no cambia la fecha
+    avanzar(HORA);
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(false);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { creada: new Date(ahora - HORA).toISOString() } });
+  });
+
   it('iniciar falla si la boveda ya existe', async () => {
     await arrancar();
     expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
@@ -263,6 +275,7 @@ describe('iniciar y desbloquear', () => {
     expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
     const filas = readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(filas).toEqual([
+      expect.objectContaining({ alias: '-', uso: 'iniciar', destino: '-', resultado: 'ok', codigo: null }),
       expect.objectContaining({ alias: '-', uso: 'permitir', destino: '-', resultado: 'rechazado', codigo: null }),
       expect.objectContaining({ alias: '-', uso: 'quitar', destino: '-', resultado: 'rechazado', codigo: null }),
       expect.objectContaining({ alias: '-', uso: 'desbloquear', destino: '-', resultado: 'rechazado', codigo: null }),
@@ -755,7 +768,8 @@ describe('registro', () => {
     expect((await usar('api')).codigo).toBe(0);
     const texto = readFileSync(r.registro, 'utf8');
     for (const s of [...SECRETOS, FRASE]) expect(texto).not.toContain(s);
-    const filas = texto.trim().split('\n').map((l) => JSON.parse(l));
+    // la primera fila es la creacion de la boveda (M3)
+    const filas = texto.trim().split('\n').map((l) => JSON.parse(l)).filter((f) => f.uso !== 'iniciar');
     expect(filas).toEqual([
       {
         hora: '2026-12-16T12:00:00.000Z',

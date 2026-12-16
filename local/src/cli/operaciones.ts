@@ -76,6 +76,7 @@ type Estado = {
   bloqueaA: string | null;
   permisos: { alias: string; vence: string | null }[];
   secretosCortos: string[];
+  creada?: string | null;
 };
 
 export async function estado(io: IoCompleta): Promise<number> {
@@ -83,6 +84,8 @@ export async function estado(io: IoCompleta): Promise<number> {
   if (!e.hayBoveda) linea(io.salida, 'Bóveda: todavía no existe. Créala con: santo iniciar');
   else if (!e.desbloqueada) linea(io.salida, 'Bóveda: bloqueada. Ábrela con: santo desbloquear');
   else linea(io.salida, `Bóveda: desbloqueada${e.bloqueaA ? `; se bloquea sola a más tardar ${hora(e.bloqueaA)}` : ''}.`);
+  // si no la creaste tu a esa hora, la creo otro programa de este usuario: hay que borrarla (root)
+  if (e.hayBoveda && e.creada) linea(io.salida, `Bóveda creada el ${hora(e.creada)}.`);
   if (e.permisos.length === 0) linea(io.salida, 'Permisos vigentes: ninguno.');
   else {
     linea(io.salida, 'Permisos vigentes:');
