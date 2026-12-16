@@ -115,7 +115,8 @@ O sea, R sí llega a abrir cuando E lo aprueba: las correspondencias de P2 no so
 - **Llamada de voz**: canal privado `voz` de R hacia E, que el atacante no lee ni escribe (§2). Lleva el
   código: el hash completo `h_codigo(id, IK_E, pk_R, n_E, n_R)` en el modelo principal y `corto(...)` en el de
   código corto. R dicta el código en paralelo, sin quedarse esperando a que E lo reciba: un canal privado de
-  ProVerif bloquea al emisor hasta que alguien lee, y eso escondía el ataque de `sin-huella`.
+  ProVerif bloquea al emisor hasta que alguien lee, y con esa escritura bloqueante `sin-huella` daba «cannot be
+  proved» sin traza (ProVerif no llegaba a reconstruir el ataque; no es que el modelo lo escondiera).
 - **Enlace para el R honesto**: canal privado `enlace_r`. R recibe el enlace auténtico (§9: la confianza
   inicial en el enlace queda fuera).
 - **E**: una identidad `IK_E`, un número ilimitado de invitaciones (todas con el mismo `m_secreto`) y, por
