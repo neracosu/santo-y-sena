@@ -90,14 +90,13 @@ Environment=HOME=/var/lib/santo
 Environment=SANTO_ESTADO=/var/lib/santo SANTO_SOCKET=/run/santo/agente.sock
 # /usr/bin/node existe en este servidor (enlace a nsolid)
 ExecStart=/usr/bin/node /opt/santo/local/bin/santo.mjs agente
-# /run/santo queda santo:santo 0750; se pasa a santo-uso para que micuenta llegue al socket
-# (el socket mismo lo deja el agente en 0660 santo:santo-uso)
-ExecStartPre=/usr/bin/chgrp santo-uso /run/santo
 Restart=on-failure
 RestartSec=5
 
 RuntimeDirectory=santo
-RuntimeDirectoryMode=0750
+# 0755: systemd vuelve a dejar /run/santo en santo:santo antes de cada Exec*, asi que un chgrp no
+# dura. La puerta es el socket (el agente lo deja 0660 santo:santo-uso; conectar exige escritura).
+RuntimeDirectoryMode=0755
 StateDirectory=santo
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/santo
