@@ -252,7 +252,8 @@ const ABORTADO = Symbol('abortado');
 
 async function usoMysql(e: Entrada & { tipo: 'mysql' }, validos: string[], flujo: FlujoUso, conectar: ConectarSql): Promise<number> {
   const plan = planMysql(validos);
-  const cfg = configConexion(e, plan.base);
+  // sin base en los argumentos vale la primera de la plantilla: es la base por defecto (spec)
+  const cfg = configConexion(e, plan.base ?? e.plantilla.bases[0]);
   const cod = new TextEncoder();
   const error = (err: unknown, alConectar: boolean) => flujo.error(cod.encode(textoErrorMysql(err, e.secreto, alConectar)));
 
