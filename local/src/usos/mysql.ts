@@ -1,8 +1,8 @@
-import { spawn } from 'node:child_process';
 import { openSync, writeSync, closeSync, unlinkSync, existsSync, constants } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { Entrada, PlantillaMysql } from '../boveda.js';
 import type { FlujoUso } from '../agente.js';
+import { correrProceso } from './proceso.js';
 
 export class ErrorUso extends Error {
   constructor(msg: string) {
@@ -115,65 +115,15 @@ export async function ejecutarMysql(
   const validos = validarArgsMysql(e.plantilla, args, dump);
   const fd3 = contenidoFd3(e);
   const binario = o.binario ?? (dump ? '/usr/bin/mysqldump' : '/usr/bin/mysql');
-  const enc = new TextEncoder();
   const fdSecreto = abrirAnonimo(fd3);
-
-  return new Promise<number>((resolver) => {
-    let hijo;
-    try {
-      hijo = spawn(binario, ['--defaults-file=/dev/fd/3', ...(dump ? [] : ['--sandbox']), ...validos], {
-        stdio: ['pipe', 'pipe', 'pipe', fdSecreto],
-        env: entornoMinimo(),
-      });
-    } catch {
-      closeSync(fdSecreto);
-      flujo.error(enc.encode('No se pudo ejecutar el cliente mysql.\n'));
-      resolver(127);
-      return;
-    }
-    closeSync(fdSecreto);
-    let listo = false;
-    const fin = (c: number) => {
-      if (listo) return;
-      listo = true;
-      flujo.senal.removeEventListener('abort', matar);
-      resolver(c);
-    };
-    const matar = () => hijo.kill('SIGTERM');
-    hijo.on('error', () => {
-      flujo.error(enc.encode('No se pudo ejecutar el cliente mysql.\n'));
-      fin(127);
+  try {
+    // el spawn es sincrono: al volver el hijo ya heredo el fd y se puede cerrar
+    return correrProceso(binario, ['--defaults-file=/dev/fd/3', ...(dump ? [] : ['--sandbox']), ...validos], flujo, {
+      env: entornoMinimo(),
+      nombre: 'mysql',
+      fdsExtra: [fdSecreto],
     });
-    hijo.on('close', (code, sig) => fin(code ?? (sig === 'SIGTERM' ? 143 : 1)));
-    hijo.stdout!.on('data', (b: Buffer) => flujo.salida(b));
-    hijo.stderr!.on('data', (b: Buffer) => flujo.error(b));
-
-    if (flujo.senal.aborted) matar();
-    else flujo.senal.addEventListener('abort', matar, { once: true });
-
-    // stdin: retransmitir y cerrar al terminar la entrada
-    const stdin = hijo.stdin!;
-    stdin.on('error', () => {});
-    void (async () => {
-      try {
-        for await (const b of flujo.entrada) {
-          if (listo) return;
-          if (!stdin.write(b)) {
-            await new Promise<void>((r) => {
-              const hecho = () => {
-                stdin.off('drain', hecho);
-                stdin.off('close', hecho);
-                r();
-              };
-              stdin.on('drain', hecho);
-              stdin.on('close', hecho);
-            });
-          }
-        }
-      } catch {
-        // la entrada fallo: se cierra igual
-      }
-      stdin.end();
-    })();
-  });
+  } finally {
+    closeSync(fdSecreto);
+  }
 }

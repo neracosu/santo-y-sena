@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,17 @@ import type { Entrada, PlantillaSsh } from '../src/boveda.js';
 import type { FlujoUso } from '../src/agente.js';
 
 const { Server, utils } = ssh2;
-const FALSO = fileURLToPath(new URL('./fijos/ssh-falso.mjs', import.meta.url));
+const SCRIPT_FALSO = fileURLToPath(new URL('./fijos/ssh-falso.mjs', import.meta.url));
+// envoltura en /bin/sh que lanza el falso con este mismo node (no depende de node en PATH).
+// Va junto a los fijos y no en tmpdir: /tmp puede estar montado noexec.
+const dirFalso = mkdtempSync(fileURLToPath(new URL('./fijos/.envoltura-', import.meta.url)));
+const FALSO = join(dirFalso, 'ssh-falso.sh');
+const comillas = (t: string) => `'${t.replace(/'/g, `'\\''`)}'`;
+writeFileSync(FALSO, `#!/bin/sh\n# sh exporta PWD; el falso debe ver el entorno tal cual lo armo ssh.ts\nunset PWD\nexec ${comillas(process.execPath)} ${comillas(SCRIPT_FALSO)} "$@"\n`, { mode: 0o700 });
+
+function temporalesSsh(): string[] {
+  return readdirSync(tmpdir()).filter((n) => n.startsWith('santo-ssh-'));
+}
 
 const llaveHost = utils.generateKeyPairSync('ed25519');
 const llaveCliente = utils.generateKeyPairSync('ed25519');
@@ -87,6 +97,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  rmSync(dirFalso, { recursive: true, force: true });
   await new Promise<void>((r) => servidor.close(() => r()));
 });
 
@@ -264,9 +275,11 @@ describe('ejecutarSsh con un cliente falso', () => {
   });
 
   it('binario inexistente: 127 y borra el directorio', async () => {
+    const antes = temporalesSsh();
     const { f, err } = flujo();
     expect(await ejecutarSsh(ent(), ['x'], f, { binario: '/no/existe/ssh' })).toBe(127);
-    expect(err()).toMatch(/No se pudo ejecutar/);
+    expect(err()).toBe('No se pudo ejecutar el cliente ssh.\n');
+    expect(temporalesSsh()).toEqual(antes);
   });
 });
 
@@ -300,14 +313,14 @@ describe('envoltura', () => {
     [['-l', 'otro', 'otro-host', 'git-upload-pack', "'repo'"], ['git-upload-pack', "'repo'"]],
     [['-o', 'SendEnv=GIT_PROTOCOL', 'h', "git-receive-pack 'r.git'"], ["git-receive-pack 'r.git'"]],
     [['-oSendEnv=GIT_PROTOCOL', '-p', '2222', '-4', 'h', 'x'], ['x']],
-    [['-p2222', '-luser', '-6', '-x', '-T', '-e', 'none', '-s', 'h', 'sftp'], ['sftp']],
+    [['-p2222', '-luser', '-6', '-x', '-T', '-e', 'none', 'h', 'sftp'], ['sftp']],
     [['-x4T', 'h', 'rsync', '--server', '-vlogDtpre.iLsfxCIvu', '.', '/srv/'], ['rsync', '--server', '-vlogDtpre.iLsfxCIvu', '.', '/srv/']],
     [['-l', 'u', '--', 'h', '-oProxyCommand=x'], ['-oProxyCommand=x']],
     [['h'], []],
   ])('analiza %j', (args, cmd) => {
     expect(analizarEnvoltura(args)).toEqual(cmd);
   });
-  it.each([[['-G', 'h']], [['-i', 'llave', 'h', 'x']], [['-F', 'cfg', 'h']], [['-l']], [[]], [['-xJ', 'h']], [['-p', '22']]])(
+  it.each([[['-G', 'h']], [['-s', 'h', 'sftp']], [['-xs', 'h', 'sftp']], [['-i', 'llave', 'h', 'x']], [['-F', 'cfg', 'h']], [['-l']], [[]], [['-xJ', 'h']], [['-p', '22']]])(
     'rechaza %j',
     (args) => {
       expect(() => analizarEnvoltura(args)).toThrow(ErrorUso);

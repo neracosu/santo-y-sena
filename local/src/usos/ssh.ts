@@ -1,4 +1,3 @@
-import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, writeFile, rm, chmod } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,6 +7,7 @@ import type { ParsedKey } from 'ssh2';
 import type { Entrada, PlantillaSsh } from '../boveda.js';
 import type { FlujoUso } from '../agente.js';
 import { ErrorUso } from './mysql.js';
+import { correrProceso } from './proceso.js';
 
 const { AgentProtocol, utils } = ssh2;
 
@@ -110,64 +110,6 @@ function escuchar(s: Server, ruta: string): Promise<void> {
   });
 }
 
-function retransmitirEntrada(hijo: ChildProcess, flujo: FlujoUso, terminado: () => boolean): void {
-  const stdin = hijo.stdin!;
-  stdin.on('error', () => {});
-  void (async () => {
-    try {
-      for await (const b of flujo.entrada) {
-        if (terminado()) return;
-        if (!stdin.write(b)) {
-          await new Promise<void>((r) => {
-            const hecho = () => {
-              stdin.off('drain', hecho);
-              stdin.off('close', hecho);
-              r();
-            };
-            stdin.on('drain', hecho);
-            stdin.on('close', hecho);
-          });
-        }
-      }
-    } catch {
-      // la entrada fallo: se cierra igual
-    }
-    stdin.end();
-  })();
-}
-
-function correr(binario: string, argv: string[], env: NodeJS.ProcessEnv, flujo: FlujoUso): Promise<number> {
-  const enc = new TextEncoder();
-  return new Promise<number>((resolver) => {
-    let hijo: ChildProcess;
-    try {
-      hijo = spawn(binario, argv, { stdio: ['pipe', 'pipe', 'pipe'], env });
-    } catch {
-      flujo.error(enc.encode('No se pudo ejecutar el cliente ssh.\n'));
-      resolver(127);
-      return;
-    }
-    let listo = false;
-    const matar = () => hijo.kill('SIGTERM');
-    const fin = (c: number) => {
-      if (listo) return;
-      listo = true;
-      flujo.senal.removeEventListener('abort', matar);
-      resolver(c);
-    };
-    hijo.on('error', () => {
-      flujo.error(enc.encode('No se pudo ejecutar el cliente ssh.\n'));
-      fin(127);
-    });
-    hijo.on('close', (code, sig) => fin(code ?? (sig === 'SIGTERM' ? 143 : 1)));
-    hijo.stdout!.on('data', (b: Buffer) => flujo.salida(b));
-    hijo.stderr!.on('data', (b: Buffer) => flujo.error(b));
-    if (flujo.senal.aborted) matar();
-    else flujo.senal.addEventListener('abort', matar, { once: true });
-    retransmitirEntrada(hijo, flujo, () => listo);
-  });
-}
-
 export async function ejecutarSsh(e: Entrada, args: string[], flujo: FlujoUso, o: Opciones = {}): Promise<number> {
   if (e.tipo !== 'ssh') throw new ErrorUso('La credencial no es de tipo ssh.');
   const p = e.plantilla;
@@ -213,7 +155,7 @@ export async function ejecutarSsh(e: Entrada, args: string[], flujo: FlujoUso, o
     ];
     const comando = args.join(' ');
     if (comando !== '') argv.push(comando);
-    return await correr(binario, argv, entornoMinimo(dir), flujo);
+    return await correrProceso(binario, argv, flujo, { env: entornoMinimo(dir), nombre: 'ssh' });
   } finally {
     if (servidor) {
       const s = servidor;
@@ -227,7 +169,7 @@ export async function ejecutarSsh(e: Entrada, args: string[], flujo: FlujoUso, o
 }
 
 // opciones de ssh que rsync y git pueden pasar
-const SIN_VALOR = new Set(['4', '6', 'x', 'T', 's']);
+const SIN_VALOR = new Set(['4', '6', 'x', 'T']);
 const CON_VALOR = new Set(['l', 'p', 'o', 'e']);
 
 /** Descarta las opciones y el host que pasan rsync o git; devuelve el comando remoto. */
