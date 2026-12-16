@@ -37,7 +37,8 @@ export function azar(n: number): Bytes {
 
 // ---------- hash y derivacion ----------
 
-function concatenar(partes: Bytes[]): Bytes {
+/** Concatenacion de bytes, sin separadores (spec seccion 3, `||`). */
+export function concatenar(...partes: Bytes[]): Bytes {
   const out = new Uint8Array(partes.reduce((a, p) => a + p.length, 0));
   let o = 0;
   for (const p of partes) {
@@ -49,7 +50,7 @@ function concatenar(partes: Bytes[]): Bytes {
 
 /** SHA-256 de la concatenacion de las partes. */
 export function sha256(...partes: Bytes[]): Bytes {
-  return sha256Noble(concatenar(partes));
+  return sha256Noble(concatenar(...partes));
 }
 
 /** HKDF-SHA256 (RFC 5869). `info` cadena se codifica en UTF-8; tambien acepta bytes crudos (vectores RFC). */

@@ -6,19 +6,12 @@ import {
   type FragmentoEnlace, type GuardadoEmisor, type IdentidadEmisor, type RegistroInvitacion,
 } from "./invitacion.js";
 import { verificarRevelacion, calcularCodigo, normalizarCodigo, type EstadoReceptor } from "./codigo.js";
-import { descifrar, firmar, hkdf, hpkeAbrir, hpkeSellar, sha256, verificar, type Bytes } from "./primitivas.js";
+import { concatenar, descifrar, firmar, hkdf, hpkeAbrir, hpkeSellar, sha256, verificar, type Bytes } from "./primitivas.js";
 
 /** `aprobado` es A de la especificacion (137 bytes). */
 export interface Entrega { version: 1; aprobado: Bytes; firma: Bytes; enc: Bytes; ct: Bytes }
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
-
-function concatenar(...partes: Bytes[]): Bytes {
-  const out = new Uint8Array(partes.reduce((a, p) => a + p.length, 0));
-  let o = 0;
-  for (const p of partes) { out.set(p, o); o += p.length; }
-  return out;
-}
 
 function uint64be(n: number): Bytes {
   if (!Number.isSafeInteger(n) || n < 0) throw new Error("vence invalido");

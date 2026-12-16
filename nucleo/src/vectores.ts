@@ -6,18 +6,11 @@ import { ETIQUETA_APROBACION, ETIQUETA_COMPROMISO, ETIQUETA_ENTREGA, VERSION } f
 import { calcularCodigo } from "./codigo.js";
 import { aprobar, derivarK } from "./aprobacion.js";
 import { cabecera, crearInvitacion, formatearEnlace, huella, idCrudo } from "./invitacion.js";
-import { azar, fijarAzar, hpkeNuevoDesde, sha256, type Bytes } from "./primitivas.js";
+import { azar, concatenar, fijarAzar, hpkeNuevoDesde, sha256, type Bytes } from "./primitivas.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const hex = (b: Bytes): string => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-
-function concatenar(...partes: Bytes[]): Bytes {
-  const out = new Uint8Array(partes.reduce((a, p) => a + p.length, 0));
-  let o = 0;
-  for (const p of partes) { out.set(p, o); o += p.length; }
-  return out;
-}
 
 /** Generador SHA-256 en modo contador: bloque i = SHA-256(semilla || uint32_be(i)). Flujo continuo entre llamadas. */
 export function generadorDesdeSemilla(semilla: Bytes): (n: number) => Bytes {
