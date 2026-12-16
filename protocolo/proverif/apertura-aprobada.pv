@@ -6,94 +6,17 @@
    No controla los dispositivos de E ni de R ni la llamada de voz: la llamada
    se modela como el canal privado autenticado "voz" de R hacia E, que lleva
    el codigo. El codigo se modela como el hash completo
-   h_codigo(id, IK_E, pk_R, n_E, n_R): canal perfecto, sin colisiones. La
-   probabilidad 1/10000 por intento la cubren el compromiso y el tope de
-   intentos de E, no este modelo.
+   h_codigo(id, IK_E, pk_R, n_E, n_R): canal perfecto, sin colisiones. El
+   codigo de 4 digitos con fuerza bruta (y el papel del compromiso C) esta en
+   apertura-aprobada-codigo-corto.pv. El azar de 1/10000 por intento y el
+   tope de 5 intentos no los verifica ningun modelo.
 
    Consultas:
      P1/P3: query attacker(m_secreto).
      P2:    ReceptorAcepta(x) ==> EmisorAprueba(x), mas una version con todos
             los valores de la especificacion (id, IK_E, pk_R, H(nonce||c)) y
-            una version inyectiva. *)
-
-(* ---------- Canales ---------- *)
-
-free c: channel.                    (* red + servidor S: del atacante *)
-free voz: channel [private].        (* llamada de voz R -> E, autenticada *)
-free enlace_r: channel [private].   (* entrega autentica del enlace al R honesto *)
-
-(* ---------- Secreto ---------- *)
-
-free m_secreto: bitstring [private].
-
-(* ---------- Tipos ---------- *)
-
-type key.      (* claves simetricas de 32 bytes: k_enlace, k_aprob, K *)
-type skey.     (* clave privada HPKE X25519 *)
-type pkey.     (* clave publica HPKE X25519 *)
-type sskey.    (* clave privada de firma Ed25519 *)
-type spkey.    (* clave publica de firma Ed25519 (IK_E) *)
-
-(* ---------- Constantes ---------- *)
-
-const v1: bitstring.                (* version = 1 *)
-
-(* etiquetas de dominio que van dentro de mensajes firmados o de info *)
-const et_aprobacion: bitstring.     (* "SyS v1 aprobacion" *)
-const et_entrega: bitstring.        (* "SyS v1 entrega" *)
-
-(* tipo de mensaje JSON (los campos distinguen cada mensaje) *)
-const t_registro: bitstring.
-const t_solicitud: bitstring.
-const t_reto: bitstring.
-const t_revelacion: bitstring.
-const t_aprobacion: bitstring.
-const t_acuse: bitstring.
-
-(* ---------- Primitivas ---------- *)
-
-(* Hashes SHA-256 con etiqueta de dominio: una funcion distinta por etiqueta
-   ("SyS v1 compromiso", "SyS v1 codigo") o por uso. *)
-fun h_compromiso(pkey, bitstring): bitstring.                       (* C *)
-fun h_codigo(bitstring, spkey, pkey, bitstring, bitstring): bitstring.
-                                    (* id, IK_E, pk_R, n_E, n_R *)
-fun huella(spkey): bitstring.       (* SHA-256(IK_E)[0..16] *)
-fun h_cifrado(bitstring, bitstring): bitstring.  (* SHA-256(nonce || c) *)
-
-(* cabecera = version || id || IK_E *)
-fun cabecera(bitstring, bitstring, spkey): bitstring.
-
-(* HKDF-SHA256(ikm = k_enlace || k_aprob, salt = id, info = "SyS v1 secreto") *)
-fun hkdf_secreto(key, key, bitstring): key.
-
-(* XChaCha20-Poly1305: AEAD(K, nonce, m, aad) *)
-fun aead_cifrar(key, bitstring, bitstring, bitstring): bitstring.
-fun aead_abrir(key, bitstring, bitstring, bitstring): bitstring
-reduc forall k: key, n: bitstring, m: bitstring, a: bitstring;
-  aead_abrir(k, n, aead_cifrar(k, n, m, a), a) = m.
-
-(* HPKE modo base: sellar(pk_R, info, aad, pt), abrir(sk_R, info, aad, ct).
-   enc y ct se modelan como un solo termino. *)
-fun pk(skey): pkey.
-fun hpke_sellar(pkey, bitstring, bitstring, key): bitstring.
-fun hpke_abrir(skey, bitstring, bitstring, bitstring): key
-reduc forall sk: skey, i: bitstring, a: bitstring, p: key;
-  hpke_abrir(sk, i, a, hpke_sellar(pk(sk), i, a, p)) = p.
-
-(* Firma Ed25519. La firma no oculta el mensaje (se deja recuperarlo). *)
-fun spk(sskey): spkey.
-fun firmar(sskey, bitstring): bitstring.
-fun verificar(spkey, bitstring, bitstring): bool
-reduc forall k: sskey, x: bitstring;
-  verificar(spk(k), x, firmar(k, x)) = true.
-reduc forall k: sskey, x: bitstring; mensaje_firmado(firmar(k, x)) = x.
-
-(* ---------- Eventos ---------- *)
-
-event EmisorAprueba(pkey).
-event ReceptorAcepta(pkey).
-event EmisorApruebaCompleto(bitstring, spkey, pkey, bitstring).
-event ReceptorAceptaCompleto(bitstring, spkey, pkey, bitstring).
+            una version inyectiva y otra a nivel de firma (paso 6.2).
+   Declaraciones comunes en comun.pvl (correr con -lib comun.pvl). *)
 
 (* ---------- Consultas ---------- *)
 
@@ -109,6 +32,10 @@ query i: bitstring, k: spkey, x: pkey, hc: bitstring;
 
 (* P2 inyectiva: cada aceptacion de R corresponde a una aprobacion distinta de E *)
 query x: pkey; inj-event(ReceptorAcepta(x)) ==> inj-event(EmisorAprueba(x)).
+
+(* P2 a nivel de firma: si la firma de E verifica para el pk_R de R, E aprobo
+   ese pk_R (aunque R aun no haya abierto HPKE ni descifrado) *)
+query x: pkey; event(ReceptorFirmaValida(x)) ==> event(EmisorAprueba(x)).
 
 (* ---------- Emisor E ---------- *)
 
@@ -173,19 +100,21 @@ let Receptor =
   (* paso 3: revelacion *)
   out(c, (t_revelacion, v1, id, pkR, nR));
   (* paso 4: R dicta el codigo por la llamada *)
-  out(voz, h_codigo(id, ik, pkR, nE, nR));
+  (* la voz no bloquea a R: dictar el codigo corre en paralelo *)
+  ( out(voz, h_codigo(id, ik, pkR, nE, nR)) | (
   (* paso 6: verificacion y apertura *)
   in(c, (=t_aprobacion, =v1, =id, fir: bitstring, ct: bitstring));
   let hc = h_cifrado(nonce, cif) in
   let a = (cabecera(v1, id, ik), id, pkR, hc, vence) in
   if verificar(ik, (et_aprobacion, a), fir) then
+  event ReceptorFirmaValida(pkR);
   let k_aprob = hpke_abrir(skR, (et_entrega, id), a, ct) in
   let kk = hkdf_secreto(k_enlace, k_aprob, id) in
   let m = aead_abrir(kk, nonce, cif, cabecera(v1, id, ik)) in
   event ReceptorAcepta(pkR);
   event ReceptorAceptaCompleto(id, ik, pkR, hc);
   (* paso 7: acuse *)
-  out(c, (t_acuse, v1, id)).
+  out(c, (t_acuse, v1, id)) ) ).
 
 (* ---------- Sistema ---------- *)
 

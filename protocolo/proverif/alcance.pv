@@ -1,0 +1,101 @@
+(* CONTROL DE ALCANCE (no prueba seguridad): es apertura-aprobada.pv con
+   las consultas cambiadas por consultas de alcanzabilidad. Comprueba que una
+   corrida honesta llega al final, o sea que las correspondencias P2 del
+   modelo principal no son ciertas "en el vacio".
+   Resultado esperado (ProVerif encuentra una traza en cada una):
+     RESULT not event(EmisorAprueba(x)) is false.
+     RESULT not event(ReceptorFirmaValida(x)) is false.
+     RESULT not event(ReceptorAcepta(x)) is false.
+   Declaraciones comunes en comun.pvl (correr con -lib comun.pvl). *)
+
+(* ---------- Consultas de alcance ---------- *)
+
+query x: pkey; event(EmisorAprueba(x)).
+query x: pkey; event(ReceptorFirmaValida(x)).
+query x: pkey; event(ReceptorAcepta(x)).
+
+(* ---------- Emisor E ---------- *)
+
+let Emisor(ssk: sskey) =
+  let ik = spk(ssk) in
+  (* seccion 4: creacion *)
+  new id: bitstring;
+  new k_enlace: key;
+  new k_aprob: key;
+  new nonce: bitstring;
+  new vence: bitstring;
+  let cab = cabecera(v1, id, ik) in
+  let kk = hkdf_secreto(k_enlace, k_aprob, id) in
+  let cif = aead_cifrar(kk, nonce, m_secreto, cab) in
+  (* registro a S (al atacante) *)
+  out(c, (t_registro, v1, id, cif, nonce, ik, vence));
+  (* el enlace completo se filtra: el atacante lo tiene *)
+  out(c, (id, k_enlace, huella(ik)));
+  (
+    (* entrega autentica del mismo enlace al R honesto *)
+    (! out(enlace_r, (id, k_enlace, huella(ik))))
+  |
+    (* seccion 5: una sesion de apertura por solicitud (sin tope: mas fuerte) *)
+    ! (
+      in(c, (=t_solicitud, =v1, =id, compromiso: bitstring));
+      (* paso 2: n_E solo despues de recibir C *)
+      new nE: bitstring;
+      out(c, (t_reto, v1, id, nE));
+      (* paso 3: revelacion y verificacion del compromiso *)
+      in(c, (=t_revelacion, =v1, =id, pkR: pkey, nR: bitstring));
+      if compromiso = h_compromiso(pkR, nR) then
+      (* paso 4: E teclea el codigo que R le dicta por la llamada *)
+      in(voz, codigo: bitstring);
+      if codigo = h_codigo(id, ik, pkR, nE, nR) then
+      (* paso 5: aprobacion *)
+      let hc = h_cifrado(nonce, cif) in
+      let a = (cab, id, pkR, hc, vence) in
+      event EmisorAprueba(pkR);
+      event EmisorApruebaCompleto(id, ik, pkR, hc);
+      out(c, (t_aprobacion, v1, id,
+              firmar(ssk, (et_aprobacion, a)),
+              hpke_sellar(pkR, (et_entrega, id), a, k_aprob)))
+    )
+  ).
+
+(* ---------- Receptor R ---------- *)
+
+let Receptor =
+  (* R abre el enlace autentico *)
+  in(enlace_r, (id: bitstring, k_enlace: key, hu: bitstring));
+  (* registro que entrega S (el atacante puede alterarlo) *)
+  in(c, (=t_registro, =v1, =id, cif: bitstring, nonce: bitstring, ik: spkey, vence: bitstring));
+  (* paso 6.1 adelantado: huella antes de mostrar el codigo *)
+  if huella(ik) = hu then
+  (* paso 1: compromiso *)
+  new skR: skey;
+  new nR: bitstring;
+  let pkR = pk(skR) in
+  out(c, (t_solicitud, v1, id, h_compromiso(pkR, nR)));
+  (* paso 2: reto *)
+  in(c, (=t_reto, =v1, =id, nE: bitstring));
+  (* paso 3: revelacion *)
+  out(c, (t_revelacion, v1, id, pkR, nR));
+  (* paso 4: R dicta el codigo por la llamada *)
+  (* la voz no bloquea a R: dictar el codigo corre en paralelo *)
+  ( out(voz, h_codigo(id, ik, pkR, nE, nR)) | (
+  (* paso 6: verificacion y apertura *)
+  in(c, (=t_aprobacion, =v1, =id, fir: bitstring, ct: bitstring));
+  let hc = h_cifrado(nonce, cif) in
+  let a = (cabecera(v1, id, ik), id, pkR, hc, vence) in
+  if verificar(ik, (et_aprobacion, a), fir) then
+  event ReceptorFirmaValida(pkR);
+  let k_aprob = hpke_abrir(skR, (et_entrega, id), a, ct) in
+  let kk = hkdf_secreto(k_enlace, k_aprob, id) in
+  let m = aead_abrir(kk, nonce, cif, cabecera(v1, id, ik)) in
+  event ReceptorAcepta(pkR);
+  event ReceptorAceptaCompleto(id, ik, pkR, hc);
+  (* paso 7: acuse *)
+  out(c, (t_acuse, v1, id)) ) ).
+
+(* ---------- Sistema ---------- *)
+
+process
+  new ssk_e: sskey;
+  out(c, spk(ssk_e));
+  ( (! Emisor(ssk_e)) | (! Receptor) )

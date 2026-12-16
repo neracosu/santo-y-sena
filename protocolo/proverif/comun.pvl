@@ -1,0 +1,85 @@
+(* Santo y Sena: declaraciones comunes de los modelos ProVerif de la
+   "apertura aprobada" v1 (canales, secreto, tipos, constantes, primitivas y
+   eventos). Cada .pv se corre con:
+     proverif -lib protocolo/proverif/comun.pvl protocolo/proverif/<archivo>.pv
+   Ver LEEME.md y verificar.sh. *)
+
+(* ---------- Canales ---------- *)
+
+free c: channel.                    (* red + servidor S: del atacante *)
+free voz: channel [private].        (* llamada de voz R -> E, autenticada *)
+free enlace_r: channel [private].   (* entrega autentica del enlace al R honesto *)
+
+(* ---------- Secreto ---------- *)
+
+free m_secreto: bitstring [private].
+
+(* ---------- Tipos ---------- *)
+
+type key.      (* claves simetricas de 32 bytes: k_enlace, k_aprob, K *)
+type skey.     (* clave privada HPKE X25519 *)
+type pkey.     (* clave publica HPKE X25519 *)
+type sskey.    (* clave privada de firma Ed25519 *)
+type spkey.    (* clave publica de firma Ed25519 (IK_E) *)
+
+(* ---------- Constantes ---------- *)
+
+const v1: bitstring.                (* version = 1 *)
+
+(* etiquetas de dominio que van dentro de mensajes firmados o de info *)
+const et_aprobacion: bitstring.     (* "SyS v1 aprobacion" *)
+const et_entrega: bitstring.        (* "SyS v1 entrega" *)
+
+(* tipo de mensaje JSON (los campos distinguen cada mensaje) *)
+const t_registro: bitstring.
+const t_solicitud: bitstring.
+const t_reto: bitstring.
+const t_revelacion: bitstring.
+const t_aprobacion: bitstring.
+const t_acuse: bitstring.
+
+(* ---------- Primitivas ---------- *)
+
+(* Hashes SHA-256 con etiqueta de dominio: una funcion distinta por etiqueta
+   ("SyS v1 compromiso", "SyS v1 codigo") o por uso. *)
+fun h_compromiso(pkey, bitstring): bitstring.                       (* C *)
+fun h_codigo(bitstring, spkey, pkey, bitstring, bitstring): bitstring.
+                                    (* id, IK_E, pk_R, n_E, n_R *)
+fun huella(spkey): bitstring.       (* SHA-256(IK_E)[0..16] *)
+fun h_cifrado(bitstring, bitstring): bitstring.  (* SHA-256(nonce || c) *)
+
+(* cabecera = version || id || IK_E *)
+fun cabecera(bitstring, bitstring, spkey): bitstring.
+
+(* HKDF-SHA256(ikm = k_enlace || k_aprob, salt = id, info = "SyS v1 secreto") *)
+fun hkdf_secreto(key, key, bitstring): key.
+
+(* XChaCha20-Poly1305: AEAD(K, nonce, m, aad) *)
+fun aead_cifrar(key, bitstring, bitstring, bitstring): bitstring.
+fun aead_abrir(key, bitstring, bitstring, bitstring): bitstring
+reduc forall k: key, n: bitstring, m: bitstring, a: bitstring;
+  aead_abrir(k, n, aead_cifrar(k, n, m, a), a) = m.
+
+(* HPKE modo base: sellar(pk_R, info, aad, pt), abrir(sk_R, info, aad, ct).
+   enc y ct se modelan como un solo termino. *)
+fun pk(skey): pkey.
+fun hpke_sellar(pkey, bitstring, bitstring, key): bitstring.
+fun hpke_abrir(skey, bitstring, bitstring, bitstring): key
+reduc forall sk: skey, i: bitstring, a: bitstring, p: key;
+  hpke_abrir(sk, i, a, hpke_sellar(pk(sk), i, a, p)) = p.
+
+(* Firma Ed25519. La firma no oculta el mensaje (se deja recuperarlo). *)
+fun spk(sskey): spkey.
+fun firmar(sskey, bitstring): bitstring.
+fun verificar(spkey, bitstring, bitstring): bool
+reduc forall k: sskey, x: bitstring;
+  verificar(spk(k), x, firmar(k, x)) = true.
+reduc forall k: sskey, x: bitstring; mensaje_firmado(firmar(k, x)) = x.
+
+(* ---------- Eventos ---------- *)
+
+event EmisorAprueba(pkey).
+event ReceptorAcepta(pkey).
+event EmisorApruebaCompleto(bitstring, spkey, pkey, bitstring).
+event ReceptorAceptaCompleto(bitstring, spkey, pkey, bitstring).
+event ReceptorFirmaValida(pkey).   (* R verifico la firma (paso 6.2) *)
