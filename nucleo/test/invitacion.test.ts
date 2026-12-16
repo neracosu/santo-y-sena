@@ -48,6 +48,9 @@ describe("crearInvitacion", () => {
     const m = descifrar(K, registro.nonce, registro.cifrado, cabecera(1, registro.id, emisor.publica));
     expect(new TextDecoder().decode(m)).toBe("hola é");
     expect(guardado.id).toBe(registro.id);
+    expect(guardado.vence).toBe(registro.vence);
+    expect(guardado.fallos).toBe(0);
+    expect(guardado.aprobadaPara).toBeNull();
   });
   it("usa azar() (determinista con fuente fijada)", () => {
     const mk = () => { let c = 0; fijarAzar((n) => new Uint8Array(n).fill(++c)); return crearInvitacion("x", emisor, AHORA); };

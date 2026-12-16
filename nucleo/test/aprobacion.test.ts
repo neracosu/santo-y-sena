@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { aprobar, abrir, derivarK, olvidarAprobacion } from "../src/aprobacion.js";
+import { aprobar, abrir, derivarK, olvidarAprobacion, rechazar } from "../src/aprobacion.js";
 import { crearInvitacion, cabecera } from "../src/invitacion.js";
 import { iniciarApertura, nuevoReto, calcularCodigo } from "../src/codigo.js";
-import { descifrar, fijarAzar, firmaNueva, azar } from "../src/primitivas.js";
+import { cifrar, descifrar, fijarAzar, firmaNueva, azar } from "../src/primitivas.js";
 import { ErrorAprobacion, ErrorCifrado, ErrorCodigo, ErrorServidor } from "../src/errores.js";
 
 afterEach(() => fijarAzar(null));
@@ -121,13 +121,77 @@ describe("reglas de E", () => {
     await expect(aprobar({ ...base, ahora: base.registro.vence * 1000, codigoEscrito: codigo }))
       .rejects.toMatchObject({ name: "ErrorServidor", motivo: "vencida" });
     expect(base.guardado.kAprob.length).toBe(0);
-    await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "agotada" });
+    await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "cerrada" });
   });
   it("olvidarAprobacion borra y bloquea", async () => {
     const { codigo, base } = await escenario();
     const k = base.guardado.kAprob;
     olvidarAprobacion(base.guardado);
     expect(k.every((v) => v === 0)).toBe(true);
+    await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "cerrada" });
+  });
+
+  it("registro ajeno al guardado o a la identidad -> ErrorAprobacion", async () => {
+    const { codigo, base } = await escenario();
+    await expect(aprobar({ ...base, registro: { ...base.registro, id: "A".repeat(22) }, codigoEscrito: codigo })).rejects.toBeInstanceOf(ErrorAprobacion);
+    await expect(aprobar({ ...base, emisor: firmaNueva(), codigoEscrito: codigo })).rejects.toBeInstanceOf(ErrorAprobacion);
+    await expect(aprobar({ ...base, registro: { ...base.registro, emisorPublica: firmaNueva().publica }, codigoEscrito: codigo })).rejects.toBeInstanceOf(ErrorAprobacion);
+  });
+  it("S no puede alargar la vida: registro.vence distinto del guardado -> error; vencida usa el guardado", async () => {
+    const { codigo, base } = await escenario();
+    const largo = { ...base.registro, vence: base.registro.vence + 1000 };
+    await expect(aprobar({ ...base, registro: largo, ahora: base.registro.vence * 1000 + 1, codigoEscrito: codigo })).rejects.toMatchObject({ name: "ErrorAprobacion" });
+    expect(base.guardado.kAprob.length).toBe(32);
+  });
+  it("una sola aprobacion: segunda pk_R no obtiene entrega ni cuenta fallo", async () => {
+    const { codigo, base, emisor, inv, nE } = await escenario();
+    await aprobar({ ...base, codigoEscrito: codigo });
+    const r2 = await iniciarApertura();
+    const c2 = calcularCodigo(inv.registro.id, emisor.publica, r2.estado.publica, nE, r2.estado.nR);
+    await expect(aprobar({ ...base, publicaR: r2.estado.publica, nR: r2.estado.nR, compromiso: r2.compromiso, codigoEscrito: c2 }))
+      .rejects.toMatchObject({ name: "ErrorCodigo", motivo: "ya-aprobada" });
+    expect(base.guardado.fallos).toBe(0);
+    await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "ya-aprobada" });
+  });
+  it("rechazar cuenta fallo; al 5.o destruye k_aprob", async () => {
+    const { codigo, base } = await escenario();
+    for (let i = 0; i < 4; i++) rechazar(base.guardado);
+    expect(base.guardado.fallos).toBe(4);
+    expect(base.guardado.kAprob.length).toBe(32);
+    rechazar(base.guardado);
+    expect(base.guardado.kAprob.length).toBe(0);
     await expect(aprobar({ ...base, codigoEscrito: codigo })).rejects.toMatchObject({ motivo: "agotada" });
+  });
+});
+
+describe("limites de R y errores tipados", () => {
+  async function conSecretoCrudo(m: Uint8Array) {
+    const { inv, r, base, codigo } = await escenario();
+    const K = derivarK(inv.fragmento.kEnlace, inv.guardado.kAprob, inv.registro.id);
+    const { nonce, cifrado } = cifrar(K, m, cabecera(1, inv.registro.id, inv.registro.emisorPublica));
+    const registro = { ...inv.registro, nonce, cifrado };
+    const e = await aprobar({ ...base, registro, codigoEscrito: codigo });
+    return { registro, fragmento: inv.fragmento, estado: r.estado, entrega: e, ahora: AHORA + 2000 };
+  }
+  it("secreto de 64 KiB abre; 64 KiB + 1 y vacio se rechazan", async () => {
+    expect((await abrir(await conSecretoCrudo(new Uint8Array(65536).fill(97)))).length).toBe(65536);
+    await expect(abrir(await conSecretoCrudo(new Uint8Array(65537).fill(97)))).rejects.toMatchObject({ name: "ErrorCifrado", motivo: "muy-grande" });
+    await expect(abrir(await conSecretoCrudo(new Uint8Array(0)))).rejects.toMatchObject({ name: "ErrorCifrado", motivo: "vacio" });
+  });
+  it("UTF-8 invalido -> ErrorCifrado", async () => {
+    await expect(abrir(await conSecretoCrudo(Uint8Array.of(0xff, 0xfe)))).rejects.toMatchObject({ name: "ErrorCifrado" });
+  });
+  it("registro con campos malformados solo lanza errores tipados", async () => {
+    const { inv, r, base, codigo } = await escenario();
+    const e = await aprobar({ ...base, codigoEscrito: codigo });
+    const args = { registro: inv.registro, fragmento: inv.fragmento, estado: r.estado, entrega: e, ahora: AHORA };
+    for (const registro of [
+      { ...inv.registro, id: "x" }, { ...inv.registro, vence: -1 }, { ...inv.registro, vence: NaN },
+      { ...inv.registro, emisorPublica: new Uint8Array(3) },
+    ]) {
+      const err = await abrir({ ...args, registro }).catch((x) => x);
+      expect(err).toBeInstanceOf(Error);
+      expect(err.motivo).toBeTypeOf("string");
+    }
   });
 });

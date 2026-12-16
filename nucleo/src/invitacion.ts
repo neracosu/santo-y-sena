@@ -18,7 +18,15 @@ export interface RegistroInvitacion {
 
 export interface FragmentoEnlace { kEnlace: Bytes; huellaEmisor: Bytes } // huella = 16 bytes
 /** kAprob queda vacio (largo 0) cuando se olvida; fallos cuenta los intentos fallidos (spec seccion 7). */
-export interface GuardadoEmisor { id: string; kAprob: Bytes; fallos: number; destruida: boolean }
+export interface GuardadoEmisor {
+  id: string;
+  kAprob: Bytes;
+  fallos: number;
+  destruida: boolean;
+  agotada: boolean; // true si la destruccion fue por el tope de fallos (si no, por acuse o vencimiento)
+  vence: number; // segundos Unix, del guardado propio de E: S no puede alargarlo
+  aprobadaPara: Bytes | null; // pk_R ya aprobada: una sola aprobacion por invitacion
+}
 
 const LARGO_ID = 16;
 const LARGO_CLAVE = 32;
@@ -83,7 +91,7 @@ export function crearInvitacion(
   return {
     registro: { version: 1, id, cifrado, nonce, emisorPublica: emisor.publica, creada, vence },
     fragmento: { kEnlace, huellaEmisor: huella(emisor.publica) },
-    guardado: { id, kAprob, fallos: 0, destruida: false },
+    guardado: { id, kAprob, fallos: 0, destruida: false, agotada: false, vence, aprobadaPara: null },
   };
 }
 

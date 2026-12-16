@@ -40,7 +40,13 @@ export class ErrorEnlace extends ErrorProtocolo {
 
 const MENSAJES_CODIGO: Record<string, string> = {
   formato: "El código debe tener 4 dígitos.",
+  invalido: "El código debe tener 4 dígitos.",
   incorrecto: "El código no coincide.",
+  "no-coincide": "El código no coincide.",
+  compromiso: "La solicitud no es válida. Pídele a la otra persona que empiece de nuevo.",
+  agotada: "Se agotaron los intentos. Esta invitación ya no puede aprobarse.",
+  cerrada: "Esta invitación ya no puede aprobarse.",
+  "ya-aprobada": "Esta invitación ya fue aprobada para otro dispositivo.",
 };
 export class ErrorCodigo extends ErrorProtocolo {
   constructor(motivo: string = "formato") {
