@@ -14,7 +14,7 @@ export type Pedido =
   | { op: 'iniciar' | 'desbloquear'; frase: string }
   | { op: 'agregar'; frase: string; entrada: Entrada }
   | { op: 'quitar'; frase: string; alias: string }
-  | { op: 'permitir'; frase: string; alias: string; minutos: number }
+  | { op: 'permitir'; frase: string; alias: string; minutos?: number }
   | { op: 'revocar'; alias: string }
   | {
       op: 'usar';
@@ -36,9 +36,11 @@ export type Mensaje =
   | Respuesta;
 
 // Lee JSON por lineas. Si una linea pasa de TOPE_LINEA, destruye el socket y lanza error.
+// Una linea que no es JSON lanza SyntaxError sin cerrar el socket: quien llama puede responder
+// y debe cerrarlo el mismo (salir del bucle tampoco lo cierra).
 export async function* lineas(socket: Duplex): AsyncIterable<unknown> {
   let pendiente = Buffer.alloc(0);
-  for await (const trozo of socket as AsyncIterable<Buffer | string>) {
+  for await (const trozo of socket.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer | string>) {
     pendiente = Buffer.concat([pendiente, typeof trozo === 'string' ? Buffer.from(trozo) : trozo]);
     let i: number;
     while ((i = pendiente.indexOf(0x0a)) >= 0) {

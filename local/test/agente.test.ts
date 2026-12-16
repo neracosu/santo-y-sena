@@ -1,0 +1,607 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, statSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { connect } from 'node:net';
+import { Agente, type Ejecutores, type FlujoUso } from '../src/agente.js';
+import { anotar } from '../src/registro.js';
+import { abrirBoveda, opcionesArgon, type Entrada } from '../src/boveda.js';
+import { pedir, abrirUso, lineas, enviar, type Pedido, type Respuesta, type Mensaje, type UsoTipo } from '../src/protocolo.js';
+
+const FRASE = 'frase de prueba larga';
+const SECRETO_HTTP = 'tok-secreto-inventado-98765';
+const SECRETO_SQL = 'clave-mysql-inventada-4321';
+const SECRETO_SSH = '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAinventadaParaPruebas123\n-----END OPENSSH PRIVATE KEY-----\n';
+const SECRETOS = [SECRETO_HTTP, SECRETO_SQL, SECRETO_SSH, 'AAAAinventadaParaPruebas123'];
+const MIN = 60_000;
+const HORA = 60 * MIN;
+
+const ENT_HTTP: Entrada = {
+  alias: 'api',
+  tipo: 'http',
+  secreto: SECRETO_HTTP,
+  plantilla: { base: 'https://ejemplo.test/v1', auth: { forma: 'bearer' } },
+};
+const ENT_SQL: Entrada = {
+  alias: 'bd',
+  tipo: 'mysql',
+  secreto: SECRETO_SQL,
+  plantilla: { host: 'localhost', puerto: 3306, usuario: 'lector', bases: ['tienda'], permiteDump: true },
+};
+const ENT_SQL_SOCK: Entrada = {
+  alias: 'bd2',
+  tipo: 'mysql',
+  secreto: SECRETO_SQL + 'x',
+  plantilla: { socket: '/var/lib/mysql/mysql.sock', usuario: 'lector', bases: ['tienda'], permiteDump: false },
+};
+const ENT_SSH: Entrada = {
+  alias: 'prod',
+  tipo: 'ssh',
+  secreto: SECRETO_SSH,
+  plantilla: { host: 'prod.ejemplo.test', puerto: 2222, usuario: 'deploy', huellaHost: 'prod.ejemplo.test ssh-ed25519 AAAAhuella' },
+};
+
+const FALTA = (a: string) => `Falta permiso para «${a}». Pídele a la persona que corra en su terminal: santo permitir ${a} 2h`;
+const BLOQUEADA = 'La bóveda está bloqueada. Pídele a la persona que corra en su terminal: santo desbloquear';
+
+let dir: string;
+let r: { estado: string; boveda: string; registro: string; socket: string };
+let ahora: number;
+let agente: Agente | undefined;
+let soltar: (() => void) | undefined;
+let recibido: { entrada: Entrada; args: string[]; bytes: string } | undefined;
+const respuestas: unknown[] = [];
+
+const avanzar = (ms: number) => {
+  ahora += ms;
+};
+const b64 = (s: string) => Buffer.from(s).toString('base64');
+const deB64 = (s: string) => Buffer.from(s, 'base64').toString('utf8');
+
+function ejecutores(extra: Partial<Ejecutores> = {}): Ejecutores {
+  const noUsado = async () => 99;
+  return {
+    ssh: noUsado,
+    'ssh-envoltura': noUsado,
+    mysql: noUsado,
+    mysqldump: async (_e, _a, f) => {
+      f.salida(new TextEncoder().encode('volcado'));
+      return 0;
+    },
+    http: async (e: Entrada, args: string[], f: FlujoUso) => {
+      let bytes = '';
+      for await (const t of f.entrada) bytes += Buffer.from(t).toString('utf8');
+      recibido = { entrada: e, args, bytes };
+      f.salida(new TextEncoder().encode('hola'));
+      return 0;
+    },
+    ...extra,
+  };
+}
+
+async function arrancar(extra: Partial<Ejecutores> = {}, o: { tachar?: ConstructorParameters<typeof Agente>[0]['tachar'] } = {}) {
+  agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores: ejecutores(extra), ...o });
+  await agente.escuchar();
+}
+
+async function op(p: Pedido | Record<string, unknown>): Promise<Respuesta> {
+  const res = await pedir(r.socket, p as Pedido);
+  respuestas.push(res);
+  return res;
+}
+
+type Resultado = { salida: string; error: string; codigo?: number; respuesta?: Respuesta; mensajes: Mensaje[] };
+
+async function usar(
+  alias: string,
+  o: { uso?: UsoTipo; args?: string[]; entrada?: string; limiteMs?: number } = {},
+): Promise<Resultado> {
+  const s = await abrirUso(r.socket, {
+    op: 'usar',
+    alias,
+    uso: o.uso ?? 'http',
+    args: o.args ?? ['GET', '/x'],
+    origen: 'cli',
+    ...(o.limiteMs !== undefined ? { limiteMs: o.limiteMs } : {}),
+  });
+  if (o.entrada !== undefined) enviar(s, { t: 'entrada', d: b64(o.entrada) });
+  enviar(s, { t: 'fin-entrada' });
+  const res: Resultado = { salida: '', error: '', mensajes: [] };
+  try {
+    for await (const m of lineas(s)) {
+      const msg = m as Mensaje;
+      res.mensajes.push(msg);
+      respuestas.push(msg);
+      if (msg.t === 'salida') res.salida += deB64(msg.d);
+      else if (msg.t === 'error') res.error += deB64(msg.d);
+      else if (msg.t === 'codigo') {
+        res.codigo = msg.n;
+        break;
+      } else if (msg.t === 'respuesta') {
+        res.respuesta = msg;
+        break;
+      }
+    }
+  } finally {
+    s.destroy();
+  }
+  return res;
+}
+
+async function preparar(entradas: Entrada[] = [ENT_HTTP]) {
+  expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+  expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+  for (const entrada of entradas) expect((await op({ op: 'agregar', frase: FRASE, entrada })).ok).toBe(true);
+}
+
+function sinSecretos(x: unknown) {
+  const texto = JSON.stringify(x);
+  for (const s of SECRETOS) {
+    expect(texto).not.toContain(s);
+    expect(texto).not.toContain(JSON.stringify(s).slice(1, -1));
+  }
+  expect(texto).not.toContain(FRASE);
+}
+
+const pausa = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
+beforeEach(async () => {
+  opcionesArgon.m = 1024;
+  dir = mkdtempSync(join(tmpdir(), 'santo-agente-'));
+  r = { estado: dir, boveda: join(dir, 'boveda.syb'), registro: join(dir, 'registro.jsonl'), socket: join(dir, 'a.sock') };
+  ahora = Date.parse('2026-12-16T12:00:00.000Z');
+  recibido = undefined;
+  soltar = undefined;
+  respuestas.length = 0;
+});
+
+afterEach(async () => {
+  soltar?.();
+  // Ninguna respuesta del agente lleva secretos ni la frase
+  sinSecretos(respuestas);
+  if (agente) await agente.cerrar();
+  agente = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('socket', () => {
+  it('se crea con permisos 0660', async () => {
+    await arrancar();
+    expect(statSync(r.socket).mode & 0o777).toBe(0o660);
+  });
+
+  it('una linea que no es JSON recibe Pedido invalido y el agente sigue vivo', async () => {
+    await arrancar();
+    const s = connect(r.socket);
+    await new Promise((res) => s.once('connect', res));
+    s.on('error', () => {});
+    s.write('esto no es json\n');
+    const it = lineas(s)[Symbol.asyncIterator]();
+    expect((await it.next()).value).toEqual({ t: 'respuesta', ok: false, mensaje: 'Pedido inválido' });
+    s.destroy();
+    expect((await op({ op: 'estado' })).ok).toBe(true);
+  });
+
+  it('un pedido con forma rara se rechaza', async () => {
+    await arrancar();
+    expect(await op({ op: 'volar' })).toEqual({ t: 'respuesta', ok: false, mensaje: 'Pedido inválido' });
+    expect(await op({ op: 'permitir', alias: 'api', minutos: 10 })).toEqual({ t: 'respuesta', ok: false, mensaje: 'Pedido inválido' });
+  });
+
+  it('un cliente que se cae a mitad no tumba el agente', async () => {
+    await arrancar();
+    const s = connect(r.socket);
+    await new Promise((res) => s.once('connect', res));
+    s.write('{"op":"esta');
+    s.destroy();
+    await pausa(30);
+    const s2 = connect(r.socket);
+    await new Promise((res) => s2.once('connect', res));
+    s2.write('{"op":"estado"}\n');
+    s2.destroy();
+    await pausa(30);
+    expect((await op({ op: 'estado' })).ok).toBe(true);
+  });
+});
+
+describe('iniciar y desbloquear', () => {
+  it('iniciar, desbloquear con frase buena y con frase mala', async () => {
+    await arrancar();
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ ok: true, datos: { hayBoveda: false, desbloqueada: false } });
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    expect(existsSync(r.boveda)).toBe(true);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ ok: true, datos: { hayBoveda: true, desbloqueada: false } });
+
+    const mala = await op({ op: 'desbloquear', frase: 'otra frase' });
+    expect(mala.ok).toBe(false);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
+
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: true } });
+  });
+
+  it('iniciar falla si la boveda ya existe', async () => {
+    await arrancar();
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    const otra = await op({ op: 'iniciar', frase: 'otra frase' });
+    expect(otra.ok).toBe(false);
+    // la boveda original sigue abriendo con su frase
+    await expect(abrirBoveda(r.boveda, FRASE)).resolves.toEqual({ entradas: [] });
+  });
+
+  it('bloquear no pide frase y deja la boveda bloqueada', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
+    expect((await op({ op: 'lista' })) as unknown).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+});
+
+describe('permisos y usar', () => {
+  it('permitir sin frase o con frase mala se rechaza y no crea permiso', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'permitir', alias: 'api', minutos: 60 })).ok).toBe(false);
+    expect((await op({ op: 'permitir', alias: 'api', minutos: 60, frase: '' })).ok).toBe(false);
+    expect((await op({ op: 'permitir', alias: 'api', minutos: 60, frase: 'mala' })).ok).toBe(false);
+    const l = (await op({ op: 'lista' })) as { datos: { alias: string; vence: string | null }[] };
+    expect(l.datos).toEqual([expect.objectContaining({ alias: 'api', vence: null })]);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FALTA('api') });
+  });
+
+  it('usar sin permiso da el mensaje exacto; con permiso recibe la salida y el codigo', async () => {
+    await arrancar();
+    await preparar();
+    const sin = await usar('api');
+    expect(sin.respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FALTA('api') });
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 60 })).ok).toBe(true);
+    const con = await usar('api', { args: ['POST', '/y'], entrada: 'cuerpo de prueba' });
+    expect(con.salida).toBe('hola');
+    expect(con.codigo).toBe(0);
+    expect(recibido?.args).toEqual(['POST', '/y']);
+    expect(recibido?.bytes).toBe('cuerpo de prueba');
+    // el ejecutor si recibe la entrada completa con su secreto
+    expect(recibido?.entrada).toEqual(ENT_HTTP);
+  });
+
+  it('usar con la boveda bloqueada da el mensaje exacto', async () => {
+    await arrancar();
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+
+  it('usar un alias que no existe se rechaza', async () => {
+    await arrancar();
+    await preparar();
+    const res = await usar('nada');
+    expect(res.respuesta?.ok).toBe(false);
+  });
+
+  it('permitir 720 minutos acepta, 721 rechaza y sin minutos usa 120', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP, ENT_SQL]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 721 })).ok).toBe(false);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 0 })).ok).toBe(false);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 1.5 })).ok).toBe(false);
+    const doce = await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 720 });
+    expect(doce).toMatchObject({ ok: true, datos: { alias: 'api', vence: new Date(ahora + 720 * MIN).toISOString() } });
+    const def = await op({ op: 'permitir', frase: FRASE, alias: 'bd' });
+    expect(def).toMatchObject({ ok: true, datos: { alias: 'bd', vence: new Date(ahora + 120 * MIN).toISOString() } });
+  });
+
+  it('permitir un alias que no existe se rechaza', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'nada', minutos: 10 })).ok).toBe(false);
+  });
+
+  it('el permiso vence a los 120 minutos', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api' })).ok).toBe(true);
+    avanzar(60 * MIN);
+    expect((await usar('api')).codigo).toBe(0);
+    avanzar(61 * MIN);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: true } });
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FALTA('api') });
+  });
+
+  it('2 h sin uso bloquean la boveda', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 720 })).ok).toBe(true);
+    avanzar(2 * HORA);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false, permisos: [] } });
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+
+  it('8 h desde el desbloqueo bloquean aunque haya uso continuo', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 720 })).ok).toBe(true);
+    for (let i = 0; i < 7; i++) {
+      avanzar(HORA);
+      expect((await usar('api')).codigo).toBe(0);
+    }
+    avanzar(HORA);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
+  });
+
+  it('un uso largo termina aunque el permiso venza en medio; el siguiente se rechaza', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    const fin = new Promise<void>((res) => (soltar = res));
+    await arrancar({
+      http: async (_e, _a, f) => {
+        empezo();
+        await fin;
+        f.salida(new TextEncoder().encode('tarde'));
+        return 7;
+      },
+    });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
+    const largo = usar('api');
+    await empezado;
+    avanzar(31 * MIN);
+    soltar!();
+    const res = await largo;
+    expect(res.salida).toBe('tarde');
+    expect(res.codigo).toBe(7);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FALTA('api') });
+  });
+
+  it('un uso largo termina aunque la boveda se bloquee en medio', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    const fin = new Promise<void>((res) => (soltar = res));
+    await arrancar({
+      http: async (_e, _a, f) => {
+        empezo();
+        await fin;
+        f.salida(new TextEncoder().encode('tarde'));
+        return 0;
+      },
+    });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 720 })).ok).toBe(true);
+    const largo = usar('api');
+    await empezado;
+    avanzar(9 * HORA);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
+    soltar!();
+    expect((await largo).codigo).toBe(0);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+
+  it('limiteMs aborta el uso por la senal', async () => {
+    await arrancar({
+      http: (_e, _a, f) =>
+        new Promise<number>((res) => {
+          f.senal.addEventListener('abort', () => res(124));
+        }),
+    });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    expect((await usar('api', { limiteMs: 50 })).codigo).toBe(124);
+  });
+
+  it('si el cliente se va, el uso se aborta', async () => {
+    let abortado = false;
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    await arrancar({
+      http: (_e, _a, f) =>
+        new Promise<number>((res) => {
+          empezo();
+          f.senal.addEventListener('abort', () => {
+            abortado = true;
+            res(130);
+          });
+        }),
+    });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    const s = await abrirUso(r.socket, { op: 'usar', alias: 'api', uso: 'http', args: [], origen: 'cli' });
+    await empezado;
+    s.destroy();
+    for (let i = 0; i < 50 && !abortado; i++) await pausa(10);
+    expect(abortado).toBe(true);
+  });
+
+  it('un ejecutor que lanza responde ok:false sin tumbar el agente', async () => {
+    await arrancar({
+      http: async () => {
+        throw new Error('Opción no permitida: -x');
+      },
+    });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: 'Opción no permitida: -x' });
+    expect((await op({ op: 'estado' })).ok).toBe(true);
+  });
+});
+
+describe('tachado inyectable', () => {
+  const tachar = (secretos: Uint8Array[]) => {
+    const claves = secretos.map((s) => Buffer.from(s).toString('utf8'));
+    return {
+      pasar: (b: Uint8Array) => {
+        let t = Buffer.from(b).toString('utf8');
+        for (const c of claves) t = t.split(c).join('****');
+        return new TextEncoder().encode(t);
+      },
+      terminar: () => new Uint8Array(0),
+    };
+  };
+
+  it('pasa salida, errores y mensajes de error por el tachador', async () => {
+    await arrancar(
+      {
+        http: async (e, _a, f) => {
+          f.salida(new TextEncoder().encode('token=' + e.secreto));
+          f.error(new TextEncoder().encode('err ' + e.secreto));
+          return 0;
+        },
+        mysql: async (e) => {
+          throw new Error('fallo con ' + e.secreto);
+        },
+      },
+      { tachar },
+    );
+    await preparar([ENT_HTTP, ENT_SQL]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'bd', minutos: 10 })).ok).toBe(true);
+    const res = await usar('api');
+    expect(res.salida).toBe('token=****');
+    expect(res.error).toBe('err ****');
+    const m = await usar('bd', { uso: 'mysql', args: [] });
+    expect(m.respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: 'fallo con ****' });
+  });
+
+  it('mysqldump y --salida no se tachan en la salida; los errores si', async () => {
+    const sec = (e: Entrada) => e.secreto.slice(0, 12);
+    await arrancar(
+      {
+        mysqldump: async (e, _a, f) => {
+          f.salida(new TextEncoder().encode('dump ' + sec(e)));
+          f.error(new TextEncoder().encode('err ' + e.secreto));
+          return 0;
+        },
+        http: async (e, _a, f) => {
+          f.salida(new TextEncoder().encode('cuerpo ' + sec(e)));
+          return 0;
+        },
+      },
+      { tachar: (s) => tachar(s.map((x) => x.slice(0, 12))) },
+    );
+    await preparar([ENT_HTTP, ENT_SQL]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'bd', minutos: 10 })).ok).toBe(true);
+    const d = await usar('bd', { uso: 'mysqldump', args: [] });
+    expect(d.salida).toBe('dump ' + SECRETO_SQL.slice(0, 12));
+    expect(d.error).toBe('err ****' + SECRETO_SQL.slice(12));
+    expect((await usar('api', { args: ['GET', '/x', '--salida'] })).salida).toBe('cuerpo ' + SECRETO_HTTP.slice(0, 12));
+    expect((await usar('api')).salida).toBe('cuerpo ****');
+    // estas salidas llevan a proposito un trozo de 12 caracteres; no es un secreto completo
+    respuestas.length = 0;
+  });
+});
+
+describe('lista, agregar, revocar y quitar', () => {
+  it('lista devuelve alias, tipo, destino y vencimiento, sin secretos', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP, ENT_SQL, ENT_SQL_SOCK, ENT_SSH]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'prod', minutos: 30 })).ok).toBe(true);
+    const l = await op({ op: 'lista' });
+    expect(l).toEqual({
+      t: 'respuesta',
+      ok: true,
+      datos: [
+        { alias: 'api', tipo: 'http', destino: 'https://ejemplo.test/v1', vence: null },
+        { alias: 'bd', tipo: 'mysql', destino: 'localhost:3306/tienda', vence: null },
+        { alias: 'bd2', tipo: 'mysql', destino: '/var/lib/mysql/mysql.sock', vence: null },
+        { alias: 'prod', tipo: 'ssh', destino: 'deploy@prod.ejemplo.test:2222', vence: new Date(ahora + 30 * MIN).toISOString() },
+      ],
+    });
+    sinSecretos(l);
+    sinSecretos(await op({ op: 'estado' }));
+  });
+
+  it('agregar valida la entrada y rechaza alias repetido', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: ENT_HTTP })).ok).toBe(false);
+    expect((await op({ op: 'agregar', frase: 'mala', entrada: ENT_SQL })).ok).toBe(false);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: { alias: 'x', tipo: 'ftp', secreto: 'abcdefgh' } })).ok).toBe(false);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: { ...ENT_HTTP, alias: 'mal alias;rm' } })).ok).toBe(false);
+    expect((await abrirBoveda(r.boveda, FRASE)).entradas.map((e) => e.alias)).toEqual(['api']);
+  });
+
+  it('agregar guarda la boveda con la misma frase', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP, ENT_SSH]);
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP, ENT_SSH] });
+  });
+
+  it('revocar no pide frase', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 60 })).ok).toBe(true);
+    expect((await op({ op: 'revocar', alias: 'api' })).ok).toBe(true);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FALTA('api') });
+  });
+
+  it('quitar con frase borra la entrada y su permiso y guarda la boveda', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP, ENT_SQL]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 60 })).ok).toBe(true);
+    expect((await op({ op: 'quitar', frase: 'mala', alias: 'api' })).ok).toBe(false);
+    expect((await op({ op: 'quitar', alias: 'api' })).ok).toBe(false);
+    expect((await op({ op: 'quitar', frase: FRASE, alias: 'api' })).ok).toBe(true);
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_SQL] });
+    const l = (await op({ op: 'lista' })) as { datos: { alias: string }[] };
+    expect(l.datos.map((e) => e.alias)).toEqual(['bd']);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { permisos: [] } });
+    // si se vuelve a agregar, no hereda el permiso
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: ENT_HTTP })).ok).toBe(true);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FALTA('api') });
+  });
+
+  it('estado avisa de secretos de menos de 8 caracteres', async () => {
+    await arrancar();
+    await preparar([{ ...ENT_HTTP, alias: 'corta', secreto: 'abc1234' }, ENT_SQL]);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { secretosCortos: ['corta'] } });
+  });
+});
+
+describe('registro', () => {
+  it('un uso permitido y uno rechazado dejan dos lineas sin secretos', async () => {
+    await arrancar();
+    await preparar();
+    expect((await usar('api')).respuesta?.ok).toBe(false);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 60 })).ok).toBe(true);
+    avanzar(MIN);
+    expect((await usar('api')).codigo).toBe(0);
+    const texto = readFileSync(r.registro, 'utf8');
+    for (const s of [...SECRETOS, FRASE]) expect(texto).not.toContain(s);
+    const filas = texto.trim().split('\n').map((l) => JSON.parse(l));
+    expect(filas).toEqual([
+      {
+        hora: '2026-12-16T12:00:00.000Z',
+        alias: 'api',
+        uso: 'http',
+        destino: 'https://ejemplo.test/v1',
+        codigo: null,
+        origen: 'cli',
+        resultado: 'rechazado',
+      },
+      {
+        hora: '2026-12-16T12:01:00.000Z',
+        alias: 'api',
+        uso: 'http',
+        destino: 'https://ejemplo.test/v1',
+        codigo: 0,
+        origen: 'cli',
+        resultado: 'ok',
+      },
+    ]);
+    expect(statSync(r.registro).mode & 0o777).toBe(0o600);
+    const reg = await op({ op: 'registro', ultimos: 1 });
+    expect(reg).toEqual({ t: 'respuesta', ok: true, datos: [filas[1]] });
+  });
+
+  it('registro sin archivo devuelve lista vacia', async () => {
+    await arrancar();
+    expect(await op({ op: 'registro', ultimos: 10 })).toEqual({ t: 'respuesta', ok: true, datos: [] });
+  });
+
+  it('anotar crea el archivo con 600', () => {
+    const ruta = join(dir, 'otro.jsonl');
+    anotar(ruta, { hora: 'h', alias: 'a', uso: 'ssh', destino: 'd', codigo: 0, origen: 'mcp', resultado: 'ok' });
+    anotar(ruta, { hora: 'h2', alias: 'a', uso: 'ssh', destino: 'd', codigo: 1, origen: 'mcp', resultado: 'ok' });
+    expect(statSync(ruta).mode & 0o777).toBe(0o600);
+    expect(readFileSync(ruta, 'utf8').trim().split('\n')).toHaveLength(2);
+  });
+});
