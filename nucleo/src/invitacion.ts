@@ -17,7 +17,8 @@ export interface RegistroInvitacion {
 }
 
 export interface FragmentoEnlace { kEnlace: Bytes; huellaEmisor: Bytes } // huella = 16 bytes
-export interface GuardadoEmisor { id: string; kAprob: Bytes }
+/** kAprob queda vacio (largo 0) cuando se olvida; fallos cuenta los intentos fallidos (spec seccion 7). */
+export interface GuardadoEmisor { id: string; kAprob: Bytes; fallos: number; destruida: boolean }
 
 const LARGO_ID = 16;
 const LARGO_CLAVE = 32;
@@ -82,7 +83,7 @@ export function crearInvitacion(
   return {
     registro: { version: 1, id, cifrado, nonce, emisorPublica: emisor.publica, creada, vence },
     fragmento: { kEnlace, huellaEmisor: huella(emisor.publica) },
-    guardado: { id, kAprob },
+    guardado: { id, kAprob, fallos: 0, destruida: false },
   };
 }
 
