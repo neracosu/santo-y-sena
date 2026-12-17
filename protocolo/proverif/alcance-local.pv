@@ -67,7 +67,7 @@ type pskey.    (* privada P-256 (passkey o llave de lectura P-256) *)
 type ppkey.    (* publica P-256 (spki) *)
 
 const et_desbloqueo: bitstring.     (* "SyS v1 desbloqueo" *)
-const et_ktel: bitstring.           (* "SyS v1 relevo" || "ktel" *)
+const et_ktel: bitstring.           (* "SyS v1 relevo" || "ktel" ; el info lleva ademas idSesion || idTel *)
 const et_relevo: bitstring.         (* "SyS v1 relevo" || "solicitud" (o "generada") *)
 const et_ranura: bitstring.         (* "SyS v1 ranura" *)
 const et_webauthn: bitstring.       (* rpIdHash, marcas UP y UV, tipo y origen fijos *)
@@ -190,7 +190,8 @@ let Emparejar(skA: skey) =
   new n_ranura: bitstring;
   let ranura = aead_cifrar(k_tel, n_ranura, kb(dk), (et_ranura, cab_boveda)) in
   out(c, (n_ranura, ranura));
-  out(c, (ids, hpke_a_sellar_k(pkE, skA, (et_ktel, ids), k_tel)));
+  new idt: bitstring; (* idTel: lo asigna el agente y viaja en claro junto a ktel *)
+  out(c, (ids, idt, hpke_a_sellar_k(pkE, skA, (et_ktel, ids, idt), k_tel)));
   ! Solicitar(skA, spki, pkL, pkE, n_ranura, ranura).
 
 (* ---------- Persona ---------- *)
@@ -218,8 +219,8 @@ let Telefono =
   out(c, (ids, spki, cred, pk(skL), ppk(skLp), pk(skE), hmac(secreto, tr)));
   (* el codigo en pantalla no bloquea al telefono *)
   ( out(pantalla, (ids, codigo_emp(secreto, tr), spki)) | (
-  in(c, (=ids, ctk: bitstring));
-  let kt = hpke_a_abrir_k(skE, pka, (et_ktel, ids), ctk) in
+  in(c, (=ids, idt: bitstring, ctk: bitstring));
+  let kt = hpke_a_abrir_k(skE, pka, (et_ktel, ids, idt), ctk) in
   ! (
     in(c, cts: bitstring);
     (* solo solicitudes autenticadas por el agente de este emparejamiento *)
