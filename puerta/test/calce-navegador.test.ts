@@ -28,6 +28,10 @@ let calce = '';
 const vistos: Visto[] = [];
 const sockets: string[] = [];
 const finSaltos: Array<{ a: string; t: number }> = [];
+// salto retenido a mano (sin depender de milisegundos): el de `retenido` espera a que la prueba lo suelte
+const retenido = 'p-8888888888.puerta.test';
+let soltarSalto: () => void = () => undefined;
+let saltoRetenido: Promise<void> = Promise.resolve();
 
 const config = { pares: [{ real: REAL, puerta: PUERTA }] };
 const pagina = `<!doctype html><html><head><meta charset="utf-8"></head><body>
@@ -56,6 +60,7 @@ beforeAll(async () => {
     if (u.pathname === '/__puerta/salto') {
       // salto lento: lo que espera al salto llega despues de que este termina
       await new Promise((ok) => setTimeout(ok, 200));
+      if (u.searchParams.get('a') === retenido) await saltoRetenido;
       finSaltos.push({ a: u.searchParams.get('a') ?? '', t: Date.now() });
       // (la cadena 302 → canje en el hermano se prueba en servidor.test.ts; aqui basta un 204)
       return route.fulfill({ status: 204, body: '' });
@@ -224,20 +229,23 @@ describe('calce en Chromium', () => {
   });
 
   it('WebSocket y EventSource a un hermano nuevo no esperan al salto: lo lanzan y siguen', async () => {
-    const hermano = 'p-8888888888.puerta.test';
+    const hermano = retenido;
+    saltoRetenido = new Promise<void>((ok) => (soltarSalto = ok));
     const i = vistos.length;
     const j = sockets.length;
     await page.evaluate((h) => {
       try { new WebSocket(`wss://${h}/s`).onerror = () => {}; } catch { /* nada */ }
       try { new EventSource(`https://${h}/e`).onerror = () => {}; } catch { /* nada */ }
     }, hermano);
-    await page.waitForTimeout(100); // el salto (200 ms) aun no termino
+    // con el salto retenido: el WebSocket y el EventSource ya salieron y el salto no ha terminado
+    await expect.poll(() => urlsDesde(i).includes(`${PUERTA}/__puerta/salto?a=${hermano}`)).toBe(true);
+    await expect.poll(() => sockets.slice(j).includes(`wss://${hermano}/s`)).toBe(true);
+    await expect.poll(() => urlsDesde(i).includes(`https://${hermano}/e`)).toBe(true);
     expect(finSaltos.some((f) => f.a === hermano)).toBe(false);
-    expect(sockets.slice(j)).toContain(`wss://${hermano}/s`);
-    expect(urlsDesde(i)).toContain(`${PUERTA}/__puerta/salto?a=${hermano}`);
-    expect(urlsDesde(i)).toContain(`https://${hermano}/e`);
-    await page.waitForTimeout(400);
-    expect(finSaltos.filter((f) => f.a === hermano)).toHaveLength(1); // un solo salto para los dos
+    soltarSalto();
+    await expect.poll(() => finSaltos.filter((f) => f.a === hermano).length).toBe(1); // un solo salto para los dos
+    await page.waitForTimeout(100);
+    expect(finSaltos.filter((f) => f.a === hermano)).toHaveLength(1);
     await reiniciar();
   });
 

@@ -34,9 +34,13 @@ let hostApp = '';
 const erroresPagina: string[] = [];
 const erroresCsp: string[] = [];
 const lecturas: Array<Promise<void>> = [];
-const setCookiesVistos: string[] = [];
-const cuerposVistos: string[] = [];
+const respuestasVistas: Array<{ url: string; estado: number; cabeceras: string; cuerpo: string | null }> = [];
+const fallosDeLectura: string[] = []; // lecturas que fallaron sin ser un caso «sin cuerpo» esperado
+const tramasWs: string[] = [];
 const respuestasApi: Array<{ url: string; estado: number }> = [];
+let otra: Page | undefined; // pagina de beto en el contexto 2
+let inicioMs = 0;
+const LIMITE_MS = 90_000;
 
 const sesionesReales = (real: SistemaDeMentira): Set<string> => {
   const s = new Set<string>();
@@ -76,21 +80,39 @@ function levantarTerminador(llave: Buffer, cert: Buffer, puertoPuerta: number): 
   return new Promise((ok) => srv.listen(0, '127.0.0.1', () => ok(srv)));
 }
 
-// Anota cada respuesta de cualquier pagina: sus Set-Cookie y, si es texto razonable, su cuerpo.
+// Anota cada respuesta de cualquier pagina (todas las cabeceras y el cuerpo de lo que no es binario),
+// las tramas de WebSocket y las violaciones de CSP. Una lectura que falla sin motivo conocido cuenta como fallo.
 function vigilar(ctx: BrowserContext): void {
   ctx.on('response', (r: Response) => {
     lecturas.push(
       (async () => {
+        const estado = r.status();
         try {
-          for (const h of await r.headersArray()) if (h.name.toLowerCase() === 'set-cookie') setCookiesVistos.push(h.value);
-          if (r.url().includes('/api/datos')) respuestasApi.push({ url: r.url(), estado: r.status() });
+          const cabeceras = (await r.headersArray()).map((h) => `${h.name}: ${h.value}`).join('\n');
+          if (r.url().includes('/api/datos')) respuestasApi.push({ url: r.url(), estado });
           const tipo = r.headers()['content-type'] ?? '';
-          if (/text|json|javascript|xml/i.test(tipo) && !/event-stream/i.test(tipo)) cuerposVistos.push((await r.body()).toString('latin1'));
-        } catch {
-          // redirecciones y respuestas descartadas no tienen cuerpo
+          const sinCuerpo = estado === 204 || estado === 304 || (estado >= 300 && estado < 400) || r.request().method() === 'HEAD';
+          const binario = /octet-stream|event-stream/i.test(tipo);
+          let cuerpo: string | null = null;
+          if (!sinCuerpo && !binario) cuerpo = (await r.body()).toString('latin1');
+          respuestasVistas.push({ url: r.url(), estado, cabeceras, cuerpo });
+        } catch (e) {
+          fallosDeLectura.push(`${estado} ${r.url()}: ${String(e).slice(0, 120)}`);
         }
       })(),
     );
+  });
+  ctx.on('page', (p) => {
+    p.on('websocket', (ws) => {
+      ws.on('framereceived', (f) => tramasWs.push(String(f.payload)));
+      ws.on('framesent', (f) => tramasWs.push(String(f.payload)));
+    });
+  });
+  void ctx.exposeFunction('__reportarCsp', (m: string) => erroresCsp.push(`securitypolicyviolation: ${m}`));
+  void ctx.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (e) => {
+      void (window as unknown as { __reportarCsp(m: string): void }).__reportarCsp(`${e.violatedDirective} ${e.blockedURI}`);
+    });
   });
   ctx.on('weberror', (e) => erroresPagina.push(`pageerror: ${e.error().message}`));
   ctx.on('console', (m) => {
@@ -132,6 +154,7 @@ async function entrarPanel(s: Sistema): Promise<ResultadoEntrada> {
 }
 
 beforeAll(async () => {
+  inicioMs = Date.now();
   tmp = mkdtempSync(join(tmpdir(), 'puerta-e2e-'));
   const llaveArch = join(tmp, 'llave.pem');
   const certArch = join(tmp, 'cert.pem');
@@ -191,17 +214,31 @@ beforeAll(async () => {
   ctx2 = await navegador.newContext();
   vigilar(ctx1);
   vigilar(ctx2);
-}, 60_000);
+}, 90_000);
+
+// cada limpieza en su propio try y con tope de tiempo: ninguna impide las demas ni el borrado de la clave
+const limpiar = async (nombre: string, f: () => Promise<unknown> | unknown): Promise<void> => {
+  try {
+    await Promise.race([Promise.resolve().then(f), new Promise((_, mal) => setTimeout(() => mal(new Error(`${nombre}: tiempo agotado`)), 10_000).unref())]);
+  } catch (e) {
+    console.error(`limpieza fallida (${nombre}):`, String(e));
+  }
+};
 
 afterAll(async () => {
-  await ctx1?.close().catch(() => undefined);
-  await ctx2?.close().catch(() => undefined);
-  await navegador?.close().catch(() => undefined);
-  terminador?.closeAllConnections();
-  await new Promise<void>((ok) => (terminador ? terminador.close(() => ok()) : ok()));
-  await puerta?.cerrar();
-  for (const s of [panelA, panelB, app]) await s?.cerrar();
-  if (tmp) rmSync(tmp, { recursive: true, force: true });
+  try {
+    await limpiar('ctx1', () => ctx1?.close());
+    await limpiar('ctx2', () => ctx2?.close());
+    await limpiar('navegador', () => navegador?.close());
+    await limpiar('terminador', () => {
+      terminador?.closeAllConnections();
+      return new Promise<void>((ok) => (terminador ? terminador.close(() => ok()) : ok()));
+    });
+    await limpiar('puerta', () => puerta?.cerrar());
+    for (const [i, x] of [panelA, panelB, app].entries()) await limpiar(`sistema ${i}`, () => x?.cerrar());
+  } finally {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 describe('la puerta con un navegador real', () => {
@@ -305,6 +342,7 @@ describe('la puerta con un navegador real', () => {
     await pa.waitForFunction(() => document.getElementById('salida')?.textContent !== 'cargando', undefined, { timeout: 30_000 });
     expect(await pa.textContent('#salida')).toBe('{"ok":true}');
     // el primer fetch al origen hermano ya llego con pase, sin recargar
+    await Promise.all(lecturas);
     expect(respuestasApi[0]?.estado).toBe(200);
     expect(respuestasApi.every((r) => r.estado === 200)).toBe(true);
     expect(navegaciones).toBe(1); // solo la del canje: ni recargas ni otra navegacion
@@ -332,32 +370,72 @@ describe('la puerta con un navegador real', () => {
   }, 60_000);
 
   it('Salir cierra a una persona y no a otra', async () => {
-    const otra = await ctx2.newPage();
+    otra = await ctx2.newPage();
     await otra.goto(valeDe('beto', 'a', hostA));
     expect(await otra.locator('h1').textContent()).toBe('Inicio del panel');
 
     await pagina.goto(`https://${hostA}/`);
     await pagina.waitForSelector('text=Inicio del panel');
+    const activasAntes = puerta.sesiones.activas();
     await pagina.click('a:has-text("Salir")');
     await pagina.waitForSelector('text=Saliste de');
     expect(await pagina.locator('h1').textContent()).toBe('Saliste de Panel Alfa.');
     const res = await pagina.reload();
     expect(res?.status()).toBe(401);
+    // la puerta suelta su lado: la sesion de ana en A sale del frasco (el sistema real no se avisa; vence sola)
+    expect(puerta.sesiones.activas()).toBe(activasAntes - 1);
 
     const sigue = await otra.reload();
     expect(sigue?.status()).toBe(200);
     expect(await otra.locator('h1').textContent()).toBe('Inicio del panel');
   }, 60_000);
 
-  it('ninguna respuesta trajo la sesion del sistema ni la clave, y no hubo errores', async () => {
+  it('barrido final: ninguna fuga en respuestas, cabeceras, tramas ni cookies del navegador, y sin errores', async () => {
     await Promise.all(lecturas);
-    expect(setCookiesVistos.length).toBeGreaterThan(0);
-    for (const c of setCookiesVistos) expect(c).not.toMatch(/(^|[\s;,])sesion=/);
-    const todo = cuerposVistos.join('\n');
-    expect(cuerposVistos.length).toBeGreaterThan(5);
-    expect(todo).not.toContain(CLAVE);
-    for (const real of [panelA, panelB, app]) for (const v of sesionesReales(real)) expect(todo).not.toContain(v);
+    expect(fallosDeLectura).toEqual([]);
+    // valores reales de sesion de TODOS los sistemas, no triviales
+    const reales = new Map<string, Set<string>>([['a', sesionesReales(panelA)], ['b', sesionesReales(panelB)], ['app', sesionesReales(app)]]);
+    const todos: string[] = [];
+    for (const [id, vals] of reales) {
+      expect(vals.size, `sin sesion real vista de ${id}`).toBeGreaterThan(0);
+      for (const v of vals) {
+        expect(v.length, `valor de sesion corto en ${id}`).toBeGreaterThanOrEqual(16);
+        todos.push(v);
+      }
+    }
+    expect(reales.get('a')!.size).toBeGreaterThanOrEqual(2); // ana y beto
+
+    // cabeceras de TODAS las respuestas y cuerpos de texto
+    expect(respuestasVistas.length).toBeGreaterThan(40);
+    expect(respuestasVistas.filter((r) => r.cuerpo !== null).length).toBeGreaterThan(20);
+    expect(respuestasVistas.some((r) => /^set-cookie: /im.test(r.cabeceras))).toBe(true);
+    for (const r of respuestasVistas) {
+      expect(r.cabeceras, `Set-Cookie de sesion en ${r.url}`).not.toMatch(/^set-cookie: sesion=/im);
+      for (const texto of [r.cabeceras, r.cuerpo ?? '']) {
+        expect(texto, `la clave en ${r.url}`).not.toContain(CLAVE);
+        for (const v of todos) expect(texto, `una sesion real en ${r.url}`).not.toContain(v);
+      }
+    }
+    // tramas de WebSocket (el eco de «hola» al menos dos veces: host propio y hermano)
+    expect(tramasWs.filter((t) => t === 'hola').length).toBeGreaterThanOrEqual(4);
+    for (const t of tramasWs) {
+      expect(t).not.toContain(CLAVE);
+      for (const v of todos) expect(t).not.toContain(v);
+    }
+    // cookies del navegador (los dos contextos) y document.cookie de las paginas abiertas
+    const visibles = [...(await ctx1.cookies()), ...(await ctx2.cookies())];
+    expect(visibles.length).toBeGreaterThan(0);
+    for (const c of visibles) {
+      expect(todos, `cookie ${c.name} trae una sesion real`).not.toContain(c.value);
+      for (const v of todos) expect(c.value).not.toContain(v);
+    }
+    for (const p of [pagina, otra!]) {
+      const js = await p.evaluate(() => document.cookie);
+      for (const v of todos) expect(js).not.toContain(v);
+    }
     expect(erroresPagina).toEqual([]);
     expect(erroresCsp).toEqual([]);
+    // el total, medido desde beforeAll, cabe en el limite
+    expect(Date.now() - inicioMs).toBeLessThan(LIMITE_MS);
   });
 });

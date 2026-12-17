@@ -70,20 +70,26 @@ cd puerta && node calce/construir.mjs      # el calce construido (dist-calce/)
 cd ../e2e && npm ci && npm run test:puerta
 ```
 
-Necesita `openssl` y el Chromium de Playwright (`chromium-1243`). Tarda de 35 a 50 s, casi todo en las dos
+Necesita `openssl` y el Chromium de Playwright (`chromium-1243`). Tarda de 30 a 50 s (el límite forzado por la prueba es 90 s desde `beforeAll`), casi todo en las dos
 entradas reales con Chromium (el de la puerta; se limita a una a la vez, así que hay a lo sumo dos Chromium vivos).
 
 - **TLS:** un terminador `https` mínimo (certificado propio de un día para `*.puerta.test`, en un directorio
   temporal que se borra al final) reenvía en crudo al `http` de la puerta, añade la IP del cliente al final de
   `X-Forwarded-For` como Apache y también pasa el `upgrade` (WebSocket). Chromium arranca con
   `--host-resolver-rules=MAP *.puerta.test 127.0.0.1:<puerto>` y `--ignore-certificate-errors-spki-list`.
-- **Entradas:** el panel A entra con el Chromium real de la puerta (dos personas, `ana` y `beto`); el panel B y la
-  app entran por HTTP directo para ahorrar navegadores.
+- **Entradas:** el panel A entra con el Chromium real de la puerta (dos personas, `ana` y `beto`). El panel B y la
+  app de una página usan cookies sintéticas (POST/GET directo al sistema de mentira, sin navegador): B solo tiene
+  que existir para el escenario de CSRF entre sistemas, y la app de mentira no tiene un formulario de entrada que
+  el Chromium de la puerta pueda llenar (su `/entrar` pone la cookie sin pedir nada), además de que cada entrada
+  real cuesta 10 s o más con el servidor cargado.
 - **Qué recorre:** panel sin la cookie de sesión en el navegador (`document.cookie` y `context.cookies()`) y con
   `csrftoken`; enlace absoluto, formulario, subida y bajada de 5 MB; aviso «quiere llevarte a …»; formulario de una
   página con `Referrer-Policy: no-referrer` (`Origin: null`); navegación por script hacia el origen real (acaba en
   el host de la puerta); CSRF entre sistemas (403 y el sistema A no ve el POST); app de una página con salto
   silencioso (el primer `fetch` al hermano responde sin recargar), WebSocket de eco en el origen propio y en el
   hermano, y `serviceWorker.register` rechazado; «Salir» cierra solo a quien sale (otro contexto sigue dentro).
-- **Al final:** ninguna respuesta de ninguna página trajo `Set-Cookie` de sesión del sistema real ni su valor ni la
-  clave en el cuerpo, y no hubo errores de página ni de CSP.
+- **Al final:** el barrido busca los valores reales de sesión de los tres sistemas y la clave en TODAS las cabeceras
+  y cuerpos de texto de todas las respuestas, en las tramas de WebSocket, en `context.cookies()` de los dos contextos
+  y en `document.cookie` de las páginas abiertas; exige cero lecturas fallidas, cero `pageerror` y cero violaciones
+  de CSP (texto de consola y evento `securitypolicyviolation`). «Salir» baja `sesiones.activas()` en uno (la
+  puerta suelta su lado; el sistema real no se avisa y su sesión vence sola).
