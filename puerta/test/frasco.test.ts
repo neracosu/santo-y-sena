@@ -132,4 +132,57 @@ describe('Frasco', () => {
     f.vaciar();
     expect(f.cabecera(URL_PANEL)).toBe('');
   });
+
+  it('perdioSesion: sid=deleted con fecha vencida cuenta como borrado', () => {
+    const f = new Frasco();
+    f.importar([exp({ name: 'sid', value: 's', httpOnly: true })]);
+    expect(
+      f.perdioSesion(['sid=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/; HttpOnly']),
+    ).toBe(true);
+  });
+
+  it('importar descarta nombre, valor o path con caracteres peligrosos', () => {
+    const f = new Frasco();
+    f.importar([
+      exp({ name: 'a', value: '1; sid=inj' }),
+      exp({ name: 'b', value: 'x y' }),
+      exp({ name: 'c d', value: '1' }),
+      exp({ name: 'e;f', value: '1' }),
+      exp({ name: 'g', value: 'a,b' }),
+      exp({ name: 'h', value: 'a\r\nb' }),
+      exp({ name: 'i', value: '1', path: 'sin-barra' }),
+      exp({ name: 'j', value: '1', path: '/a; Domain=x' }),
+      exp({ name: 'k', value: 'bueno' }),
+    ]);
+    expect(f.cabecera(URL_PANEL)).toBe('k=bueno');
+    expect(f.paraNavegador(URL_PANEL)).toHaveLength(1);
+  });
+
+  it('paraNavegador: HttpOnly y legible con el mismo nombre en rutas distintas emite solo la legible', () => {
+    const f = new Frasco();
+    f.guardar(['sid=H; Path=/; HttpOnly', 'sid=L; Path=/app'], URL_PANEL);
+    const sal = f.paraNavegador('https://panel.cliente.com:2083/app/z');
+    expect(sal).toHaveLength(1);
+    expect(sal[0]).toMatch(/^sid=L;/);
+    expect(sal.join()).not.toContain('sid=H');
+  });
+
+  it('guardar ignora Set-Cookie malformado y Domain ajeno al host', () => {
+    const f = new Frasco();
+    f.guardar(['esto no es una cookie', '', '=sinnombre', 'x=1; Domain=otro.com; Path=/'], URL_PANEL);
+    expect(f.cabecera(URL_PANEL)).toBe('');
+    expect(f.cabecera('https://otro.com/')).toBe('');
+  });
+
+  it('sincronizar con mismo nombre en dos rutas: limitacion conocida, una sola se actualiza; la HttpOnly homonima queda intacta', () => {
+    const f = new Frasco();
+    f.guardar(['t=H; Path=/; HttpOnly', 't=a; Path=/app', 't=b; Path=/app/sub'], URL_PANEL);
+    const url = 'https://panel.cliente.com:2083/app/sub/z';
+    f.sincronizar('t=nuevo', url);
+    const cab = f.cabecera(url);
+    expect(cab).toContain('t=H');
+    const legibles = cab.split('; ').filter((p) => p !== 't=H');
+    expect(legibles.filter((p) => p === 't=nuevo')).toHaveLength(1);
+    expect(legibles).toHaveLength(2);
+  });
 });

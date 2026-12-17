@@ -17,6 +17,19 @@ const PASE = '__Host-sys-pase';
 
 const CAPITAL: Record<string, string> = { lax: 'Lax', strict: 'Strict', none: 'None' };
 
+// Rechaza lo que inyectaria pares o atributos al reenviar (; , espacios, controles).
+const PELIGRO = /[;,\s\x00-\x1F\x7F]/;
+function valida(x: CookieExportada): boolean {
+  const path = x.path || '/';
+  return (
+    x.name !== '' &&
+    !PELIGRO.test(x.name) &&
+    !PELIGRO.test(x.value) &&
+    path.startsWith('/') &&
+    !/[;\x00-\x1F\x7F]/.test(path)
+  );
+}
+
 // Frasco: todas las cookies del sistema real de UNA sesion, solo en memoria.
 // Regla central: una cookie HttpOnly del sistema real nunca llega al navegador.
 export class Frasco {
@@ -33,14 +46,14 @@ export class Frasco {
   guardar(setCookie: string[], urlReal: string): void {
     for (const linea of setCookie) {
       const c = Cookie.parse(linea, { loose: true });
-      if (!c || c.key === PASE) continue;
+      if (!c || !c.key || c.key === PASE) continue;
       this.jar.setCookieSync(c, urlReal, { ignoreError: true });
     }
   }
 
   importar(cookies: CookieExportada[]): void {
     for (const x of cookies) {
-      if (x.name === PASE) continue;
+      if (x.name === PASE || !valida(x)) continue;
       const host = x.domain.replace(/^\./, '');
       const c = new Cookie({
         key: x.name,
@@ -81,6 +94,8 @@ export class Frasco {
 
   sincronizar(cookieDelNavegador: string | undefined, urlReal: string): void {
     if (!cookieDelNavegador) return;
+    // Limitacion conocida: una sola cookie legible por nombre; con homonimas en rutas
+    // distintas solo se actualiza una. Las HttpOnly homonimas nunca se tocan.
     const conocidas = new Map<string, Cookie>();
     for (const c of this.aplican(urlReal)) if (!c.httpOnly) conocidas.set(c.key, c);
     for (const par of cookieDelNavegador.split(';')) {
@@ -97,6 +112,9 @@ export class Frasco {
     }
   }
 
+  // Llamar ANTES de guardar con los mismos Set-Cookie: despues, la cookie borrada ya salio
+  // del frasco y esto siempre daria false. Compara solo por nombre (la firma no trae URL).
+  // Borrar se define por la vigencia vencida (Max-Age<=0 o Expires pasado), no por el valor.
   perdioSesion(setCookie: string[]): boolean {
     const ahora = Date.now();
     const httpOnly = new Set(
@@ -104,7 +122,7 @@ export class Frasco {
     );
     for (const linea of setCookie) {
       const c = Cookie.parse(linea, { loose: true });
-      if (!c || c.value !== '' || !httpOnly.has(c.key)) continue;
+      if (!c || !httpOnly.has(c.key)) continue;
       const maxAge = c.maxAge;
       const borra =
         (typeof maxAge === 'number' && maxAge <= 0) ||
