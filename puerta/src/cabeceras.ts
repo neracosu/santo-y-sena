@@ -101,6 +101,30 @@ function politicaCsp(valor: string, mapa: Mapa, nonce: string | null): string {
     .join(', ');
 }
 
+// Destino de una redireccion (Location o url de Refresh): traducido, relativo, o de fuera.
+// Los navegadores quitan espacios y controles de los extremos, ignoran tabuladores y saltos de linea
+// y tratan \ como /: se normaliza igual antes de decidir, para que " //otro" no pase por relativo.
+function destino(crudo: string, ctx: { mapa: Mapa; origenReal?: string }): { url: string } | { fuera: string } {
+  const loc = crudo.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '').replace(/[\t\n\r]/g, '').replace(/\\/g, '/');
+  if (!/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(loc)) return { url: loc };
+  const esquema = ctx.origenReal ? new URL(ctx.origenReal).protocol : 'https:';
+  const t = ctx.mapa.aPuerta(loc.startsWith('//') ? `${esquema}${loc}` : loc);
+  return t === null ? { fuera: loc } : { url: t };
+}
+
+// Refresh: "<segundos>[; url=<destino>]" (o con coma, url entre comillas, o sin "url=").
+// Devuelve null si la cabecera no se entiende (se quita: mejor sin recarga que hacia un destino sin revisar).
+function refresh(valor: string, ctx: { mapa: Mapa; origenReal?: string }): { valor: string } | { fuera: string } | null {
+  const m = /^[\x00-\x20]*(\d+(?:\.\d*)?)[\x00-\x20]*(?:[;,][\x00-\x20]*(?:url[\x00-\x20]*=[\x00-\x20]*)?(.*))?$/is.exec(valor);
+  if (!m) return null;
+  let url = (m[2] ?? '').replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+  const comilla = url[0];
+  if ((comilla === "'" || comilla === '"')) url = url.slice(1, url.endsWith(comilla) && url.length > 1 ? -1 : undefined);
+  if (url === '') return { valor: m[1]! };
+  const d = destino(url, ctx);
+  return 'fuera' in d ? d : { valor: `${m[1]!}; url=${d.url}` };
+}
+
 export function haciaPersona(
   cab: IncomingHttpHeaders,
   ctx: { mapa: Mapa; nonceCalce: string; origenReal?: string },
@@ -117,19 +141,19 @@ export function haciaPersona(
       continue;
     }
     if (k === 'location') {
-      // los navegadores tratan \ como / y ignoran tabuladores y saltos de linea
-      const loc = unir(v).replace(/[\t\n\r]/g, '').replace(/\\/g, '/');
-      if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(loc)) {
-        const esquema = ctx.origenReal ? new URL(ctx.origenReal).protocol : 'https:';
-        const t = ctx.mapa.aPuerta(loc.startsWith('//') ? `${esquema}${loc}` : loc);
-        if (t === null) fuera = loc;
-        else cabeceras.location = t;
-      } else {
-        cabeceras.location = loc;
-      }
+      const d = destino(unir(v), ctx);
+      if ('fuera' in d) fuera = d.fuera;
+      else cabeceras.location = d.url;
       continue;
     }
-    if (k === 'refresh' || k === 'link' || k === 'content-location') {
+    if (k === 'refresh') {
+      const r = refresh(unir(v), ctx);
+      if (r === null) continue;
+      if ('fuera' in r) fuera = r.fuera;
+      else cabeceras.refresh = r.valor;
+      continue;
+    }
+    if (k === 'link' || k === 'content-location') {
       cabeceras[k] = Array.isArray(v) ? v.map((x) => traducirTexto(x, ctx.mapa)) : traducirTexto(v, ctx.mapa);
       continue;
     }

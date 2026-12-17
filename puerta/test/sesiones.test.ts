@@ -328,6 +328,16 @@ describe('Sesiones', () => {
     await ses.de('ana', sis('uno'));
     expect(entradas.entrar).toHaveBeenCalledTimes(4);
   });
+
+  it('cerrarTodas cierra las sesiones de todas las personas y vacia sus frascos', async () => {
+    const { entradas } = falsas();
+    const ses = crear({ entradas, fuente: fuente() });
+    const a = await ses.de('ana', sis('uno'));
+    await ses.de('beto', sis('dos'));
+    ses.cerrarTodas();
+    expect(ses.activas()).toBe(0);
+    expect(a.frasco.cabecera('http://127.0.0.1:1/')).toBe('');
+  });
 });
 
 describe('pareceCaida', () => {

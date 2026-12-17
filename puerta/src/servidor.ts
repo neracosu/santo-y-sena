@@ -1,0 +1,398 @@
+// La puerta: proxy inverso que atiende los subdominios opacos de cada sistema.
+// El navegador solo tiene el pase; la sesion del sistema real vive en el frasco de la puerta.
+// Escucha solo en 127.0.0.1, detras de Apache.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import type { Dispatcher } from 'undici';
+import { Entradas } from './entrada/navegador.js';
+import { Origenes } from './origenes.js';
+import * as paginas from './paginas.js';
+import { COOKIE_PASE, Pases } from './pases.js';
+import { reenviar, type Acceso } from './reenvio.js';
+import { Registro } from './registro.js';
+import { salidaPara, type Tiempos } from './salida.js';
+import { Sesiones } from './sesiones.js';
+import type { FuenteDeClaves, Sistema } from './tipos.js';
+
+export const PUERTO_DEFECTO = 3060;
+
+export interface OpcionesPuerta {
+  dominio: string;
+  puerto: number;
+  secreto: Uint8Array;
+  sistemas: Sistema[];
+  fuente: FuenteDeClaves;
+  chromium: string;
+  dirCalce: string;
+  registro: string; // ruta del JSONL
+  esquema?: 'https' | 'http';
+  reloj?: () => number;
+  resolver?: (host: string) => Promise<string[]>;
+  tiempos?: Tiempos; // hacia el sistema real: 10 s / 60 s / 120 s por defecto
+  entradas?: Pick<Entradas, 'entrar' | 'cerrar'>; // solo para pruebas: otra forma de entrar
+}
+
+export interface ContextoPuerta {
+  origenes: Origenes;
+  pases: Pases;
+  sesiones: Sesiones;
+  opciones: OpcionesPuerta;
+}
+
+export type { Acceso } from './reenvio.js';
+
+// Host de la peticion, en minusculas y sin puerto.
+export function hostDe(req: Pick<IncomingMessage, 'headers'>): string {
+  const h = req.headers.host;
+  if (typeof h !== 'string') return '';
+  const s = h.trim().toLowerCase();
+  if (s.startsWith('[')) {
+    const fin = s.indexOf(']');
+    return fin < 0 ? '' : s.slice(0, fin + 1);
+  }
+  return s.replace(/:\d*$/, '');
+}
+
+const LOCALES = new Set(['127.0.0.1', '::ffff:127.0.0.1', '::1']);
+
+// IP de quien pide. Detras de Apache el par del socket es local y la IP real es la ULTIMA de
+// X-Forwarded-For (la que agrego Apache). Si el par no es local, la cabecera no cuenta: la controla el cliente.
+export function ipDe(req: Pick<IncomingMessage, 'headers' | 'socket'>): string {
+  const par = req.socket.remoteAddress ?? '';
+  const xff = req.headers['x-forwarded-for'];
+  if (LOCALES.has(par) && typeof xff === 'string') {
+    const ultima = xff.split(',').at(-1)!.trim();
+    if (ultima !== '' && ultima.length <= 64) return ultima;
+  }
+  return par;
+}
+
+// Valor de la cookie del pase (la primera, si viniera repetida).
+export function paseDeCookie(cookie: string | undefined): string | undefined {
+  if (!cookie) return undefined;
+  for (const par of cookie.split(';')) {
+    const i = par.indexOf('=');
+    if (i > 0 && par.slice(0, i).trim() === COOKIE_PASE) return par.slice(i + 1).trim();
+  }
+  return undefined;
+}
+
+// Autentica una peticion por su host, su pase y su IP (tambien lo usa el upgrade de WebSocket).
+// Renueva el pase: quien responda debe reemitir su Set-Cookie (`pases.cabeceraSetCookie(acceso.pase)`).
+export function autenticar(ctx: Pick<ContextoPuerta, 'origenes' | 'pases'>, req: Pick<IncomingMessage, 'headers' | 'socket'>): Acceso | null {
+  const host = hostDe(req);
+  const destino = ctx.origenes.resolver(host);
+  if (!destino) return null;
+  const pase = paseDeCookie(req.headers.cookie);
+  const ip = ipDe(req);
+  const v = ctx.pases.verificar(pase, host, ip);
+  if (!v || v.idSistema !== destino.sistema.id) return null;
+  return { persona: v.persona, sistema: destino.sistema, origenReal: destino.origenReal, host, ip, pase: pase! };
+}
+
+// Enlace de entrada (canje de un vale nuevo, 60 s) para una persona en el origen de inicio de un sistema.
+export function enlaceDeEntrada(ctx: Pick<ContextoPuerta, 'origenes' | 'pases'>, s: Sistema, persona: string, esquema: 'https' | 'http' = 'https'): string {
+  const host = ctx.origenes.hostDe(s.id, new URL(s.inicio).origin);
+  if (!host) throw new Error(`El sistema «${s.id}» no tiene subdominio`);
+  const vale = ctx.pases.crearVale(persona, s.id, host);
+  return `${esquema}://${host}/__puerta/canjear?vale=${vale}&volver=%2F`;
+}
+
+// Ruta local para `volver`: una sola barra al inicio, sin controles ni barras invertidas, y que
+// no salga del origen al interpretarla.
+function volverValido(v: string): boolean {
+  if (v.length === 0 || v.length > 2048 || v[0] !== '/' || v[1] === '/' || v[1] === '\\') return false;
+  if (/[\x00-\x20\x7f\\]/.test(v)) return false;
+  try {
+    return new URL(v, 'https://base.invalid').origin === 'https://base.invalid';
+  } catch {
+    return false;
+  }
+}
+
+function prefijoReservado(pathname: string): boolean {
+  let p = pathname;
+  try {
+    p = decodeURIComponent(pathname);
+  } catch {
+    // se mira tal cual
+  }
+  p = p.toLowerCase();
+  return p === '/__puerta' || p.startsWith('/__puerta/');
+}
+
+interface Calce {
+  ruta: string;
+  js: Buffer;
+}
+
+function leerCalce(dir: string): Calce {
+  const hash = readFileSync(join(dir, 'HASH'), 'utf8').trim();
+  const js = readFileSync(join(dir, 'calce.js'));
+  if (!/^[0-9a-f]{64}$/.test(hash) || createHash('sha256').update(js).digest('hex') !== hash) {
+    throw new Error('El calce no coincide con su HASH: vuelve a construirlo');
+  }
+  return { ruta: `/__puerta/calce.${hash}.js`, js };
+}
+
+const DURA_PASE_MS = 15 * 60_000;
+const TOPE_REPORTE = 4096;
+const TOPE_REENTRADAS = 3;
+
+export async function crearPuerta(o: OpcionesPuerta): Promise<{
+  puerto: number;
+  pases: Pases;
+  sesiones: Sesiones;
+  origenes: Origenes;
+  contexto: ContextoPuerta;
+  reportes(): Map<string, number>;
+  cerrar(): Promise<void>;
+}> {
+  const esquema = o.esquema ?? 'https';
+  const reloj = o.reloj ?? Date.now;
+  const dominio = o.dominio.toLowerCase();
+  const calce = leerCalce(o.dirCalce);
+  const origenes = new Origenes(dominio, o.secreto, o.sistemas);
+  const pases = new Pases({ reloj });
+  const entradas = o.entradas ?? new Entradas({ chromium: o.chromium, ...(o.resolver ? { resolver: o.resolver } : {}) });
+  const sesiones = new Sesiones({ entradas, fuente: o.fuente, reloj });
+  const registro = new Registro(o.registro);
+  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o };
+  const reportes = new Map<string, number>();
+
+  const salidas = new Map<string, Dispatcher>();
+  const salida = (s: Sistema): Dispatcher => {
+    let d = salidas.get(s.id);
+    if (!d) salidas.set(s.id, (d = salidaPara(s, o.resolver, o.tiempos)));
+    return d;
+  };
+
+  // Hosts donde cada persona tiene un pase vivo (aproximado): el calce pide salto solo a los demas.
+  const vivos = new Map<string, number>();
+  const llaveVivo = (persona: string, host: string): string => `${persona}\u0000${host}`;
+  const anotarVivo = (persona: string, host: string): void => {
+    if (vivos.size >= 100_000) for (const [k, v] of vivos) if (v <= reloj()) vivos.delete(k);
+    vivos.set(llaveVivo(persona, host), reloj() + DURA_PASE_MS);
+  };
+  const hermanosSinPase = (persona: string, idSistema: string, host: string): string[] =>
+    origenes
+      .hermanos(idSistema)
+      .map((h) => h.host)
+      .filter((h) => h !== host && (vivos.get(llaveVivo(persona, h)) ?? 0) <= reloj());
+  const olvidar = (persona: string, idSistema: string): void => {
+    for (const h of origenes.hermanos(idSistema)) vivos.delete(llaveVivo(persona, h.host));
+  };
+
+  // reentradas por (persona, sistema): a lo sumo TOPE_REENTRADAS por minuto
+  const reentradas = new Map<string, number[]>();
+  const puedeReentrar = (persona: string, idSistema: string): boolean => {
+    const ahora = reloj();
+    const k = `${persona}\u0000${idSistema}`;
+    const recientes = (reentradas.get(k) ?? []).filter((t) => ahora - t < 60_000);
+    if (recientes.length >= TOPE_REENTRADAS) {
+      reentradas.set(k, recientes);
+      return false;
+    }
+    recientes.push(ahora);
+    reentradas.set(k, recientes);
+    if (reentradas.size > 10_000) for (const [x, v] of reentradas) if (v.every((t) => ahora - t >= 60_000)) reentradas.delete(x);
+    return true;
+  };
+
+  const enviar = (res: ServerResponse, p: paginas.Pagina, extra: Record<string, string | string[]> = {}): void =>
+    paginas.enviarPagina(res, p, extra);
+
+  const propias = (req: IncomingMessage, res: ServerResponse, host: string, sistema: Sistema, url: URL): void => {
+    const metodo = req.method ?? 'GET';
+    const ruta = url.pathname;
+    const lectura = metodo === 'GET' || metodo === 'HEAD';
+
+    if (ruta === calce.ruta) {
+      if (!lectura) return enviar(res, paginas.peticionMala(405));
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'public, max-age=31536000, immutable',
+        'x-content-type-options': 'nosniff',
+        'content-length': String(calce.js.length),
+      });
+      res.end(calce.js);
+      return;
+    }
+
+    if (ruta === '/__puerta/canjear') {
+      if (!lectura) return enviar(res, paginas.peticionMala(405));
+      const volver = url.searchParams.get('volver');
+      if (volver !== null && !volverValido(volver)) return enviar(res, paginas.peticionMala());
+      const ip = ipDe(req);
+      const pase = pases.canjear(url.searchParams.get('vale') ?? '', host, ip);
+      const v = pase ? pases.verificar(pase, host, ip) : null;
+      if (!pase || !v) return enviar(res, paginas.sinPase(sistema.nombre));
+      anotarVivo(v.persona, host);
+      const cab = { 'set-cookie': pases.cabeceraSetCookie(pase), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
+      if (volver === null) res.writeHead(204, cab);
+      else res.writeHead(302, { ...cab, location: volver, 'content-length': '0' });
+      res.end();
+      return;
+    }
+
+    if (ruta === '/__puerta/salto' || ruta === '/__puerta/reporte') {
+      const acceso = autenticar(contexto, req);
+      if (!acceso) return enviar(res, paginas.sinPase(sistema.nombre));
+      anotarVivo(acceso.persona, host);
+      const renovado = pases.cabeceraSetCookie(acceso.pase);
+
+      if (ruta === '/__puerta/salto') {
+        if (!lectura) return enviar(res, paginas.peticionMala(405));
+        const a = (url.searchParams.get('a') ?? '').toLowerCase();
+        const destino = /^[a-z0-9.-]{1,253}$/.test(a) ? origenes.resolver(a) : null;
+        if (!destino || destino.sistema.id !== acceso.sistema.id || a === host) {
+          return enviar(res, paginas.peticionMala(), { 'set-cookie': renovado });
+        }
+        let vale: string;
+        try {
+          vale = pases.crearVale(acceso.persona, acceso.sistema.id, a);
+        } catch {
+          return enviar(res, paginas.peticionMala(503), { 'set-cookie': renovado });
+        }
+        res.writeHead(302, {
+          location: `${esquema}://${a}/__puerta/canjear?vale=${vale}`,
+          'set-cookie': renovado,
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'content-length': '0',
+        });
+        res.end();
+        return;
+      }
+
+      // reporte del calce: solo se cuenta; el cuerpo no se guarda ni se registra
+      if (metodo !== 'POST') return enviar(res, paginas.peticionMala(405));
+      const declarado = Number(req.headers['content-length'] ?? '0');
+      const demasiado = (): void => {
+        enviar(res, paginas.peticionMala(413), { connection: 'close' });
+        req.destroy();
+      };
+      if (declarado > TOPE_REPORTE) return demasiado();
+      let n = 0;
+      req.on('data', (t: Buffer) => {
+        n += t.length;
+        if (n > TOPE_REPORTE && !res.headersSent) demasiado();
+      });
+      req.on('end', () => {
+        if (res.headersSent) return;
+        reportes.set(acceso.sistema.id, (reportes.get(acceso.sistema.id) ?? 0) + 1);
+        res.writeHead(204, { 'set-cookie': renovado, 'cache-control': 'no-store' });
+        res.end();
+      });
+      req.on('error', () => res.destroy());
+      return;
+    }
+
+    enviar(res, paginas.noEncontrado());
+  };
+
+  const atender = (req: IncomingMessage, res: ServerResponse): void => {
+    const metodo = req.method ?? 'GET';
+    if (metodo === 'CONNECT' || metodo === 'TRACE' || metodo === 'TRACK') {
+      req.resume();
+      return enviar(res, paginas.peticionMala(405));
+    }
+    const host = hostDe(req);
+    const crudo = req.url ?? '';
+    if (!crudo.startsWith('/')) {
+      req.resume();
+      return enviar(res, paginas.peticionMala());
+    }
+    let url: URL;
+    try {
+      url = new URL(crudo, 'http://puerta.invalid');
+    } catch {
+      req.resume();
+      return enviar(res, paginas.peticionMala());
+    }
+
+    if (host === `salud.${dominio}`) {
+      req.resume();
+      if (url.pathname !== '/__puerta/salud' || metodo !== 'GET') return enviar(res, paginas.noEncontrado());
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, sesiones: sesiones.activas(), rss: process.memoryUsage().rss }));
+      return;
+    }
+
+    const destino = origenes.resolver(host);
+    if (!destino) {
+      req.resume();
+      return enviar(res, paginas.noEncontrado());
+    }
+    if (prefijoReservado(url.pathname)) {
+      if (url.pathname !== '/__puerta/reporte') req.resume();
+      return propias(req, res, host, destino.sistema, url);
+    }
+    // el WebSocket lo atiende el manejador de `upgrade`; nunca se reenvia como HTTP plano
+    if (String(req.headers.upgrade ?? '').toLowerCase().includes('websocket')) {
+      req.resume();
+      return enviar(res, { estado: 426, html: paginas.peticionMala().html });
+    }
+    const acceso = autenticar(contexto, req);
+    if (!acceso) {
+      req.resume();
+      return enviar(res, paginas.sinPase(destino.sistema.nombre));
+    }
+    anotarVivo(acceso.persona, host);
+    void reenviar(
+      {
+        ...contexto,
+        esquema,
+        salida,
+        calce: calce.ruta,
+        hermanosSinPase,
+        alSalir: (persona, idSistema) => {
+          sesiones.cerrar(persona, idSistema);
+          pases.revocar(persona, idSistema);
+          olvidar(persona, idSistema);
+        },
+        puedeReentrar,
+        anotar: (l) => registro.anotar(l),
+      },
+      acceso,
+      req,
+      res,
+    ).catch(() => res.destroy());
+  };
+
+  // requestTimeout 0: una subida grande y lenta no se corta a los 300 s; headersTimeout sigue en 60 s
+  const servidor = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, atender);
+  servidor.on('clientError', (_e, socket) => socket.destroy());
+  await new Promise<void>((res, rej) => {
+    servidor.once('error', rej);
+    servidor.listen(o.puerto, '127.0.0.1', () => res());
+  });
+  const puerto = (servidor.address() as AddressInfo).port;
+
+  let cerrada: Promise<void> | null = null;
+  return {
+    puerto,
+    pases,
+    sesiones,
+    origenes,
+    contexto,
+    reportes: () => new Map(reportes),
+    cerrar() {
+      cerrada ??= (async () => {
+        await new Promise<void>((res) => {
+          servidor.close(() => res());
+          servidor.closeAllConnections();
+        });
+        sesiones.detener();
+        sesiones.cerrarTodas();
+        await entradas.cerrar();
+        await Promise.all([...salidas.values()].map((d) => d.destroy().catch(() => undefined)));
+        await registro.cerrar();
+      })();
+      return cerrada;
+    },
+  };
+}

@@ -184,6 +184,11 @@ export class Sesiones {
     }
   }
 
+  // Cierra todas las sesiones (al apagar la puerta).
+  cerrarTodas(): void {
+    for (const k of [...this.casillas.keys()]) this.cerrar(k.split('\u0000')[0]!);
+  }
+
   activas(): number {
     let n = 0;
     for (const c of this.casillas.values()) if (c.sesion && !c.caida) n++;

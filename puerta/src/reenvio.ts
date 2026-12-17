@@ -1,0 +1,347 @@
+// Reenvio en flujo de una peticion autenticada al sistema real y de su respuesta a la persona.
+// Los cuerpos nunca se acumulan: pipeline con contrapresion en ambos sentidos.
+import { randomBytes } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline, Transform, type Readable } from 'node:stream';
+import { Cookie } from 'tough-cookie';
+import { request, type Dispatcher } from 'undici';
+import { haciaPersona, haciaReal } from './cabeceras.js';
+import type { Origenes } from './origenes.js';
+import * as paginas from './paginas.js';
+import { COOKIE_PASE, type Pases } from './pases.js';
+import { rutaParaRegistro, type LineaRegistro } from './registro.js';
+import { reescritor, type Hallazgos } from './reescribir.js';
+import { pareceCaida, type Sesion, type Sesiones } from './sesiones.js';
+import { mapaDe } from './traducir.js';
+import type { Sistema } from './tipos.js';
+
+export interface Acceso {
+  persona: string;
+  sistema: Sistema;
+  origenReal: string;
+  host: string; // subdominio opaco, normalizado
+  ip: string;
+  pase: string; // valor del pase ya verificado (para reemitir su Set-Cookie)
+}
+
+export interface Reenvio {
+  origenes: Origenes;
+  pases: Pases;
+  sesiones: Sesiones;
+  esquema: 'https' | 'http';
+  salida(s: Sistema): Dispatcher;
+  calce: string; // ruta del calce
+  hermanosSinPase(persona: string, idSistema: string, host: string): string[];
+  alSalir(persona: string, idSistema: string): void;
+  puedeReentrar(persona: string, idSistema: string): boolean; // tope de reentradas (cuenta la que autoriza)
+  anotar(l: LineaRegistro): void;
+}
+
+// Peticiones de salida: no se reenvian; cierran la sesion y el pase de la persona en ese sistema.
+export const SALIR = /(^|[\/_.-])(logout|log_out|signout|sign_out|logoff|salir)([\/_.?&=-]|$)|[?&]action=logout/i;
+
+const sinConsulta = (url: string): string => {
+  const u = new URL(url);
+  return u.origin + u.pathname;
+};
+
+function lineas(v: string | string[] | undefined): string[] {
+  return Array.isArray(v) ? v : v ? [v] : [];
+}
+
+function tieneCuerpo(req: IncomingMessage): boolean {
+  if (req.headers['transfer-encoding'] !== undefined) return true;
+  const n = Number(req.headers['content-length'] ?? '0');
+  return Number.isFinite(n) && n > 0;
+}
+
+const TIEMPO = new Set(['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+function esTiempo(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  const code = (e as { code?: string }).code;
+  return (code !== undefined && TIEMPO.has(code)) || e.name === 'TimeoutError' || /tiempo permitido/.test(e.message);
+}
+
+function cookiesDelNavegador(cookie: string | undefined): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const par of (cookie ?? '').split(';')) {
+    const i = par.indexOf('=');
+    if (i <= 0) continue;
+    const k = par.slice(0, i).trim();
+    if (!m.has(k)) m.set(k, par.slice(i + 1).trim());
+  }
+  return m;
+}
+
+// Set-Cookie para el navegador: solo cookies legibles del frasco cuyo valor el navegador aun no tiene,
+// mas el borrado de las legibles que el sistema real borro. Las HttpOnly nunca salen.
+function cookiesParaNavegador(sesion: Sesion, urlReal: string, cookieNavegador: string | undefined, setCookie: string[]): string[] {
+  const tiene = cookiesDelNavegador(cookieNavegador);
+  const salida: string[] = [];
+  const presentes = new Set<string>();
+  for (const linea of sesion.frasco.paraNavegador(urlReal)) {
+    const par = linea.split(';', 1)[0]!;
+    const i = par.indexOf('=');
+    const nombre = par.slice(0, i);
+    presentes.add(nombre);
+    if (tiene.get(nombre) !== par.slice(i + 1)) salida.push(linea);
+  }
+  const ahora = Date.now();
+  for (const linea of setCookie) {
+    const c = Cookie.parse(linea, { loose: true });
+    if (!c || !c.key || c.httpOnly || c.key === COOKIE_PASE || presentes.has(c.key) || !tiene.has(c.key)) continue;
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(c.key)) continue;
+    const borra = (typeof c.maxAge === 'number' && c.maxAge <= 0) || (c.expires instanceof Date && c.expires.getTime() <= ahora);
+    if (borra) salida.push(`${c.key}=; Path=${c.path ?? '/'}; Max-Age=0; Secure`);
+  }
+  return salida;
+}
+
+export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const inicio = Date.now();
+  const { persona, sistema, origenReal } = acceso;
+  const metodo = req.method ?? 'GET';
+  const ruta = req.url ?? '/';
+  const urlReal = origenReal + ruta;
+  let bytes = 0;
+  const paseRenovado = r.pases.cabeceraSetCookie(acceso.pase);
+
+  res.once('close', () => {
+    r.anotar({
+      t: new Date(inicio).toISOString(),
+      persona,
+      sistema: sistema.id,
+      metodo,
+      ruta: rutaParaRegistro(ruta),
+      estado: res.statusCode,
+      bytes,
+      ms: Date.now() - inicio,
+    });
+  });
+
+  const pagina = (p: paginas.Pagina, cookies: string[] = [paseRenovado], extra: Record<string, string> = {}): void => {
+    req.resume();
+    bytes = Buffer.byteLength(p.html);
+    paginas.enviarPagina(res, p, { 'set-cookie': cookies, ...extra });
+  };
+
+  if (SALIR.test(ruta)) {
+    r.alSalir(persona, sistema.id);
+    return pagina(paginas.salida(sistema.nombre), [r.pases.cabeceraBorrar()]);
+  }
+
+  // si la persona se va, se aborta lo que este pendiente hacia el sistema real
+  const corte = new AbortController();
+  res.once('close', () => {
+    if (!res.writableFinished) corte.abort();
+  });
+
+  let sesion: Sesion;
+  try {
+    sesion = await r.sesiones.de(persona, sistema);
+  } catch {
+    // ErrorEntrada u otro: la persona solo ve el texto fijo, nunca el motivo ni la pila
+    if (res.destroyed) return;
+    return pagina(paginas.entradaFallida(sistema.nombre));
+  }
+  if (res.destroyed) return;
+
+  const mapa = mapaDe(r.origenes, sistema.id, r.esquema);
+  const conCuerpo = tieneCuerpo(req);
+  const repetible = !conCuerpo && (metodo === 'GET' || metodo === 'HEAD');
+  const dispatcher = r.salida(sistema);
+
+  const redirigir = (destino: string): void => {
+    req.resume();
+    res.writeHead(302, { location: destino, 'set-cookie': [paseRenovado], 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  };
+
+  // la pagina de entrada con una sesion viva no se muestra: se va directo a la pagina de llegada
+  if (repetible && sinConsulta(urlReal) === sesion.entrada && sinConsulta(sesion.llegada) !== sesion.entrada) {
+    const destino = mapa.aPuerta(sesion.llegada);
+    if (destino) return redirigir(destino);
+  }
+
+  const pedir = (s: Sesion): Promise<Dispatcher.ResponseData> => {
+    s.frasco.sincronizar(req.headers.cookie, urlReal);
+    const cabeceras = haciaReal(req.headers, { mapa, origenReal, ua: s.ua, cookie: s.frasco.cabecera(urlReal) });
+    delete cabeceras.expect; // Node ya respondio el 100-continue; undici no lo acepta
+    return request(urlReal, {
+      method: metodo as Dispatcher.HttpMethod,
+      headers: cabeceras,
+      dispatcher,
+      signal: corte.signal,
+      ...(conCuerpo ? { body: req as Readable } : {}),
+    });
+  };
+
+  // guarda las cookies de la respuesta y dice si la sesion parece caida
+  const leer = (s: Sesion, resp: Dispatcher.ResponseData): { setCookie: string[]; caida: boolean } => {
+    const setCookie = lineas(resp.headers['set-cookie']);
+    const perdio = s.frasco.perdioSesion(setCookie); // antes de guardar
+    s.frasco.guardar(setCookie, urlReal);
+    const loc = resp.headers.location;
+    const caida = pareceCaida({ estado: resp.statusCode, location: typeof loc === 'string' ? loc : null, perdioSesion: perdio }, s);
+    return { setCookie, caida };
+  };
+
+  const caido = (e: unknown): void => {
+    if (res.destroyed || corte.signal.aborted) return;
+    pagina(paginas.sistemaCaido(sistema.nombre, esTiempo(e) ? 504 : 502));
+  };
+
+  let resp: Dispatcher.ResponseData;
+  try {
+    resp = await pedir(sesion);
+  } catch (e) {
+    return caido(e);
+  }
+  let leido = leer(sesion, resp);
+
+  if (leido.caida) {
+    descartar(resp.body);
+    // un sistema que parece caido tras cada entrada no provoca una tormenta de entradas a la cuenta real
+    if (!r.puedeReentrar(persona, sistema.id)) return pagina(paginas.entradaFallida(sistema.nombre));
+    const vieja = sesion;
+    r.sesiones.marcarCaida(persona, sistema.id);
+    try {
+      sesion = await r.sesiones.de(persona, sistema);
+    } catch {
+      if (res.destroyed) return;
+      return pagina(paginas.entradaFallida(sistema.nombre));
+    }
+    if (res.destroyed) return;
+    // lo que no se puede repetir (POST, PUT, ... o con cuerpo) no se manda dos veces
+    if (!repetible) return pagina(paginas.reentrada(sistema.nombre));
+    // una ruta con el token de la sesion vieja no se repite (algunos sistemas cierran la sesion nueva al verla)
+    const trasladada = trasladar(ruta, vieja, sesion);
+    if (trasladada !== null) {
+      const destino = mapa.aPuerta(origenReal + trasladada);
+      if (destino) return redirigir(destino);
+    }
+    try {
+      resp = await pedir(sesion);
+    } catch (e) {
+      return caido(e);
+    }
+    leido = leer(sesion, resp);
+    if (leido.caida) {
+      // la direccion no sirve con la sesion nueva: a la pagina de llegada
+      descartar(resp.body);
+      const destino = sinConsulta(urlReal) === sinConsulta(sesion.llegada) ? null : mapa.aPuerta(sesion.llegada);
+      if (destino) return redirigir(destino);
+      return pagina(paginas.entradaFallida(sistema.nombre));
+    }
+  }
+
+  const nonce = randomBytes(16).toString('base64');
+  const { cabeceras, fuera } = haciaPersona(resp.headers, { mapa, nonceCalce: nonce, origenReal });
+  const cookies = [paseRenovado, ...cookiesParaNavegador(sesion, urlReal, req.headers.cookie, leido.setCookie)];
+
+  // la pagina de «quiere llevarte» reemplaza una redireccion o una recarga hacia fuera; en otra respuesta
+  // (201 con Location, por ejemplo) solo se quita la cabecera
+  const redirige = resp.statusCode >= 300 && resp.statusCode < 400;
+  const recargaFuera = resp.headers.refresh !== undefined && cabeceras.refresh === undefined;
+  if (fuera !== null && (redirige || recargaFuera)) {
+    descartar(resp.body);
+    return pagina(paginas.destinoDeFuera(sistema.nombre, fuera), cookies);
+  }
+
+  const sinCuerpo = metodo === 'HEAD' || resp.statusCode === 204 || resp.statusCode === 304;
+  const hallazgos: Hallazgos = { campoDeClave: false };
+  // la salida HTML pasa despues por la sustitucion de origenes: con '/' como \u002f ninguna forma de un
+  // origen (literal, escapada, codificada ni //host) aparece en el config y los `real` llegan intactos al calce
+  const config = JSON.stringify({ pares: mapa.pares(), hermanosSinPase: r.hermanosSinPase(persona, sistema.id, acceso.host) }).replace(
+    /\//g,
+    '\\u002f',
+  );
+  const rw = reescritor({
+    tipo: str(resp.headers['content-type']),
+    codificacion: str(resp.headers['content-encoding']),
+    mapa,
+    calce: { src: r.calce, nonce, config },
+    hallazgos,
+    origenReal,
+  });
+  if (rw === null) {
+    // cuerpo intacto: se conservan su codificacion y su largo
+    for (const k of ['content-encoding', 'content-length'] as const) {
+      const v = resp.headers[k];
+      if (v !== undefined) cabeceras[k] = v;
+    }
+  } else if (sinCuerpo) {
+    rw.destroy();
+  }
+
+  try {
+    res.writeHead(resp.statusCode, { ...cabeceras, 'set-cookie': cookies });
+  } catch {
+    descartar(resp.body);
+    rw?.destroy();
+    return caido(new Error('cabeceras invalidas'));
+  }
+
+  if (sinCuerpo) {
+    descartar(resp.body);
+    res.end();
+    return;
+  }
+
+  const contador = new Transform({
+    transform(t: Buffer, _enc, cb) {
+      bytes += t.length;
+      cb(null, t);
+    },
+  });
+  const alTerminar = (err: NodeJS.ErrnoException | null): void => {
+    if (err) {
+      // el sistema se corto a medio cuerpo, o la persona se fue: nada de un final limpio
+      res.destroy();
+      descartar(resp.body);
+      return;
+    }
+    if (hallazgos.campoDeClave && sinConsulta(urlReal) === sesion.entrada) r.sesiones.marcarCaida(persona, sistema.id);
+  };
+  if (rw) pipeline(resp.body, rw, contador, res, alTerminar);
+  else pipeline(resp.body, contador, res, alTerminar);
+}
+
+// Si la llegada cambio entre sesiones en algunos segmentos (un token de sesion en la ruta, como el cpsess
+// de cPanel), la misma ruta con esos segmentos cambiados por los nuevos; null si no aplica.
+function trasladar(ruta: string, vieja: Sesion, nueva: Sesion): string | null {
+  const a = new URL(vieja.llegada).pathname.split('/');
+  const b = new URL(nueva.llegada).pathname.split('/');
+  if (a.length !== b.length) return null;
+  const cambios = new Map<string, string>();
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    if (a[i] === '' || b[i] === '') return null;
+    cambios.set(a[i]!, b[i]!);
+  }
+  if (cambios.size === 0) return null;
+  const q = ruta.indexOf('?');
+  const camino = q < 0 ? ruta : ruta.slice(0, q);
+  let cambio = false;
+  const nuevo = camino
+    .split('/')
+    .map((seg) => {
+      const n = cambios.get(seg);
+      if (n === undefined) return seg;
+      cambio = true;
+      return n;
+    })
+    .join('/');
+  return cambio ? nuevo + (q < 0 ? '' : ruta.slice(q)) : null;
+}
+
+// Descarta un cuerpo sin leerlo (undici emite RequestAbortedError al destruirlo a medias).
+function descartar(cuerpo: Readable): void {
+  cuerpo.on('error', () => undefined);
+  cuerpo.destroy();
+}
+
+function str(v: string | string[] | undefined): string | undefined {
+  return Array.isArray(v) ? v[0] : v;
+}
+

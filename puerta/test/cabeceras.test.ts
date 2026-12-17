@@ -213,6 +213,40 @@ describe('haciaPersona', () => {
     expect(r2.cabeceras['content-security-policy']).toBe(`img-src ${H2}`);
   });
 
+  // --- Task 9: destinos de fuera que se colaban ---
+  it('Location con espacios o controles al inicio (o al final) tambien sale por fuera', () => {
+    for (const l of [' //evil.example/x', '\x00//evil.example/x', '\x1f \x0c//evil.example/x', '//evil.example/x \x00']) {
+      const r = haciaPersona({ location: l }, ctx);
+      expect(r.cabeceras).not.toHaveProperty('location');
+      expect(r.fuera).toBe('//evil.example/x');
+    }
+    const t = haciaPersona({ location: `  ${REAL}/dentro` }, ctx);
+    expect(t.cabeceras.location).toBe(`https://${H}/dentro`);
+    expect(t.fuera).toBeNull();
+  });
+
+  it('Refresh hacia un destino de fuera se quita y sale por fuera', () => {
+    for (const [v, destino] of [
+      ['0; url=https://fuera.ejemplo/x', 'https://fuera.ejemplo/x'],
+      ["5;URL='//fuera.ejemplo/y'", '//fuera.ejemplo/y'],
+      ['3, url= \x00//fuera.ejemplo', '//fuera.ejemplo'],
+      ['0;url="https://fuera.ejemplo/z"', 'https://fuera.ejemplo/z'],
+      ['1; https://fuera.ejemplo/w', 'https://fuera.ejemplo/w'],
+    ] as const) {
+      const r = haciaPersona({ refresh: v }, ctx);
+      expect(r.cabeceras, v).not.toHaveProperty('refresh');
+      expect(r.fuera, v).toBe(destino);
+    }
+  });
+
+  it('Refresh sin url o con url relativa queda; con url del sistema se traduce', () => {
+    expect(haciaPersona({ refresh: '30' }, ctx).cabeceras.refresh).toBe('30');
+    expect(haciaPersona({ refresh: '5; url=/otra?a=1' }, ctx).cabeceras.refresh).toBe('5; url=/otra?a=1');
+    const r = haciaPersona({ refresh: `2;URL='${REAL}/x'` }, ctx);
+    expect(r.cabeceras.refresh).toBe(`2; url=https://${H}/x`);
+    expect(r.fuera).toBeNull();
+  });
+
   it('content-security-policy-report-only se traduce sin nonce', () => {
     const r = haciaPersona({ 'content-security-policy-report-only': `script-src ${REAL}` }, ctx);
     expect(r.cabeceras['content-security-policy-report-only']).toBe(`script-src https://${H}`);
