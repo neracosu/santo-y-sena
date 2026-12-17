@@ -79,6 +79,19 @@ describe('reescritor: descompresion', () => {
       expect(sal.toString()).toBe(`<a href="https://${h}/x">ok</a>`);
     }
   });
+  it('deflate zlib llegando en trozos de 1 byte', async () => {
+    const html = '<a href="https://panel.cliente.com:2083/x">ok</a>';
+    const z = deflateSync(html);
+    const { rw, h } = nuevo('text/html', { codificacion: 'deflate' });
+    const sal = await correr(rw, [...z].map((b) => Buffer.from([b])));
+    expect(sal.toString()).toBe(`<a href="https://${h}/x">ok</a>`);
+  });
+  it('cuerpo vacio con gzip da salida vacia sin error', async () => {
+    for (const cod of ['gzip', 'br', 'deflate']) {
+      const { rw } = nuevo('text/html', { codificacion: cod });
+      expect((await correr(rw, [])).length).toBe(0);
+    }
+  });
   it('un gzip corrupto da error en el flujo', async () => {
     const { rw } = nuevo('text/html', { codificacion: 'gzip' });
     await expect(correr(rw, [Buffer.from('esto no es gzip')])).rejects.toThrow();
@@ -303,6 +316,29 @@ describe('reescritor: bytes fuera de ASCII', () => {
     const { rw } = nuevo('text/html');
     const sal = await correr(rw, [html.subarray(0, 50), html.subarray(50, 200), html.subarray(200)]);
     expect(sal.equals(html)).toBe(true);
+  });
+});
+
+describe('reescritor: resto acotado', () => {
+  it('https:// seguido de 2 MB sin separadores no acumula el resto ni se vuelve cuadratico', async () => {
+    for (const prefijo of ['https://', '//', 'https:\\/\\/']) {
+      const { rw } = nuevo('text/css');
+      const resto = () => (rw as unknown as { sust: { resto: string } }).sust.resto.length;
+      let mayor = 0;
+      let total = 0;
+      rw.on('data', (d: Buffer) => (total += d.length));
+      const t0 = Date.now();
+      const trozo = Buffer.alloc(1024, 97);
+      rw.write(prefijo);
+      for (let i = 0; i < 2048; i++) {
+        await new Promise<void>((r) => rw.write(trozo, () => r()));
+        mayor = Math.max(mayor, resto());
+      }
+      await new Promise<void>((r) => rw.end(() => r()));
+      expect(mayor, prefijo).toBeLessThan(2500);
+      expect(total).toBe(prefijo.length + 2048 * 1024);
+      expect(Date.now() - t0).toBeLessThan(2000);
+    }
   });
 });
 

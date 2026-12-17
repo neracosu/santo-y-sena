@@ -76,13 +76,13 @@ const VENTANA_MINIMA = 1024;
 const TOPE_VISTOS = 4096;
 
 // esquema://host[:puerto] en forma literal, escapada (https:\/\/) o codificada (https%3A%2F%2F)
-const DESCUBRE = /(https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)((?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+)(?:(?::|%3A)(\d{1,5}))?/gi;
+const DESCUBRE = /(https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)((?:[A-Za-z0-9-]{1,63}\.){0,3}[A-Za-z0-9-]{1,63})(?:(?::|%3A)(\d{1,5}))?/gi;
 
 // cualquier inicio posible de un origen, con o sin esquema
-const FRONTERA = /(?:(?:https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)|\/\/)(?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(?:(?::|%3A)\d{1,5})?/gi;
+const FRONTERA = /(?:(?:https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)|\/\/)(?:[A-Za-z0-9-]{1,63}\.){0,3}[A-Za-z0-9-]{1,63}(?:(?::|%3A)\d{1,5})?/gi;
 
 class Sustituidor {
-  private resto = '';
+  private resto = ''; // lo retenido: acotado por la ventana mas el largo de un origen
   private readonly vistos = new Set<string>();
 
   constructor(private readonly mapa: Mapa) {}
@@ -178,6 +178,7 @@ class Reescritura extends Transform {
   private liberado = false;
   private descompresor: Transform | undefined;
   private listo: Promise<void> | undefined;
+  private inicio: Buffer = Buffer.alloc(0); // primeros bytes mientras se decide el descompresor
 
   constructor(base: string, private readonly fabrica: Fabrica | undefined, private readonly o: OpcionesReescritor) {
     super();
@@ -228,7 +229,7 @@ class Reescritura extends Transform {
     } catch {
       // se queda en https
     }
-    const relativas = /(?:^|[\s,;=])\/\/((?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(?::\d{1,5})?)/g;
+    const relativas = /(?:^|[\s,;=])\/\/((?:[A-Za-z0-9-]{1,63}\.){0,3}[A-Za-z0-9-]{1,63}(?::\d{1,5})?)/g;
     const descubrirRelativas = (valor: string) => {
       for (const m of valor.matchAll(relativas)) this.sust.descubrirOrigen(`${esquemaBase}//${m[1]!.toLowerCase()}`);
     };
@@ -333,12 +334,26 @@ class Reescritura extends Transform {
   }
 
   override _transform(trozo: Buffer, _enc: BufferEncoding, cb: (e?: Error | null) => void): void {
-    if (this.fabrica) (this.descompresor ?? this.armarDescompresor(trozo)).write(trozo, (err) => cb(err));
-    else this.alimentar(trozo).then(() => cb(), cb);
+    if (this.fabrica) {
+      if (this.descompresor) {
+        this.descompresor.write(trozo, (err) => cb(err));
+        return;
+      }
+      // deflate se decide por los dos primeros bytes: se espera a tenerlos
+      this.inicio = Buffer.concat([this.inicio, trozo]);
+      if (this.inicio.length < 2) return cb();
+      const todo = this.inicio;
+      this.inicio = Buffer.alloc(0);
+      this.armarDescompresor(todo).write(todo, (err) => cb(err));
+    } else this.alimentar(trozo).then(() => cb(), cb);
   }
 
   override _flush(cb: (e?: Error | null) => void): void {
     const fin = async () => {
+      if (this.fabrica && !this.descompresor && this.inicio.length > 0) {
+        this.armarDescompresor(this.inicio).write(this.inicio);
+        this.inicio = Buffer.alloc(0);
+      }
       if (this.descompresor) {
         this.descompresor.end();
         await this.listo;
