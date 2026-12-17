@@ -61,8 +61,8 @@ type pskey.    (* privada P-256 (passkey o llave de lectura P-256) *)
 type ppkey.    (* publica P-256 (spki) *)
 
 const et_desbloqueo: bitstring.     (* "SyS v1 desbloqueo" *)
-const et_ktel: bitstring.           (* "SyS v1 ktel" *)
-const et_relevo: bitstring.         (* "SyS v1 relevo" *)
+const et_ktel: bitstring.           (* "SyS v1 relevo" || "ktel" *)
+const et_relevo: bitstring.         (* "SyS v1 relevo" || "solicitud" (o "generada") *)
 const et_ranura: bitstring.         (* "SyS v1 ranura" *)
 const et_webauthn: bitstring.       (* rpIdHash, marcas UP y UV, tipo y origen fijos *)
 const vacio: bitstring.
@@ -115,8 +115,8 @@ reduc forall skR: skey, skS: skey, i: bitstring, p: key;
 
 (* ---------- Eventos ---------- *)
 
-event PersonaConfirma(ppkey).
-event AgenteEmpareja(ppkey).
+event PersonaConfirma(bitstring, ppkey).   (* idSesion, spki *)
+event AgenteEmpareja(bitstring, ppkey).
 event TelefonoAprueba(bitstring, bitstring, bitstring).
 event AgenteAcepta(bitstring, bitstring, bitstring).
 event AgenteDesbloquea(bitstring).
@@ -131,7 +131,7 @@ query attacker(dk).
    atacante abre la clave generada que el agente guarda en la boveda. *)
 query i: bitstring, t: bitstring, d: bitstring;
   inj-event(AgenteAcepta(i, t, d)) ==> inj-event(TelefonoAprueba(i, t, d)).
-query p: ppkey; event(AgenteEmpareja(p)) ==> event(PersonaConfirma(p)).
+query i: bitstring, p: ppkey; event(AgenteEmpareja(i, p)) ==> event(PersonaConfirma(i, p)).
 
 (* ---------- Agente: solicitudes de un telefono emparejado ---------- *)
 
@@ -181,10 +181,11 @@ let Emparejar(skA: skey) =
   in(c, (=ids, spki: ppkey, cred: bitstring, pkL: pkey, pkLp: ppkey, pkE: pkey, mac: bitstring));
   let tr = (ids, pka, spki, cred, pkL, pkLp, pkE) in
   if mac = hmac(secreto, tr) then
-  (* la persona escribe el codigo que ve en el telefono *)
+  (* la persona escribe el codigo que ve en el telefono, por la misma
+     conexion que presento la frase (no hay operacion de codigo suelta) *)
   in(entrada, (=op_codigo, =ids, cod: bitstring));
   if cod = codigo_emp(secreto, tr) then
-  event AgenteEmpareja(spki);
+  event AgenteEmpareja(ids, spki);
   new k_tel: key;
   new n_ranura: bitstring;
   let ranura = aead_cifrar(k_tel, n_ranura, kb(dk), (et_ranura, cab_boveda)) in
@@ -200,7 +201,7 @@ let Persona =
   out(qr, (ids, pka, secreto));
   in(pantalla, (=ids, cod: bitstring, spki: ppkey));
   (* compara a la vista: confirma la passkey del telefono que tiene en la mano *)
-  event PersonaConfirma(spki);
+  event PersonaConfirma(ids, spki);
   out(sock, (op_codigo, ids, cod)).
 
 (* ---------- Telefono ---------- *)

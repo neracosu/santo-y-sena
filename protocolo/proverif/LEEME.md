@@ -167,7 +167,7 @@ RESULT not attacker(k_tel[...]) is true.
 RESULT not attacker(dk[]) is true.
 RESULT not attacker(clave_generada[...]) is true.
 RESULT inj-event(AgenteAcepta(i,t,d_2)) ==> inj-event(TelefonoAprueba(i,t,d_2)) is true.
-RESULT event(AgenteEmpareja(p)) ==> event(PersonaConfirma(p)) is true.
+RESULT event(AgenteEmpareja(i,p)) ==> event(PersonaConfirma(i,p)) is true.
 ```
 
 Cada archivo tarda menos de 2 segundos.
@@ -181,8 +181,9 @@ Cada archivo tarda menos de 2 segundos.
   viajan en claro (en la especificación van además en HPKE para `pkAgente`): el atacante ve más que en la realidad.
 - **Persona**: escribe la frase por su conexión al socket (canal privado `sock`), lee el enlace en su terminal
   (`terminal`), se lo muestra al teléfono (`qr`), lee el código en la pantalla del teléfono (`pantalla`) y lo escribe
-  en `sock`. El evento `PersonaConfirma(spki)` dice «la persona confirmó el código del teléfono que tiene en la mano,
-  cuya passkey es `spki`». Los cuatro canales son privados: ni el relevo ni la IA los leen ni los escriben.
+  en `sock`. El evento `PersonaConfirma(idSesion, spki)` dice «en la sesión `idSesion`, la persona confirmó el código del
+  teléfono que tiene en la mano, cuya passkey es `spki`». El agente acepta el código solo por la conexión que
+  presentó la frase (§11.4). Los cuatro canales son privados: ni el relevo ni la IA los leen ni los escriben.
 - **Agente**: una clave X25519 `skAgente`. Por cada emparejamiento (por la conexión de la persona o por la de la IA,
   elegida con el canal privado `conexion` para que el proceso se escriba una vez): exige la frase, crea `idSesion` y
   `secreto`, verifica el `mac`, pide el código por la **misma** conexión, lo compara, crea `K_tel`, publica la ranura
@@ -228,7 +229,7 @@ Cada archivo tarda menos de 2 segundos.
 `alcance-local.pv` es el modelo con consultas de alcanzabilidad; cada una da «A trace has been found»:
 
 ```
-RESULT not event(AgenteEmpareja(p)) is false.
+RESULT not event(AgenteEmpareja(i,p)) is false.
 RESULT not event(TelefonoAprueba(i,t,d_2)) is false.
 RESULT not event(AgenteAcepta(i,t,d_2)) is false.
 RESULT not event(AgenteDesbloquea(i)) is false.

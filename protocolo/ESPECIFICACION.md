@@ -369,13 +369,14 @@ Etiquetas nuevas (cadenas ASCII exactas, sin byte nulo final, distintas de las d
 | `SyS v1 desbloqueo` | prefijo del `info` de HPKE de `K_tel` en un `desbloquear` (seguido de `id`) |
 | `SyS v1 emparejar` | `info` del HKDF del código de emparejamiento |
 | `SyS v1 prf` | entrada de la PRF: `eval.first = SHA-256("SyS v1 prf")` |
-| `SyS v1 ktel` | `info` del HKDF de `llavePrf`; prefijo del `info` de HPKE de `K_tel` al emparejar (seguido de `idSesion`) |
+| `SyS v1 ktel` | `info` del HKDF de `llavePrf` |
 | `SyS v1 ranura` | prefijo del `aad` de cada ranura de la bóveda v2 |
-| `SyS v1 relevo` | `info` de HPKE de los mensajes entre buzones (sola o seguida de `id`); prefijo de lo que se firma ante el relevo y de los mensajes de control |
+| `SyS v1 relevo` | prefijo del `info` de HPKE de los mensajes entre buzones (seguido del tipo `t` en ASCII, §11.8); prefijo de lo que se firma ante el relevo y de los mensajes de control |
 
-`SyS v1 ktel` y `SyS v1 relevo` tienen más de un uso, siempre en primitivas distintas: un HKDF directo frente a
-HPKE (que antepone sus propias etiquetas `HPKE-v1` en cada extracción y expansión), o una firma frente a HPKE.
-Ninguna entrada de un uso puede tomarse por la de otro. Dentro de las firmas con la etiqueta `SyS v1 relevo`, lo
+`SyS v1 relevo` tiene más de un uso, siempre en primitivas distintas: HPKE (que antepone sus propias etiquetas
+`HPKE-v1` en cada extracción y expansión) frente a una firma. Ninguna entrada de un uso puede tomarse por la de otro.
+Entre los mensajes HPKE, el tipo `t` que sigue a la etiqueta separa los dominios: un cifrado de un tipo no abre como
+de otro. Dentro de las firmas con la etiqueta `SyS v1 relevo`, lo
 que la sigue distingue el uso (§11.8).
 
 ### 11.3 Claves del teléfono y PRF
@@ -442,7 +443,11 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
    que `spki` es P-256 (prefijo SPKI fijo) y `mac` en tiempo constante. Si `mac` no coincide, descarta el mensaje y
    lo avisa en la terminal **sin mostrar ni pedir código**; la sesión sigue esperando hasta vencer. El primer
    mensaje válido fija la transcripción; los siguientes se descartan. Entonces la CLI pide «Escribe el código de
-   6 dígitos que ves en el teléfono»: **la persona lo escribe** (no basta un «sí»). Se quitan espacios y guiones;
+   6 dígitos que ves en el teléfono»: **la persona lo escribe** (no basta un «sí»).
+   El agente DEBE aceptar el código **solo por la misma conexión al socket** que presentó la frase para esa sesión
+   de emparejar, y DEBE ignorar (y registrar) un código que llegue por cualquier otra conexión. No existe una
+   operación `codigo` suelta: el código es parte del diálogo de `emparejar` en esa conexión. Así la IA, que no
+   conoce la frase, no puede escribir el código de una sesión ajena (el modelo lo supone, §11.12). Se quitan espacios y guiones;
    si no quedan exactamente 6 dígitos, se vuelve a pedir sin gastar el intento. Hay **un solo intento**: si no
    coincide, la sesión se cierra y no se crea nada («El código no coincide; no se emparejó nada»).
 4. **Entrega de `K_tel`.** Si coincide, el agente genera `K_tel` (32 bytes al azar) e `idTel` (8 bytes al azar en
@@ -451,7 +456,7 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
 
    ```
    enc, ct = HPKE.SealAuth(pkR = pkEntregaX25519, skS = skAgente,
-                           info = "SyS v1 ktel" ‖ idSesion, aad = vacío, pt = K_tel)
+                           info = "SyS v1 relevo" ‖ "ktel" ‖ idSesion, aad = vacío, pt = K_tel)
    {"t": "ktel", "sesion", "idTel", "enc", "ct"}
    ```
 
@@ -498,7 +503,7 @@ UTF-8 válido. El `challenge` se calcula sobre los bytes recibidos, sin volver a
 **Envío.** Para cada teléfono emparejado, el agente deja en su `buzonTel`:
 
 ```
-enc, ct = HPKE.SealAuth(pkR = pkLecturaX25519, skS = skAgente, info = "SyS v1 relevo", aad = vacío, pt = solicitudCanonica)
+enc, ct = HPKE.SealAuth(pkR = pkLecturaX25519, skS = skAgente, info = "SyS v1 relevo" ‖ "solicitud", aad = vacío, pt = solicitudCanonica)
 {"t": "solicitud", "enc", "ct"}
 ```
 
@@ -573,7 +578,7 @@ sin contar como rechazo de la antifatiga.
   guarda en la bóveda y la entrega **una sola vez** al teléfono que aprobó:
 
   ```
-  enc, ct = HPKE.SealAuth(pkR = pkEntregaX25519, skS = skAgente, info = "SyS v1 relevo" ‖ id, aad = vacío, pt = clave)
+  enc, ct = HPKE.SealAuth(pkR = pkEntregaX25519, skS = skAgente, info = "SyS v1 relevo" ‖ "generada" ‖ id, aad = vacío, pt = clave)
   {"t": "generada", "id", "enc", "ct"}
   ```
 
@@ -587,20 +592,43 @@ aprobación aceptada pone en cero la cuenta de rechazos.
 
 ### 11.8 Mensajes entre buzones
 
-Todos son JSON UTF-8, con los bytes en base64url sin relleno.
+Todos son JSON UTF-8, con los bytes en base64url sin relleno. **Las formas de los mensajes de esta sección y de
+§11.4–§11.7 mandan sobre las del plan de construcción**: si difieren, se sigue este texto.
 
-- **Al buzón del agente** (`emparejar`, `respuesta` y los de control): el JSON de arriba va sellado para el agente,
-  `enc, ct = HPKE.SealBase(pkR = pkAgente, info = "SyS v1 relevo", aad = vacío, pt = JSON)`, y se deja `{"enc", "ct"}`.
-  El relevo no ve ni el tipo de mensaje.
+**Separación de dominios.** Todo HPKE entre buzones usa `info = "SyS v1 relevo" ‖ ASCII(t)`, con `t` el tipo del
+mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`, `ktel`, `generada`), seguido de
+`idSesion` en `ktel` y de `id` en `generada`. Ningún `t` es prefijo de otro. El receptor DEBE abrir con el `info` del
+`t` que espera y rechazar si el `t` del JSON interior (cuando lo hay) no es el mismo.
+
+- **Al buzón del agente** (`emparejar`, `respuesta`, `bloquear`, `revocar`): el JSON de arriba va sellado para el
+  agente, `enc, ct = HPKE.SealBase(pkR = pkAgente, info = "SyS v1 relevo" ‖ t, aad = vacío, pt = JSON)`, y se deja
+  `{"t", "enc", "ct"}`. El relevo ve el tipo de mensaje, no su contenido.
 - **Al buzón del teléfono**: `solicitud` (§11.5), `ktel` (§11.4), `generada` (§11.7), `resuelta` (en claro: solo
-  lleva `id`) y `{"t": "estado", "enc", "ct"}`, con el estado (bóveda abierta o no y permisos vigentes) sellado como
-  una solicitud (`SealAuth` para `pkLecturaX25519`, `info = "SyS v1 relevo"`).
+  lleva `id`) y `{"t": "estado", "enc", "ct"}`, sellado como una solicitud (`SealAuth` para `pkLecturaX25519`,
+  `info = "SyS v1 relevo" ‖ "estado"`), con este texto plano exacto:
+
+  ```
+  {"t": "estado", "desbloqueada": <bool>, "permisos": [{"alias": <string>, "vence": <string ISO-8601 UTC | null>}]}
+  ```
+
+  `vence` es la hora en que el permiso deja de valer si se conoce (el bloqueo automático), o `null`.
 - **Control desde el teléfono** (bajar privilegios no cuesta huella): `{"t": "bloquear", "ts", "firmaLectura"}` y
   `{"t": "revocar", "alias", "ts", "firmaLectura"}`, con `firmaLectura` de la llave de lectura P-256 sobre
   `"SyS v1 relevo" ‖ uint64_be(ts) ‖ campo(t) ‖ campo(alias)` (`alias` vacío en `bloquear`). El agente los acepta
   solo de un teléfono emparejado, con `ts` a ±120 s de su reloj y mayor que el último `ts` aceptado de ese teléfono.
   Uno falso o repetido solo podría bloquear o revocar: nunca da acceso.
-- **Ante el relevo**, el dueño de un buzón firma `"SyS v1 relevo" ‖ método ‖ ruta ‖ ts ‖ SHA-256(cuerpo)`. El método
+- **Ante el relevo**, el dueño de un buzón firma exactamente estos bytes:
+
+  ```
+  "SyS v1 relevo" ‖ método ‖ ruta ‖ uint64_be(ts) ‖ SHA-256(cuerpo)
+  ```
+
+  `método` en ASCII (`GET`, `POST`, `PUT`, `DELETE`); `ruta` en ASCII, exacta, con el prefijo `/api` y sin la query
+  (`/api/buzon/<id>/mensajes`); `ts` en milisegundos Unix; `SHA-256` del cuerpo tal cual se envía, o de la cadena
+  vacía si no hay cuerpo. Va en la cabecera `x-santo-firma: <ts en decimal, ms>.<firma en base64url>`. Algoritmo según
+  el dueño del buzón: el del agente, **Ed25519** (firma de 64 bytes); el del teléfono, **ECDSA P-256 con SHA-256**
+  sobre esos bytes, firma IEEE P1363 (`r ‖ s`, 64 bytes, la que da WebCrypto). El relevo acepta `ts` a ±120 s de su
+  reloj y cada firma **una sola vez** por buzón. El método
   empieza por una letra ASCII y `uint64_be(ts)` de un tiempo actual empieza por `0x00`: las dos firmas de la llave de
   lectura que llevan esta etiqueta no se confunden, y la de un rechazo (32 bytes sin etiqueta) tampoco.
 
@@ -645,6 +673,10 @@ No cubre:
   teléfono emparejado.
 - **Adivinar el código**: con el enlace filtrado, 1 en 10⁶ por sesión (un intento por sesión).
 - **Disponibilidad**: el relevo puede retrasar, borrar o fabricar `resuelta`.
+- **Olvidar no rota `DK`**: `santo olvidar` quita la ranura `tel:<idTel>`, pero `DK` sigue siendo la misma. La
+  `K_tel` de un teléfono olvidado todavía abre las copias anteriores de la bóveda que tengan su ranura (el `.bak`,
+  respaldos). Rotar `DK` exigiría volver a cifrar las ranuras de los demás teléfonos, cuya `K_tel` el agente no tiene:
+  habría que emparejarlos de nuevo. Quien pierde un teléfono debe borrar esas copias.
 
 ### 11.11 Fase 2: aprobaciones ES256
 

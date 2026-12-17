@@ -71,7 +71,7 @@ l2='RESULT not attacker(dk[]) is'
 l3='RESULT not attacker(clave_generada[]) is'
 l4='RESULT inj-event(AgenteAcepta(i,t,d_2)) ==> inj-event(TelefonoAprueba(i,t,d_2)) is'
 l4n='event(AgenteAcepta(i,t,d_2)) ==> event(TelefonoAprueba(i,t,d_2)) is'
-l5='RESULT event(AgenteEmpareja(p)) ==> event(PersonaConfirma(p)) is'
+l5='RESULT event(AgenteEmpareja(i,p)) ==> event(PersonaConfirma(i,p)) is'
 
 # esperado_local <k_tel> <dk> <clave> <inj> <no-inj> <empareja>; clave "-" la omite
 esperado_local() {
@@ -96,7 +96,7 @@ verificar mutantes/local-sin-autenticar-solicitud.pv "$(esperado_local false fal
 verificar mutantes/local-sin-id-en-desbloqueo.pv    "$(esperado_local true true true true true true)"
 
 verificar alcance-local.pv "$(printf '%s\n' \
-  'RESULT not event(AgenteEmpareja(p)) is false.' \
+  'RESULT not event(AgenteEmpareja(i,p)) is false.' \
   'RESULT not event(TelefonoAprueba(i,t,d_2)) is false.' \
   'RESULT not event(AgenteAcepta(i,t,d_2)) is false.' \
   'RESULT not event(AgenteDesbloquea(i)) is false.')"
