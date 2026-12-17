@@ -1,5 +1,5 @@
 import type { Readable, Writable } from 'node:stream';
-import { pedir, type Pedido, type Respuesta } from '../protocolo.js';
+import { ESPERANDO_TELEFONO, pedir, type Pedido, type Respuesta } from '../protocolo.js';
 import { rutas } from '../config.js';
 
 // ---- entrada y salida de la CLI (inyectables en las pruebas) ----
@@ -87,13 +87,42 @@ export function rutaSocket(): string {
 }
 
 // Pedido simple al agente; un fallo de conexion se vuelve un ErrorCli legible.
-export async function pedirAgente(p: Pedido): Promise<Respuesta> {
+export async function pedirAgente(p: Pedido, alOtro?: Parameters<typeof pedir>[2]): Promise<Respuesta> {
   const socket = rutaSocket();
   try {
-    return await pedir(socket, p);
+    return await pedir(socket, p, alOtro);
   } catch {
     throw noConecta(socket);
   }
+}
+
+// Motivos por los que, sin la aprobacion del telefono, se le ofrece la frase a la persona.
+const RESPALDO_FRASE = new Set(['relevo', 'pausa', 'freno', 'sin-telefono', 'bloqueada']);
+
+/**
+ * Pide al agente algo que aprueba el telefono (sin frase). Mientras espera, avisa en stderr. Devuelve
+ * true si se aprobo; false si conviene seguir con la frase (y ya dijo por que); si se rechazo o no hubo
+ * respuesta, termina con el mensaje del agente.
+ */
+export async function pedirConTelefono(p: Pedido, io: IoCompleta): Promise<boolean> {
+  const r = await pedirAgente(p, (m) => {
+    if (m.t === 'esperando') linea(io.error, ESPERANDO_TELEFONO);
+  });
+  if (r.ok) return true;
+  if (r.motivo !== undefined && RESPALDO_FRASE.has(r.motivo)) {
+    linea(io.error, r.mensaje);
+    return false;
+  }
+  throw new ErrorCli(r.mensaje);
+}
+
+/** ¿Hay telefonos emparejados (y la boveda esta abierta, si se pide)? */
+export async function hayTelefono(o: { abierta?: boolean } = {}): Promise<boolean> {
+  const r = await pedirAgente({ op: 'estado' });
+  if (!r.ok) return false;
+  const e = r.datos as { telefonos?: unknown; desbloqueada?: unknown; hayBoveda?: unknown };
+  if (typeof e.telefonos !== 'number' || e.telefonos < 1 || e.hayBoveda !== true) return false;
+  return o.abierta ? e.desbloqueada === true : true;
 }
 
 // Pide y exige ok; si el agente rechaza, su mensaje termina el comando con codigo 1.

@@ -136,6 +136,11 @@ describe('servidor mcp', () => {
     expect(http.description).toContain('prefijo base');
   });
 
+  it('no ofrece agregar, emparejar, desbloquear ni nada de la boveda o los telefonos', async () => {
+    const nombres = (await cliente!.listTools()).tools.map((t) => t.name);
+    for (const n of nombres) expect(n).not.toMatch(/agregar|emparejar|desbloquear|permitir|dispositivos|olvidar|quitar/);
+  });
+
   it('lista no contiene secretos y muestra alias y destino', async () => {
     const r = await llamar('lista', {});
     expect(r.error).toBe(false);

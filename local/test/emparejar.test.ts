@@ -223,7 +223,8 @@ describe('emparejar', () => {
     expect((await t.tel.datosPublicos())?.buzonTel).toBe(tels[0]!.buzonTel);
 
     // el telefono recibe K_tel y queda listo con ese idTel
-    expect(await t.tel.recibir(0)).toEqual([{ t: 'emparejado' }]);
+    // (tras emparejar, el agente tambien le manda su estado: Task 8)
+    expect((await t.tel.recibir(0)).filter((e) => e.t !== 'estado')).toEqual([{ t: 'emparejado' }]);
     expect(await t.tel.fase()).toBe('listo');
     expect((await t.tel.datosPublicos())?.idTel).toBe(id);
 

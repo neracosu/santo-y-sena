@@ -4,6 +4,9 @@ import type { Entrada } from './boveda.js';
 
 export const TOPE_LINEA = 1024 * 1024;
 
+/** Lo que ven la CLI (en stderr) y el MCP mientras el agente espera la aprobacion del telefono. */
+export const ESPERANDO_TELEFONO = 'Esperando tu aprobación en el teléfono…';
+
 export type UsoTipo = 'ssh' | 'ssh-envoltura' | 'mysql' | 'mysqldump' | 'http';
 
 export type Pedido =
@@ -11,8 +14,10 @@ export type Pedido =
   | { op: 'lista' }
   | { op: 'registro'; ultimos: number }
   | { op: 'bloquear' }
-  | { op: 'iniciar' | 'desbloquear'; frase: string }
-  | { op: 'agregar'; frase: string; entrada: Entrada }
+  | { op: 'iniciar'; frase: string }
+  // sin frase: lo aprueba el telefono (11.7)
+  | { op: 'desbloquear'; frase?: string }
+  | { op: 'agregar'; frase?: string; entrada: Entrada }
   | { op: 'quitar'; frase: string; alias: string }
   | { op: 'permitir'; frase: string; alias: string; minutos?: number }
   | { op: 'revocar'; alias: string }
@@ -29,7 +34,13 @@ export type Pedido =
       limiteMs?: number;
     };
 
-export type Respuesta = { t: 'respuesta'; ok: true; datos?: unknown } | { t: 'respuesta'; ok: false; mensaje: string };
+/**
+ * `motivo` (opcional) dice por que no se obtuvo la aprobacion del telefono: la CLI lo usa para ofrecer
+ * la frase como respaldo (relevo, pausa, freno, sin-telefono).
+ */
+export type Respuesta =
+  | { t: 'respuesta'; ok: true; datos?: unknown }
+  | { t: 'respuesta'; ok: false; mensaje: string; motivo?: string };
 
 export type Mensaje =
   | { t: 'entrada'; d: string }
@@ -37,6 +48,8 @@ export type Mensaje =
   | { t: 'salida'; d: string }
   | { t: 'error'; d: string }
   | { t: 'codigo'; n: number }
+  // el agente espera la aprobacion del telefono (no final)
+  | { t: 'esperando' }
   | MensajeEmparejar
   | Respuesta;
 
@@ -93,13 +106,14 @@ function conectar(rutaSocket: string): Promise<Socket> {
   });
 }
 
-// Una conexion por pedido; devuelve la primera respuesta.
-export async function pedir(rutaSocket: string, p: Pedido): Promise<Respuesta> {
+// Una conexion por pedido; devuelve la primera respuesta. Lo que llegue antes (p. ej. `esperando`) va a `alOtro`.
+export async function pedir(rutaSocket: string, p: Pedido, alOtro?: (m: Mensaje) => void): Promise<Respuesta> {
   const s = await conectar(rutaSocket);
   try {
     enviar(s, p);
     for await (const m of lineas(s)) {
       if (m && typeof m === 'object' && (m as { t?: unknown }).t === 'respuesta') return m as Respuesta;
+      if (m && typeof m === 'object') alOtro?.(m as Mensaje);
     }
     throw new Error('el agente cerro la conexion sin responder');
   } finally {

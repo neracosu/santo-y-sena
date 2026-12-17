@@ -4,7 +4,8 @@ Para la persona (piden la frase de la bóveda en tu terminal, nunca dentro de la
 frase solo con /usr/local/bin/santo (ruta completa) desde una sesión SSH nueva: si algo tomó este
 usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo iniciar                         crea la bóveda (frase de 12 caracteres o más)
-  santo desbloquear                     abre la bóveda (se bloquea sola a las 8 h o tras 2 h sin uso)
+  santo desbloquear [--frase]           abre la bóveda (se bloquea sola a las 8 h o tras 2 h sin uso); con
+                                        un teléfono emparejado lo apruebas en el teléfono, sin frase
   santo bloquear                        la cierra, borra los permisos y corta los usos en curso
   santo agregar <ssh|mysql|http> <alias> [--archivo ruta]
                                         agrega una credencial; el secreto se escribe sin eco o se lee
@@ -21,6 +22,8 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo estado                          estado de la bóveda y de los permisos
   santo registro [n]                    los últimos n usos (20 si no dices)
 
+Con un teléfono emparejado y la bóveda abierta, santo agregar se aprueba en el teléfono, sin frase.
+
 Teléfono aprobador (también piden la frase en tu terminal):
   santo emparejar [nombre]              empareja un teléfono: muestra un código QR, lo escaneas con el
                                         teléfono y escribes aquí el código de 6 dígitos que te muestra
@@ -28,7 +31,8 @@ Teléfono aprobador (también piden la frase en tu terminal):
   santo olvidar <id>                    quita un teléfono: ya no abre la bóveda (las copias anteriores
                                         de la bóveda, como boveda.syb.bak, todavía lo tienen)
 
-Usos (los puede pedir la IA mientras haya permiso):
+Usos (los puede pedir la IA mientras haya permiso; sin permiso y con un teléfono emparejado, se pide
+la aprobación en el teléfono y se espera hasta 60 s; aprobado, vale hasta que la bóveda se bloquee):
   santo ssh <alias> [comando remoto]
   santo mysql <alias> [-e SQL] [-N] [-B] [-t] [-v] [base]      (el SQL también por la entrada: santo mysql x base < consulta.sql)
       El SQL va tal cual al servidor (una o varias sentencias); los comandos del cliente mysql

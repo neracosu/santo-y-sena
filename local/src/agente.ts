@@ -1,11 +1,13 @@
 import { crearTachador } from './tachado.js';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { existsSync, lstatSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { z } from 'zod';
 import {
   crearBoveda,
   abrirConFrase,
   abrirConDk,
+  abrirConTelefono,
   guardarConDk,
   agregarRanuraTel,
   quitarRanuraTel,
@@ -15,16 +17,19 @@ import {
   type Contenido,
   type Tipo,
 } from './boveda.js';
-import { lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
+import { ESPERANDO_TELEFONO, lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
 import type { Rutas } from './config.js';
 import { ErrorUso } from './usos/error.js';
-import { azar, b64u, type Bytes } from '@santo-y-sena/nucleo/primitivas';
+import { azar, b64u, deB64u, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nucleo/primitivas';
+import { VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
 import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
 import { guardarTelefonos, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
-  abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, normalizarCodigo, sobreKtel, type MensajeEmparejar,
+  abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, infoRelevo, normalizarCodigo, sobreKtel,
+  type MensajeEmparejar,
 } from './emparejamiento.js';
+import { abrirDelBuzon, Aprobaciones, type FilaAprobacion, type ResultadoPedir, type Viva } from './aprobaciones.js';
 
 // ---- tipos publicos ----
 
@@ -50,6 +55,8 @@ export type OpcionesAgente = {
   reloj?: () => number;
   ejecutores: Ejecutores;
   tachar?: CrearTachador;
+  /** cuanto espera un uso la aprobacion del telefono (60 s; las pruebas lo acortan) */
+  esperaAprobacionMs?: number;
 };
 
 // ---- constantes ----
@@ -71,6 +78,10 @@ const MAX_SESIONES_EMPAREJAR = 3;
 // la boveda admite 8 ranuras: la de la frase y hasta 7 telefonos (11.9)
 const MAX_TELEFONOS = 7;
 const ESPERA_BUZON_S = 25;
+/** un uso sin permiso espera la aprobacion del telefono hasta 60 s (11.7) */
+export const ESPERA_APROBACION_MS = 60_000;
+// el destino que viaja en el detalle de una solicitud (que mide hasta 4096 bytes)
+const TOPE_DESTINO = 512;
 const PAUSA_BUZON_MAX_MS = 30_000;
 
 export const MENSAJE_BLOQUEADA =
@@ -91,6 +102,18 @@ export const AVISO_MAC_MALA =
 const SIN_RELEVO =
   'No se pudo hablar con el relevo de santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
 const telNoExiste = (id: string) => `No hay ningún teléfono con el identificador «${id}». Míralos con: santo dispositivos`;
+export { ESPERANDO_TELEFONO };
+export const PEDI_APROBACION = 'Pedí aprobación en tu teléfono; vuelve a intentar.';
+export const mensajeRechazada = (alias: string) => `Rechazaste el uso de «${alias}» en el teléfono.`;
+const SIN_RELEVO_APROBAR = 'No se pudo avisar a tu teléfono: el relevo no responde.';
+const PAUSA_TEXTO = 'Se rechazaron 3 solicitudes seguidas en el teléfono; no se piden más por 10 minutos.';
+const FRENO_PENDIENTES = 'Ya hay 3 solicitudes esperando respuesta en tu teléfono; respóndelas primero.';
+const frenoAlias = (alias: string) =>
+  alias ? `Se acaba de pedir «${alias}» al teléfono; espera 20 s y vuelve a intentar.` : 'Se acaba de pedir abrir la bóveda al teléfono; espera 20 s y vuelve a intentar.';
+const respaldoUso = (alias: string, bloqueada: boolean) =>
+  bloqueada
+    ? `Pídele a la persona que corra en su terminal: santo desbloquear --frase y luego santo permitir ${alias} 2h`
+    : `Pídele a la persona que corra en su terminal: santo permitir ${alias} 2h`;
 
 // ---- validacion de pedidos (el cliente no es de confianza) ----
 
@@ -138,8 +161,9 @@ const zPedido = z.discriminatedUnion('op', [
   z.object({ op: z.literal('registro'), ultimos: z.number().int().min(1).max(100_000) }),
   z.object({ op: z.literal('bloquear') }),
   z.object({ op: z.literal('iniciar'), frase: zFrase }),
-  z.object({ op: z.literal('desbloquear'), frase: zFrase }),
-  z.object({ op: z.literal('agregar'), frase: zFrase, entrada: zEntrada }),
+  // sin frase: lo aprueba el telefono
+  z.object({ op: z.literal('desbloquear'), frase: zFrase.optional() }),
+  z.object({ op: z.literal('agregar'), frase: zFrase.optional(), entrada: zEntrada }),
   z.object({ op: z.literal('quitar'), frase: zFrase, alias: zAlias }),
   z.object({ op: z.literal('permitir'), frase: zFrase, alias: zAlias, minutos: z.number().optional() }),
   z.object({ op: z.literal('revocar'), alias: zAlias }),
@@ -158,6 +182,9 @@ const zPedido = z.discriminatedUnion('op', [
 type PedidoValido = z.infer<typeof zPedido>;
 type PedidoUsar = Extract<PedidoValido, { op: 'usar' }>;
 type PedidoEmparejar = Extract<PedidoValido, { op: 'emparejar' }>;
+type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada };
+// lo que se le pide al telefono para un uso
+type Chequeo = { listo: EntradaMem; vence: number } | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem } | { error: string; mem?: EntradaMem };
 
 // Sesion de emparejar (11.4): vive en la conexion que presento la frase. DK queda en memoria hasta
 // que termina, para escribir la ranura del telefono.
@@ -184,7 +211,20 @@ const cod = new TextEncoder();
 const dec = new TextDecoder();
 const ok = (datos?: unknown): Respuesta =>
   datos === undefined ? { t: 'respuesta', ok: true } : { t: 'respuesta', ok: true, datos };
-const falla = (mensaje: string): Respuesta => ({ t: 'respuesta', ok: false, mensaje });
+const falla = (mensaje: string, motivo?: string): Respuesta =>
+  motivo === undefined ? { t: 'respuesta', ok: false, mensaje } : { t: 'respuesta', ok: false, mensaje, motivo };
+
+/** `cli@<maquina>` o `mcp@<maquina>` (11.5): sin controles y dentro de los 255 bytes. */
+function quienPide(origen: 'cli' | 'mcp'): string {
+  let m = hostname().replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 200);
+  if (m === '') m = 'local';
+  return `${origen}@${m}`;
+}
+
+function recortar(t: string, n: number): string {
+  const c = [...t];
+  return c.length <= n ? t : c.slice(0, n - 1).join('') + '…';
+}
 
 const TIPO_DE_USO: Record<UsoTipo, Tipo> = {
   ssh: 'ssh',
@@ -298,12 +338,32 @@ export class Agente {
   private readonly sesiones = new Map<string, SesionEmparejar>();
   private relevoListo: Promise<{ disp: Dispositivo; cliente: ClienteRelevo }> | undefined;
   private escucha: AbortController | undefined;
+  // aprobaciones del telefono (11.5 a 11.8)
+  private readonly aprob: Aprobaciones;
+  private readonly esperaMs: number;
+  private nTelefonos = 0;
+  private cerrando = false;
+  private estadoProgramado = false;
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
     this.reloj = o.reloj ?? Date.now;
     this.ejecutores = o.ejecutores;
     this.tachar = o.tachar ?? crearTachador;
+    this.esperaMs = o.esperaAprobacionMs ?? ESPERA_APROBACION_MS;
+    this.aprob = new Aprobaciones({
+      reloj: () => this.ahora(),
+      relevo: () => this.relevo(),
+      telefonos: () => this.telefonos(),
+      guardarContador: (id, n) => this.guardarContador(id, n),
+      actuar: (v, tel, ktel) => this.actuar(v, tel, ktel),
+      anotar: (f) => this.anotarAprobacion(f),
+      alCambiar: () => {
+        this.asegurarEscucha();
+        this.soltarEscucha();
+      },
+      avisar: (m) => console.error('agente:', m),
+    });
   }
 
   async escuchar(): Promise<void> {
@@ -337,6 +397,8 @@ export class Agente {
   }
 
   async cerrar(): Promise<void> {
+    this.cerrando = true;
+    this.aprob.cerrar();
     if (this.temporizador) clearInterval(this.temporizador);
     this.temporizador = undefined;
     for (const ses of [...this.sesiones.values()]) this.cerrarSesion(ses);
@@ -372,8 +434,10 @@ export class Agente {
       if (t >= vence) {
         this.permisos.delete(alias);
         this.abortarUsos(alias);
+        this.avisarEstado();
       }
     }
+    this.aprob.vencer();
     for (const ses of [...this.sesiones.values()]) {
       if (t > ses.vence && ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
     }
@@ -385,12 +449,17 @@ export class Agente {
   }
 
   private bloquear(): void {
+    const cambia = this.entradas !== null || this.permisos.size > 0;
     this.abortarUsos();
     if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
     this.entradas = null;
     this.dk?.fill(0);
     this.dk = null;
     this.permisos.clear();
+    if (cambia) {
+      this.avisarEstado();
+      this.soltarEscucha();
+    }
   }
 
   private aMemoria(e: Entrada): EntradaMem {
@@ -445,8 +514,11 @@ export class Agente {
     s.once('close', () => this.conexiones.delete(s));
     let uso: { cola: ColaBytes } | undefined;
     let ses: SesionEmparejar | undefined;
+    let conTelefono = false;
     try {
       for await (const m of lineas(s)) {
+        // esperando al telefono: se sigue leyendo solo para notar si el cliente se va
+        if (conTelefono) continue;
         if (ses) {
           // el codigo solo vale por la conexion que presento la frase (11.4)
           this.codigoRecibido(ses, m);
@@ -463,7 +535,12 @@ export class Agente {
             if (!ses) return;
             continue;
           }
-          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data));
+          if ((p.data.op === 'desbloquear' || p.data.op === 'agregar') && p.data.frase === undefined) {
+            this.pedirAlTelefono(s, p.data.op === 'agregar' ? { op: 'agregar', entrada: p.data.entrada as Entrada } : { op: 'desbloquear' });
+            conTelefono = true;
+            continue;
+          }
+          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data as Exclude<PedidoValido, PedidoUsar | PedidoEmparejar>));
           uso = await this.usar(s, p.data);
           if (!uso) return;
           continue;
@@ -487,8 +564,10 @@ export class Agente {
   private async operar(p: Exclude<PedidoValido, PedidoUsar | PedidoEmparejar>): Promise<Respuesta> {
     this.revisar();
     switch (p.op) {
-      case 'estado':
-        return ok(this.estado());
+      case 'estado': {
+        const pausa = this.aprob.enPausaHasta();
+        return ok({ ...this.estado(), telefonos: this.telefonos().length, pausaHasta: pausa === null ? null : new Date(pausa).toISOString() });
+      }
       case 'lista':
         if (!this.entradas) return falla(MENSAJE_BLOQUEADA);
         return ok(
@@ -509,15 +588,15 @@ export class Agente {
         this.bloquear();
         return ok();
       case 'revocar':
-        this.permisos.delete(p.alias);
+        if (this.permisos.delete(p.alias)) this.avisarEstado();
         this.abortarUsos(p.alias);
         return ok();
       case 'iniciar':
         return this.enSerie(() => this.iniciar(p.frase));
       case 'desbloquear':
-        return this.enSerie(() => this.desbloquear(p.frase));
+        return this.enSerie(() => this.desbloquear(p.frase!));
       case 'agregar':
-        return this.enSerie(() => this.agregar(p.frase, p.entrada as Entrada));
+        return this.enSerie(() => this.agregar(p.frase!, p.entrada as Entrada));
       case 'quitar':
         return this.enSerie(() => this.quitar(p.frase, p.alias));
       case 'permitir':
@@ -529,19 +608,26 @@ export class Agente {
     }
   }
 
+  // Un permiso del telefono no vence por su cuenta (Infinity): vale hasta el bloqueo, que es su vencimiento.
   private venceIso(alias: string): string | null {
     const v = this.permisos.get(alias);
-    return v === undefined ? null : new Date(v).toISOString();
+    if (v === undefined) return null;
+    if (Number.isFinite(v)) return new Date(v).toISOString();
+    const b = this.bloqueaA();
+    return b === null ? null : new Date(b).toISOString();
+  }
+
+  private bloqueaA(): number | null {
+    return this.entradas !== null ? Math.min(this.desbloqueadaEn + BLOQUEO_TOTAL_MS, this.ultimoUso + BLOQUEO_INACTIVO_MS) : null;
   }
 
   private estado() {
     const desbloqueada = this.entradas !== null;
+    const b = this.bloqueaA();
     return {
       hayBoveda: existsSync(this.r.boveda),
       desbloqueada,
-      bloqueaA: desbloqueada
-        ? new Date(Math.min(this.desbloqueadaEn + BLOQUEO_TOTAL_MS, this.ultimoUso + BLOQUEO_INACTIVO_MS)).toISOString()
-        : null,
+      bloqueaA: b === null ? null : new Date(b).toISOString(),
       permisos: [...this.permisos.keys()].map((alias) => ({ alias, vence: this.venceIso(alias) })),
       secretosCortos: (this.entradas ?? []).filter((e) => e.secreto.length < 8).map((e) => e.alias),
       creada: this.creada(),
@@ -590,7 +676,15 @@ export class Agente {
     this.entradas = nuevas;
     this.dk = a.dk;
     this.desbloqueadaEn = this.ultimoUso = this.ahora();
+    this.refrescarTelefonos();
     return ok();
+  }
+
+  // Tras abrir la boveda: si hay telefonos, se escucha el buzon (bloquear y revocar) y se les avisa.
+  private refrescarTelefonos(): void {
+    this.telefonos();
+    this.asegurarEscucha();
+    this.avisarEstado();
   }
 
   private async agregar(frase: string, entrada: Entrada): Promise<Respuesta> {
@@ -664,7 +758,7 @@ export class Agente {
     } finally {
       a.dk.fill(0);
     }
-    this.permisos.delete(alias);
+    if (this.permisos.delete(alias)) this.avisarEstado();
     this.abortarUsos(alias);
     if (this.entradas) {
       const j = this.entradas.findIndex((e) => e.alias === alias);
@@ -693,6 +787,7 @@ export class Agente {
     const vence = this.ahora() + min * MIN;
     this.permisos.set(alias, vence);
     this.ultimoUso = this.ahora();
+    this.avisarEstado();
     return ok({ alias, vence: new Date(vence).toISOString() });
   }
 
@@ -713,13 +808,15 @@ export class Agente {
     return this.relevoListo;
   }
 
-  // El buzon se escucha mientras haga falta: por ahora, mientras haya una sesion de emparejar.
+  // El buzon se escucha mientras haga falta: hay una sesion de emparejar, una solicitud pendiente, o la
+  // boveda esta abierta y hay telefonos (para recibir bloquear y revocar; con la boveda bloqueada no hay
+  // nada que bajar, y un control viejo se rechaza por su ts).
   private necesitaBuzon(): boolean {
-    return this.sesiones.size > 0;
+    return this.sesiones.size > 0 || this.aprob.pendientes() > 0 || (this.entradas !== null && this.nTelefonos > 0);
   }
 
   private asegurarEscucha(): void {
-    if (this.escucha || !this.necesitaBuzon() || !this.servidor) return;
+    if (this.escucha || !this.necesitaBuzon() || !this.servidor || this.cerrando) return;
     const ac = new AbortController();
     this.escucha = ac;
     void this.bucleBuzon(ac.signal).finally(() => {
@@ -758,9 +855,26 @@ export class Agente {
     }
   }
 
-  // Un mensaje del buzon del agente. La Task 7 solo atiende `emparejar`; lo demas se ignora.
+  // Un mensaje del buzon del agente: emparejar (11.4), respuesta (11.6) o control (11.8).
   private async procesarBuzon(c: object): Promise<void> {
     const cuerpo = c as Record<string, unknown>;
+    if (cuerpo.t === 'respuesta' || cuerpo.t === 'bloquear' || cuerpo.t === 'revocar') {
+      const { disp } = await this.relevo();
+      const j = await abrirDelBuzon(disp.parAgente, cuerpo, cuerpo.t);
+      if (!j) return this.anotarAprobacion({ uso: `${cuerpo.t}-descartado`, alias: '-', destino: '-', origen: 'tel', resultado: 'rechazado' });
+      if (cuerpo.t === 'respuesta') return this.aprob.respuesta(j);
+      const ctl = this.aprob.control(j);
+      if (!ctl) return;
+      if (ctl.t === 'bloquear') {
+        this.bloquear();
+        this.anotarAprobacion({ uso: 'bloquear', alias: '-', destino: `tel:${ctl.tel.id}`, origen: 'tel', resultado: 'ok' });
+      } else {
+        if (this.permisos.delete(ctl.alias)) this.avisarEstado();
+        this.abortarUsos(ctl.alias);
+        this.anotarAprobacion({ uso: 'revocar', alias: ctl.alias, destino: `tel:${ctl.tel.id}`, origen: 'tel', resultado: 'ok' });
+      }
+      return;
+    }
     if (cuerpo.t !== 'emparejar') return;
     const { disp } = await this.relevo();
     const m = await abrirEmparejar(disp.parAgente, cuerpo);
@@ -929,6 +1043,7 @@ export class Agente {
         throw e;
       }
       this.anotarEmparejar('emparejar', 'ok', `tel:${idTel}`);
+      this.refrescarTelefonos();
       return ok({ id: idTel, nombre });
     } catch (e) {
       this.anotarEmparejar('emparejar', 'rechazado');
@@ -963,6 +1078,8 @@ export class Agente {
       if (!tel && !conRanura) return falla(telNoExiste(id));
       if (conRanura) await quitarRanuraTel(this.r.boveda, a.dk, id);
       if (tel) await guardarTelefonos(this.r.telefonos, lista.filter((t) => t.id !== id));
+      this.telefonos();
+      this.soltarEscucha();
       this.anotarEmparejar('olvidar', 'ok', `tel:${id}`);
       return ok({ id, nombre: tel?.nombre ?? '' });
     } catch {
@@ -981,7 +1098,7 @@ export class Agente {
     this.anotarEmparejar('codigo-ajeno', 'rechazado');
   }
 
-  // ---- usos ----
+  // ---- registro ----
 
   private anotarSeguro(f: FilaRegistro): void {
     try {
@@ -991,28 +1108,260 @@ export class Agente {
     }
   }
 
-  // Devuelve el estado del uso si se acepto; si se rechazo, responde y devuelve undefined.
-  private async usar(s: Socket, p: PedidoUsar): Promise<{ cola: ColaBytes } | undefined> {
+  // ---- aprobaciones del telefono ----
+
+  /** Telefonos emparejados (lee telefonos.json y actualiza la cuenta). */
+  private telefonos(): TelefonoGuardado[] {
+    try {
+      const l = leerTelefonos(this.r.telefonos);
+      this.nTelefonos = l.length;
+      return l;
+    } catch (e) {
+      console.error('agente: telefonos:', (e as Error).message);
+      this.nTelefonos = 0;
+      return [];
+    }
+  }
+
+  private guardarContador(idTel: string, contador: number): Promise<void> {
+    return this.enSerie(async () => {
+      const lista = leerTelefonos(this.r.telefonos);
+      const t = lista.find((x) => x.id === idTel);
+      if (!t || contador <= t.contador) return;
+      t.contador = contador;
+      await guardarTelefonos(this.r.telefonos, lista);
+    });
+  }
+
+  private anotarAprobacion(f: FilaAprobacion): void {
+    this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), codigo: null, ...f });
+  }
+
+  // Lo que se hace al aceptar una aprobacion (11.7). El telefono ya se verifico y la solicitud ya se resolvio.
+  private async actuar(v: Viva, tel: TelefonoGuardado, ktel: Bytes | null): Promise<true | string> {
+    const alias = typeof v.detalle.alias === 'string' ? v.detalle.alias : '';
+    switch (v.tipo) {
+      case 'desbloquear':
+        return this.enSerie(async () => {
+          if (!ktel) return 'La llave del teléfono no llegó; no se abrió la bóveda.';
+          let a: { dk: Uint8Array; contenido: Contenido };
+          try {
+            // la ranura del telefono de ese credId (11.9)
+            a = await abrirConTelefono(this.r.boveda, tel.id, ktel);
+          } catch {
+            return 'La llave del teléfono no abrió la bóveda; no se desbloqueó.';
+          }
+          const nuevas = a.contenido.entradas.map((e) => this.aMemoria(e));
+          if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
+          this.dk?.fill(0);
+          this.entradas = nuevas;
+          this.dk = a.dk;
+          this.desbloqueadaEn = this.ultimoUso = this.ahora();
+          // con alias, el mismo aviso da tambien el permiso (11.5)
+          if (alias && nuevas.some((e) => e.alias === alias)) this.permisos.set(alias, Infinity);
+          this.refrescarTelefonos();
+          return true;
+        });
+      case 'permiso': {
+        this.revisar();
+        if (!this.entradas) return 'La bóveda se bloqueó antes de la aprobación.';
+        if (!this.entradas.some((e) => e.alias === alias)) return noExiste(alias);
+        // vale hasta que la boveda se bloquee
+        this.permisos.set(alias, Infinity);
+        this.ultimoUso = this.ahora();
+        this.avisarEstado();
+        return true;
+      }
+      case 'agregar': {
+        const r = await this.agregarAprobado(v.datos as Entrada);
+        return r.ok ? true : r.mensaje;
+      }
+      case 'generar':
+        return 'Generar todavía no está disponible.';
+    }
+  }
+
+  // Manda el estado a los telefonos (11.8) tras un cambio. Varios cambios seguidos van en un solo envio.
+  private avisarEstado(): void {
+    if (this.cerrando || this.estadoProgramado || this.nTelefonos === 0) return;
+    this.estadoProgramado = true;
+    setImmediate(() => {
+      this.estadoProgramado = false;
+      void this.mandarEstado();
+    });
+  }
+
+  private async mandarEstado(): Promise<void> {
+    if (this.cerrando) return;
+    const tels = this.telefonos();
+    if (tels.length === 0) return;
+    const e = this.estado();
+    const texto = cod.encode(JSON.stringify({ t: 'estado', desbloqueada: e.desbloqueada, permisos: e.permisos }));
+    try {
+      const { disp, cliente } = await this.relevo();
+      await Promise.allSettled(
+        tels.map(async (t) => {
+          const x = await hpkeSellarAuth(deB64u(t.pkLecturaX25519), disp.parAgente, infoRelevo('estado'), new Uint8Array(0), texto);
+          await cliente.mandar(t.buzonTel, { t: 'estado', enc: b64u(x.enc), ct: b64u(x.ct) });
+        }),
+      );
+    } catch {
+      // sin relevo el telefono se entera en el proximo cambio
+    }
+  }
+
+  // desbloquear o agregar sin frase: lo aprueba el telefono. Responde por su cuenta; si el cliente se va,
+  // se deja de esperar (y un agregar se cancela).
+  private pedirAlTelefono(s: Socket, p: PedidoTelefono): void {
+    const ac = new AbortController();
+    s.once('close', () => ac.abort());
+    const avisar = () => enviarSiAbierto(s, { t: 'esperando' });
+    void (p.op === 'desbloquear' ? this.desbloquearConTelefono(ac.signal, avisar) : this.agregarConTelefono(p.entrada, ac.signal, avisar))
+      .catch(() => falla('No se pudo pedir la aprobación al teléfono.'))
+      .then((r) => responder(s, r));
+  }
+
+  private async desbloquearConTelefono(senal: AbortSignal, avisar: () => void): Promise<Respuesta> {
     this.revisar();
-    const hora = new Date(this.ahora()).toISOString();
-    const mem = this.entradas?.find((e) => e.alias === p.alias);
-    const fila = { hora, alias: p.alias, uso: p.uso, destino: mem ? destino(mem) : '', origen: p.origen };
-    const rechazar = async (mensaje: string) => {
-      this.anotarSeguro({ ...fila, codigo: null, resultado: 'rechazado' });
-      await responder(s, falla(mensaje));
-      return undefined;
-    };
-    if (!this.entradas) return rechazar(MENSAJE_BLOQUEADA);
-    if (!mem) return rechazar(noExiste(p.alias));
+    if (!existsSync(this.r.boveda)) return falla(SIN_BOVEDA);
+    if (this.entradas) return ok();
+    if (this.telefonos().length === 0) {
+      return falla('No hay ningún teléfono emparejado; ábrela con la frase: santo desbloquear --frase', 'sin-telefono');
+    }
+    avisar();
+    const r = await this.aprob.pedir('desbloquear', {}, quienPide('cli'), this.esperaMs, senal, { unir: true });
+    if (r.ok) return ok();
+    return falla(this.mensajeTelefono(r, 'Rechazaste abrir la bóveda en el teléfono.', 'Ábrela con la frase: santo desbloquear --frase', ''), r.motivo);
+  }
+
+  private async agregarConTelefono(entrada: Entrada, senal: AbortSignal, avisar: () => void): Promise<Respuesta> {
+    this.revisar();
+    if (!this.entradas || !this.dk) return falla('La bóveda está bloqueada; para guardar sin frase tiene que estar abierta.', 'bloqueada');
+    if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
+    if (this.entradas.some((e) => e.alias === entrada.alias)) {
+      return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
+    }
+    avisar();
+    // nunca el valor de la credencial en el detalle (11.5)
+    const detalle = { alias: entrada.alias, tipo: entrada.tipo, destino: recortar(destino(entrada), TOPE_DESTINO) };
+    // la persona esta en su terminal: espera lo que vive la solicitud
+    const r = await this.aprob.pedir('agregar', detalle, quienPide('cli'), VIGENCIA_LOCAL_MS, senal, {
+      alias: entrada.alias,
+      datos: entrada,
+      cancelarAlIrse: true,
+    });
+    if (r.ok) return ok();
+    return falla(
+      this.mensajeTelefono(r, `Rechazaste guardar «${entrada.alias}» en el teléfono.`, 'Guárdala con la frase.', entrada.alias),
+      r.motivo,
+    );
+  }
+
+  /** Texto para quien pidio cuando el telefono no aprobo. */
+  private mensajeTelefono(r: Extract<ResultadoPedir, { ok: false }>, rechazada: string, respaldo: string, alias: string): string {
+    switch (r.motivo) {
+      case 'rechazada':
+        return rechazada;
+      case 'sin-respuesta':
+      case 'vencida':
+        return PEDI_APROBACION;
+      case 'relevo':
+        return `${SIN_RELEVO_APROBAR} ${respaldo}`;
+      case 'pausa':
+        return `${PAUSA_TEXTO} ${respaldo}`;
+      case 'freno':
+        return r.detalle === 'alias' ? frenoAlias(alias) : `${FRENO_PENDIENTES} ${respaldo}`;
+      case 'fallo':
+        return r.detalle ?? 'El teléfono aprobó, pero no se pudo completar.';
+      case 'cancelada':
+        return 'Cancelado.';
+      case 'sin-telefono':
+        return respaldo;
+    }
+  }
+
+  // Si el uso puede correr ya, lo que hace falta pedirle al telefono, o el error.
+  private chequearUso(p: PedidoUsar): Chequeo {
+    if (!this.entradas) return { pedir: 'desbloquear' };
+    const mem = this.entradas.find((e) => e.alias === p.alias);
+    if (!mem) return { error: noExiste(p.alias) };
     if (TIPO_DE_USO[p.uso] !== mem.tipo) {
-      return rechazar(`La credencial «${p.alias}» es de tipo ${mem.tipo}; no sirve para ${p.uso}.`);
+      return { error: `La credencial «${p.alias}» es de tipo ${mem.tipo}; no sirve para ${p.uso}.`, mem };
     }
     const vence = this.permisos.get(p.alias);
-    if (vence === undefined) return rechazar(mensajeFaltaPermiso(p.alias));
+    if (vence === undefined) return { pedir: 'permiso', mem };
+    return { listo: mem, vence };
+  }
 
+  // Devuelve el estado del uso si se acepto; si se rechazo, responde y devuelve undefined.
+  // Sin permiso (o con la boveda bloqueada) y con un telefono emparejado, pide la aprobacion y espera
+  // hasta 60 s sin trabar la conexion: si el cliente se va, deja de esperar.
+  private async usar(s: Socket, p: PedidoUsar): Promise<{ cola: ColaBytes } | undefined> {
+    this.revisar();
+    const fila = (mem?: EntradaMem) => ({
+      hora: new Date(this.ahora()).toISOString(),
+      alias: p.alias,
+      uso: p.uso,
+      destino: mem ? destino(mem) : '',
+      origen: p.origen,
+    });
+    const c = this.chequearUso(p);
+    if ('listo' in c) return { cola: this.correrUso(s, p, c.listo, c.vence, new ColaBytes()) };
+    if ('error' in c || this.telefonos().length === 0) {
+      // sin telefono, como la 1a
+      const m = 'error' in c ? c.error : c.pedir === 'desbloquear' ? MENSAJE_BLOQUEADA : mensajeFaltaPermiso(p.alias);
+      this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado: 'rechazado' });
+      await responder(s, falla(m));
+      return undefined;
+    }
+
+    const cola = new ColaBytes();
+    const ac = new AbortController();
+    s.once('close', () => {
+      cola.cerrar();
+      ac.abort();
+    });
+    enviarSiAbierto(s, { t: 'esperando' });
+    const quien = quienPide(p.origen);
+    const bloqueada = c.pedir === 'desbloquear';
+    const pedido =
+      c.pedir === 'desbloquear'
+        ? this.aprob.pedir('desbloquear', { alias: p.alias }, quien, this.esperaMs, ac.signal, { alias: p.alias, unir: true })
+        : this.aprob.pedir(
+            'permiso',
+            { alias: p.alias, tipo: c.mem!.tipo, destino: recortar(destino(c.mem!), TOPE_DESTINO) },
+            quien,
+            this.esperaMs,
+            ac.signal,
+            { alias: p.alias, unir: true },
+          );
+    void pedido
+      .catch((): ResultadoPedir => ({ ok: false, motivo: 'fallo' }))
+      .then((r) => {
+        if (ac.signal.aborted) {
+          this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado: 'rechazado' });
+          return;
+        }
+        this.revisar();
+        const c2 = this.chequearUso(p);
+        let m: string;
+        if (!r.ok) m = this.mensajeTelefono(r, mensajeRechazada(p.alias), respaldoUso(p.alias, bloqueada), p.alias);
+        else if ('listo' in c2) {
+          this.correrUso(s, p, c2.listo, c2.vence, cola);
+          return;
+        } else m = 'error' in c2 ? c2.error : c2.pedir === 'desbloquear' ? MENSAJE_BLOQUEADA : mensajeFaltaPermiso(p.alias);
+        this.anotarSeguro({ ...fila(c.mem ?? ('mem' in c2 ? c2.mem : undefined)), codigo: null, resultado: 'rechazado' });
+        void responder(s, falla(m, r.ok ? undefined : r.motivo));
+      });
+    return { cola };
+  }
+
+  // Corre el uso ya permitido.
+  private correrUso(s: Socket, p: PedidoUsar, mem: EntradaMem, vence: number, cola: ColaBytes): ColaBytes {
+    const fila = { hora: new Date(this.ahora()).toISOString(), alias: p.alias, uso: p.uso, destino: destino(mem), origen: p.origen };
     this.ultimoUso = this.ahora();
     // copias propias: si la boveda se bloquea a mitad, el tachado de este uso sigue sirviendo
-    const secretos = this.entradas.map((e) => e.secreto.slice());
+    const secretos = (this.entradas ?? [mem]).map((e) => e.secreto.slice());
     const entrada = {
       alias: mem.alias,
       tipo: mem.tipo,
@@ -1022,7 +1371,6 @@ export class Agente {
     const tOut = (salidaSinTachar(p.uso, p.args) ? sinTachar : this.tachar)(secretos);
     const tErr = this.tachar(secretos);
     const ac = new AbortController();
-    const cola = new ColaBytes();
     let terminado = false;
     this.enCurso.set(ac, p.alias);
     s.once('close', () => {
@@ -1077,7 +1425,7 @@ export class Agente {
         void responder(s, final);
       }
     })();
-    return { cola };
+    return cola;
   }
 }
 

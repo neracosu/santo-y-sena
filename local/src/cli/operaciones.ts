@@ -1,4 +1,6 @@
-import { AVISO_NIVEL, ErrorCli, duracionAMinutos, hora, linea, pedirOk, validarAlias, type IoCompleta } from './comun.js';
+import {
+  AVISO_NIVEL, ErrorCli, duracionAMinutos, hayTelefono, hora, linea, pedirConTelefono, pedirOk, validarAlias, type IoCompleta,
+} from './comun.js';
 import type { FilaRegistro } from '../registro.js';
 
 // Operaciones de la persona que no son usos ni agregar.
@@ -12,7 +14,14 @@ export async function iniciar(io: IoCompleta): Promise<number> {
   return 0;
 }
 
-export async function desbloquear(io: IoCompleta): Promise<number> {
+// Con un telefono emparejado lo aprueba el telefono (sin frase); --frase o un relevo caido piden la frase.
+export async function desbloquear(args: string[], io: IoCompleta): Promise<number> {
+  const conFrase = args[0] === '--frase';
+  if (args.length > (conFrase ? 1 : 0)) throw new ErrorCli('Uso: santo desbloquear [--frase]', 2);
+  if (!conFrase && (await hayTelefono()) && (await pedirConTelefono({ op: 'desbloquear' }, io))) {
+    linea(io.salida, 'Bóveda desbloqueada.');
+    return 0;
+  }
   const frase = await io.leerOculto('Frase de la bóveda: ');
   await pedirOk({ op: 'desbloquear', frase });
   linea(io.salida, 'Bóveda desbloqueada.');
@@ -77,6 +86,7 @@ type Estado = {
   permisos: { alias: string; vence: string | null }[];
   secretosCortos: string[];
   creada?: string | null;
+  pausaHasta?: string | null;
 };
 
 export async function estado(io: IoCompleta): Promise<number> {
@@ -91,6 +101,7 @@ export async function estado(io: IoCompleta): Promise<number> {
     linea(io.salida, 'Permisos vigentes:');
     for (const p of e.permisos) linea(io.salida, `  ${p.alias}${p.vence ? ` hasta ${hora(p.vence)}` : ''}`);
   }
+  if (e.pausaHasta) linea(io.salida, `Aprobaciones del teléfono en pausa hasta ${hora(e.pausaHasta)} (se rechazaron 3 seguidas).`);
   if (e.secretosCortos.length > 0) {
     linea(io.salida, `Aviso: estos secretos tienen menos de 8 caracteres y no se tachan de la salida: ${e.secretosCortos.join(', ')}.`);
   }

@@ -1,6 +1,6 @@
 import { readFile, open, type FileHandle } from 'node:fs/promises';
 import type { Duplex, Readable, Writable } from 'node:stream';
-import { abrirUso, lineas, type Mensaje, type UsoTipo } from '../protocolo.js';
+import { abrirUso, ESPERANDO_TELEFONO, lineas, type Mensaje, type UsoTipo } from '../protocolo.js';
 import { ErrorCli, linea, noConecta, rutaSocket, validarAlias, type IoCompleta } from './comun.js';
 
 // trozo maximo de entrada por mensaje: en base64 queda muy por debajo del tope de linea (1 MiB)
@@ -205,6 +205,8 @@ export async function correrUso(uso: UsoTipo, argv: string[], io: IoCompleta, se
         else await escribirEsperando(io.salida, b);
       } else if (msg.t === 'error') {
         await escribirEsperando(io.error, Buffer.from(msg.d, 'base64'));
+      } else if (msg.t === 'esperando') {
+        linea(io.error, ESPERANDO_TELEFONO);
       } else if (msg.t === 'codigo') {
         codigo = msg.n;
         break;

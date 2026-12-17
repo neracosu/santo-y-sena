@@ -60,7 +60,7 @@ export async function principal(argv: string[], io: Io): Promise<number> {
       case 'iniciar':
         return await ops.iniciar(c);
       case 'desbloquear':
-        return await ops.desbloquear(c);
+        return await ops.desbloquear(args, c);
       case 'bloquear':
         return await ops.bloquear(c);
       case 'agregar':

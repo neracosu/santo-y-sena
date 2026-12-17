@@ -7,7 +7,8 @@ export type FilaRegistro = {
   destino: string;
   codigo: number | null;
   origen: string;
-  resultado: 'ok' | 'rechazado';
+  // aprobada, rechazada, vencida y pausa: solicitudes al telefono (11.7)
+  resultado: 'ok' | 'rechazado' | 'aprobada' | 'rechazada' | 'vencida' | 'pausa';
 };
 
 // Agrega una linea JSON al registro. Nunca recibe valores secretos: solo metadatos del uso.

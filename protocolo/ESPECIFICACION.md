@@ -566,7 +566,9 @@ El agente acepta una aprobación solo si se cumple **todo** esto:
 **Un solo uso.** La primera respuesta válida (aprobación que cumple 1–5, o rechazo con `firmaLectura` válida de un
 teléfono emparejado) **resuelve** la solicitud antes de actuar. Toda respuesta posterior para ese `id` se descarta y
 el agente le manda a ese teléfono `{"t": "resuelta", "id"}` («Esa solicitud ya se resolvió»): si los dos teléfonos
-aprueban casi a la vez, cuenta la primera y no se dan dos permisos. Una respuesta inválida se descarta y se registra
+aprueban casi a la vez, cuenta la primera y no se dan dos permisos. Al resolverla, el agente manda también
+`{"t": "resuelta", "id"}` a los demás teléfonos, para que no gasten una huella en ella (como `resuelta` va en
+claro y el relevo puede fabricarla, solo sirve de aviso). Una respuesta inválida se descarta y se registra
 **sin** resolver la solicitud (si no, cualquiera la anularía). Una respuesta para una solicitud vencida se rechaza
 sin contar como rechazo de la antifatiga.
 
@@ -621,7 +623,8 @@ mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`,
 - **Control desde el teléfono** (bajar privilegios no cuesta huella): `{"t": "bloquear", "ts", "firmaLectura"}` y
   `{"t": "revocar", "alias", "ts", "firmaLectura"}`, con `firmaLectura` de la llave de lectura P-256 sobre
   `"SyS v1 relevo" ‖ uint64_be(ts) ‖ campo(t) ‖ campo(alias)` (`alias` vacío en `bloquear`). El agente los acepta
-  solo de un teléfono emparejado, con `ts` a ±120 s de su reloj y mayor que el último `ts` aceptado de ese teléfono.
+  solo de un teléfono emparejado, con `ts` a ±120 s de su reloj y mayor que el último `ts` aceptado de ese teléfono
+  (el último `ts` vive en memoria: tras un reinicio la bóveda ya está bloqueada y la ventana de 120 s acota la repetición).
   Uno falso o repetido solo podría bloquear o revocar: nunca da acceso.
 - **Ante el relevo**, el dueño de un buzón firma exactamente estos bytes:
 

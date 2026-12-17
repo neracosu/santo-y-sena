@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import type { Entrada, PlantillaHttp, PlantillaMysql, PlantillaSsh } from '../boveda.js';
-import { ErrorCli, esSi, linea, pedirOk, validarAlias, type IoCompleta } from './comun.js';
+import { ErrorCli, esSi, hayTelefono, linea, pedirConTelefono, pedirOk, validarAlias, type IoCompleta } from './comun.js';
 import { lineasKeyscan, prepararLlave } from './llave.js';
 import { detectarDesdeTexto, detectarDestino, expandirHome, leerMyCnf, leerSshConfig, puedeOfrecerBorrar, sugerirAlias } from './importar.js';
 
@@ -145,6 +145,15 @@ async function plantillaHttp(io: IoCompleta, preBase?: string): Promise<Plantill
   }
 }
 
+// Con la boveda abierta y un telefono emparejado lo aprueba el telefono; si no (o si el relevo falla), la frase.
+async function guardar(entrada: Entrada, io: IoCompleta): Promise<void> {
+  if (!(await hayTelefono({ abierta: true })) || !(await pedirConTelefono({ op: 'agregar', entrada }, io))) {
+    const frase = await io.leerOculto('Frase de la bóveda: ');
+    await pedirOk({ op: 'agregar', frase, entrada });
+  }
+  linea(io.salida, `Credencial «${entrada.alias}» agregada. Para usarla: santo permitir ${entrada.alias} 2h`);
+}
+
 export async function agregar(args: string[], io: IoCompleta): Promise<number> {
   const tipo = args[0];
   if (tipo !== 'ssh' && tipo !== 'mysql' && tipo !== 'http') return agregarGuiado(args, io);
@@ -174,9 +183,7 @@ export async function agregar(args: string[], io: IoCompleta): Promise<number> {
     entrada = { alias, tipo, secreto: await secretoDeUnaLinea(io, archivo, 'Token o clave (no se mostrará): '), plantilla };
   }
 
-  const frase = await io.leerOculto('Frase de la bóveda: ');
-  await pedirOk({ op: 'agregar', frase, entrada });
-  linea(io.salida, `Credencial «${alias}» agregada. Para usarla: santo permitir ${alias} 2h`);
+  await guardar(entrada, io);
 
   if (archivo !== undefined && esSi(await io.preguntar(`¿Borro el archivo original ${archivo}? (s/n): `))) {
     try {
@@ -287,9 +294,7 @@ async function agregarGuiado(args: string[], io: IoCompleta): Promise<number> {
     }
   }
 
-  const frase = await io.leerOculto('Frase de la bóveda: ');
-  await pedirOk({ op: 'agregar', frase, entrada });
-  linea(io.salida, `Credencial «${entrada.alias}» agregada. Para usarla: santo permitir ${entrada.alias} 2h`);
+  await guardar(entrada, io);
 
   if (original !== undefined && puedeOfrecerBorrar(original.ruta, original.tipo, original.otrosGrupos)) {
     if (esSi(await io.preguntar(`¿Borro el archivo original ${original.ruta}? (s/N): `))) {

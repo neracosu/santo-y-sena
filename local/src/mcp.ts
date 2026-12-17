@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { Duplex } from 'node:stream';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { abrirUso, lineas, pedir, type Mensaje, type UsoTipo } from './protocolo.js';
+import { abrirUso, ESPERANDO_TELEFONO, lineas, pedir, type Mensaje, type UsoTipo } from './protocolo.js';
 import { mandar, mandarBytes } from './cli/uso.js';
 import { textoLista, type FilaLista } from './cli/operaciones.js';
 import { noConecta } from './cli/comun.js';
@@ -69,6 +69,8 @@ async function usar(ruta: string, u: Uso): Promise<Resultado> {
   let cortado = false;
   let codigo: number | undefined;
   let rechazo: string | undefined;
+  // el agente espero la aprobacion del telefono: como la llamada es bloqueante, se dice al final
+  let esperando = false;
   const guardar = (a: Buffer[], b: Buffer) => {
     if (cortado) return; // se sigue leyendo hasta el final, sin guardar
     const queda = TOPE_SALIDA - usados;
@@ -86,6 +88,7 @@ async function usar(ruta: string, u: Uso): Promise<Resultado> {
       const msg = m as Mensaje;
       if (msg.t === 'salida') guardar(salida, Buffer.from(msg.d, 'base64'));
       else if (msg.t === 'error') guardar(errores, Buffer.from(msg.d, 'base64'));
+      else if (msg.t === 'esperando') esperando = true;
       else if (msg.t === 'codigo') {
         codigo = msg.n;
         break;
@@ -102,11 +105,11 @@ async function usar(ruta: string, u: Uso): Promise<Resultado> {
     s.destroy();
   }
 
-  if (rechazo !== undefined) return texto(rechazo, true);
+  if (rechazo !== undefined) return texto(esperando ? `${ESPERANDO_TELEFONO}\n${rechazo}` : rechazo, true);
   if (agotado) codigo = CODIGO_TIEMPO;
   else if (codigo === undefined) return texto('Se perdió la conexión con el agente.', true);
 
-  const partes = [`código: ${codigo}`];
+  const partes = esperando ? [ESPERANDO_TELEFONO, `código: ${codigo}`] : [`código: ${codigo}`];
   if (agotado) partes.push(`[tiempo agotado tras ${segundos} s]`);
   partes.push('--- salida ---', Buffer.concat(salida).toString('utf8'));
   if (errores.length > 0) partes.push('--- errores ---', Buffer.concat(errores).toString('utf8'));
