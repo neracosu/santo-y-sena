@@ -1,0 +1,80 @@
+import { createHmac } from 'node:crypto';
+import { isIP } from 'node:net';
+import { getDomain } from 'tldts';
+import type { Sistema } from './tipos.js';
+
+// Dominio "registrable" de un host. Hosts IP y de una sola etiqueta (127.0.0.1, localhost)
+// son su propio dominio: solo se permite exactamente ese host.
+function dominioDe(host: string): string {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isIP(h) !== 0) return h;
+  return getDomain(h) ?? h;
+}
+
+function hostDeOrigen(origen: string): { origen: string; host: string } | null {
+  let u: URL;
+  try {
+    u = new URL(origen);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  return { origen: u.origin, host: u.hostname };
+}
+
+interface Entrada {
+  sistema: Sistema;
+  origenReal: string;
+}
+
+export class Origenes {
+  private readonly porId = new Map<string, Sistema>();
+  private readonly porHost = new Map<string, Entrada>();
+  private readonly permitidos = new Map<string, Set<string>>();
+
+  constructor(
+    private readonly dominio: string,
+    private readonly secreto: Uint8Array,
+    sistemas: Sistema[],
+  ) {
+    for (const s of sistemas) {
+      if (!/^[a-z0-9-]{1,32}$/.test(s.id)) throw new Error(`Identificador de sistema inválido: «${s.id}»`);
+      if (this.porId.has(s.id)) throw new Error(`Identificador de sistema repetido: «${s.id}»`);
+      this.porId.set(s.id, s);
+      const dominios = new Set<string>();
+      const inicio = hostDeOrigen(s.inicio);
+      if (inicio) dominios.add(dominioDe(inicio.host));
+      for (const p of s.permitidos ?? []) dominios.add(dominioDe(p));
+      this.permitidos.set(s.id, dominios);
+    }
+  }
+
+  hostDe(idSistema: string, origenReal: string): string | null {
+    const sistema = this.porId.get(idSistema);
+    if (!sistema) return null;
+    const o = hostDeOrigen(origenReal);
+    if (!o) return null;
+    if (!this.permitidos.get(idSistema)!.has(dominioDe(o.host))) return null;
+    const hmac = createHmac('sha256', this.secreto).update(`${idSistema}\n${o.origen}`).digest('hex').slice(0, 10);
+    const host = `p-${hmac}.${this.dominio}`;
+    const previo = this.porHost.get(host);
+    if (previo && (previo.sistema.id !== idSistema || previo.origenReal !== o.origen)) return null; // colision
+    if (!previo) this.porHost.set(host, { sistema, origenReal: o.origen });
+    return host;
+  }
+
+  resolver(host: string): { sistema: Sistema; origenReal: string } | null {
+    const e = this.porHost.get(host.toLowerCase());
+    return e ? { sistema: e.sistema, origenReal: e.origenReal } : null;
+  }
+
+  hermanos(idSistema: string): Array<{ host: string; origenReal: string }> {
+    const salida: Array<{ host: string; origenReal: string }> = [];
+    for (const [host, e] of this.porHost) if (e.sistema.id === idSistema) salida.push({ host, origenReal: e.origenReal });
+    return salida;
+  }
+
+  sistema(id: string): Sistema | undefined {
+    return this.porId.get(id);
+  }
+}
