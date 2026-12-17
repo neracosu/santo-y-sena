@@ -135,6 +135,44 @@ describe('pases', () => {
   });
 });
 
+describe('vigente (sin efectos)', () => {
+  it('dice lo mismo que verificar pero no renueva: a los 14 min sigue y a los 15 min 1 s muere', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    avanzar(14 * MIN);
+    expect(p.vigente(pase, HOST, IP)).toBe(true);
+    avanzar(MIN + 1000); // 15 min 1 s desde el canje: vigente no lo renovo
+    expect(p.vigente(pase, HOST, IP)).toBe(false);
+    expect(p.verificar(pase, HOST, IP)).toBeNull();
+  });
+  it('otra IP, otro host, malformado o desconocido: false, sin revocar ni renovar', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    expect(p.vigente(pase, HOST, '198.51.100.1')).toBe(false);
+    expect(p.vigente(pase, OTRO, IP)).toBe(false);
+    expect(p.vigente(undefined, HOST, IP)).toBe(false);
+    expect(p.vigente('x', HOST, IP)).toBe(false);
+    expect(p.vigente(p.crearVale('ana', 'sis1', HOST), HOST, IP)).toBe(false);
+    avanzar(14 * MIN);
+    expect(p.vigente(pase, HOST, IP)).toBe(true);
+    avanzar(2 * MIN);
+    expect(p.vigente(pase, HOST, IP)).toBe(false); // lo de arriba no lo renovo
+  });
+  it('respeta el tope de jornada y un pase revocado', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    for (let i = 0; i < 34; i++) {
+      avanzar(14 * MIN);
+      expect(p.verificar(pase, HOST, IP)).not.toBeNull();
+    }
+    avanzar(5 * MIN); // 481 min: pasado el tope de 8 h
+    expect(p.vigente(pase, HOST, IP)).toBe(false);
+    const q = entrar(p, 'luis');
+    p.revocar('luis');
+    expect(p.vigente(q, HOST, IP)).toBe(false);
+  });
+});
+
 describe('revocar', () => {
   it('cierra todos los pases de la persona y devuelve cuantos', () => {
     const { p } = nuevo();

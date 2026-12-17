@@ -46,6 +46,7 @@ interface Controlado extends SistemaDeMentira {
   liberar(): void; // manda el siguiente evento
   sockets: Set<Socket>;
   upgrades: number;
+  enviados: number; // bytes que /flujo ya escribio
 }
 
 async function controlado(): Promise<Controlado> {
@@ -58,6 +59,7 @@ async function controlado(): Promise<Controlado> {
     vistos,
     sockets,
     upgrades: 0,
+    enviados: 0,
     liberar: () => pendientes.shift()?.(),
     cerrar: () => cerrar(),
   };
@@ -97,10 +99,25 @@ async function controlado(): Promise<Controlado> {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => undefined);
+    socket.on('end', () => socket.end());
+    if (req.url === '/cuelga') return; // nunca responde: la persona se va a medio apreton
     const acepta = createHash('sha1').update(String(req.headers['sec-websocket-key']) + GUID).digest('base64');
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acepta}\r\nSec-WebSocket-Protocol: chat\r\nSet-Cookie: nueva=1; HttpOnly; Path=/\r\nX-Interno: secreto\r\n\r\n`,
     );
+    if (req.url === '/flujo') {
+      // 200 MB desde un solo bufer, respetando la contrapresion de su propio socket
+      const trozo = randomBytes(64 * 1024);
+      const total = 200 * 1024 * 1024;
+      const bombear = (): void => {
+        while (c.enviados < total) {
+          c.enviados += trozo.length;
+          if (!socket.write(trozo)) return void socket.once('drain', bombear);
+        }
+      };
+      bombear();
+      return;
+    }
     socket.on('end', () => socket.end()); // el servidor http deja los sockets de upgrade en media apertura
     socket.on('data', (t) => socket.write(t));
   });
@@ -394,6 +411,52 @@ describe('WebSocket y SSE por la puerta', () => {
     await Promise.all(abiertos.map((w) => w.cerrado));
   }, 60_000);
 
+  it('el cupo por persona baja tras un upgrade rechazado por el sistema y tras irse a medio apreton', async () => {
+    const otra = m.cliente();
+    await m.entrar(otra, 'ctl', 'cuentas');
+    for (let i = 0; i < 40; i++) {
+      const r = await abrir(HC, { ruta: '/rechaza' }, otra);
+      expect(r.estado, `rechazo ${i + 1}`).toBe(403);
+      await r.cerrado;
+    }
+    // la persona se va con el sistema sin contestar: 40 apreton a medias
+    for (let i = 0; i < 40; i++) {
+      const antes = ctl.upgrades;
+      const raw = connect(m.puerta.puerto, '127.0.0.1');
+      raw.on('error', () => undefined);
+      raw.write(`GET /cuelga HTTP/1.1\r\nHost: ${HC}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://${HC}\r\nCookie: ${cookieDe(HC, otra)}\r\n\r\n`);
+      for (let k = 0; k < 200 && ctl.upgrades === antes; k++) await espera(5); // el sistema ya la tiene
+      raw.destroy();
+    }
+    await espera(200);
+    const buena = await abrir(HC, {}, otra);
+    expect(buena.estado).toBe(101); // ningun intento anterior dejo cupo ocupado
+    buena.destruir();
+    await buena.cerrado;
+  }, 60_000);
+
+  it('contrapresion: si la persona no lee, el sistema (200 MB) frena y el rss no crece; al leer llega todo', async () => {
+    await sinSockets();
+    ctl.enviados = 0;
+    const ws = await abrir(HC, { ruta: '/flujo', contar: true });
+    expect(ws.estado).toBe(101);
+    ws.socket.pause(); // la persona deja de leer
+    recoger();
+    const antes = process.memoryUsage().rss;
+    await espera(1500);
+    recoger();
+    const sinLeer = process.memoryUsage().rss;
+    expect(sinLeer - antes).toBeLessThan(30 * 1024 * 1024);
+    expect(ctl.enviados).toBeLessThan(100 * 1024 * 1024); // el sistema quedo frenado
+    expect(ctl.enviados).toBeGreaterThan(0);
+    ws.socket.resume();
+    const total = 200 * 1024 * 1024;
+    for (let i = 0; i < 600 && ws.bytes() < total; i++) await espera(50);
+    expect(ws.bytes()).toBe(total);
+    ws.destruir();
+    await ws.cerrado;
+  }, 60_000);
+
   it('SSE: tres eventos llegan uno a uno, sin reescribir, sin compresion ni largo, y sin acumulacion', async () => {
     const res = await request(`http://127.0.0.1:${m.puerta.puerto}/eventos`, {
       headers: { host: HC, cookie: cookieDe(HC), accept: 'text/event-stream', 'accept-encoding': 'gzip, br' },
@@ -442,4 +505,68 @@ describe('WebSocket: cierre de la puerta', () => {
       }),
     ).rejects.toMatchObject({ code: 'ECONNREFUSED' });
   }, 30_000);
+});
+
+describe('WebSocket: el pase vence por inactividad aunque el socket siga abierto', () => {
+  let m: Montaje;
+  let app: AppDeUnaPagina;
+  let ctl: Controlado;
+  let t = 1_000_000;
+  const MIN = 60_000;
+
+  beforeAll(async () => {
+    app = await appDeUnaPagina();
+    ctl = await controlado();
+    m = await montar([{ id: 'app', real: app }, { id: 'ctl', real: ctl }], { entradas, reverificarMs: 80, reloj: () => t });
+  }, 60_000);
+  afterAll(async () => {
+    await m?.cerrar();
+    await ctl?.cerrar();
+  });
+
+  const entrar = async (id: string, persona: string): Promise<{ ws: ClienteWs; c: Cliente; H: string }> => {
+    const c = m.cliente();
+    await m.entrar(c, id, persona);
+    const H = m.host(id);
+    const ws = await abrirWs(m.puerta.puerto, H, { cookie: `${PASE}=${c.cookie(H, PASE)}` });
+    expect(ws.estado).toBe(101);
+    return { ws, c, H };
+  };
+
+  it('ocioso: el pase vence a los 15 min y el socket se cierra en la revision siguiente', async () => {
+    const { ws } = await entrar('app', 'ocioso');
+    await espera(250); // varias revisiones con el pase aun vigente: el socket sigue
+    expect(ws.socket.destroyed).toBe(false);
+    t += 16 * MIN;
+    await Promise.race([ws.cerrado, espera(1500)]);
+    expect(ws.socket.destroyed).toBe(true);
+  });
+
+  it('con mensajes de la persona sigue vivo pasado ese tiempo', async () => {
+    const { ws } = await entrar('app', 'activa');
+    for (let i = 0; i < 4; i++) {
+      await ws.enviar(`latido ${i}`);
+      expect((await ws.recibir())?.carga.toString()).toBe(`latido ${i}`);
+      await espera(250); // al menos una revision con bytes de la persona: renueva
+      t += 10 * MIN;
+    }
+    // pasaron 40 min en total
+    expect(ws.socket.destroyed).toBe(false);
+    await ws.enviar('sigo');
+    expect((await ws.recibir())?.carga.toString()).toBe('sigo');
+    ws.destruir();
+    await ws.cerrado;
+  });
+
+  it('mensajes solo del sistema hacia la persona no renuevan', async () => {
+    const { ws } = await entrar('ctl', 'pasiva');
+    for (let i = 0; i < 3; i++) {
+      for (const s of ctl.sockets) s.write('del sistema');
+      await espera(250);
+      t += 6 * MIN;
+    }
+    // 18 min: el pase vencio (15 min) sin que la persona dijera nada
+    await Promise.race([ws.cerrado, espera(1500)]);
+    expect(ws.socket.destroyed).toBe(true);
+  });
 });

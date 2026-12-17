@@ -127,6 +127,10 @@ function abrirReal(
 
 export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabeza: Buffer, ctx: ContextoPuerta): Promise<void> {
   socket.on('error', () => undefined);
+  // el servidor http deja los sockets de upgrade en media apertura: si la persona se va antes de que
+  // arranque la tuberia (que ya propaga el fin), se destruye para no dejar cupo ni conexion colgados
+  const siSeVa = (): void => void socket.destroy();
+  socket.once('end', siSeVa);
   let liberar: (() => void) | null = null;
   try {
     const crudo = req.url ?? '';
@@ -198,10 +202,20 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     socket.once('close', cierra);
     sock.once('close', cierra);
 
+    // bytes que manda la persona (conteo pasivo, sin tocar el flujo): solo ellos renuevan el pase
+    let bytes = 0;
+    let renovadoEn = 0;
+    socket.on('data', (t: Buffer) => {
+      bytes += t.length;
+    });
     revision = setInterval(() => {
       try {
-        const v = ctx.pases.verificar(acceso.pase, acceso.host, acceso.ip);
-        if (!v || v.idSistema !== sistema.id || !ctx.sesiones.vigente(persona, sistema.id, sesion)) cierra();
+        // sin efectos: un socket ocioso no da vida al pase; vence a los 15 min y entonces se cierra
+        if (!ctx.pases.vigente(acceso.pase, acceso.host, acceso.ip) || !ctx.sesiones.vigente(persona, sistema.id, sesion)) return cierra();
+        if (bytes !== renovadoEn) {
+          renovadoEn = bytes;
+          if (!ctx.pases.verificar(acceso.pase, acceso.host, acceso.ip)) cierra();
+        }
       } catch {
         cierra();
       }
@@ -218,6 +232,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
 
     socket.write(respuesta.join('\r\n') + '\r\n\r\n');
     if (cabeza.length > 0) sock.write(cabeza);
+    socket.off('end', siSeVa);
     pipeline(socket, sock, () => cierra());
     pipeline(sock, socket, () => cierra());
   } catch {

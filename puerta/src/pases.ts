@@ -119,6 +119,17 @@ export class Pases {
     return { persona: p.persona, idSistema: p.idSistema };
   }
 
+  // Lo mismo que `verificar`, pero sin efectos: no renueva ni borra nada. Para revisar un pase sin darle vida.
+  vigente(pase: string | undefined, host: string, ip: string): boolean {
+    if (typeof pase !== 'string' || !FORMA.test(pase)) return false;
+    const hash = huella(pase);
+    const p = this.pases.get(clave(hash));
+    if (!p) return false;
+    const ahora = this.reloj();
+    if (ahora > p.vence || ahora > p.tope) return false;
+    return timingSafeEqual(p.hash, hash) && p.host === host && p.ip === ip;
+  }
+
   // Cierra los pases de la persona (todos, o solo los de un sistema) y sus vales pendientes.
   revocar(persona: string, idSistema?: string): number {
     let cerrados = 0;

@@ -89,8 +89,13 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   certificado), con `Host`, `Origin` y cookies del frasco; de vuelta solo pasan `sec-websocket-accept`,
   `-protocol` y `-extensions` (las cookies del 101 van al frasco). Si el sistema no da 101 se relaya su
   estado sin cuerpo. Los bytes van y vienen sin interpretar marcos y con contrapresion; si un lado se
-  cierra, se destruye el otro. Cada 60 s (`reverificarMs`) se revisa el pase y la sesion; cerrar la puerta
-  destruye todos los sockets. Sin tope de inactividad (un WebSocket callado es legitimo).
+  cierra, se destruye el otro. Cada 60 s (`reverificarMs`) se revisa el pase (`Pases.vigente`, sin efectos)
+  y la sesion; el pase se renueva SOLO si en el intervalo anterior llegaron bytes de la persona por ese
+  socket. Un WebSocket ocioso deja vencer el pase a los 15 min y se cierra en la revision siguiente. Limite
+  conocido: los latidos que manda la propia pagina cuentan como actividad (igual que un XHR de sondeo) y
+  el tope de 8 h sigue valiendo. Cerrar la puerta destruye todos los sockets. Sin tope de inactividad
+  propio hacia el sistema (un WebSocket callado es legitimo mientras el pase viva).
 - SSE (`text/event-stream`): nunca se reescribe; se pide sin compresion (`accept-encoding: identity`), sale
-  trozo a trozo, con `x-accel-buffering: no` y `cache-control: no-cache` si el sistema no puso otro.
+  trozo a trozo (un flujo SSE callado mas de 120 s se corta: es el tiempo de inactividad hacia el sistema
+  real; el sistema debe mandar comentarios `:` de latido), con `x-accel-buffering: no` y `cache-control: no-cache` si el sistema no puso otro.
 - `bin/puerta-prueba.mjs` carga `dist/` (`npm run construir`) y el calce construido.

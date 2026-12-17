@@ -196,6 +196,7 @@ export interface ClienteWs {
   escribir(buf: Buffer): Promise<void>; // con contrapresion
   enviar(carga: Buffer | string, opcode?: number): Promise<void>;
   recibir(): Promise<MarcoWs | null>; // null: el socket se cerro
+  bytes(): number; // bytes recibidos tras el apreton (solo con `contar`)
   destruir(): void;
 }
 
@@ -215,6 +216,7 @@ export interface OpcionesWs {
   origin?: string | null; // null: sin cabecera Origin
   extra?: Record<string, string>;
   ip?: string; // X-Forwarded-For
+  contar?: boolean; // tras el apreton solo cuenta bytes (no arma marcos ni los guarda)
 }
 
 export function abrirWs(puerto: number, host: string, o: OpcionesWs = {}): Promise<ClienteWs> {
@@ -223,6 +225,7 @@ export function abrirWs(puerto: number, host: string, o: OpcionesWs = {}): Promi
     let cabeza: Buffer = Buffer.alloc(0);
     let resto: Buffer = Buffer.alloc(0);
     let abierto = false;
+    let contados = 0;
     let cerro = false;
     const cola: MarcoWs[] = [];
     const esperando: Array<(m: MarcoWs | null) => void> = [];
@@ -285,11 +288,16 @@ export function abrirWs(puerto: number, host: string, o: OpcionesWs = {}): Promi
           if (cerro) return Promise.resolve(null);
           return new Promise((ok) => esperando.push(ok));
         },
+        bytes: () => contados,
         destruir: () => socket.destroy(),
       };
     };
 
     socket.on('data', (t: Buffer) => {
+      if (abierto && o.contar) {
+        contados += t.length;
+        return;
+      }
       if (abierto) {
         resto = resto.length === 0 ? t : Buffer.concat([resto, t]);
         marcos();
@@ -302,6 +310,10 @@ export function abrirWs(puerto: number, host: string, o: OpcionesWs = {}): Promi
       const estado = Number(/^HTTP\/1\.1 (\d{3})/.exec(crudo)?.[1] ?? 0);
       abierto = true;
       resto = Buffer.from(cabeza.subarray(fin + 4));
+      if (o.contar) {
+        contados += resto.length;
+        resto = Buffer.alloc(0);
+      }
       resolver(armar(estado, crudo));
       marcos();
     });
