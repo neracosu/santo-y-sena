@@ -1,6 +1,7 @@
 // Relevo: transportista de mensajes opacos entre el agente y el telefono. Nunca registra cuerpos.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
+import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
+import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
 import { Buzones, type Suscripcion, type Tipo } from './buzones.js';
 import { servirEstatico } from './estaticos.js';
 import { CARGA_PUSH, suscripcionValida, type EnviarPush } from './push.js';
@@ -81,7 +82,13 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
 
   const avisarPush = (id: string, sub: Suscripcion) => {
     if (!o.push) return;
-    o.push(sub, CARGA_PUSH).catch((e: unknown) => {
+    let p: Promise<void>;
+    try {
+      p = Promise.resolve(o.push(sub, CARGA_PUSH));
+    } catch {
+      return;
+    }
+    p.catch((e: unknown) => {
       const st = (e as { statusCode?: number } | null)?.statusCode;
       if ((st === 404 || st === 410) && buzones.obtener(id)?.push?.endpoint === sub.endpoint) buzones.fijarPush(id, null);
     });
@@ -92,7 +99,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     const b = buzones.obtener(id);
     const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
     const ahora = reloj();
-    if (!b || !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(b.tipo as Tipo, b.publica, f, metodo, ruta, cuerpo) || !usadas.usar(id, f.clave, ahora)) {
+    if (!b || !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(b.tipo as Tipo, b.publica, f, metodo, ruta, cuerpo) || !usadas.usar(id, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora)) {
       json(res, 401, { error: 'Firma no valida.' });
       return false;
     }
@@ -186,11 +193,21 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
           clearTimeout(timer);
           set.delete(despertarEste);
           if (set.size === 0) esperas.delete(id);
-          if (responder) json(res, 200, { mensajes: buzones.tomar(id) });
+          if (responder) {
+            try {
+              json(res, 200, { mensajes: buzones.tomar(id) });
+            } catch {
+              json(res, 500, { error: 'Error interno.' });
+            }
+          }
           fin();
         };
         const despertarEste = () => {
-          if (buzones.hayPendientes(id) || !buzones.obtener(id)) terminar(true);
+          try {
+            if (buzones.hayPendientes(id) || !buzones.obtener(id)) terminar(true);
+          } catch {
+            terminar(true);
+          }
         };
         const timer = setTimeout(() => terminar(true), espera * 1000);
         set.add(despertarEste);
@@ -252,7 +269,13 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         servidor.once('error', mal);
         servidor.listen(o.puerto, '127.0.0.1', () => {
           servidor.off('error', mal);
-          purga = setInterval(() => buzones.purgar(), 60_000);
+          purga = setInterval(() => {
+            try {
+              buzones.purgar();
+            } catch {
+              // disco lleno o similar: se reintenta en la siguiente vuelta
+            }
+          }, 60_000);
           purga.unref();
           ok();
         });

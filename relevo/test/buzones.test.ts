@@ -1,7 +1,7 @@
 import { mkdtempSync, statSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Buzones } from '../src/buzones.js';
 import { VENCE_MAX_MS } from '../src/buzones.js';
 
@@ -54,4 +54,27 @@ describe('buzones', () => {
     for (let i = 0; i < 10000; i++) c.crear('m' + i, 'ed25519', 'K', false);
     expect(c.crear('otro', 'ed25519', 'K')).toBe('tope');
   }, 60_000);
+
+  it('si guardar falla, la memoria queda como estaba (dejar, tomar, crear)', () => {
+    const rel = { t: 1000 };
+    const { b } = nuevo(rel);
+    b.crear('a', 'ed25519', 'K');
+    const g = vi.spyOn(b, 'guardar');
+    g.mockImplementationOnce(() => {
+      throw new Error('ENOSPC');
+    });
+    expect(() => b.dejar('a', { t: 'x' })).toThrow();
+    expect(b.hayPendientes('a')).toBe(false);
+    expect(b.dejar('a', { t: 'x' })).toBe('ok');
+    g.mockImplementationOnce(() => {
+      throw new Error('ENOSPC');
+    });
+    expect(() => b.tomar('a')).toThrow();
+    expect(b.tomar('a').length).toBe(1);
+    g.mockImplementationOnce(() => {
+      throw new Error('ENOSPC');
+    });
+    expect(() => b.crear('n', 'ed25519', 'K')).toThrow();
+    expect(b.obtener('n')).toBeUndefined();
+  });
 });

@@ -49,7 +49,14 @@ export class Buzones {
     if (b) return b.tipo === tipo && b.publica === publica ? 'creado' : 'conflicto';
     if (this.mapa.size >= TOPE_BUZONES) return 'tope';
     this.mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [] });
-    if (persistir) this.guardar();
+    if (persistir) {
+      try {
+        this.guardar();
+      } catch (e) {
+        this.mapa.delete(id);
+        throw e;
+      }
+    }
     return 'creado';
   }
 
@@ -58,8 +65,16 @@ export class Buzones {
     if (!b) return 'nada';
     this.vencidos(b);
     if (b.mensajes.length >= TOPE_PENDIENTES) return 'lleno';
-    b.mensajes.push({ n: b.siguiente++, cuerpo, creado: this.reloj() });
-    this.guardar();
+    const antes = b.mensajes;
+    const sig = b.siguiente;
+    b.mensajes = [...antes, { n: b.siguiente++, cuerpo, creado: this.reloj() }];
+    try {
+      this.guardar();
+    } catch (e) {
+      b.mensajes = antes;
+      b.siguiente = sig;
+      throw e;
+    }
     return 'ok';
   }
 
@@ -70,8 +85,14 @@ export class Buzones {
     this.vencidos(b);
     const salida = b.mensajes.map((m) => ({ n: m.n, cuerpo: m.cuerpo }));
     if (b.mensajes.length > 0) {
+      const antes = b.mensajes;
       b.mensajes = [];
-      this.guardar();
+      try {
+        this.guardar();
+      } catch (e) {
+        b.mensajes = antes;
+        throw e;
+      }
     }
     return salida;
   }
@@ -86,15 +107,30 @@ export class Buzones {
   fijarPush(id: string, s: Suscripcion | null): void {
     const b = this.mapa.get(id);
     if (!b) return;
+    const antes = b.push;
     b.push = s;
-    this.guardar();
+    try {
+      this.guardar();
+    } catch (e) {
+      b.push = antes;
+      throw e;
+    }
   }
 
   borrar(id: string): void {
-    if (this.mapa.delete(id)) this.guardar();
+    const b = this.mapa.get(id);
+    if (!b) return;
+    this.mapa.delete(id);
+    try {
+      this.guardar();
+    } catch (e) {
+      this.mapa.set(id, b);
+      throw e;
+    }
   }
 
   purgar(): void {
+    // si guardar falla, lo vencido queda filtrado en memoria (nunca se entrega) y se reintenta luego
     let cambio = false;
     for (const b of this.mapa.values()) {
       const antes = b.mensajes.length;

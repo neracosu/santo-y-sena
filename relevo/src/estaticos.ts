@@ -1,5 +1,5 @@
 // Sirve pwa/dist/ bajo /app/ sin salirse del directorio.
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import type { ServerResponse } from 'node:http';
 
@@ -43,8 +43,10 @@ export function servirEstatico(dirPwa: string, rutaCruda: string, res: ServerRes
   if (!archivo.startsWith(raiz + sep)) return noEncontrado();
   let datos: Buffer;
   try {
-    if (!statSync(archivo).isFile()) return noEncontrado();
-    datos = readFileSync(archivo);
+    const real = realpathSync(archivo);
+    if (!real.startsWith(realpathSync(raiz) + sep)) return noEncontrado();
+    if (!statSync(real).isFile()) return noEncontrado();
+    datos = readFileSync(real);
   } catch {
     return noEncontrado();
   }

@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { request } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { crearRelevo } from '../src/servidor.js';
+import { p256 } from '@noble/curves/nist.js';
+import { b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
+import { symlinkSync } from 'node:fs';
 import { duenoEd, duenoP256, type Dueno } from './ayuda.js';
 
 let cierres: Array<() => Promise<void>> = [];
@@ -151,7 +154,7 @@ describe('relevo', () => {
     const s = await levantar({ pushes });
     const d = duenoEd();
     await crear(s.base, 'p1', d);
-    const sub = { endpoint: 'https://push.example/abc', keys: { p256dh: 'k', auth: 'a' } };
+    const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } };
     const cuerpo = JSON.stringify({ suscripcion: sub });
     const ruta = '/api/buzon/p1/push';
     const sinFirma = await fetch(`${s.base}${ruta}`, { method: 'PUT', body: cuerpo });
@@ -172,7 +175,7 @@ describe('relevo', () => {
     const s = await levantar({ pushes, fallo: 410 });
     const d = duenoEd();
     await crear(s.base, 'p2', d);
-    const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://push.example/abc', keys: { p256dh: 'k', auth: 'a' } } });
+    const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } } });
     const f = await d.firmar('PUT', '/api/buzon/p2/push', s.reloj.t, cuerpo);
     await fetch(`${s.base}/api/buzon/p2/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
     await dejar(s.base, 'p2', { t: 'x' });
@@ -240,5 +243,65 @@ describe('relevo', () => {
     const vistos = JSON.stringify(espias.flatMap((e) => e.mock.calls));
     expect(vistos).not.toContain('CUERPO-SECRETO-123');
     expect(vistos).not.toContain('aaaaaaaaaa');
+  });
+
+  it('la variante de S alto de una firma P-256 usada no se acepta (maleabilidad)', async () => {
+    const s = await levantar();
+    const d = await duenoP256();
+    await crear(s.base, 'h1', d);
+    const ruta = '/api/buzon/h1/mensajes';
+    const f = await d.firmar('GET', ruta, s.reloj.t);
+    const [ts, sig] = f.split('.') as [string, string];
+    const b = deB64u(sig);
+    const sv = BigInt('0x' + Buffer.from(b.slice(32)).toString('hex'));
+    const n = p256.Point.Fn.ORDER;
+    const alto = new Uint8Array(64);
+    alto.set(b.slice(0, 32));
+    alto.set(Buffer.from((n - sv).toString(16).padStart(64, '0'), 'hex'), 32);
+    expect((await fetch(`${s.base}${ruta}`, { headers: { 'x-santo-firma': f } })).status).toBe(200);
+    const r = await fetch(`${s.base}${ruta}`, { headers: { 'x-santo-firma': `${ts}.${b64u(alto)}` } });
+    expect(r.status).toBe(401);
+  });
+
+  it('rechaza suscripciones a destinos que no son servicios de push', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'q1', d);
+    const ruta = '/api/buzon/q1/push';
+    const malos = ['https://127.0.0.1/x', 'http://fcm.googleapis.com/x', 'https://evil.example/x', 'https://fcm.googleapis.com.evil.example/x', 'https://x.push.apple.com:8443/x', 'https://u@fcm.googleapis.com/x'];
+    for (const endpoint of malos) {
+      const cuerpo = JSON.stringify({ suscripcion: { endpoint, keys: { p256dh: 'k', auth: 'a' } } });
+      const f = await d.firmar('PUT', ruta, s.reloj.t++, cuerpo);
+      expect((await fetch(`${s.base}${ruta}`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } })).status).toBe(400);
+    }
+    for (const endpoint of ['https://web.push.apple.com/x', 'https://updates.push.services.mozilla.com/x', 'https://db5.notify.windows.com/x']) {
+      const cuerpo = JSON.stringify({ suscripcion: { endpoint, keys: { p256dh: 'k', auth: 'a' } } });
+      const f = await d.firmar('PUT', ruta, s.reloj.t++, cuerpo);
+      expect((await fetch(`${s.base}${ruta}`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } })).status).toBe(204);
+    }
+  });
+
+  it('un push que lanza de forma sincrona no tumba el proceso', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rl-'));
+    const puerto = 20000 + Math.floor(Math.random() * 20000);
+    const r = crearRelevo({ datos: join(dir, 'b.json'), puerto, dirPwa: dir, push: () => { throw new Error('boom'); } });
+    await r.escuchar();
+    cierres.push(() => r.cerrar());
+    const base = `http://127.0.0.1:${puerto}`;
+    const d = duenoEd();
+    await crear(base, 'z1', d);
+    const ts = Date.now();
+    const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/x', keys: { p256dh: 'k', auth: 'a' } } });
+    const f = await d.firmar('PUT', '/api/buzon/z1/push', ts, cuerpo);
+    await fetch(`${base}/api/buzon/z1/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
+    expect((await dejar(base, 'z1', { t: 'x' })).status).toBe(202);
+    expect((await fetch(`${base}/api/salud`)).status).toBe(200);
+  });
+
+  it('no sirve un enlace simbolico que sale de dist', async () => {
+    const s = await levantar();
+    symlinkSync(join(s.dir, 'package.json'), join(s.dir, 'dist', 'enlace.json'));
+    expect((await fetch(`${s.base}/app/enlace.json`)).status).toBe(404);
+    expect((await fetch(`${s.base}/app/`)).status).toBe(200);
   });
 });

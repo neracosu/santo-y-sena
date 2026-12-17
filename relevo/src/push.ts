@@ -25,9 +25,28 @@ export function pushWeb(v: Vapid): EnviarPush {
     await webpush.sendNotification(sub, carga, {
       vapidDetails: { subject: v.subject, publicKey: v.publicKey, privateKey: v.privateKey },
       TTL: 3600,
+      timeout: 10_000,
       urgency: 'high',
     });
   };
+}
+
+/** Solo los servicios de push conocidos: evita que el relevo haga peticiones a destinos arbitrarios. */
+export function hostPushPermitido(endpoint: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.port !== '' || u.username !== '' || u.password !== '') return false;
+  const h = u.hostname.toLowerCase();
+  return (
+    h === 'fcm.googleapis.com' ||
+    h.endsWith('.push.services.mozilla.com') ||
+    h.endsWith('.push.apple.com') ||
+    h.endsWith('.notify.windows.com')
+  );
 }
 
 export function suscripcionValida(x: unknown): x is Suscripcion {
@@ -36,7 +55,7 @@ export function suscripcionValida(x: unknown): x is Suscripcion {
   return (
     typeof s.endpoint === 'string' &&
     s.endpoint.length <= 2048 &&
-    s.endpoint.startsWith('https://') &&
+    hostPushPermitido(s.endpoint) &&
     typeof s.keys === 'object' &&
     s.keys !== null &&
     typeof s.keys.p256dh === 'string' &&
