@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+import { COOKIE_PASE, Pases } from '../src/pases.js';
+
+const MIN = 60_000;
+const HORA = 60 * MIN;
+const HOST = 'p-0123456789.puerta.example';
+const OTRO = 'p-abcdef0123.puerta.example';
+const IP = '203.0.113.7';
+
+function nuevo(o: { duraMs?: number; jornadaMs?: number } = {}) {
+  let t = 1_000_000;
+  const p = new Pases({ reloj: () => t, ...o });
+  return { p, avanzar: (ms: number) => { t += ms; } };
+}
+const entrar = (p: Pases, persona = 'ana', sis = 'sis1', host = HOST, ip = IP) => {
+  const pase = p.canjear(p.crearVale(persona, sis, host), host, ip);
+  if (!pase) throw new Error('canje fallo');
+  return pase;
+};
+
+describe('vales', () => {
+  it('se canjea una vez y la segunda da null', () => {
+    const { p } = nuevo();
+    const v = p.crearVale('ana', 'sis1', HOST);
+    expect(p.canjear(v, HOST, IP)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(p.canjear(v, HOST, IP)).toBeNull();
+  });
+  it('es de 32 bytes en base64url y distinto cada vez', () => {
+    const { p } = nuevo();
+    const a = p.crearVale('ana', 'sis1', HOST);
+    expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(p.crearVale('ana', 'sis1', HOST)).not.toBe(a);
+  });
+  it('a los 60 s sigue valiendo y a los 61 s da null', () => {
+    const a = nuevo();
+    const v1 = a.p.crearVale('ana', 'sis1', HOST);
+    a.avanzar(60_000);
+    expect(a.p.canjear(v1, HOST, IP)).not.toBeNull();
+    const b = nuevo();
+    const v2 = b.p.crearVale('ana', 'sis1', HOST);
+    b.avanzar(61_000);
+    expect(b.p.canjear(v2, HOST, IP)).toBeNull();
+  });
+  it('en otro host da null y lo consume', () => {
+    const { p } = nuevo();
+    const v = p.crearVale('ana', 'sis1', HOST);
+    expect(p.canjear(v, OTRO, IP)).toBeNull();
+    expect(p.canjear(v, HOST, IP)).toBeNull();
+  });
+  it('un valor malformado o desconocido da null sin lanzar', () => {
+    const { p } = nuevo();
+    for (const v of ['', 'x', 'a'.repeat(44), '!'.repeat(43), 'A'.repeat(43)]) {
+      expect(p.canjear(v, HOST, IP)).toBeNull();
+    }
+  });
+  it('tope de vales pendientes: falla cerrado', () => {
+    const { p } = nuevo();
+    for (let i = 0; i < 10_000; i++) p.crearVale('ana', 'sis1', HOST);
+    expect(() => p.crearVale('ana', 'sis1', HOST)).toThrow('Demasiados vales pendientes');
+  });
+  it('los vales vencidos liberan cupo', () => {
+    const { p, avanzar } = nuevo();
+    for (let i = 0; i < 10_000; i++) p.crearVale('ana', 'sis1', HOST);
+    avanzar(61_000);
+    expect(() => p.crearVale('ana', 'sis1', HOST)).not.toThrow();
+  });
+});
+
+describe('pases', () => {
+  it('verificar devuelve persona y sistema', () => {
+    const { p } = nuevo();
+    const pase = entrar(p);
+    expect(p.verificar(pase, HOST, IP)).toEqual({ persona: 'ana', idSistema: 'sis1' });
+  });
+  it('verifica a los 14 min y eso lo renueva (vive a los 28 min)', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    avanzar(14 * MIN);
+    expect(p.verificar(pase, HOST, IP)).not.toBeNull();
+    avanzar(14 * MIN);
+    expect(p.verificar(pase, HOST, IP)).not.toBeNull();
+  });
+  it('sin uso muere a los 15 min y 1 s', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    avanzar(15 * MIN + 1000);
+    expect(p.verificar(pase, HOST, IP)).toBeNull();
+  });
+  it('muere a las 8 h aunque se use, contadas desde el canje', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    for (let i = 0; i < 34; i++) {
+      avanzar(14 * MIN); // hasta 476 min, dentro de las 8 h
+      expect(p.verificar(pase, HOST, IP)).not.toBeNull();
+    }
+    avanzar(14 * MIN); // 490 min: pasado el tope, aunque se uso hace 14 min
+    expect(p.verificar(pase, HOST, IP)).toBeNull();
+  });
+  it('la renovacion no pasa del tope de jornada', () => {
+    const { p, avanzar } = nuevo({ jornadaMs: 20 * MIN });
+    const pase = entrar(p);
+    avanzar(14 * MIN);
+    expect(p.verificar(pase, HOST, IP)).not.toBeNull(); // vence a los 20, no a los 29
+    avanzar(6 * MIN + 1000); // 20 min y 1 s desde el canje
+    expect(p.verificar(pase, HOST, IP)).toBeNull();
+  });
+  it('desde otra IP da null y no lo renueva ni lo revoca', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    avanzar(10 * MIN);
+    expect(p.verificar(pase, HOST, '198.51.100.9')).toBeNull();
+    avanzar(6 * MIN); // 16 min desde el canje: si se hubiera renovado seguiria vivo
+    expect(p.verificar(pase, HOST, IP)).toBeNull();
+    const otro = entrar(p, 'bea');
+    expect(p.verificar(otro, HOST, '198.51.100.9')).toBeNull();
+    expect(p.verificar(otro, HOST, IP)).not.toBeNull(); // no se revoco
+  });
+  it('en otro host da null (y en el suyo sigue vivo)', () => {
+    const { p } = nuevo();
+    const pase = entrar(p);
+    expect(p.verificar(pase, OTRO, IP)).toBeNull();
+    expect(p.verificar(pase, HOST, IP)).not.toBeNull();
+  });
+  it('undefined, vacio o malformado da null sin lanzar', () => {
+    const { p } = nuevo();
+    entrar(p);
+    for (const v of [undefined, '', 'abc', 'a'.repeat(42), 'a'.repeat(44), '+'.repeat(43), 'é'.repeat(43)]) {
+      expect(p.verificar(v, HOST, IP)).toBeNull();
+    }
+  });
+  it('un vale no sirve como pase', () => {
+    const { p } = nuevo();
+    const v = p.crearVale('ana', 'sis1', HOST);
+    expect(p.verificar(v, HOST, IP)).toBeNull();
+  });
+});
+
+describe('revocar', () => {
+  it('cierra todos los pases de la persona y devuelve cuantos', () => {
+    const { p } = nuevo();
+    const a = entrar(p, 'ana', 'sis1');
+    const b = entrar(p, 'ana', 'sis2', OTRO);
+    const c = entrar(p, 'bea', 'sis1');
+    expect(p.revocar('ana')).toBe(2);
+    expect(p.verificar(a, HOST, IP)).toBeNull();
+    expect(p.verificar(b, OTRO, IP)).toBeNull();
+    expect(p.verificar(c, HOST, IP)).not.toBeNull();
+  });
+  it('con idSistema cierra solo los de ese sistema', () => {
+    const { p } = nuevo();
+    const a = entrar(p, 'ana', 'sis1');
+    const b = entrar(p, 'ana', 'sis2', OTRO);
+    expect(p.revocar('ana', 'sis1')).toBe(1);
+    expect(p.verificar(a, HOST, IP)).toBeNull();
+    expect(p.verificar(b, OTRO, IP)).not.toBeNull();
+  });
+  it('tambien cierra los vales pendientes de la persona', () => {
+    const { p } = nuevo();
+    const v = p.crearVale('ana', 'sis1', HOST);
+    const w = p.crearVale('bea', 'sis1', HOST);
+    p.revocar('ana');
+    expect(p.canjear(v, HOST, IP)).toBeNull();
+    expect(p.canjear(w, HOST, IP)).not.toBeNull();
+  });
+  it('sin nada que cerrar devuelve 0', () => {
+    expect(nuevo().p.revocar('nadie')).toBe(0);
+  });
+});
+
+describe('cabeceras', () => {
+  it('cabeceraSetCookie es exacta', () => {
+    const { p } = nuevo();
+    const pase = entrar(p);
+    expect(p.cabeceraSetCookie(pase)).toBe(`__Host-sys-pase=${pase}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=900`);
+    expect(COOKIE_PASE).toBe('__Host-sys-pase');
+  });
+  it('Max-Age sigue a duraMs', () => {
+    const { p } = nuevo({ duraMs: 5 * MIN });
+    expect(p.cabeceraSetCookie('x')).toContain('Max-Age=300');
+  });
+  it('cabeceraBorrar es exacta', () => {
+    expect(nuevo().p.cabeceraBorrar()).toBe('__Host-sys-pase=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  });
+});
+
+describe('memoria acotada', () => {
+  it('los pases vencidos se purgan al barrer', () => {
+    const { p, avanzar } = nuevo();
+    for (let i = 0; i < 50; i++) entrar(p, `u${i}`);
+    expect(p.tamano().pases).toBe(50);
+    avanzar(16 * MIN);
+    p.barrer();
+    expect(p.tamano()).toEqual({ pases: 0, vales: 0 });
+  });
+  it('los vales vencidos se purgan al barrer', () => {
+    const { p, avanzar } = nuevo();
+    for (let i = 0; i < 5; i++) p.crearVale('ana', 'sis1', HOST);
+    avanzar(61_000);
+    p.barrer();
+    expect(p.tamano().vales).toBe(0);
+  });
+});
