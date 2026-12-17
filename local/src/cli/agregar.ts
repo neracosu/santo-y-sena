@@ -153,7 +153,13 @@ async function guardar(entrada: Entrada, io: IoCompleta): Promise<void> {
     const frase = await io.leerOculto('Frase de la bóveda: ');
     await pedirOk({ op: 'agregar', frase, entrada });
   }
-  linea(io.salida, `Credencial «${entrada.alias}» agregada. Para usarla: santo permitir ${entrada.alias} 2h`);
+  const permitir = `santo permitir ${entrada.alias} 2h`;
+  linea(
+    io.salida,
+    (await hayTelefono())
+      ? `Credencial «${entrada.alias}» agregada. Al usarla, el teléfono te pedirá aprobarla (o, sin teléfono: ${permitir}).`
+      : `Credencial «${entrada.alias}» agregada. Para usarla: ${permitir}`,
+  );
 }
 
 export async function agregar(args: string[], io: IoCompleta): Promise<number> {

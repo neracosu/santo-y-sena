@@ -978,6 +978,8 @@ describe('CLI y MCP mientras se espera al telefono', () => {
     expect(preguntas.some((q) => q.startsWith('Frase'))).toBe(false);
     expect(x.error.texto()).toContain(ESPERANDO_TELEFONO);
     expect(x.salida.texto()).toContain('Credencial «cli» agregada.');
+    // con telefono, usarla pide la aprobacion; santo permitir queda de respaldo
+    expect(x.salida.texto()).toContain('Al usarla, el teléfono te pedirá aprobarla (o, sin teléfono: santo permitir cli 2h).');
     expect((await abrirConFrase(r.boveda, FRASE)).contenido.entradas.some((e) => e.alias === 'cli')).toBe(true);
   });
 

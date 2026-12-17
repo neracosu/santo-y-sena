@@ -67,8 +67,6 @@ export type MensajeEmparejar =
   | { t: 'aviso'; d: string }
   | { t: 'codigo-pedido'; d?: string };
 
-export type CodigoEmparejar = { t: 'codigo'; codigo: string };
-
 // Lee JSON por lineas. Si una linea pasa de TOPE_LINEA, destruye el socket y lanza error.
 // Una linea que no es JSON lanza SyntaxError sin cerrar el socket: quien llama puede responder
 // y debe cerrarlo el mismo (salir del bucle tampoco lo cierra).

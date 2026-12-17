@@ -190,6 +190,8 @@ async function agregarHttp(alias = 'api'): Promise<void> {
   });
   expect(r.error).toBe('');
   expect(r.codigo).toBe(0);
+  // sin telefono emparejado: el uso necesita santo permitir
+  expect(r.salida).toContain(`Credencial «${alias}» agregada. Para usarla: santo permitir ${alias} 2h`);
 }
 
 async function agregarMysql(alias = 'bd'): Promise<void> {
