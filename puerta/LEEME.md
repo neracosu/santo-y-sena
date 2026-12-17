@@ -80,5 +80,17 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 - Hermanos: antes de la primera petición (fetch o XHR asíncrono) a otro subdominio de la puerta, el calce
   pide `/__puerta/salto?a=<host>` y espera a que termine (una vez por host y página; se recuerda 5 minutos en
   `sessionStorage`; la página de salida manda `Clear-Site-Data: "storage"`). Un salto que no responde se corta
-  a los 5 s. Un `abort()` u `open()` antes del `send` diferido lo cancela. WebSocket y EventSource no esperan.
+  a los 5 s. Un `abort()` u `open()` antes del `send` diferido lo cancela. WebSocket y EventSource no esperan:
+  lanzan el salto (una vez por host) y siguen. **Hueco conocido:** el primer WebSocket (o EventSource) a un
+  hermano que aún no tiene pase falla una vez; la reconexión de la app ya lo encuentra con pase.
+- WebSocket (`src/ws.ts`): el `upgrade` pide pase (host + IP) y un `Origin` de un host de la puerta del MISMO
+  sistema (si no, 403; sin excepciones para `null`); `/__puerta/…` no sube (404); sin pase 401; tope de 32
+  conexiones vivas por persona (la 33 recibe 429). Hacia el sistema real va por la misma salida (SSRF y
+  certificado), con `Host`, `Origin` y cookies del frasco; de vuelta solo pasan `sec-websocket-accept`,
+  `-protocol` y `-extensions` (las cookies del 101 van al frasco). Si el sistema no da 101 se relaya su
+  estado sin cuerpo. Los bytes van y vienen sin interpretar marcos y con contrapresion; si un lado se
+  cierra, se destruye el otro. Cada 60 s (`reverificarMs`) se revisa el pase y la sesion; cerrar la puerta
+  destruye todos los sockets. Sin tope de inactividad (un WebSocket callado es legitimo).
+- SSE (`text/event-stream`): nunca se reescribe; se pide sin compresion (`accept-encoding: identity`), sale
+  trozo a trozo, con `x-accel-buffering: no` y `cache-control: no-cache` si el sistema no puso otro.
 - `bin/puerta-prueba.mjs` carga `dist/` (`npm run construir`) y el calce construido.

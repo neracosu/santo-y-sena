@@ -1,0 +1,445 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { connect, type AddressInfo, type Socket } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { request } from 'undici';
+import type { ResultadoEntrada } from '../src/entrada/navegador.js';
+import type { Sistema } from '../src/tipos.js';
+import { appDeUnaPagina, panelClasico, type AppDeUnaPagina, type PeticionVista, type SistemaDeMentira } from './fijos/sistemas.js';
+import { abrirWs, marcoEnmascarado, type Cliente, type ClienteWs, type Montaje } from './ayuda.js';
+import { montar } from './ayuda.js';
+
+const PASE = '__Host-sys-pase';
+const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+// recoge la basura antes de medir: el rss debe reflejar lo que se retiene, no lo que aun no se recogio
+function recoger(): void {
+  setFlagsFromString('--expose-gc');
+  (runInNewContext('gc') as () => void)();
+}
+const espera = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
+
+// entrada sin navegador: /entrar pone la cookie de sesion
+const entradas = {
+  async entrar(s: Sistema): Promise<ResultadoEntrada> {
+    const base = new URL(s.inicio).origin;
+    const r = await request(`${base}/entrar`);
+    await r.body.dump();
+    const linea = String(r.headers['set-cookie']).split(';')[0]!;
+    const [name, value] = linea.split('=') as [string, string];
+    return {
+      ok: true,
+      cookies: [{ name, value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false }],
+      ua: 'UA-prueba',
+      llegada: `${base}/`,
+      receta: null,
+      entrada: `${base}/entrar`,
+    };
+  },
+  async cerrar() {},
+};
+
+// Sistema de mentira controlable: SSE que espera la orden de la prueba, WebSocket de bytes crudos que
+// responde con cabeceras de mas, y una ruta que rechaza el upgrade.
+interface Controlado extends SistemaDeMentira {
+  liberar(): void; // manda el siguiente evento
+  sockets: Set<Socket>;
+  upgrades: number;
+}
+
+async function controlado(): Promise<Controlado> {
+  const vistos: PeticionVista[] = [];
+  const sockets = new Set<Socket>();
+  const pendientes: Array<() => void> = [];
+  let url = '';
+  const c: Controlado = {
+    url: '',
+    vistos,
+    sockets,
+    upgrades: 0,
+    liberar: () => pendientes.shift()?.(),
+    cerrar: () => cerrar(),
+  };
+  const ver = (req: IncomingMessage): void => {
+    vistos.push({ metodo: req.method ?? 'GET', ruta: req.url ?? '/', cabeceras: req.headers, cuerpo: Buffer.alloc(0) });
+  };
+  const servidor: Server = createServer((req, res) => {
+    ver(req);
+    if (req.url === '/entrar') {
+      res.writeHead(302, { location: '/', 'set-cookie': `sesion=ok-${randomBytes(8).toString('hex')}; HttpOnly; Path=/` });
+      return void res.end();
+    }
+    if (req.url === '/eventos') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write(`data: uno ${url}/x\n\n`);
+      let n = 1;
+      const siguiente = (): void => {
+        pendientes.push(() => {
+          res.write(`data: ${n === 1 ? 'dos' : 'tres'}\n\n`);
+          if (++n < 3) siguiente();
+        });
+      };
+      siguiente();
+      res.on('close', () => pendientes.length = 0);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  servidor.on('upgrade', (req, socket: Socket) => {
+    ver(req);
+    c.upgrades++;
+    if (req.url === '/rechaza') {
+      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nSet-Cookie: x=1; HttpOnly\r\nX-Interno: secreto\r\n\r\nno');
+      return;
+    }
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => undefined);
+    const acepta = createHash('sha1').update(String(req.headers['sec-websocket-key']) + GUID).digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acepta}\r\nSec-WebSocket-Protocol: chat\r\nSet-Cookie: nueva=1; HttpOnly; Path=/\r\nX-Interno: secreto\r\n\r\n`,
+    );
+    socket.on('end', () => socket.end()); // el servidor http deja los sockets de upgrade en media apertura
+    socket.on('data', (t) => socket.write(t));
+  });
+  await new Promise<void>((ok) => servidor.listen(0, '127.0.0.1', ok));
+  url = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}`;
+  c.url = url;
+  const cerrar = (): Promise<void> =>
+    new Promise((ok) => {
+      for (const s of sockets) s.destroy();
+      servidor.close(() => ok());
+      servidor.closeAllConnections();
+    });
+  return c;
+}
+
+describe('WebSocket y SSE por la puerta', () => {
+  let m: Montaje;
+  let app: AppDeUnaPagina;
+  let otro: SistemaDeMentira;
+  let ctl: Controlado;
+  let c: Cliente;
+  let H: string;
+  let HC: string;
+  let HOtro: string;
+  const cookieDe = (host: string, cl: Cliente = c): string => `${PASE}=${cl.cookie(host, PASE)}`;
+
+  beforeAll(async () => {
+    app = await appDeUnaPagina();
+    otro = await panelClasico();
+    ctl = await controlado();
+    m = await montar([{ id: 'app', nombre: 'App', real: app }, { id: 'otro', real: otro }, { id: 'ctl', real: ctl }], {
+      entradas,
+      reverificarMs: 100,
+    });
+    H = m.host('app');
+    HC = m.host('ctl');
+    HOtro = m.host('otro');
+    c = m.cliente();
+    await m.entrar(c, 'app');
+    await m.entrar(c, 'ctl');
+  }, 60_000);
+  afterAll(async () => {
+    await m?.cerrar();
+    await ctl?.cerrar();
+  });
+
+  // el sistema ve cerrarse los sockets de las pruebas anteriores en cuanto la puerta los destruye
+  const sinSockets = async (): Promise<void> => {
+    for (let i = 0; i < 100 && ctl.sockets.size > 0; i++) await espera(20);
+    expect(ctl.sockets.size).toBe(0);
+  };
+
+  const abrir = (host: string, o: Parameters<typeof abrirWs>[2] = {}, cl: Cliente = c): Promise<ClienteWs> =>
+    abrirWs(m.puerta.puerto, host, { cookie: cookieDe(host, cl), ...o });
+
+  it('con pase: un mensaje va y vuelve; el sistema ve su Origin real y su cookie de sesion, nunca el pase', async () => {
+    const antes = app.vistos.length;
+    const ws = await abrir(H, { origin: `https://${H}` });
+    expect(ws.estado).toBe(101);
+    expect(ws.cabeceras['sec-websocket-accept']).toBe(createHash('sha1').update(ws.clave + GUID).digest('base64'));
+    await ws.enviar('hola');
+    const eco = await ws.recibir();
+    expect(eco?.opcode).toBe(1);
+    expect(eco?.carga.toString()).toBe('hola');
+    await ws.enviar(Buffer.from([1, 2, 3, 250]));
+    const bin = await ws.recibir();
+    expect(bin?.opcode).toBe(2);
+    expect([...bin!.carga]).toEqual([1, 2, 3, 250]);
+    const visto = app.vistos.slice(antes).find((v) => v.ruta === '/ws')!;
+    expect(visto.cabeceras.origin).toBe(app.url);
+    expect(visto.cabeceras.host).toBe(new URL(app.url).host);
+    expect(String(visto.cabeceras.cookie)).toMatch(/^sesion=ok-/);
+    expect(String(visto.cabeceras.cookie)).not.toContain(PASE);
+    ws.destruir();
+    await ws.cerrado;
+  });
+
+  it('cabeceras de vuelta: solo las del apreton (nada de Set-Cookie ni cabeceras internas); el protocolo pasa', async () => {
+    const ws = await abrir(HC, { extra: { 'Sec-WebSocket-Protocol': 'chat' } });
+    expect(ws.estado).toBe(101);
+    expect(ws.cabeceras['sec-websocket-protocol']).toBe('chat');
+    expect(ws.cabeceras['sec-websocket-accept']).toBe(createHash('sha1').update(ws.clave + GUID).digest('base64'));
+    expect(ws.crudo.toLowerCase()).not.toContain('set-cookie');
+    expect(ws.crudo.toLowerCase()).not.toContain('x-interno');
+    const visto = ctl.vistos.filter((v) => v.ruta === '/ws').at(-1)!;
+    expect(visto.cabeceras['sec-websocket-protocol']).toBe('chat');
+    expect(visto.cabeceras['sec-websocket-version']).toBe('13');
+    // los bytes sin marco tambien van y vuelven tal cual (no se interpretan)
+    ws.socket.write('crudo');
+    const eco = await new Promise<string>((ok) => ws.socket.once('data', (t) => ok(t.toString())));
+    expect(eco).toBe('crudo');
+    ws.destruir();
+    await ws.cerrado;
+  });
+
+  it('la cookie nueva de un 101 se guarda en el frasco, sin pasar a la persona', async () => {
+    const ws = await abrir(HC);
+    const sesion = await m.puerta.sesiones.de('prueba', { id: 'ctl', nombre: 'x', inicio: `${ctl.url}/`, alias: 'ctl', permitirInternos: true });
+    expect(sesion.frasco.cabecera(`${ctl.url}/ws`)).toContain('nueva=1');
+    ws.destruir();
+    await ws.cerrado;
+  });
+
+  it('sin pase: 401 y el socket se cierra sin abrir conexion al sistema', async () => {
+    const antes = app.vistos.length;
+    const ws = await abrirWs(m.puerta.puerto, H, { origin: `https://${H}` });
+    expect(ws.estado).toBe(401);
+    expect(ws.crudo.toLowerCase()).toContain('content-length: 0');
+    expect(ws.crudo.toLowerCase()).toContain('connection: close');
+    await ws.cerrado;
+    expect(app.vistos.length).toBe(antes);
+  });
+
+  it('pase de otro subdominio, o de otra IP: 401', async () => {
+    const antes = app.vistos.length;
+    const otroPase = m.cliente();
+    await m.entrar(otroPase, 'otro');
+    const a = await abrirWs(m.puerta.puerto, H, { cookie: cookieDe(HOtro, otroPase), origin: `https://${H}` });
+    expect(a.estado).toBe(401);
+    const b = await abrir(H, { ip: '9.9.9.9' });
+    expect(b.estado).toBe(401);
+    expect(app.vistos.length).toBe(antes);
+  });
+
+  it('Origin ajeno, ausente, null o de otro sistema: 403 y el sistema no ve ninguna conexion', async () => {
+    const antes = app.vistos.length;
+    for (const origin of ['https://evil.example', null, 'null', `https://${HOtro}`, `http://${H}`, `https://${H}:8443`]) {
+      const ws = await abrir(H, { origin });
+      expect(ws.estado, String(origin)).toBe(403);
+      await ws.cerrado;
+    }
+    expect(app.vistos.length).toBe(antes);
+  });
+
+  it('un Origin hermano del mismo sistema si pasa', async () => {
+    const HA = m.host('app', app.urlApi);
+    const ws = await abrir(H, { origin: `https://${HA}` });
+    expect(ws.estado).toBe(101);
+    ws.destruir();
+    await ws.cerrado;
+  });
+
+  it('ruta reservada /__puerta/x: 404; host desconocido: 404; // o \\ en la ruta: 400', async () => {
+    const antes = app.vistos.length;
+    expect((await abrir(H, { ruta: '/__puerta/x' })).estado).toBe(404);
+    expect((await abrir(H, { ruta: '/__PUERTA/x' })).estado).toBe(404);
+    expect((await abrir(H, { ruta: '/%5f_puerta/x' })).estado).toBe(404);
+    expect((await abrirWs(m.puerta.puerto, 'p-0000000000.puerta.test', { cookie: cookieDe(H) })).estado).toBe(404);
+    expect((await abrirWs(m.puerta.puerto, `salud.puerta.test`, { cookie: cookieDe(H) })).estado).toBe(404);
+    expect((await abrir(H, { ruta: '//otro.example/ws' })).estado).toBe(400);
+    expect((await abrir(H, { ruta: '/a\\b' })).estado).toBe(400);
+    expect(app.vistos.length).toBe(antes);
+  });
+
+  it('un Upgrade que no es websocket: 400, sin tocar al sistema', async () => {
+    const antes = app.vistos.length;
+    const texto = await new Promise<string>((ok) => {
+      const s = connect(m.puerta.puerto, '127.0.0.1');
+      let d = '';
+      s.on('data', (t) => (d += t.toString('latin1')));
+      s.on('close', () => ok(d));
+      s.on('error', () => undefined);
+      s.write(`GET /ws HTTP/1.1\r\nHost: ${H}\r\nCookie: ${cookieDe(H)}\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nOrigin: https://${H}\r\n\r\n`);
+    });
+    expect(texto).toMatch(/^HTTP\/1\.1 400 /);
+    expect(app.vistos.length).toBe(antes);
+  });
+
+  it('el sistema rechaza el upgrade (403): se relaya el estado sin cuerpo ni cabeceras, y no queda nada abierto', async () => {
+    const ws = await abrir(HC, { ruta: '/rechaza' });
+    expect(ws.estado).toBe(403);
+    expect(ws.crudo.toLowerCase()).not.toContain('set-cookie');
+    expect(ws.crudo.toLowerCase()).not.toContain('x-interno');
+    expect(ws.crudo.toLowerCase()).toContain('content-length: 0');
+    await ws.cerrado;
+    await sinSockets();
+  });
+
+  it('1000 mensajes de 64 KiB van y vuelven sin que el rss suba mas de 30 MB', async () => {
+    const carga = randomBytes(64 * 1024);
+    const marco = marcoEnmascarado(carga, 0x2); // se arma una sola vez
+    const ws = await abrir(H);
+    expect(ws.estado).toBe(101);
+    const correr = async (n: number): Promise<number> => {
+      let bytes = 0;
+      const enviar = (async () => {
+        for (let i = 0; i < n; i++) await ws.escribir(marco);
+      })();
+      const recibir = (async () => {
+        for (let i = 0; i < n; i++) {
+          const r = await ws.recibir();
+          if (!r) throw new Error('cerrado');
+          bytes += r.carga.length;
+          if (i === 0 && !r.carga.equals(carga)) throw new Error('eco distinto');
+        }
+      })();
+      await Promise.all([enviar, recibir]);
+      return bytes;
+    };
+    await correr(50); // calentamiento
+    await espera(300);
+    recoger();
+    const antes = process.memoryUsage().rss;
+    expect(await correr(1000)).toBe(1000 * carga.length);
+    await espera(500);
+    recoger();
+    const despues = process.memoryUsage().rss;
+    expect(despues - antes).toBeLessThan(30 * 1024 * 1024);
+    ws.destruir();
+    await ws.cerrado;
+  }, 60_000);
+
+  it('el sistema cierra: la persona recibe el cierre; la persona cierra: el sistema ve el socket cerrado', async () => {
+    // el eco de appDeUnaPagina responde al cierre con su propio cierre y termina
+    const a = await abrir(H);
+    await a.enviar(Buffer.from([0x03, 0xe8]), 0x8);
+    const cierre = await a.recibir();
+    expect(cierre?.opcode).toBe(8);
+    await a.cerrado;
+
+    // el sistema controlado corta por su lado
+    await sinSockets();
+    const b = await abrir(HC);
+    await espera(50);
+    expect(ctl.sockets.size).toBe(1);
+    for (const s of ctl.sockets) s.destroy();
+    await b.cerrado;
+
+    // la persona se va: el socket hacia el sistema se cierra
+    await sinSockets();
+    const d = await abrir(HC);
+    await espera(50);
+    expect(ctl.sockets.size).toBe(1);
+    d.destruir();
+    await d.cerrado;
+    await sinSockets();
+  });
+
+  it('un pase revocado con el socket abierto: se cierra dentro del intervalo de revision', async () => {
+    const otra = m.cliente();
+    await m.entrar(otra, 'app', 'revocada');
+    const ws = await abrir(H, {}, otra);
+    expect(ws.estado).toBe(101);
+    await ws.enviar('vivo');
+    expect((await ws.recibir())?.carga.toString()).toBe('vivo');
+    m.puerta.pases.revocar('revocada', 'app');
+    const inicio = Date.now();
+    await ws.cerrado;
+    expect(Date.now() - inicio).toBeLessThan(1500);
+  });
+
+  it('una sesion cerrada con el socket abierto: tambien se cierra', async () => {
+    const otra = m.cliente();
+    await m.entrar(otra, 'ctl', 'sesioncerrada');
+    const ws = await abrir(HC, {}, otra);
+    expect(ws.estado).toBe(101);
+    m.puerta.sesiones.cerrar('sesioncerrada', 'ctl');
+    const inicio = Date.now();
+    await ws.cerrado;
+    expect(Date.now() - inicio).toBeLessThan(1500);
+  });
+
+  it('el conexion 33 de una persona recibe 429; al cerrarse una, entra otra', async () => {
+    const otra = m.cliente();
+    await m.entrar(otra, 'app', 'cupo');
+    const abiertos: ClienteWs[] = [];
+    for (let i = 0; i < 32; i++) {
+      const ws = await abrir(H, {}, otra);
+      expect(ws.estado, `conexion ${i + 1}`).toBe(101);
+      abiertos.push(ws);
+    }
+    const de_mas = await abrir(H, {}, otra);
+    expect(de_mas.estado).toBe(429);
+    await de_mas.cerrado;
+    // otra persona no se ve afectada
+    const ajena = await abrir(H);
+    expect(ajena.estado).toBe(101);
+    ajena.destruir();
+    abiertos[0]!.destruir();
+    await abiertos[0]!.cerrado;
+    let nueva: ClienteWs | null = null;
+    for (let i = 0; i < 50; i++) {
+      nueva = await abrir(H, {}, otra);
+      if (nueva.estado === 101) break;
+      await nueva.cerrado;
+      await espera(20);
+    }
+    expect(nueva?.estado).toBe(101);
+    nueva?.destruir();
+    for (const ws of abiertos) ws.destruir();
+    await Promise.all(abiertos.map((w) => w.cerrado));
+  }, 60_000);
+
+  it('SSE: tres eventos llegan uno a uno, sin reescribir, sin compresion ni largo, y sin acumulacion', async () => {
+    const res = await request(`http://127.0.0.1:${m.puerta.puerto}/eventos`, {
+      headers: { host: HC, cookie: cookieDe(HC), accept: 'text/event-stream', 'accept-encoding': 'gzip, br' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(String(res.headers['content-type'])).toContain('text/event-stream');
+    expect(res.headers['content-length']).toBeUndefined();
+    expect(res.headers['content-encoding']).toBeUndefined();
+    expect(res.headers['cache-control']).toContain('no-cache');
+    expect(res.headers['x-accel-buffering']).toBe('no');
+    const it = res.body[Symbol.asyncIterator]();
+    // el primero llega antes de que el sistema mande el segundo
+    const uno = String((await it.next()).value);
+    expect(uno).toContain('data: uno');
+    expect(uno).toContain(`${ctl.url}/x`); // el origen real no se reescribe
+    ctl.liberar();
+    expect(String((await it.next()).value)).toBe('data: dos\n\n');
+    ctl.liberar();
+    expect(String((await it.next()).value)).toBe('data: tres\n\n');
+    res.body.destroy();
+    const visto = ctl.vistos.filter((v) => v.ruta === '/eventos').at(-1)!;
+    expect(visto.cabeceras['accept-encoding']).toBe('identity');
+  });
+});
+
+describe('WebSocket: cierre de la puerta', () => {
+  it('cerrar() destruye los sockets vivos, y no queda ningun oyente ni socket abierto', async () => {
+    const app = await appDeUnaPagina();
+    const m = await montar([{ id: 'app', real: app }], { entradas });
+    const c = m.cliente();
+    await m.entrar(c, 'app');
+    const H = m.host('app');
+    const ws = await abrirWs(m.puerta.puerto, H, { cookie: `${PASE}=${c.cookie(H, PASE)}` });
+    expect(ws.estado).toBe(101);
+    const puerto = m.puerta.puerto;
+    await m.cerrar();
+    await ws.cerrado;
+    await expect(
+      new Promise((ok, rej) => {
+        const s = connect(puerto, '127.0.0.1');
+        s.on('connect', () => {
+          s.destroy();
+          ok(true);
+        });
+        s.on('error', rej);
+      }),
+    ).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+  }, 30_000);
+});

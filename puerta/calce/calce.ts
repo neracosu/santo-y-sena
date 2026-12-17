@@ -333,6 +333,16 @@ function iniciar(config: Config): void {
         construct(objetivo, args, nuevo) {
           const a = args.slice();
           if (a.length > 0) a[0] = trAny(a[0]);
+          // el constructor no puede esperar: se lanza el salto (una sola vez por host) y se sigue. Si el
+          // hermano aun no tenia pase, esta primera conexion falla y la reconexion de la app ya lo encuentra.
+          try {
+            if (a.length > 0 && (typeof a[0] === 'string' || a[0] instanceof URL)) {
+              const h = hermanoDe(String(a[0]).replace(/^\s*ws(s?):/i, 'http$1:'), location.href);
+              if (h) void saltar(h);
+            }
+          } catch {
+            // sin salto
+          }
           return Reflect.construct(objetivo, a, nuevo === w[nombre] ? objetivo : nuevo);
         },
       });

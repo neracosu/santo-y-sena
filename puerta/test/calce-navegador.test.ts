@@ -223,6 +223,24 @@ describe('calce en Chromium', () => {
     expect(sockets.some((s) => s.includes('real.test'))).toBe(false);
   });
 
+  it('WebSocket y EventSource a un hermano nuevo no esperan al salto: lo lanzan y siguen', async () => {
+    const hermano = 'p-8888888888.puerta.test';
+    const i = vistos.length;
+    const j = sockets.length;
+    await page.evaluate((h) => {
+      try { new WebSocket(`wss://${h}/s`).onerror = () => {}; } catch { /* nada */ }
+      try { new EventSource(`https://${h}/e`).onerror = () => {}; } catch { /* nada */ }
+    }, hermano);
+    await page.waitForTimeout(100); // el salto (200 ms) aun no termino
+    expect(finSaltos.some((f) => f.a === hermano)).toBe(false);
+    expect(sockets.slice(j)).toContain(`wss://${hermano}/s`);
+    expect(urlsDesde(i)).toContain(`${PUERTA}/__puerta/salto?a=${hermano}`);
+    expect(urlsDesde(i)).toContain(`https://${hermano}/e`);
+    await page.waitForTimeout(400);
+    expect(finSaltos.filter((f) => f.a === hermano)).toHaveLength(1); // un solo salto para los dos
+    await reiniciar();
+  });
+
   it('history.pushState con URL real queda en la puerta', async () => {
     await page.evaluate((u) => history.pushState({}, '', u), `${REAL}/ruta/nueva`);
     expect(page.url()).toBe(`${PUERTA}/ruta/nueva`);

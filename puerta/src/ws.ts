@@ -1,0 +1,227 @@
+// WebSocket por la puerta: el navegador solo tiene el pase; la sesion real vive en el frasco.
+// Aqui se autentica el `upgrade`, se abre la conexion al sistema real (por la salida con sus reglas de
+// SSRF y certificado) y despues los bytes van y vienen tal cual, con contrapresion y sin interpretar marcos.
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { pipeline } from 'node:stream';
+import type { Dispatcher } from 'undici';
+import { haciaReal } from './cabeceras.js';
+import { origenDelSistema } from './reenvio.js';
+import { autenticar, hostDe, prefijoReservado, type ContextoPuerta } from './servidor.js';
+import { mapaDe } from './traducir.js';
+
+export const TOPE_POR_PERSONA = 32;
+export const REVISION_DEFECTO_MS = 60_000;
+
+const TEXTOS: Record<number, string> = {
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  429: 'Too Many Requests',
+  500: 'Internal Server Error',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+};
+
+// Respuesta minima y cierre. Si la persona no cierra por su lado, se destruye a los 2 s.
+function rechazar(socket: Duplex, estado: number): void {
+  if (socket.destroyed) return;
+  const texto = TEXTOS[estado] ?? 'Error';
+  socket.end(`HTTP/1.1 ${estado} ${texto}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+  const t = setTimeout(() => socket.destroy(), 2000);
+  t.unref();
+  socket.once('close', () => clearTimeout(t));
+}
+
+// Cuenta y guarda los sockets de WebSocket vivos: tope por persona y cierre ordenado al apagar.
+export class ConexionesWs {
+  private readonly porPersona = new Map<string, number>();
+  private readonly vivas = new Set<Duplex>();
+  private cerrada = false;
+
+  // null si la persona ya tiene el tope o la puerta se esta cerrando; si no, la funcion que libera el cupo.
+  reservar(persona: string, socket: Duplex): (() => void) | null {
+    if (this.cerrada) return null;
+    const n = this.porPersona.get(persona) ?? 0;
+    if (n >= TOPE_POR_PERSONA) return null;
+    this.porPersona.set(persona, n + 1);
+    this.vivas.add(socket);
+    let libre = false;
+    return () => {
+      if (libre) return;
+      libre = true;
+      this.vivas.delete(socket);
+      const k = (this.porPersona.get(persona) ?? 1) - 1;
+      if (k <= 0) this.porPersona.delete(persona);
+      else this.porPersona.set(persona, k);
+    };
+  }
+
+  destruirTodas(): void {
+    this.cerrada = true;
+    for (const s of [...this.vivas]) s.destroy();
+  }
+
+  total(): number {
+    return this.vivas.size;
+  }
+}
+
+const COPIADAS = new Set(['sec-websocket-accept', 'sec-websocket-protocol', 'sec-websocket-extensions']);
+
+function paresDe(crudo: ArrayLike<Buffer | string> | null | undefined): Array<[string, string]> {
+  const pares: Array<[string, string]> = [];
+  if (!crudo) return pares;
+  for (let i = 0; i + 1 < crudo.length; i += 2) pares.push([String(crudo[i]).toLowerCase(), String(crudo[i + 1])]);
+  return pares;
+}
+
+type Respuesta101 = { sock: Duplex; pares: Array<[string, string]> };
+
+// Abre el upgrade hacia el sistema real. Resuelve con el socket (101) o con el estado que dio (otro).
+function abrirReal(
+  dispatcher: Dispatcher,
+  origen: string,
+  ruta: string,
+  headers: Record<string, string | string[]>,
+  persona: Duplex,
+): Promise<Respuesta101 | { estado: number }> {
+  return new Promise((resolver, rechazarP) => {
+    let abortar: ((e?: Error) => void) | null = null;
+    const alCerrar = (): void => abortar?.(new Error('la persona se fue'));
+    persona.once('close', alCerrar);
+    const fin = <T>(f: (v: T) => void) => (v: T): void => {
+      persona.off('close', alCerrar);
+      f(v);
+    };
+    const ok = fin(resolver);
+    const mal = fin(rechazarP);
+    dispatcher.dispatch(
+      { origin: origen, path: ruta, method: 'GET', headers, upgrade: 'websocket' },
+      {
+        onConnect: (abort: (e?: Error) => void) => {
+          abortar = abort;
+          if (persona.destroyed) abort(new Error('la persona se fue'));
+        },
+        onError: (e: Error) => mal(e),
+        onUpgrade: (_estado: number, crudo: Array<Buffer | string> | null, sock: Duplex) => {
+          if (persona.destroyed) {
+            sock.destroy();
+            return mal(new Error('la persona se fue'));
+          }
+          ok({ sock, pares: paresDe(crudo) });
+        },
+        onHeaders: (estado: number) => {
+          ok({ estado });
+          abortar?.(new Error('sin upgrade'));
+          return false;
+        },
+        onData: () => true,
+        onComplete: () => undefined,
+      } as unknown as Dispatcher.DispatchHandler,
+    );
+  });
+}
+
+export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabeza: Buffer, ctx: ContextoPuerta): Promise<void> {
+  socket.on('error', () => undefined);
+  let liberar: (() => void) | null = null;
+  try {
+    const crudo = req.url ?? '';
+    if (!crudo.startsWith('/') || crudo.startsWith('//') || crudo.includes('\\')) return rechazar(socket, 400);
+    let url: URL;
+    try {
+      url = new URL(crudo, 'http://puerta.invalid');
+    } catch {
+      return rechazar(socket, 400);
+    }
+    const host = hostDe(req);
+    const destino = ctx.origenes.resolver(host);
+    if (!destino) return rechazar(socket, 404);
+    if (prefijoReservado(url.pathname)) return rechazar(socket, 404);
+    if (req.method !== 'GET' || String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket') return rechazar(socket, 400);
+    const acceso = autenticar(ctx, req);
+    if (!acceso) return rechazar(socket, 401);
+    const esquema = ctx.opciones.esquema ?? 'https';
+    const origin = req.headers.origin;
+    if (typeof origin !== 'string' || !origenDelSistema({ origenes: ctx.origenes, esquema }, origin, acceso.sistema.id)) return rechazar(socket, 403);
+
+    const { persona, sistema, origenReal } = acceso;
+    liberar = ctx.ws.reservar(persona, socket);
+    if (!liberar) return rechazar(socket, 429);
+    const soltar = liberar;
+    socket.once('close', soltar);
+
+    let sesion;
+    try {
+      sesion = await ctx.sesiones.de(persona, sistema);
+    } catch {
+      return rechazar(socket, 502);
+    }
+    if (socket.destroyed) return;
+
+    const urlReal = origenReal + crudo;
+    sesion.frasco.sincronizar(req.headers.cookie, urlReal);
+    const cabeceras = haciaReal(req.headers, { mapa: mapaDe(ctx.origenes, sistema.id, esquema), origenReal, ua: sesion.ua, cookie: sesion.frasco.cabecera(urlReal) });
+    delete cabeceras['accept-encoding'];
+    delete cabeceras.expect;
+
+    let real: Respuesta101 | { estado: number };
+    try {
+      real = await abrirReal(ctx.salida(sistema), origenReal, crudo, cabeceras, socket);
+    } catch {
+      return rechazar(socket, 502);
+    }
+    if ('estado' in real) {
+      const e = real.estado;
+      return rechazar(socket, e >= 200 && e <= 599 ? e : 502);
+    }
+    const { sock, pares } = real;
+    sock.on('error', () => undefined);
+    if (socket.destroyed) return void sock.destroy();
+
+    // las cookies del 101 van al frasco, nunca a la persona
+    sesion.frasco.guardar(pares.filter(([k]) => k === 'set-cookie').map(([, v]) => v), urlReal);
+    const respuesta = ['HTTP/1.1 101 Switching Protocols', 'upgrade: websocket', 'connection: Upgrade'];
+    for (const [k, v] of pares) if (COPIADAS.has(k) && !/[\r\n]/.test(v)) respuesta.push(`${k}: ${v}`);
+
+    let revision: NodeJS.Timeout | null = null;
+    const cierra = (): void => {
+      if (revision) clearInterval(revision);
+      revision = null;
+      socket.destroy();
+      sock.destroy();
+      soltar();
+    };
+    socket.once('close', cierra);
+    sock.once('close', cierra);
+
+    revision = setInterval(() => {
+      try {
+        const v = ctx.pases.verificar(acceso.pase, acceso.host, acceso.ip);
+        if (!v || v.idSistema !== sistema.id || !ctx.sesiones.vigente(persona, sistema.id, sesion)) cierra();
+      } catch {
+        cierra();
+      }
+    }, ctx.opciones.reverificarMs ?? REVISION_DEFECTO_MS);
+    revision.unref();
+
+    const red = socket as Duplex & { setKeepAlive?: (a: boolean) => void; setNoDelay?: (a: boolean) => void };
+    red.setKeepAlive?.(true);
+    red.setNoDelay?.(true);
+    const redReal = sock as Duplex & { setKeepAlive?: (a: boolean) => void; setNoDelay?: (a: boolean) => void; setTimeout?: (n: number) => void };
+    redReal.setKeepAlive?.(true);
+    redReal.setNoDelay?.(true);
+    redReal.setTimeout?.(0); // un WebSocket callado es legitimo: sin tope de inactividad
+
+    socket.write(respuesta.join('\r\n') + '\r\n\r\n');
+    if (cabeza.length > 0) sock.write(cabeza);
+    pipeline(socket, sock, () => cierra());
+    pipeline(sock, socket, () => cierra());
+  } catch {
+    liberar?.();
+    rechazar(socket, 500);
+  }
+}

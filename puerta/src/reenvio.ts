@@ -43,6 +43,17 @@ export interface Reenvio {
 // Peticiones de salida: no se reenvian; cierran la sesion y el pase de la persona en ese sistema.
 export const SALIR = /(^|[\/_.-])(logout|log_out|signout|sign_out|logoff|salir)([\/_.?&=-]|$)|[?&]action=logout/i;
 
+// true si `o` es el origen de un host de la puerta (sin puerto) que atiende al sistema `idSistema`.
+export function origenDelSistema(r: Pick<Reenvio, 'origenes' | 'esquema'>, o: string, idSistema: string): boolean {
+  try {
+    const u = new URL(o);
+    if (u.protocol !== `${r.esquema}:` || u.port !== '') return false;
+    return r.origenes.resolver(u.hostname)?.sistema.id === idSistema;
+  } catch {
+    return false;
+  }
+}
+
 // Proteccion contra CSRF entre sistemas: todos los subdominios de la puerta son el mismo «site», asi que
 // SameSite no separa un sistema de otro. Para lo que no es GET/HEAD/OPTIONS y para las salidas: si viene
 // Origin, debe ser un host de la puerta del MISMO sistema; si no viene, Sec-Fetch-Site debe ser
@@ -55,15 +66,7 @@ export function mismoSistema(
   const o = req.headers.origin;
   // con Referrer-Policy no-referrer el navegador manda «Origin: null» aun al mismo origen (Ruling 25)
   if (o === 'null') return req.headers['sec-fetch-site'] === 'same-origin';
-  if (typeof o === 'string') {
-    try {
-      const u = new URL(o);
-      if (u.protocol !== `${r.esquema}:` || u.port !== '') return false;
-      return r.origenes.resolver(u.hostname)?.sistema.id === idSistema;
-    } catch {
-      return false;
-    }
-  }
+  if (typeof o === 'string') return origenDelSistema(r, o, idSistema);
   const sitio = req.headers['sec-fetch-site'];
   return sitio === undefined || sitio === 'same-origin' || sitio === 'none';
 }
@@ -212,6 +215,8 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     s.frasco.sincronizar(req.headers.cookie, urlReal);
     const cabeceras = haciaReal(req.headers, { mapa, origenReal, ua: s.ua, cookie: s.frasco.cabecera(urlReal) });
     delete cabeceras.expect; // Node ya respondio el 100-continue; undici no lo acepta
+    // un flujo de eventos se pide sin compresion: el sistema no debe acumular trozos para comprimirlos
+    if (/text\/event-stream/i.test(String(req.headers.accept ?? ''))) cabeceras['accept-encoding'] = 'identity';
     return request(urlReal, {
       method: metodo as Dispatcher.HttpMethod,
       headers: cabeceras,
@@ -310,7 +315,9 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // origen (literal, escapada, codificada ni //host) aparece en el config y los `real` llegan intactos al calce
   const config = JSON.stringify({ pares: mapa.pares() }).replace(/\//g, '\\u002f');
   // un 206 es un trozo: reescribirlo romperia su content-range; va intacto
-  const rw = resp.statusCode === 206 ? null : reescritor({
+  // un flujo de eventos (SSE) nunca se reescribe ni se retiene: cada trozo sale en cuanto llega
+  const eventos = /^\s*text\/event-stream\s*(;|$)/i.test(str(resp.headers['content-type']) ?? '');
+  const rw = resp.statusCode === 206 || eventos ? null : reescritor({
     tipo: str(resp.headers['content-type']),
     codificacion: str(resp.headers['content-encoding']),
     mapa,
@@ -328,8 +335,13 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     rw.destroy();
   }
 
+  if (eventos) {
+    if (cabeceras['cache-control'] === undefined) cabeceras['cache-control'] = 'no-cache';
+    cabeceras['x-accel-buffering'] = 'no';
+  }
   try {
     res.writeHead(resp.statusCode, { ...cabeceras, 'set-cookie': cookies });
+    if (eventos) res.flushHeaders(); // las cabeceras salen ya, aunque el primer evento tarde
   } catch {
     descartar(resp.body);
     rw?.destroy();

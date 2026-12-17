@@ -15,6 +15,7 @@ import { mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro } from './registro.js';
 import { salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
+import { atenderUpgrade, ConexionesWs } from './ws.js';
 import type { FuenteDeClaves, Sistema } from './tipos.js';
 
 export const PUERTO_DEFECTO = 3060;
@@ -33,6 +34,7 @@ export interface OpcionesPuerta {
   resolver?: (host: string) => Promise<string[]>;
   tiempos?: Tiempos; // hacia el sistema real: 10 s / 60 s / 120 s por defecto
   entradas?: Pick<Entradas, 'entrar' | 'cerrar'>; // solo para pruebas: otra forma de entrar
+  reverificarMs?: number; // cada cuanto un WebSocket vivo revisa su pase y su sesion (60 s por defecto)
 }
 
 export interface ContextoPuerta {
@@ -40,6 +42,8 @@ export interface ContextoPuerta {
   pases: Pases;
   sesiones: Sesiones;
   opciones: OpcionesPuerta;
+  ws: ConexionesWs; // WebSockets vivos (tope por persona y cierre al apagar)
+  salida(s: Sistema): Dispatcher; // salida hacia el sistema real (con sus reglas de SSRF y certificado)
 }
 
 export type { Acceso } from './reenvio.js';
@@ -114,7 +118,7 @@ function volverLocal(v: string): string | null {
   }
 }
 
-function prefijoReservado(pathname: string): boolean {
+export function prefijoReservado(pathname: string): boolean {
   let p = pathname;
   try {
     p = decodeURIComponent(pathname);
@@ -162,7 +166,6 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   const entradas = o.entradas ?? new Entradas({ chromium: o.chromium, ...(o.resolver ? { resolver: o.resolver } : {}) });
   const sesiones = new Sesiones({ entradas, fuente: o.fuente, reloj });
   const registro = new Registro(o.registro);
-  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o };
   const reportes = new Map<string, number>();
 
   const salidas = new Map<string, Dispatcher>();
@@ -171,6 +174,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     if (!d) salidas.set(s.id, (d = salidaPara(s, o.resolver, o.tiempos)));
     return d;
   };
+  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), salida };
 
   // reentradas por (persona, sistema): a lo sumo TOPE_REENTRADAS por minuto
   const reentradas = new Map<string, number[]>();
@@ -405,6 +409,9 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   // requestTimeout 0: una subida grande y lenta no se corta a los 300 s; headersTimeout sigue en 60 s
   const servidor = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, atenderSeguro);
   servidor.on('clientError', (_e, socket) => socket.destroy());
+  servidor.on('upgrade', (req, socket, cabeza) => {
+    atenderUpgrade(req, socket, cabeza, contexto).catch(() => socket.destroy());
+  });
   await new Promise<void>((res, rej) => {
     servidor.once('error', rej);
     servidor.listen(o.puerto, '127.0.0.1', () => res());
@@ -421,6 +428,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     reportes: () => new Map(reportes),
     cerrar() {
       cerrada ??= (async () => {
+        contexto.ws.destruirTodas();
         await new Promise<void>((res) => {
           servidor.close(() => res());
           servidor.closeAllConnections();

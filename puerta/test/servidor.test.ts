@@ -372,7 +372,7 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect((await c.pedir(`https://${H}/__puerta/salud`)).estado).toBe(404);
   });
 
-  it('TRACE: 405; Upgrade websocket: 426; nada llega al sistema', async () => {
+  it('TRACE: 405; Upgrade websocket sin Origin: 403 (lo atiende el manejador de upgrade); nada llega al sistema', async () => {
     const antes = real.vistos.length;
     expect((await c.pedir(`https://${H}/`, { metodo: 'TRACE' })).estado).toBe(405);
     // undici no deja mandar Upgrade en request(): se habla HTTP a mano
@@ -385,7 +385,7 @@ describe('servidor: camino feliz con panelClasico', () => {
       s.write(`GET /ws HTTP/1.1\r\nHost: ${H}\r\nCookie: ${PASE}=${c.cookie(H, PASE)}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
       setTimeout(() => s.end(), 300);
     });
-    expect(ws).toMatch(/^HTTP\/1\.1 426 /);
+    expect(ws).toMatch(/^HTTP\/1\.1 403 /);
     expect(real.vistos.length).toBe(antes);
   });
 
