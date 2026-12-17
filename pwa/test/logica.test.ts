@@ -97,6 +97,26 @@ describe('textos de las solicitudes', () => {
     expect(textoSolicitud(sol('permiso', { alias: 5 })).titulo).toBe('Usar «(sin dato)» ((sin dato) · (sin dato))');
   });
 
+  it('neutraliza marcas de direccion y caracteres de control en lo que muestra', () => {
+    // un alias con U+202E (RLO) daria vuelta el resto del texto en pantalla
+    const t = textoSolicitud(sol('permiso', { alias: 'prod\u202Etxt.exe', tipo: 'mysql\u0007', destino: 'a\u2066b\u0085c\u0000d' }));
+    expect(t.titulo).toBe('Usar «prod\uFFFDtxt.exe» (mysql\uFFFD · a\uFFFDb\uFFFDc\uFFFDd)');
+    const g = textoSolicitud(sol('generar', { admin: 'cp\u2069', usuario: 'u\u202A', base: 'b\u001B[31m', permisos: 'SELECT' }));
+    expect(g.titulo).toBe('Crear el usuario MySQL «u\uFFFD» con SELECT en «b\uFFFD[31m»');
+    expect(g.lineas).toEqual([['Con la credencial de cPanel', 'cp\uFFFD']]);
+    expect(textoSolicitud(sol('desbloquear', { alias: 'x\u202Dy' })).titulo).toBe('Abrir la bóveda y permitir usar «x\uFFFDy»');
+    expect(textoSolicitud(sol('agregar', { alias: 'x', tipo: 'ssh', destino: 'd\u202Bz\u007F' })).lineas).toEqual([
+      ['Tipo', 'ssh'],
+      ['Destino', 'd\uFFFDz\uFFFD'],
+    ]);
+    expect(textoQuien('mcp@vps\u202E1')).toBe('La IA (MCP) en vps\uFFFD1');
+    expect(textoQuien('otro\u2067')).toBe('otro\uFFFD');
+    // lo normal no cambia
+    expect(textoSolicitud(sol('permiso', { alias: 'ñandú-1', tipo: 'http', destino: 'https://x.test/v1' })).titulo).toBe(
+      'Usar «ñandú-1» (http · https://x.test/v1)',
+    );
+  });
+
   it('quien lo pide', () => {
     expect(textoQuien('mcp@vps1')).toBe('La IA (MCP) en vps1');
     expect(textoQuien('cli@vps1')).toBe('La terminal en vps1');

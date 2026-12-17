@@ -1,7 +1,7 @@
 // El telefono aprobador: emparejar, leer el buzon, aprobar, rechazar, bloquear y revocar.
 // Sin DOM: lo usan app.ts y pantallas.ts, y las pruebas lo manejan en Node con un autenticador de software.
 import {
-  decodificarSolicitud, codigoEmparejar, macEmparejar, retoDeCanonica, transcripcionEmparejar, type Solicitud,
+  decodificarSolicitud, codigoEmparejar, macEmparejar, retoDeCanonica, transcripcionEmparejar, VIGENCIA_LOCAL_MS, type Solicitud,
 } from '@santo-y-sena/nucleo/aprobacion-local';
 import {
   azar, b64u, concatenar, hpkeAbrirAuth, hpkeSellar, type Bytes,
@@ -67,6 +67,7 @@ export type Dependencias = {
 
 const TOPE_PENDIENTES = 20;
 const TOPE_GENERADAS = 10;
+const TOPE_RESUELTAS = 200;
 const GRACIA_VENCIDA_MS = 10 * 60_000;
 const VIDA_EMPAREJO_MS = 10 * 60_000;
 
@@ -263,6 +264,8 @@ export class Telefono {
         const canonica = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('solicitud'), vacio, m.ct);
         const solicitud = decodificarSolicitud(canonica);
         const id = b64u(solicitud.id);
+        // una que ya se aprobo, rechazo o resolvio no se vuelve a mostrar (el relevo puede repetirla)
+        if (await this.yaResuelta(id)) return null;
         const lista = await this.listaCruda();
         if (lista.some((p) => p.id === id)) return null;
         lista.push({ id, canonica, recibida: this.reloj() });
@@ -271,6 +274,14 @@ export class Telefono {
       }
       case 'resuelta': {
         const id = b64u(m.id);
+        const p = (await this.listaCruda()).find((x) => x.id === id);
+        let vence = this.reloj() + VIGENCIA_LOCAL_MS;
+        try {
+          if (p) vence = decodificarSolicitud(p.canonica).vence;
+        } catch {
+          // se valido al llegar
+        }
+        await this.anotarResuelta(id, vence);
         await this.quitar(id);
         return { t: 'resuelta', id };
       }
@@ -340,6 +351,22 @@ export class Telefono {
     return (await this.d.almacen.leer<Array<{ id: string; canonica: Bytes; recibida: number }>>('solicitudes')) ?? [];
   }
 
+  /** ids ya respondidos o resueltos, hasta que vencen (mas la gracia). */
+  private async resueltas(): Promise<Array<{ id: string; hasta: number }>> {
+    const ahora = this.reloj();
+    return ((await this.d.almacen.leer<Array<{ id: string; hasta: number }>>('resueltas')) ?? []).filter((r) => r.hasta >= ahora);
+  }
+
+  private async yaResuelta(id: string): Promise<boolean> {
+    return (await this.resueltas()).some((r) => r.id === id);
+  }
+
+  private async anotarResuelta(id: string, vence: number): Promise<void> {
+    const lista = (await this.resueltas()).filter((r) => r.id !== id);
+    lista.push({ id, hasta: vence + GRACIA_VENCIDA_MS });
+    await this.d.almacen.guardar('resueltas', lista.slice(-TOPE_RESUELTAS));
+  }
+
   private async quitar(id: string): Promise<void> {
     const lista = await this.listaCruda();
     const resto = lista.filter((p) => p.id !== id);
@@ -398,6 +425,7 @@ export class Telefono {
     // la huella pudo tardar: si vencio en el medio, no se manda
     if (!vigencia(s, this.reloj()).viva) return 'vencida';
     await this.mandarAlAgente(t, 'respuesta', armarRespuestaAprobar({ id: s.id, asercion, ktel }));
+    await this.anotarResuelta(id, s.vence);
     await this.quitar(id);
     return 'ok';
   }
@@ -409,6 +437,7 @@ export class Telefono {
     if (!p) return 'no-esta';
     const firmaLectura = await firmarP256(t.lecturaP256.privateKey, retoDeCanonica(p.canonica));
     await this.mandarAlAgente(t, 'respuesta', armarRespuestaRechazar({ id: p.solicitud.id, firmaLectura }));
+    await this.anotarResuelta(id, p.solicitud.vence);
     await this.quitar(id);
     return 'ok';
   }

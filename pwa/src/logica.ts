@@ -230,9 +230,18 @@ export const AVISO_SIN_PRF =
 
 const SIN_DATO = '(sin dato)';
 
+// marcas de direccion (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069) y controles C0, DEL y C1:
+// en pantalla podrian dar vuelta o esconder parte del texto que la persona aprueba
+const ENGANOSOS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Cambia cada caracter enganoso por U+FFFD, que se ve. */
+export function neutralizar(t: string): string {
+  return t.replace(ENGANOSOS, '\uFFFD');
+}
+
 function texto(d: Record<string, unknown>, k: string): string {
   const v = d[k];
-  return typeof v === 'string' && v !== '' ? v : SIN_DATO;
+  return typeof v === 'string' && v !== '' ? neutralizar(v) : SIN_DATO;
 }
 
 function detalleDe(s: Solicitud): Record<string, unknown> {
@@ -252,7 +261,7 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
   switch (s.tipo) {
     case 'desbloquear':
       if (typeof d.alias === 'string' && d.alias !== '') {
-        return { titulo: `Abrir la bóveda y permitir usar «${d.alias}»`, lineas: [] };
+        return { titulo: `Abrir la bóveda y permitir usar «${neutralizar(d.alias)}»`, lineas: [] };
       }
       return { titulo: 'Abrir la bóveda', lineas: [] };
     case 'permiso':
@@ -277,8 +286,8 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
 }
 
 export function textoQuien(quien: string): string {
-  const m = /^(cli|mcp)@(.+)$/.exec(quien);
-  if (!m) return quien;
+  const m = /^(cli|mcp)@(.+)$/s.exec(neutralizar(quien));
+  if (!m) return neutralizar(quien);
   return m[1] === 'mcp' ? `La IA (MCP) en ${m[2]}` : `La terminal en ${m[2]}`;
 }
 

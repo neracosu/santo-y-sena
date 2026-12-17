@@ -190,8 +190,9 @@ async function mandarSolicitud(agente: Agente, j: Record<string, unknown>, tipo:
     vence: creada + 300_000,
   };
   const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo('solicitud'), vacio, codificarSolicitud(s));
-  await agente.dejar(j.buzonTel as string, { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) });
-  return { s, efimera };
+  const cuerpo = { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) };
+  await agente.dejar(j.buzonTel as string, cuerpo);
+  return { s, efimera, cuerpo };
 }
 
 describe('telefono de punta a punta (relevo real, agente simulado)', () => {
@@ -331,6 +332,26 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(await tel.recibir(0)).toEqual([{ t: 'resuelta', id: b64u(s.id) }]);
     expect(await tel.solicitudes()).toEqual([]);
     expect(await tel.aprobar(b64u(s.id))).toBe('no-esta');
+  });
+
+  it('no vuelve a mostrar una solicitud que ya aprobo, rechazo o se resolvio (el relevo la repite)', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const a = await mandarSolicitud(agente, j, 'permiso', { alias: 'a', tipo: 'mysql', destino: 'd' });
+    const b = await mandarSolicitud(agente, j, 'permiso', { alias: 'b', tipo: 'mysql', destino: 'd' });
+    const c = await mandarSolicitud(agente, j, 'permiso', { alias: 'c', tipo: 'mysql', destino: 'd' });
+    expect(await tel.recibir(0)).toHaveLength(3);
+    expect(await tel.aprobar(b64u(a.s.id))).toBe('ok');
+    expect(await tel.rechazar(b64u(b.s.id))).toBe('ok');
+    await agente.dejar(j.buzonTel as string, { t: 'resuelta', id: b64u(c.s.id) });
+    expect(await tel.recibir(0)).toEqual([{ t: 'resuelta', id: b64u(c.s.id) }]);
+    // el relevo vuelve a entregar las tres
+    for (const x of [a, b, c]) await agente.dejar(j.buzonTel as string, x.cuerpo);
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(await tel.solicitudes()).toEqual([]);
+    // una nueva si se muestra
+    const d = await mandarSolicitud(agente, j, 'permiso', { alias: 'd', tipo: 'mysql', destino: 'd' });
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(d.s.id) }]);
   });
 
   it('bloquear y revocar van firmados por la llave de lectura, con ts creciente', async () => {
