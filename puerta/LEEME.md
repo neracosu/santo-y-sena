@@ -35,3 +35,17 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   (por ejemplo Firefox) esas navegaciones hacia el origen real no se traducen.
 - Un envío de formulario con cuerpo (`formData`) que llegue por la Navigation API no se redirige; los
   formularios se traducen antes, por su `action` y por el `formaction` del botón.
+
+## Entrada con Chromium (`src/entrada/`, `src/sesiones.ts`)
+
+- Con `permitirInternos` falso, el Chromium de la entrada solo puede pedir hosts del dominio registrable
+  del sistema y de su lista `permitidos` (y que además no resuelvan a direcciones internas). Los recursos
+  de terceros (fuentes, analítica, CDN ajenos) no se cargan. **Un sistema cuyo login dependa de un dominio
+  ajeno necesita ese dominio en `permitidos`.**
+- Las redirecciones del navegador se siguen a mano: 301/302/303 pasan a GET sin cuerpo; 307/308 solo
+  conservan el cuerpo dentro del mismo origen.
+- Tras una entrada `rechazada`, `Sesiones` no vuelve a intentar por 60 s (se duplica con cada rechazo
+  seguido, tope de 15 min) para no bloquear la cuenta real.
+- **Al apagarse**, quien arme la puerta debe llamar a `Entradas.cerrar()` y a `Sesiones.detener()`:
+  Chromium se lanza sin manejar señales, así que un proceso que muere sin cerrarlo puede dejar navegadores
+  huérfanos.

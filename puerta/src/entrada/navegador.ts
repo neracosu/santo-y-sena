@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { chromium as playwright, type BrowserContext, type BrowserServer, type ElementHandle, type Page } from 'playwright-core';
 import { Secret, TOTP } from 'otpauth';
 import type { CookieExportada } from '../frasco.js';
+import { hostPermitido } from '../origenes.js';
 import { canonica, direccionesPropias, verificarDestinos } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
 import { buscarCampos } from './campos.js';
@@ -176,19 +177,25 @@ export class Entradas {
         if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return await route.continue();
         if (u.protocol !== 'http:' && u.protocol !== 'https:') return await route.abort('blockedbyclient');
         if (s.permitirInternos) return await route.continue();
-        if (!(await permitido(u.hostname))) return await route.abort('blockedbyclient');
+        // solo el dominio del sistema y los `permitidos`: un tercero no se resuelve ni se pide
+        // (cierra la revinculacion de DNS hacia direcciones internas desde dominios ajenos)
+        const ok = async (h: URL): Promise<boolean> => hostPermitido(s, h.hostname) && (await permitido(h.hostname));
+        if (!(await ok(u))) return await route.abort('blockedbyclient');
         // Chromium no vuelve a enrutar las redirecciones que sigue solo: aqui se piden sin seguirlas
         // y cada destino se revisa antes de que el navegador lo toque.
+        const peticion = route.request();
         let actual = u;
         let resp = await route.fetch({ maxRedirects: 0 });
+        let comoGet = false; // tras 301/302/303 se sigue con GET y sin cuerpo (nunca la clave)
         for (let saltos = 0; ; saltos++) {
           const destino = resp.headers()['location'];
-          if (resp.status() < 300 || resp.status() >= 400 || !destino) break;
+          const st = resp.status();
+          if (st < 300 || st >= 400 || !destino) break;
           const d = new URL(destino, actual);
-          if (saltos >= 5 || (d.protocol !== 'http:' && d.protocol !== 'https:') || !(await permitido(d.hostname))) {
+          if (saltos >= 5 || (d.protocol !== 'http:' && d.protocol !== 'https:') || !(await ok(d))) {
             return await route.abort('blockedbyclient');
           }
-          if (route.request().isNavigationRequest()) {
+          if (peticion.isNavigationRequest()) {
             // la navegacion nueva vuelve a pasar por esta ruta; se conservan las cookies de la respuesta
             const cookie = resp.headers()['set-cookie'];
             return await route.fulfill({
@@ -197,8 +204,24 @@ export class Entradas {
               body: `<!doctype html><meta charset="utf-8"><script>location.replace(${JSON.stringify(d.href).replace(/</g, '\\u003c')})</script>`,
             });
           }
+          const mismoOrigen = d.origin === actual.origin;
+          const conservar = !comoGet && (st === 307 || st === 308);
+          if (conservar && !mismoOrigen) return await route.abort('blockedbyclient'); // el cuerpo no cambia de origen
+          const cabeceras = { ...peticion.headers() };
+          delete cabeceras['host'];
+          if (!mismoOrigen) {
+            delete cabeceras['authorization'];
+            delete cabeceras['cookie']; // el contexto pone las del destino
+          }
           actual = d;
-          resp = await route.fetch({ url: d.href, maxRedirects: 0 });
+          if (conservar) {
+            resp = await route.fetch({ url: d.href, headers: cabeceras, maxRedirects: 0 });
+          } else {
+            comoGet = true;
+            delete cabeceras['content-type'];
+            delete cabeceras['content-length'];
+            resp = await ctx.request.fetch(d.href, { method: 'GET', headers: cabeceras, maxRedirects: 0 });
+          }
         }
         await route.fulfill({ response: resp });
       } catch {
@@ -248,6 +271,8 @@ export class Entradas {
     let entrada = '';
     let candidata: Receta | null = null;
     let envios = 0;
+    let claveEnviada = false;
+    let firma = new Set<string>(); // cookies HttpOnly justo antes del ultimo envio
     for (;;) {
       const campos = await this.esperarCampos(page, envios === 0 ? 5000 : 800);
       if (envios === 0) {
@@ -260,11 +285,13 @@ export class Entradas {
       } else if (campos.usuario && ultimo === 'usuario') {
         return { ok: false, motivo: 'rechazada' };
       } else {
-        return this.exito(ctx, page, entrada, envios === 1 ? candidata : null);
+        return this.exito(ctx, page, entrada, envios === 1 ? candidata : null, firma);
       }
       if (envios >= MAX_ENVIOS) return { ok: false, motivo: 'rechazada' };
 
       if (campos.clave) {
+        if (claveEnviada) return { ok: false, motivo: 'rechazada' }; // la clave se envia una sola vez
+        claveEnviada = true;
         if (envios === 0 && campos.usuario && !campos.totp) candidata = await this.aprender(page, campos);
         if (campos.usuario) await campos.usuario.fill(c.usuario, { timeout: 5000 });
         await campos.clave.fill(c.clave, { timeout: 5000 });
@@ -282,6 +309,7 @@ export class Entradas {
         ultimo = 'usuario';
       }
       envios++;
+      firma = await this.firmas(ctx);
       if (campos.enviar) await campos.enviar.click({ timeout: 5000 });
       else await (campos.clave ?? campos.totp ?? campos.usuario)!.press('Enter', { timeout: 5000 });
       await page.waitForLoadState('networkidle', { timeout: ESPERA_RED_MS }).catch(() => undefined);
@@ -307,12 +335,17 @@ export class Entradas {
     }
   }
 
-  private async exito(ctx: BrowserContext, page: Page, entrada: string, receta: Receta | null): Promise<ResultadoEntrada> {
+  private async firmas(ctx: BrowserContext): Promise<Set<string>> {
+    return new Set((await ctx.cookies()).filter((k) => k.httpOnly).map((k) => `${k.domain}|${k.path}|${k.name}=${k.value}`));
+  }
+
+  private async exito(ctx: BrowserContext, page: Page, entrada: string, receta: Receta | null, antes: Set<string>): Promise<ResultadoEntrada> {
+    // sin una cookie HttpOnly nueva o cambiada por el ultimo envio no hay prueba de sesion (p. ej. una pagina de error)
+    if (![...(await this.firmas(ctx))].some((f) => !antes.has(f))) return { ok: false, motivo: 'rechazada' };
     const cookies: CookieExportada[] = (await ctx.cookies()).map((k) => ({
       name: k.name, value: k.value, domain: k.domain, path: k.path, expires: k.expires,
       httpOnly: k.httpOnly, secure: k.secure, sameSite: k.sameSite,
     }));
-    if (cookies.length === 0) return { ok: false, motivo: 'rechazada' };
     const ua = await page.evaluate(() => navigator.userAgent);
     return { ok: true, cookies, ua, llegada: page.url(), receta, entrada };
   }

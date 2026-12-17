@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { chromium, type Browser, type Page } from 'playwright-core';
@@ -52,6 +52,22 @@ describe('buscarCampos (dentro de Chromium)', () => {
     expect((await ids(`<form><input id="t" autocomplete="one-time-code"></form>`)).totp).toBe('t');
     expect((await ids(`<form><label>Código 2FA <input id="t" name="otp" maxlength="6"></label></form>`)).totp).toBe('t');
     expect((await ids(`<form><input id="t" name="token" maxlength="12"></form>`)).totp).toBeNull();
+  });
+
+  it('sin maxlength, «código de usuario/cliente» y «token» solos no son TOTP', async () => {
+    expect((await ids(`<form><label>Código de usuario <input id="t" name="codigo_usuario"></label></form>`)).totp).toBeNull();
+    expect((await ids(`<form><label>Código de cliente <input id="t" name="cliente"></label></form>`)).totp).toBeNull();
+    expect((await ids(`<form><input id="t" name="token"></form>`)).totp).toBeNull();
+  });
+
+  it('sin maxlength es TOTP con inputmode=numeric o con otp/totp/2fa en el nombre', async () => {
+    expect((await ids(`<form><input id="t" name="codigo" inputmode="numeric"></form>`)).totp).toBe('t');
+    expect((await ids(`<form><input id="t" name="mi_totp"></form>`)).totp).toBe('t');
+    expect((await ids(`<form><input id="t" id2="x" name="verificacion_2fa"></form>`)).totp).toBe('t');
+  });
+
+  it('con maxlength de 6 a 8 basta el nombre o la etiqueta de código', async () => {
+    expect((await ids(`<form><label>Código de cliente <input id="t" name="cliente" maxlength="6"></label></form>`)).totp).toBe('t');
   });
 
   it('ignora campos ocultos', async () => {
@@ -204,6 +220,36 @@ describe('Entradas', () => {
     expect(llamadas.join('\n')).not.toContain('clave-que-no-debe-salir');
   }, 30_000);
 
+  it('una clave mala que redirige a una pagina de error sin formulario es rechazada, aunque haya cookies previas', async () => {
+    const p = await arrancar({ errorAlRechazar: true });
+    expect(await nueva().entrar(sistema(p.url), { usuario: USUARIO, clave: 'mala' })).toEqual({ ok: false, motivo: 'rechazada' });
+    const buena2 = await entradas.entrar(sistema(p.url), buena);
+    expect(buena2.ok).toBe(true);
+  });
+
+  it('la clave se envia una sola vez aunque el sistema vuelva a pedir solo el usuario', async () => {
+    let posts = 0;
+    const servidor = createServer((req, res) => {
+      if (req.method === 'POST') {
+        posts++;
+        req.resume();
+        res.writeHead(200, { 'content-type': 'text/html' });
+        return res.end('<form method="post" action="/"><input name="u" type="text"><button>ir</button></form>');
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<form method="post" action="/"><input name="u" type="text"><input name="c" type="password"><button>ir</button></form>');
+    });
+    await new Promise<void>((r) => servidor.listen(0, '127.0.0.1', () => r()));
+    try {
+      const url = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}/`;
+      expect(await nueva().entrar(sistema(url), buena)).toEqual({ ok: false, motivo: 'rechazada' });
+      expect(posts).toBe(1);
+    } finally {
+      servidor.closeAllConnections();
+      await new Promise<void>((r) => servidor.close(() => r()));
+    }
+  });
+
   describe('SSRF dentro del navegador', () => {
     let a: Server;
     let b: SistemaDeMentira;
@@ -273,6 +319,72 @@ describe('Entradas', () => {
       if (r.ok) {
         expect(r.llegada).toBe(`http://localhost:${puertoA}/dentro`);
         expect(r.cookies.find((c) => c.name === 'sesion')?.httpOnly).toBe(true);
+      }
+    });
+
+    it('un login por fetch con la clave en el cuerpo que recibe 302 no la reenvia al destino', async () => {
+      const recibido: Array<{ metodo: string; ruta: string; cuerpo: string; cabeceras: string }> = [];
+      const c = createServer((req, res) => {
+        const trozos: Buffer[] = [];
+        req.on('data', (t: Buffer) => trozos.push(t));
+        req.on('end', () => {
+          recibido.push({ metodo: req.method ?? '', ruta: req.url ?? '', cuerpo: Buffer.concat(trozos).toString(), cabeceras: JSON.stringify(req.headers) });
+          res.writeHead(200, { 'access-control-allow-origin': '*' });
+          res.end('{}');
+        });
+      });
+      await new Promise<void>((r) => c.listen(0, '127.0.0.1', () => r()));
+      const puertoC = (c.address() as AddressInfo).port;
+      const a2 = createServer((req, res) => {
+        if (req.url === '/api') {
+          req.resume();
+          res.writeHead(302, { location: `http://localhost:${puertoC}/destino` });
+          return res.end();
+        }
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<form method="post" action="/"><input name="u" type="text"><input name="c" type="password"><button>ir</button></form>
+<script>fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ clave: 'clave-json-secreta' }) }).catch(() => {});</script>`);
+      });
+      await new Promise<void>((r) => a2.listen(0, '127.0.0.1', () => r()));
+      try {
+        const puerto = (a2.address() as AddressInfo).port;
+        await nueva({ resolver: publico }).entrar(sistema(`http://localhost:${puerto}/`, { permitirInternos: false, permitidos: ['localhost'] }), buena);
+        await vi.waitFor(() => expect(recibido.length).toBeGreaterThan(0), { timeout: 5000 });
+        expect(recibido[0]!.ruta).toBe('/destino');
+        expect(recibido[0]!.metodo).toBe('GET');
+        expect(recibido[0]!.cuerpo).toBe('');
+        expect(JSON.stringify(recibido)).not.toContain('clave-json-secreta');
+        expect(recibido[0]!.cabeceras).not.toMatch(/application\/json/);
+      } finally {
+        for (const x of [a2, c]) {
+          x.closeAllConnections();
+          await new Promise<void>((r) => x.close(() => r()));
+        }
+      }
+    });
+
+    it('con permitirInternos false solo se piden hosts del dominio del sistema: un tercero ni se resuelve', async () => {
+      const preguntados: string[] = [];
+      const espia = async (h: string): Promise<string[]> => {
+        preguntados.push(h);
+        return ['93.184.216.34'];
+      };
+      const t = createServer((_q, r) => {
+        r.writeHead(200, { 'content-type': 'text/html' });
+        r.end(`<form method="post" action="/"><input name="u" type="text"><input name="c" type="password"><button>ir</button></form>
+<img src="http://tercero.example:1/x.png"><script src="http://otro.example:1/a.js"></script>`);
+      });
+      await new Promise<void>((r) => t.listen(0, '127.0.0.1', () => r()));
+      try {
+        const puerto = (t.address() as AddressInfo).port;
+        const r = await nueva({ resolver: espia }).entrar(sistema(`http://localhost:${puerto}/`, { permitirInternos: false }), buena);
+        expect(r).toEqual({ ok: false, motivo: 'rechazada' });
+        expect(preguntados).not.toContain('tercero.example');
+        expect(preguntados).not.toContain('otro.example');
+        expect(preguntados).toContain('localhost');
+      } finally {
+        t.closeAllConnections();
+        await new Promise<void>((r) => t.close(() => r()));
       }
     });
 

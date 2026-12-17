@@ -79,12 +79,14 @@ describe('Sesiones', () => {
 
   it('si la entrada falla rechaza con ErrorEntrada(motivo) y el siguiente intento vuelve a probar', async () => {
     const { entradas } = falsas({ fallos: ['rechazada'] });
-    const ses = crear({ entradas, fuente: fuente() });
+    let t = 1000;
+    const ses = crear({ entradas, fuente: fuente(), reloj: () => t });
     const e = await ses.de('ana', sis()).then(() => null, (x: unknown) => x);
     expect(e).toBeInstanceOf(ErrorEntrada);
     expect((e as ErrorEntrada).motivo).toBe('rechazada');
     expect((e as ErrorEntrada).message).not.toMatch(/usuario-secreto|clave-secreta/);
     expect(ses.activas()).toBe(0);
+    t += 60_000; // pasada la espera tras el rechazo
     const ok = await ses.de('ana', sis());
     expect(ok.ua).toBe('UA-prueba');
     expect(entradas.entrar).toHaveBeenCalledTimes(2);
@@ -162,6 +164,106 @@ describe('Sesiones', () => {
     ses.marcarCaida('ana', 'panel');
     await ses.de('ana', sis());
     expect(f.pedidos).toHaveLength(2); // se vuelve a pedir en cada entrada
+  });
+
+  it('cerrar durante una entrada: la promesa rechaza, el frasco se vacia y un de() posterior espera a la entrada vieja', async () => {
+    let soltar!: () => void;
+    const compuerta = new Promise<void>((r) => { soltar = r; });
+    let enCurso = 0;
+    let pico = 0;
+    let n = 0;
+    const entradas = {
+      entrar: vi.fn(async (): Promise<ResultadoEntrada> => {
+        enCurso++;
+        pico = Math.max(pico, enCurso);
+        const mia = ++n;
+        if (mia === 1) await compuerta;
+        enCurso--;
+        return { ok: true, cookies: [cookie(`v${mia}`)], ua: 'UA', llegada: 'http://127.0.0.1:1/dentro', receta: null };
+      }),
+    };
+    {
+      const ses = crear({ entradas, fuente: fuente() });
+      const vieja = ses.de('ana', sis()).then(() => null, (x: unknown) => x);
+      await vi.waitFor(() => expect(entradas.entrar).toHaveBeenCalledTimes(1));
+      ses.cerrar('ana');
+      const nueva = ses.de('ana', sis());
+      await new Promise((r) => setTimeout(r, 30));
+      expect(entradas.entrar).toHaveBeenCalledTimes(1); // la segunda espera a la vieja
+      soltar();
+      const e = await vieja;
+      expect(e).toBeInstanceOf(ErrorEntrada);
+      expect((e as ErrorEntrada).motivo).toBe('cerrada');
+      const s2 = await nueva;
+      expect(s2.ua).toBe('UA');
+      expect(entradas.entrar).toHaveBeenCalledTimes(2);
+      expect(pico).toBe(1);
+      expect(ses.activas()).toBe(1); // solo la nueva
+    }
+  });
+
+  it('tras un rechazo no vuelve a intentar hasta pasados 60 s, y cada rechazo seguido duplica la espera hasta 15 min', async () => {
+    const { entradas } = falsas({ fallos: Array(12).fill('rechazada') });
+    let t = 0;
+    const ses = crear({ entradas, fuente: fuente(), reloj: () => t });
+    const intentar = async (): Promise<unknown> => ses.de('ana', sis()).then(() => null, (x: unknown) => x);
+    const llamadas = (): number => entradas.entrar.mock.calls.length;
+
+    expect(((await intentar()) as ErrorEntrada).motivo).toBe('rechazada');
+    expect(llamadas()).toBe(1);
+    t = 59_999;
+    expect(((await intentar()) as ErrorEntrada).motivo).toBe('rechazada'); // espera: no toca el sistema
+    expect(llamadas()).toBe(1);
+    t = 60_000;
+    await intentar();
+    expect(llamadas()).toBe(2); // segundo rechazo: ahora 120 s
+    t = 60_000 + 119_999;
+    await intentar();
+    expect(llamadas()).toBe(2);
+    t = 60_000 + 120_000;
+    await intentar();
+    expect(llamadas()).toBe(3); // tercero: 240 s
+    // seguir hasta el tope de 15 min
+    let esperaEsperada = 240_000;
+    let desde = t;
+    for (let i = 0; i < 4; i++) {
+      t = desde + esperaEsperada - 1;
+      await intentar();
+      const antes = llamadas();
+      t = desde + esperaEsperada;
+      await intentar();
+      expect(llamadas()).toBe(antes + 1);
+      desde = t;
+      esperaEsperada = Math.min(esperaEsperada * 2, 900_000);
+    }
+    expect(esperaEsperada).toBe(900_000);
+    // en el tope sigue siendo 15 min
+    t = desde + 899_999;
+    const antes = llamadas();
+    await intentar();
+    expect(llamadas()).toBe(antes);
+    t = desde + 900_000;
+    await intentar();
+    expect(llamadas()).toBe(antes + 1);
+  });
+
+  it('una entrada buena o cerrar reinician la espera; los demas motivos no esperan', async () => {
+    const { entradas } = falsas({ fallos: ['rechazada', 'rechazada', 'tiempo', 'rechazada'] });
+    let t = 0;
+    const ses = crear({ entradas, fuente: fuente(), reloj: () => t });
+    const intentar = async (id = 'panel'): Promise<unknown> => ses.de('ana', sis(id)).then(() => null, (x: unknown) => x);
+    await intentar(); // rechazada -> espera 60 s
+    ses.cerrar('ana');
+    await intentar(); // cerrar reinicia: entra de inmediato (segundo fallo programado: rechazada)
+    expect(entradas.entrar).toHaveBeenCalledTimes(2);
+    ses.cerrar('ana');
+    await intentar(); // 'tiempo' no genera espera
+    await intentar();
+    expect(entradas.entrar).toHaveBeenCalledTimes(4); // el segundo ya es 'rechazada' programado
+    t = 60_000;
+    expect(await intentar()).toBeNull(); // entrada buena
+    ses.marcarCaida('ana', 'panel');
+    expect(await intentar()).toBeNull(); // sin espera acumulada tras la buena
   });
 
   it('cerrar borra una sesion o todas las de la persona', async () => {
@@ -248,6 +350,24 @@ describe('pulso', () => {
       await ses.pulso();
       expect(ses.activas()).toBe(0); // 302 hacia la entrada: caida
       await ses.de('ana', s());
+      expect(real.n()).toBe(2);
+    } finally {
+      ses.detener();
+    }
+  });
+
+  it('el pulso no marca caida a una sesion nueva por la respuesta de la vieja', async () => {
+    panel = await panelClasico({ venceMs: 100 });
+    const real = entradasReales();
+    const ses = new Sesiones({ entradas: real, fuente: buenas, pulsoMs: 3_600_000 });
+    try {
+      await ses.de('ana', s());
+      await new Promise((r) => setTimeout(r, 200)); // la vieja ya vencio en el panel
+      const p = ses.pulso(); // la peticion va en vuelo
+      ses.marcarCaida('ana', 'panel');
+      await ses.de('ana', s()); // instala una sesion nueva mientras llega la respuesta de la vieja
+      await p;
+      expect(ses.activas()).toBe(1);
       expect(real.n()).toBe(2);
     } finally {
       ses.detener();

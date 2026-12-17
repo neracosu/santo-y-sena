@@ -3,9 +3,11 @@
 // `vistos` guarda cada peticion tal como llego (metodo, ruta, cabeceras, cuerpo).
 //
 // === panelClasico(opts?) === un panel tipo cPanel
-//   opts: { dosPasos?, totp?, venceMs?, lento? }
+//   opts: { dosPasos?, totp?, venceMs?, lento?, errorAlRechazar? }
 //   Usuario "admin", clave "secreta" (constantes USUARIO y CLAVE). `totp` = semilla base32 que exige un
-//   segundo factor (codigo de 6 digitos). `venceMs` = vida de la sesion (por defecto una hora).
+//   segundo factor (codigo de 6 digitos; el campo `codigo` lleva inputmode=numeric y autocomplete=one-time-code).
+//   `venceMs` = vida de la sesion (por defecto una hora). `errorAlRechazar` = GET / pone la cookie `visita`
+//   (legible) y una clave mala en /login da 302 a /error (pagina 200 sin formulario).
 //   Rutas publicas:
 //     GET  /                       formulario usuario/clave (con dosPasos, solo usuario)
 //     POST /login                  entrada normal (usuario + clave) -> 302 /sess<10 digitos>/inicio
@@ -68,6 +70,7 @@ export interface OpcionesPanel {
   totp?: string;
   venceMs?: number;
   lento?: 'cuelga' | 'corta';
+  errorAlRechazar?: boolean;
 }
 
 export const USUARIO = 'admin';
@@ -160,7 +163,7 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
 
   const formularioCodigo = (error = ''): string => `<!doctype html><html><head><meta charset="utf-8"><title>Verificación</title></head><body>
 <h1>Verificación en dos pasos</h1>${error ? `<p class="error">${error}</p>` : ''}
-<form method="post" action="/totp"><label>Código <input name="codigo" type="text"></label><button type="submit">Verificar</button></form>
+<form method="post" action="/totp"><label>Código <input name="codigo" type="text" inputmode="numeric" autocomplete="one-time-code"></label><button type="submit">Verificar</button></form>
 </body></html>`;
 
   const abrirSesion = (res: ServerResponse): void => {
@@ -232,9 +235,11 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
     const form = new URLSearchParams(cuerpo.toString('utf8'));
     const cookies = cookiesDe(cabeceras);
 
-    if (metodo === 'GET' && ruta === '/') return html(res, 200, formulario());
+    if (metodo === 'GET' && ruta === '/') return html(res, 200, formulario(), opts.errorAlRechazar ? { 'set-cookie': 'visita=1; Path=/' } : {});
+    if (metodo === 'GET' && ruta === '/error') return html(res, 200, '<!doctype html><h1>Error</h1><p>No se pudo entrar.</p>');
     if (metodo === 'POST' && ruta === '/login' && !opts.dosPasos) {
       if (credencialesBuenas(form.get('usuario'), form.get('clave'))) return pasarPorCredenciales(res);
+      if (opts.errorAlRechazar) return redirigir(res, '/error');
       return html(res, 200, formulario('Usuario o clave incorrectos.'));
     }
     if (metodo === 'POST' && ruta === '/login/usuario' && opts.dosPasos) {

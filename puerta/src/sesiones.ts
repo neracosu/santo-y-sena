@@ -5,7 +5,7 @@ import { Frasco } from './frasco.js';
 import { salidaPara } from './salida.js';
 import type { FuenteDeClaves, Sistema } from './tipos.js';
 
-export type MotivoEntrada = 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' | 'claves';
+export type MotivoEntrada = 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' | 'claves' | 'cerrada';
 
 const MENSAJES: Record<MotivoEntrada, string> = {
   'sin-campos': 'No se encontró el formulario de entrada del sistema.',
@@ -13,6 +13,7 @@ const MENSAJES: Record<MotivoEntrada, string> = {
   tiempo: 'El sistema tardó demasiado en responder al entrar.',
   navegador: 'No se pudo abrir el navegador para entrar al sistema.',
   claves: 'No se pudo obtener la clave del sistema.',
+  cerrada: 'La sesión se cerró mientras se entraba.',
 };
 
 // El mensaje es fijo por motivo: nunca lleva la clave, el usuario ni la direccion con su query.
@@ -53,7 +54,13 @@ interface Casilla {
   receta: Receta | null;
   usadoEn: number;
   entrando: Promise<Sesion> | null;
+  cerrada: boolean; // `cerrar` la saco del mapa: nada de lo que termine despues puede instalarse
+  rechazos: number; // rechazos seguidos (para la espera)
+  noAntesDe: number; // no se vuelve a intentar antes de este instante
 }
+
+const ESPERA_BASE_MS = 60_000;
+const ESPERA_TOPE_MS = 900_000;
 
 export class Sesiones {
   private readonly casillas = new Map<string, Casilla>();
@@ -64,6 +71,7 @@ export class Sesiones {
   private temporizador: NodeJS.Timeout | null;
   private ultimoPulso: number;
   private pulsando = false;
+  private readonly viejas = new Map<string, Promise<unknown>>(); // entradas de casillas ya cerradas
 
   constructor(o: {
     entradas: Pick<Entradas, 'entrar'>;
@@ -96,15 +104,19 @@ export class Sesiones {
     const k = this.llave(persona, s.id);
     let c = this.casillas.get(k);
     if (!c) {
-      c = { sistema: s, sesion: null, caida: false, receta: null, usadoEn: 0, entrando: null };
+      c = { sistema: s, sesion: null, caida: false, receta: null, usadoEn: 0, entrando: null, cerrada: false, rechazos: 0, noAntesDe: 0 };
       this.casillas.set(k, c);
     }
     c.sistema = s;
     c.usadoEn = this.reloj();
     if (c.sesion && !c.caida) return Promise.resolve(c.sesion);
     if (!c.entrando) {
+      // tras un rechazo se espera, sin tocar el sistema real
+      if (this.reloj() < c.noAntesDe) return Promise.reject(new ErrorEntrada('rechazada'));
       const casilla = c;
-      casilla.entrando = this.entrar(casilla, s).finally(() => {
+      const vieja = this.viejas.get(k); // una entrada de antes de `cerrar` aun corre: no entrar en paralelo
+      const inicio = vieja ? vieja.then(() => this.entrar(casilla, s)) : this.entrar(casilla, s);
+      casilla.entrando = inicio.finally(() => {
         casilla.entrando = null;
       });
     }
@@ -130,7 +142,16 @@ export class Sesiones {
       }
       if (!r) r = await this.entradas.entrar(s, clave).catch((): ResultadoEntrada => ({ ok: false, motivo: 'navegador' }));
     }
-    if (!r.ok) throw new ErrorEntrada(r.motivo);
+    if (c.cerrada) throw new ErrorEntrada('cerrada'); // revocada mientras entraba: no se instala nada
+    if (!r.ok) {
+      if (r.motivo === 'rechazada') {
+        c.rechazos++;
+        c.noAntesDe = this.reloj() + Math.min(ESPERA_BASE_MS * 2 ** (c.rechazos - 1), ESPERA_TOPE_MS);
+      }
+      throw new ErrorEntrada(r.motivo);
+    }
+    c.rechazos = 0;
+    c.noAntesDe = 0;
     const frasco = new Frasco();
     frasco.importar(r.cookies);
     if (r.receta) c.receta = r.receta;
@@ -149,8 +170,16 @@ export class Sesiones {
     for (const [k, c] of [...this.casillas]) {
       const [p, id] = k.split('\u0000');
       if (p !== persona || (idSistema !== undefined && id !== idSistema)) continue;
+      c.cerrada = true;
       c.sesion?.frasco.vaciar();
       this.casillas.delete(k);
+      if (c.entrando) {
+        const pendiente = c.entrando.then(() => undefined, () => undefined);
+        this.viejas.set(k, pendiente);
+        void pendiente.then(() => {
+          if (this.viejas.get(k) === pendiente) this.viejas.delete(k);
+        });
+      }
     }
   }
 
@@ -192,7 +221,7 @@ export class Sesiones {
       const perdio = sesion.frasco.perdioSesion(lineas); // antes de guardar
       sesion.frasco.guardar(lineas, sesion.llegada);
       const loc = res.headers['location'];
-      if (pareceCaida({ estado: res.statusCode, location: typeof loc === 'string' ? loc : null, perdioSesion: perdio }, sesion)) {
+      if (c.sesion === sesion && pareceCaida({ estado: res.statusCode, location: typeof loc === 'string' ? loc : null, perdioSesion: perdio }, sesion)) {
         c.caida = true;
       }
     } catch {

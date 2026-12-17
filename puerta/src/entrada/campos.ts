@@ -18,11 +18,15 @@ export function buscarCampos(doc: Document): { usuario: Element | null; clave: E
   const esTotp = (e: Element): boolean => {
     if ((e.getAttribute('autocomplete') || '').toLowerCase().includes('one-time-code')) return true;
     if (tipoDe(e) === 'password' || !TEXTO.includes(tipoDe(e))) return false;
-    if (!/otp|totp|2fa|c[oó]digo|token/i.test(etiquetaDe(e))) return false;
     const ml = e.getAttribute('maxlength');
-    if (ml === null || ml === '') return true; // sin tope declarado: se acepta
-    const n = Number(ml);
-    return n >= 6 && n <= 8;
+    if (ml !== null && ml !== '') {
+      const n = Number(ml);
+      if (!(n >= 6 && n <= 8)) return false;
+      return /otp|totp|2fa|c[oó]digo|token/i.test(etiquetaDe(e)) || (e.getAttribute('inputmode') || '').toLowerCase() === 'numeric';
+    }
+    // sin maxlength, «código de usuario» o «token» no bastan: hace falta una pista fuerte
+    const i = e as HTMLInputElement;
+    return (e.getAttribute('inputmode') || '').toLowerCase() === 'numeric' || /otp|totp|2fa/i.test(`${i.name} ${i.id}`);
   };
 
   const todos = Array.from(doc.querySelectorAll('input')).filter((e) => tipoDe(e) !== 'hidden' && visible(e));
