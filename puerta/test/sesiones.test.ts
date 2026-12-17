@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CookieExportada } from '../src/frasco.js';
 import type { ResultadoEntrada } from '../src/entrada/navegador.js';
@@ -247,6 +249,53 @@ describe('Sesiones', () => {
     expect(llamadas()).toBe(antes + 1);
   });
 
+  it('cerrar de nuevo una entrada en cola detras de una vieja: no pide la clave ni entra', async () => {
+    let soltar!: () => void;
+    const compuerta = new Promise<void>((r) => { soltar = r; });
+    const entradas = {
+      entrar: vi.fn(async (): Promise<ResultadoEntrada> => {
+        await compuerta;
+        return { ok: true, cookies: [cookie('v')], ua: 'UA', llegada: 'http://127.0.0.1:1/d', receta: null };
+      }),
+    };
+    const f = fuente();
+    const ses = crear({ entradas, fuente: f });
+    const primera = ses.de('ana', sis()).then(() => null, (x: unknown) => x);
+    await vi.waitFor(() => expect(entradas.entrar).toHaveBeenCalledTimes(1));
+    ses.cerrar('ana');
+    const segunda = ses.de('ana', sis()).then(() => null, (x: unknown) => x);
+    ses.cerrar('ana'); // la segunda aun esta en cola detras de la primera
+    soltar();
+    expect(((await primera) as ErrorEntrada).motivo).toBe('cerrada');
+    expect(((await segunda) as ErrorEntrada).motivo).toBe('cerrada');
+    expect(f.pedidos).toHaveLength(1);
+    expect(entradas.entrar).toHaveBeenCalledTimes(1);
+    expect(ses.activas()).toBe(0);
+  });
+
+  it('una entrada buena reinicia la cuenta de rechazos: tras dos rechazos y una buena, el siguiente espera 60 s y no 240', async () => {
+    const { entradas } = falsas({ fallos: ['rechazada', 'rechazada'] });
+    let t = 0;
+    const ses = crear({ entradas, fuente: fuente(), reloj: () => t });
+    const intentar = async (): Promise<unknown> => ses.de('ana', sis()).then(() => null, (x: unknown) => x);
+    await intentar(); // rechazo 1: espera 60 s
+    t = 60_000;
+    await intentar(); // rechazo 2: espera 120 s
+    t = 180_000;
+    expect(await intentar()).toBeNull(); // entrada buena
+    expect(entradas.entrar).toHaveBeenCalledTimes(3);
+    ses.marcarCaida('ana', 'panel');
+    entradas.entrar.mockResolvedValueOnce({ ok: false, motivo: 'rechazada' });
+    await intentar(); // rechazo seguido de una buena: vale como el primero
+    expect(entradas.entrar).toHaveBeenCalledTimes(4);
+    t = 180_000 + 59_999;
+    await intentar();
+    expect(entradas.entrar).toHaveBeenCalledTimes(4);
+    t = 180_000 + 60_000;
+    await intentar();
+    expect(entradas.entrar).toHaveBeenCalledTimes(5);
+  });
+
   it('una entrada buena o cerrar reinician la espera; los demas motivos no esperan', async () => {
     const { entradas } = falsas({ fallos: ['rechazada', 'rechazada', 'tiempo', 'rechazada'] });
     let t = 0;
@@ -357,20 +406,44 @@ describe('pulso', () => {
   });
 
   it('el pulso no marca caida a una sesion nueva por la respuesta de la vieja', async () => {
-    panel = await panelClasico({ venceMs: 100 });
-    const real = entradasReales();
-    const ses = new Sesiones({ entradas: real, fuente: buenas, pulsoMs: 3_600_000 });
+    // el sistema retiene la respuesta del pulso hasta que la prueba la suelta
+    let soltar!: () => void;
+    const compuerta = new Promise<void>((r) => { soltar = r; });
+    let llego!: () => void;
+    const recibida = new Promise<void>((r) => { llego = r; });
+    const servidor = createServer((req, res) => {
+      if (req.url === '/dentro') {
+        llego();
+        void compuerta.then(() => {
+          res.writeHead(302, { location: '/login' });
+          res.end();
+        });
+      } else {
+        res.writeHead(200);
+        res.end();
+      }
+    });
+    await new Promise<void>((r) => servidor.listen(0, '127.0.0.1', () => r()));
+    const url = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}`;
+    let n = 0;
+    const entradas = {
+      entrar: vi.fn(async (): Promise<ResultadoEntrada> => ({ ok: true, cookies: [cookie(`v${++n}`)], ua: 'UA', llegada: `${url}/dentro`, receta: null, entrada: `${url}/login` })),
+    };
+    const ses = new Sesiones({ entradas, fuente: buenas, pulsoMs: 3_600_000 });
     try {
-      await ses.de('ana', s());
-      await new Promise((r) => setTimeout(r, 200)); // la vieja ya vencio en el panel
-      const p = ses.pulso(); // la peticion va en vuelo
+      await ses.de('ana', sis('panel', url));
+      const p = ses.pulso();
+      await recibida; // la peticion de la sesion vieja esta en vuelo
       ses.marcarCaida('ana', 'panel');
-      await ses.de('ana', s()); // instala una sesion nueva mientras llega la respuesta de la vieja
+      await ses.de('ana', sis('panel', url)); // instala la nueva
+      soltar(); // ahora llega el 302 de la vieja
       await p;
       expect(ses.activas()).toBe(1);
-      expect(real.n()).toBe(2);
+      expect(entradas.entrar).toHaveBeenCalledTimes(2);
     } finally {
       ses.detener();
+      servidor.closeAllConnections();
+      await new Promise<void>((r) => servidor.close(() => r()));
     }
   });
 

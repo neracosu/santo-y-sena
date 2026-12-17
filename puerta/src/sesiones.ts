@@ -124,6 +124,7 @@ export class Sesiones {
   }
 
   private async entrar(c: Casilla, s: Sistema): Promise<Sesion> {
+    if (c.cerrada) throw new ErrorEntrada('cerrada'); // cerrada mientras esperaba su turno: ni clave ni login
     let r: ResultadoEntrada | null = null;
     {
       // la clave vive solo en este bloque: no se guarda en la sesion ni en la receta

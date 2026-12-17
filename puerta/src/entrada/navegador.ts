@@ -186,6 +186,9 @@ export class Entradas {
         const peticion = route.request();
         let actual = u;
         let resp = await route.fetch({ maxRedirects: 0 });
+        let cambioDeOrigen = false;
+        const cabeceras = { ...peticion.headers() }; // se van recortando; nunca se reconstruyen
+        delete cabeceras['host'];
         let comoGet = false; // tras 301/302/303 se sigue con GET y sin cuerpo (nunca la clave)
         for (let saltos = 0; ; saltos++) {
           const destino = resp.headers()['location'];
@@ -204,15 +207,13 @@ export class Entradas {
               body: `<!doctype html><meta charset="utf-8"><script>location.replace(${JSON.stringify(d.href).replace(/</g, '\\u003c')})</script>`,
             });
           }
-          const mismoOrigen = d.origin === actual.origin;
-          const conservar = !comoGet && (st === 307 || st === 308);
-          if (conservar && !mismoOrigen) return await route.abort('blockedbyclient'); // el cuerpo no cambia de origen
-          const cabeceras = { ...peticion.headers() };
-          delete cabeceras['host'];
-          if (!mismoOrigen) {
-            delete cabeceras['authorization'];
-            delete cabeceras['cookie']; // el contexto pone las del destino
+          // el origen que cuenta es el de la peticion ORIGINAL: una vez fuera, no se vuelve a llevar nada de el
+          if (d.origin !== u.origin) {
+            cambioDeOrigen = true;
+            for (const h of ['authorization', 'proxy-authorization', 'cookie', 'origin', 'referer']) delete cabeceras[h];
           }
+          const conservar = !comoGet && (st === 307 || st === 308);
+          if (conservar && cambioDeOrigen) return await route.abort('blockedbyclient'); // el cuerpo no cambia de origen
           actual = d;
           if (conservar) {
             resp = await route.fetch({ url: d.href, headers: cabeceras, maxRedirects: 0 });

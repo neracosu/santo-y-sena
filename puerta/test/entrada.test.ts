@@ -363,6 +363,116 @@ describe('Entradas', () => {
       }
     });
 
+    // dos servidores que anotan lo que reciben: A (origen de la pagina) y B (otro origen, mismo host)
+    async function conDos(
+      a: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, puertoB: number) => boolean,
+      pagina: (puertoA: number) => string,
+    ) {
+      type Visto = { metodo: string; ruta: string; cuerpo: string; cab: import('node:http').IncomingHttpHeaders };
+      const deA: Visto[] = [];
+      const deB: Visto[] = [];
+      const registrar = (lista: Visto[], manejar: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void) =>
+        createServer((req, res) => {
+          const trozos: Buffer[] = [];
+          req.on('data', (t: Buffer) => trozos.push(t));
+          req.on('end', () => {
+            lista.push({ metodo: req.method ?? '', ruta: req.url ?? '', cuerpo: Buffer.concat(trozos).toString(), cab: req.headers });
+            manejar(req, res);
+          });
+        });
+      const sb = registrar(deB, (req, res) => {
+        if (req.url === '/salto1') {
+          res.writeHead(302, { location: `http://localhost:${(sb.address() as AddressInfo).port}/salto2` });
+          return res.end();
+        }
+        res.writeHead(200, { 'access-control-allow-origin': '*' });
+        res.end('{}');
+      });
+      await new Promise<void>((r) => sb.listen(0, '127.0.0.1', () => r()));
+      const puertoB = (sb.address() as AddressInfo).port;
+      const sa = registrar(deA, (req, res) => {
+        if (a(req, res, puertoB)) return;
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(pagina((sa.address() as AddressInfo).port));
+      });
+      await new Promise<void>((r) => sa.listen(0, '127.0.0.1', () => r()));
+      const puertoA = (sa.address() as AddressInfo).port;
+      const cerrarTodo = async (): Promise<void> => {
+        for (const x of [sa, sb]) {
+          x.closeAllConnections();
+          await new Promise<void>((r) => x.close(() => r()));
+        }
+      };
+      return { deA, deB, puertoA, puertoB, cerrarTodo };
+    }
+    const formulario = '<form method="post" action="/"><input name="u" type="text"><input name="c" type="password"><button>ir</button></form>';
+
+    it('en una cadena A -> B -> B no viajan authorization, origin ni referer de A', async () => {
+      const t = await conDos(
+        (req, res, pB) => {
+          if (req.url !== '/api') return false;
+          res.writeHead(302, { location: `http://localhost:${pB}/salto1` });
+          res.end();
+          return true;
+        },
+        () => `${formulario}<script>fetch('/api', { method: 'POST', headers: { authorization: 'Bearer secreto-de-a', 'content-type': 'application/json' }, body: '{"k":"v"}' }).catch(() => {});</script>`,
+      );
+      try {
+        await nueva({ resolver: publico }).entrar(sistema(`http://localhost:${t.puertoA}/`, { permitirInternos: false, permitidos: ['localhost'] }), buena);
+        await vi.waitFor(() => expect(t.deB.map((v) => v.ruta)).toContain('/salto2'), { timeout: 5000 });
+        for (const v of t.deB) {
+          expect(v.cab.authorization).toBeUndefined();
+          expect(v.cab.cookie).toBeUndefined();
+          expect(String(v.cab.origin ?? '')).not.toContain(String(t.puertoA));
+          expect(String(v.cab.referer ?? '')).not.toContain(String(t.puertoA));
+          expect(v.cuerpo).toBe('');
+        }
+      } finally {
+        await t.cerrarTodo();
+      }
+    });
+
+    it('un 307 hacia otro origen se aborta: el destino no recibe nada', async () => {
+      const t = await conDos(
+        (req, res, pB) => {
+          if (req.url !== '/api') return false;
+          res.writeHead(307, { location: `http://localhost:${pB}/destino` });
+          res.end();
+          return true;
+        },
+        () => `${formulario}<script>fetch('/api', { method: 'POST', body: '{"clave":"clave-307"}' }).catch(() => {});</script>`,
+      );
+      try {
+        await nueva({ resolver: publico }).entrar(sistema(`http://localhost:${t.puertoA}/`, { permitirInternos: false }), buena);
+        await vi.waitFor(() => expect(t.deA.map((v) => v.ruta)).toContain('/api'), { timeout: 5000 });
+        await new Promise((r) => setTimeout(r, 300));
+        expect(t.deB).toHaveLength(0);
+      } finally {
+        await t.cerrarTodo();
+      }
+    });
+
+    it('un 307 en el mismo origen conserva el metodo y el cuerpo', async () => {
+      const t = await conDos(
+        (req, res) => {
+          if (req.url !== '/api') return false;
+          res.writeHead(307, { location: '/api2' });
+          res.end();
+          return true;
+        },
+        () => `${formulario}<script>fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"k":"v307"}' }).catch(() => {});</script>`,
+      );
+      try {
+        await nueva({ resolver: publico }).entrar(sistema(`http://localhost:${t.puertoA}/`, { permitirInternos: false }), buena);
+        await vi.waitFor(() => expect(t.deA.map((v) => v.ruta)).toContain('/api2'), { timeout: 5000 });
+        const v = t.deA.find((x) => x.ruta === '/api2')!;
+        expect(v.metodo).toBe('POST');
+        expect(v.cuerpo).toBe('{"k":"v307"}');
+      } finally {
+        await t.cerrarTodo();
+      }
+    });
+
     it('con permitirInternos false solo se piden hosts del dominio del sistema: un tercero ni se resuelve', async () => {
       const preguntados: string[] = [];
       const espia = async (h: string): Promise<string[]> => {
