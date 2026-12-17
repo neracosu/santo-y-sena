@@ -288,3 +288,26 @@ describe('config', () => {
     process.env = e;
   });
 });
+
+describe('vectores de la boveda v2 (protocolo/vectores-v1.json)', () => {
+  const v = (
+    JSON.parse(readFileSync(new URL('../../protocolo/vectores-v1.json', import.meta.url), 'utf8')) as {
+      aprobacion_local: { boveda_v2: Record<string, unknown> };
+    }
+  ).aprobacion_local.boveda_v2;
+  const deHex = (h: unknown) => Uint8Array.from(Buffer.from(h as string, 'hex'));
+
+  it('el archivo del vector abre con la frase y con K_tel, y da la DK y el contenido', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'santo-vec-'));
+    const ruta = join(d, 'boveda.syb');
+    writeFileSync(ruta, deHex(v.archivo), { mode: 0o600 });
+    const conFrase = await abrirConFrase(ruta, v.frase as string);
+    expect(conFrase.migrada).toBe(false);
+    expect(Buffer.from(conFrase.dk).toString('hex')).toBe(v.dk);
+    expect(conFrase.contenido).toEqual(JSON.parse(v.contenido as string));
+    const conTel = await abrirConTelefono(ruta, v.idTel as string, deHex(v.k_tel));
+    expect(Buffer.from(conTel.dk).toString('hex')).toBe(v.dk);
+    expect(await ranuras(ruta)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: v.idTel }]);
+    rmSync(d, { recursive: true, force: true });
+  });
+});

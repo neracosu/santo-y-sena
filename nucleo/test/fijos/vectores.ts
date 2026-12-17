@@ -9,7 +9,8 @@ import {
 import { calcularCodigo } from "../../src/codigo.js";
 import { aprobar, derivarK, recibirSolicitud } from "../../src/aprobacion.js";
 import { cabecera, crearInvitacion, formatearEnlace, huella, idCrudo } from "../../src/invitacion.js";
-import { azar, b64u, concatenar, hpkeNuevoDesde, sha256, type Bytes } from "../../src/primitivas.js";
+import { azar, b64u, cifrar, concatenar, hpkeNuevoDesde, sha256, type Bytes } from "../../src/primitivas.js";
+import { argon2id } from "@noble/hashes/argon2.js";
 import { fijarAzar } from "../../src/azar-interno.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { p256 } from "@noble/curves/nist.js";
@@ -175,6 +176,9 @@ async function generarVectoresLocales(semilla: Bytes): Promise<Record<string, un
       prehash: false, format: "der",
     });
 
+    // Boveda v2 (11.9): despues de todo lo anterior, asi los valores de arriba no cambian
+    const bovedaV2 = generarBovedaV2();
+
     return {
       notas:
         "Aprobacion local v1 (spec seccion 11). Hex salvo donde se indica. Azar: flujo propio con semilla_local = " +
@@ -217,8 +221,69 @@ async function generarVectoresLocales(semilla: Bytes): Promise<Record<string, un
         clientDataJSON: hex(clientDataJSON),
         firma: hex(firma),
       },
+      boveda_v2: bovedaV2,
     };
   } finally {
     fijarAzar(null);
   }
+}
+
+// Boveda v2 con una ranura `frase` y una `tel` (11.9). Sigue el flujo de azar de los vectores locales:
+// dk (32), sal (16), k_tel (32) y luego los nonces que saca cifrar (24 cada uno): ranura frase, ranura tel,
+// contenido. Argon2id con m chico para que la prueba sea rapida (el agente usa m = 65536, t = 3, p = 1).
+function generarBovedaV2(): Record<string, unknown> {
+  const frase = "frase de prueba de los vectores (no es real)";
+  const m = 1024;
+  const t = 1;
+  const p = 1;
+  const idTel = "telVector01";
+  const contenido = JSON.stringify({
+    entradas: [{ alias: "api", tipo: "http", secreto: "secreto-inventado-1", plantilla: { base: "https://api.ejemplo.test/v1", auth: { forma: "bearer" } } }],
+  });
+  const dk = azar(32);
+  const sal = azar(16);
+  const kTel = azar(32);
+  const u32 = (n: number) => {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, n, false);
+    return b;
+  };
+  const descFrase = concatenar(Uint8Array.of(1), u32(m), u32(t), Uint8Array.of(p), sal);
+  const idBytes = utf8(idTel);
+  const descTel = concatenar(Uint8Array.of(2, idBytes.length), idBytes);
+  const cabecera = concatenar(utf8("SYSB2"), Uint8Array.of(2), descFrase, descTel);
+  const llaveFrase = argon2id(utf8(frase), sal, { m, t, p, dkLen: 32 });
+  const ranura = (llave: Bytes, desc: Bytes) => {
+    const x = cifrar(llave, dk, concatenar(utf8("SyS v1 ranura"), desc));
+    return concatenar(x.nonce, x.cifrado);
+  };
+  const selloFrase = ranura(llaveFrase, descFrase);
+  const selloTel = ranura(kTel, descTel);
+  const c = cifrar(dk, utf8(contenido), cabecera);
+  return {
+    notas:
+      "Boveda v2 (spec 11.9) con ranuras frase y tel:<idTel>. Mismo flujo de azar que los vectores locales, despues de " +
+      "ikm_entrega: dk (32), sal (16), k_tel (32), nonce de la ranura frase (24), nonce de la ranura tel (24), nonce " +
+      "del contenido (24). llave_frase = Argon2id(frase, sal, m, t, p, 32). Cada sello es nonce || XChaCha20-Poly1305(llave, " +
+      "nonce, DK, aad = 'SyS v1 ranura' || desc); el contenido usa aad = cabecera. archivo = cabecera || sello_frase || " +
+      "sello_tel || nonce_contenido || contenido_cifrado. Datos de prueba: ninguna clave es real.",
+    frase,
+    m,
+    t,
+    p,
+    sal: hex(sal),
+    llave_frase: hex(llaveFrase),
+    dk: hex(dk),
+    idTel,
+    k_tel: hex(kTel),
+    contenido,
+    desc_frase: hex(descFrase),
+    desc_tel: hex(descTel),
+    cabecera: hex(cabecera),
+    sello_frase: hex(selloFrase),
+    sello_tel: hex(selloTel),
+    nonce_contenido: hex(c.nonce),
+    contenido_cifrado: hex(c.cifrado),
+    archivo: hex(concatenar(cabecera, selloFrase, selloTel, c.nonce, c.cifrado)),
+  };
 }

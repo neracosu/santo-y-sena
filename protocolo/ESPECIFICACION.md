@@ -725,4 +725,7 @@ caer ninguna consulta: con una `pk_efimera` nueva por solicitud, `id` en el `inf
 en `protocolo/proverif/LEEME.md`.
 
 Los vectores de prueba de la solicitud, el `challenge`, el código de emparejamiento y la bóveda v2 se publican en
-`protocolo/vectores-v1.json`.
+`protocolo/vectores-v1.json` (bajo `aprobacion_local`; la bóveda en `aprobacion_local.boveda_v2`). Los genera
+`npm run vectores` en `nucleo/` (`nucleo/test/fijos/vectores.ts`, deterministas a partir de la semilla); las pruebas
+de `nucleo/` comprueban que el archivo coincide con lo generado y `local/test/boveda.test.ts` abre la bóveda del
+vector con la frase y con `K_tel`.

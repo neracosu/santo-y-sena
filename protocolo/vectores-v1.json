@@ -66,6 +66,27 @@
       "authenticatorData": "f6d3455fe199c52232341ccaa4c775faccce3c54b88ed3c9467e60c751783b250500000000",
       "clientDataJSON": "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a227355626b78675a4f4c68537761366c4372616575347a34673642353453436d5968715843414767674e566f222c226f726967696e223a2268747470733a2f2f73616e746f7973656e612e617070222c2263726f73734f726967696e223a66616c73657d",
       "firma": "30440220139467d6f575e70fa02ef5c299bcc72b07416bea7eef2fb641bca11c274b379e02201c282f1a30f5edccb73c085113a2fbc83168d6bd3750457c4800def4f4b329f8"
+    },
+    "boveda_v2": {
+      "notas": "Boveda v2 (spec 11.9) con ranuras frase y tel:<idTel>. Mismo flujo de azar que los vectores locales, despues de ikm_entrega: dk (32), sal (16), k_tel (32), nonce de la ranura frase (24), nonce de la ranura tel (24), nonce del contenido (24). llave_frase = Argon2id(frase, sal, m, t, p, 32). Cada sello es nonce || XChaCha20-Poly1305(llave, nonce, DK, aad = 'SyS v1 ranura' || desc); el contenido usa aad = cabecera. archivo = cabecera || sello_frase || sello_tel || nonce_contenido || contenido_cifrado. Datos de prueba: ninguna clave es real.",
+      "frase": "frase de prueba de los vectores (no es real)",
+      "m": 1024,
+      "t": 1,
+      "p": 1,
+      "sal": "cb6bb42c9ae26247c9e8dc46eb0b27a5",
+      "llave_frase": "ed86c3dfc7654c246e3027d3f428b46e97b52a2f7d2e047f87fe84e8e0c7530c",
+      "dk": "d616f1192b5bc71663c196f706236690158bc2828ac8b3d71c599a0fc8f54133",
+      "idTel": "telVector01",
+      "k_tel": "8c7b96e911261b129b438e1c35a05207b8b799f7065e9e237bf2b7ff5205552b",
+      "contenido": "{\"entradas\":[{\"alias\":\"api\",\"tipo\":\"http\",\"secreto\":\"secreto-inventado-1\",\"plantilla\":{\"base\":\"https://api.ejemplo.test/v1\",\"auth\":{\"forma\":\"bearer\"}}}]}",
+      "desc_frase": "01000004000000000101cb6bb42c9ae26247c9e8dc46eb0b27a5",
+      "desc_tel": "020b74656c566563746f723031",
+      "cabecera": "53595342320201000004000000000101cb6bb42c9ae26247c9e8dc46eb0b27a5020b74656c566563746f723031",
+      "sello_frase": "6577c53605e489a46129a1136c2ec89ba318c8a79c5e03dcc5943aa4ae3119ac236cad39b229b5c68c6ad1deb68f50866620e4d2c6b50f8b96028a5012f00257093abec21c535f7e",
+      "sello_tel": "3d3a5db6abfd35003257572de2b0b3033010360a29d84c7ce6b7a5a5fbbec78c79c3150a7b34d52ce83e98b1f119cbdf516a5f6e34d7fcf7cc1c9d65c98391f60c589f5814c7ad80",
+      "nonce_contenido": "d9b447128a95f3ded2c078ba609857f9145cfe1f3ad6629f",
+      "contenido_cifrado": "dc7a307adabadb4235709c80c0583e22f0d28640557ecc5d413e8f46fdde2dfbeffedb9b889d9dd15f99d8763c2c79e4d3f0affc41147e1cdc93fb3948728d6fd5318e248574b9c0e399c5626b815431f52df0d5b9dedab417b9fe3ef0911183cde5db2f3bc068ca8fa4001aad0f64595ea7303546e12760c026d476d2fef05e8ebbdb3ac8e1d985e7c35ff906f43a2dc75bca095f248da30d51a003efb672e01ac77d946abf2d1d38",
+      "archivo": "53595342320201000004000000000101cb6bb42c9ae26247c9e8dc46eb0b27a5020b74656c566563746f7230316577c53605e489a46129a1136c2ec89ba318c8a79c5e03dcc5943aa4ae3119ac236cad39b229b5c68c6ad1deb68f50866620e4d2c6b50f8b96028a5012f00257093abec21c535f7e3d3a5db6abfd35003257572de2b0b3033010360a29d84c7ce6b7a5a5fbbec78c79c3150a7b34d52ce83e98b1f119cbdf516a5f6e34d7fcf7cc1c9d65c98391f60c589f5814c7ad80d9b447128a95f3ded2c078ba609857f9145cfe1f3ad6629fdc7a307adabadb4235709c80c0583e22f0d28640557ecc5d413e8f46fdde2dfbeffedb9b889d9dd15f99d8763c2c79e4d3f0affc41147e1cdc93fb3948728d6fd5318e248574b9c0e399c5626b815431f52df0d5b9dedab417b9fe3ef0911183cde5db2f3bc068ca8fa4001aad0f64595ea7303546e12760c026d476d2fef05e8ebbdb3ac8e1d985e7c35ff906f43a2dc75bca095f248da30d51a003efb672e01ac77d946abf2d1d38"
     }
   }
 }
