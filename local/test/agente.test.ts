@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, statSync, readFileSync, existsSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, statSync, readFileSync, existsSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { connect } from 'node:net';
 import { Agente, type Ejecutores, type FlujoUso } from '../src/agente.js';
 import { anotar } from '../src/registro.js';
@@ -302,6 +302,23 @@ describe('iniciar y desbloquear', () => {
     expect(await op({ op: 'desbloquear', frase: FRASE })).toMatchObject({
       mensaje: 'Demasiados intentos con la frase. Espera 300 s y vuelve a intentarlo.',
     });
+  });
+
+  it('los intentos fallidos se guardan con escritura atomica (600, sin temporales) y sobreviven a un reinicio', async () => {
+    await arrancar();
+    await preparar();
+    expect((await op({ op: 'desbloquear', frase: 'mala uno' })).ok).toBe(false);
+    const ruta = join(dirname(r.boveda), 'intentos-frase.json');
+    expect(statSync(ruta).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(ruta, 'utf8'))).toEqual({ fallos: 1, hasta: ahora + 1000 });
+    expect(readdirSync(dirname(r.boveda)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+    // un reinicio del agente no borra el freno
+    await agente!.cerrar();
+    await arrancar();
+    expect(await op({ op: 'desbloquear', frase: FRASE })).toMatchObject({ ok: false, mensaje: expect.stringContaining('Demasiados intentos') });
+    avanzar(1000);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect(existsSync(ruta)).toBe(false);
   });
 
   it('bloquear no pide frase y deja la boveda bloqueada', async () => {

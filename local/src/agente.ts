@@ -2,6 +2,7 @@ import { crearTachador } from './tachado.js';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { existsSync, lstatSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import {
   crearBoveda,
@@ -25,7 +26,7 @@ import { borrarUsuarioMysql, generarMysql, prepararNombres } from './generar.js'
 import { azar, b64u, deB64u, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
 import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
-import { guardarTelefonos, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
+import { guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
   abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, infoRelevo, normalizarCodigo, sobreKtel,
   type MensajeEmparejar,
@@ -373,6 +374,7 @@ export class Agente {
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
+    this.cargarIntentos();
     this.reloj = o.reloj ?? Date.now;
     this.ejecutores = o.ejecutores;
     this.tachar = o.tachar ?? crearTachador;
@@ -504,6 +506,36 @@ export class Agente {
     return p;
   }
 
+  // Intentos fallidos de frase: sobreviven a un reinicio (si no, reiniciar el agente borraria el freno).
+  // No lleva secretos; escritura atomica (temporal + rename).
+  private rutaIntentos(): string {
+    return join(dirname(this.r.boveda), 'intentos-frase.json');
+  }
+
+  private cargarIntentos(): void {
+    try {
+      const j = JSON.parse(readFileSync(this.rutaIntentos(), 'utf8')) as { fallos?: unknown; hasta?: unknown };
+      if (Number.isInteger(j.fallos) && (j.fallos as number) > 0 && typeof j.hasta === 'number' && Number.isFinite(j.hasta)) {
+        this.fallosFrase = Math.min(j.fallos as number, 64);
+        this.fraseEsperaHasta = j.hasta;
+      }
+    } catch {
+      // sin archivo o ilegible: contador en cero
+    }
+  }
+
+  private async guardarIntentos(): Promise<void> {
+    try {
+      if (this.fallosFrase === 0) {
+        unlinkSync(this.rutaIntentos());
+        return;
+      }
+      await escribirAtomico600(this.rutaIntentos(), cod.encode(JSON.stringify({ fallos: this.fallosFrase, hasta: this.fraseEsperaHasta }) + '\n'));
+    } catch {
+      // el freno en memoria sigue valiendo aunque el disco falle
+    }
+  }
+
   // Comprueba la frase abriendo la boveda del disco (si es v1, queda migrada a v2).
   // Devuelve DK y el contenido, o un mensaje; quien recibe DK la pone en cero si no la guarda.
   // Mientras corre la demora tras un fallo, rechaza sin hacer trabajo de Argon2.
@@ -524,7 +556,11 @@ export class Agente {
     if (!existsSync(this.r.boveda)) return SIN_BOVEDA;
     try {
       const { dk, contenido } = await abrirConFrase(this.r.boveda, frase);
-      this.fallosFrase = 0;
+      if (this.fallosFrase !== 0) {
+        this.fallosFrase = 0;
+        this.fraseEsperaHasta = 0;
+        await this.guardarIntentos();
+      }
       this.fraseEsperaHasta = 0;
       return { dk, contenido };
     } catch (e) {
@@ -532,6 +568,7 @@ export class Agente {
       this.fallosFrase++;
       const demora = Math.min(DEMORA_FRASE_BASE_MS * 2 ** (this.fallosFrase - 1), DEMORA_FRASE_MAX_MS);
       this.fraseEsperaHasta = this.ahora() + demora;
+      await this.guardarIntentos();
       return FRASE_MALA;
     }
   }
