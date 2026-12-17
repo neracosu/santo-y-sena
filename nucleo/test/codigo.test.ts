@@ -1,7 +1,8 @@
+import { fijarAzar } from "../src/azar-interno.js";
 import { describe, it, expect, afterEach } from "vitest";
 import { iniciarApertura, nuevoReto, verificarRevelacion, calcularCodigo, codigoReceptor, normalizarCodigo } from "../src/codigo.js";
 import { crearInvitacion } from "../src/invitacion.js";
-import { azar, b64u, fijarAzar, firmaNueva, sha256 } from "../src/primitivas.js";
+import { azar, b64u, firmaNueva, sha256 } from "../src/primitivas.js";
 import { ETIQUETA_CODIGO } from "../src/constantes.js";
 
 afterEach(() => fijarAzar(null));

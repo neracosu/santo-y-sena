@@ -1,8 +1,9 @@
+import { fijarAzar } from "../src/azar-interno.js";
 import { describe, it, expect, afterEach } from "vitest";
 import { aprobar, abrir, derivarK, liberarSolicitud, olvidarAprobacion, rechazar, recibirSolicitud } from "../src/aprobacion.js";
 import { crearInvitacion, cabecera } from "../src/invitacion.js";
 import { iniciarApertura, calcularCodigo } from "../src/codigo.js";
-import { cifrar, descifrar, fijarAzar, firmaNueva, azar, sha256 } from "../src/primitivas.js";
+import { cifrar, descifrar, firmaNueva, azar, sha256 } from "../src/primitivas.js";
 import { ErrorAprobacion, ErrorCifrado, ErrorCodigo } from "../src/errores.js";
 import { VIGENCIA_SOLICITUD_MS } from "../src/constantes.js";
 

@@ -1,7 +1,8 @@
+import { fijarAzar } from "../src/azar-interno.js";
 import { describe, it, expect, afterEach } from "vitest";
 import { crearInvitacion, cabecera, huella, formatearEnlace, leerEnlace } from "../src/invitacion.js";
 import { ErrorSecreto, ErrorVigencia, ErrorEnlace } from "../src/errores.js";
-import { azar, b64u, deB64u, firmaNueva, fijarAzar, sha256, hkdf, descifrar } from "../src/primitivas.js";
+import { azar, b64u, deB64u, firmaNueva, sha256, hkdf, descifrar } from "../src/primitivas.js";
 import { VIGENCIA_MAXIMA_MS } from "../src/constantes.js";
 
 const emisor = firmaNueva();

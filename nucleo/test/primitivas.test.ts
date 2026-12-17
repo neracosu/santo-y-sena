@@ -1,6 +1,7 @@
+import { fijarAzar } from "../src/azar-interno.js";
 import { describe, it, expect, afterEach } from "vitest";
 import {
-  azar, fijarAzar, sha256, hkdf, cifrar, descifrar, ErrorCifrado,
+  azar, sha256, hkdf, cifrar, descifrar, ErrorCifrado,
   firmaNueva, firmar, verificar, hpkeNuevo, hpkeNuevoDesde, hpkeSellar, hpkeAbrir,
   hpkeSellarAuth, hpkeAbrirAuth, hmacSha256,
   b64u, deB64u,

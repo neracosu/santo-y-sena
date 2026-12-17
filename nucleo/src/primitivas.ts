@@ -10,22 +10,17 @@ import { DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/dhkem-x25519";
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 
 import { ErrorCifrado } from "./errores.js";
+import { fuenteFijada } from "./azar-interno.js";
 
 export type Bytes = Uint8Array;
 
 // ---------- azar ----------
 
-let fuenteAzar: ((n: number) => Bytes) | null = null;
-
-/** SOLO PARA PRUEBAS Y VECTORES: reemplaza el CSPRNG por una funcion determinista. null lo restaura. */
-export function fijarAzar(fn: ((n: number) => Bytes) | null): void {
-  fuenteAzar = fn;
-}
-
 /** n bytes del CSPRNG del sistema (o de la fuente fijada en pruebas). */
 export function azar(n: number): Bytes {
-  if (fuenteAzar) {
-    const r = fuenteAzar(n);
+  const fijada = fuenteFijada();
+  if (fijada) {
+    const r = fijada(n);
     if (r.length !== n) throw new Error("fuente de azar devolvio largo incorrecto");
     return r;
   }

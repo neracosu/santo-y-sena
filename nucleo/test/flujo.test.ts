@@ -10,7 +10,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { MAX_INTENTOS } from "../src/constantes.js";
-import { generarVectores, SEMILLA_V1, SECRETO_VECTORES } from "../src/vectores.js";
+import { generarVectores, SEMILLA_V1, SECRETO_VECTORES } from "./fijos/vectores.js";
 
 const T0 = 1_800_000_000_000;
 const SECRETO = "secreto de prueba (no es real)";
