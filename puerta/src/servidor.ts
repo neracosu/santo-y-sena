@@ -191,7 +191,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   // espera tras una reentrada inutil: 60 s, se duplica hasta 15 min; se borra con una reentrada util
   const esperas = new Map<string, { hasta: number; ms: number }>();
   const llave = (persona: string, idSistema: string): string => `${persona}\u0000${idSistema}`;
-  const enEspera = (persona: string, idSistema: string): boolean => reloj() < (esperas.get(llave(persona, idSistema))?.hasta ?? 0);
+  const restanteEspera = (persona: string, idSistema: string): number =>
+    Math.max(0, (esperas.get(llave(persona, idSistema))?.hasta ?? 0) - reloj());
   const reentradaInutil = (persona: string, idSistema: string): void => {
     const previa = esperas.get(llave(persona, idSistema));
     const ms = previa ? Math.min(previa.ms * 2, ESPERA_TOPE_MS) : ESPERA_BASE_MS;
@@ -286,15 +287,24 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       };
       if (declarado > TOPE_REPORTE) return demasiado();
       let n = 0;
+      // los oyentes corren fuera del try de `atender`: cada uno contiene sus propios fallos
       req.on('data', (t: Buffer) => {
-        n += t.length;
-        if (n > TOPE_REPORTE && !res.headersSent) demasiado();
+        try {
+          n += t.length;
+          if (n > TOPE_REPORTE && !res.headersSent) demasiado();
+        } catch {
+          fallo(res);
+        }
       });
       req.on('end', () => {
-        if (res.headersSent) return;
-        reportes.set(acceso.sistema.id, (reportes.get(acceso.sistema.id) ?? 0) + 1);
-        res.writeHead(204, { 'set-cookie': renovado, 'cache-control': 'no-store' });
-        res.end();
+        try {
+          if (res.headersSent) return;
+          reportes.set(acceso.sistema.id, (reportes.get(acceso.sistema.id) ?? 0) + 1);
+          res.writeHead(204, { 'set-cookie': renovado, 'cache-control': 'no-store' });
+          res.end();
+        } catch {
+          fallo(res);
+        }
       });
       req.on('error', () => res.destroy());
       return;
@@ -323,7 +333,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
 
   const atender = (req: IncomingMessage, res: ServerResponse): void => {
     const metodo = req.method ?? 'GET';
-    if (metodo === 'CONNECT' || metodo === 'TRACE' || metodo === 'TRACK') {
+    // CONNECT no llega aqui: sin oyente `connect`, Node cierra la conexion
+    if (metodo === 'TRACE' || metodo === 'TRACK') {
       req.resume();
       return enviar(res, paginas.peticionMala(405));
     }
@@ -380,7 +391,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
           pases.revocar(persona, idSistema);
         },
         puedeReentrar,
-        enEspera,
+        restanteEspera,
         reentradaInutil,
         reentradaUtil,
         anotar: (l) => registro.anotar(l),

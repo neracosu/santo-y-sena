@@ -84,6 +84,11 @@ export const reentrada = (nombre: string): Pagina => ({
   ),
 });
 
+export const sesionVencida = (nombre: string): Pagina => ({
+  estado: 503,
+  html: documento('Santo y Seña', `<h1>La sesión de ${escapar(nombre)} se venció. Intenta de nuevo en un momento.</h1>`),
+});
+
 export const salida = (nombre: string): Pagina => ({
   estado: 200,
   html: documento('Santo y Seña', `<h1>Saliste de ${escapar(nombre)}.</h1>`),

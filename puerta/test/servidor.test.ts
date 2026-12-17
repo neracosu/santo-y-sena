@@ -3,7 +3,7 @@ import { request } from 'undici';
 import { readFileSync, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { connect, type AddressInfo } from 'node:net';
-import { createServer, type Server } from 'node:http';
+import { createServer, ServerResponse, type Server } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { enlaceDeEntrada, hostDe, ipDe } from '../src/servidor.js';
@@ -248,6 +248,32 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect(sin.estado).toBe(200);
     const mismo = await c.pedir(`https://${H}${ruta}`, { metodo: 'POST', cuerpo: 'dato=x', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' } });
     expect(mismo.estado).toBe(200);
+  });
+
+  it('CSRF: Origin null solo pasa con Sec-Fetch-Site exactamente same-origin (Referrer-Policy no-referrer)', async () => {
+    const ruta = new URL(privada.url).pathname.replace('/inicio', '/accion');
+    const pedir = (extra: Record<string, string>) =>
+      c.pedir(`https://${H}${ruta}`, { metodo: 'POST', cuerpo: 'dato=x', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', origin: 'null', ...extra } });
+    const antes = real.vistos.length;
+    for (const sitio of [undefined, 'same-site', 'cross-site', 'none']) {
+      const r = await pedir(sitio ? { 'sec-fetch-site': sitio } : {});
+      expect(r.estado, String(sitio)).toBe(403);
+    }
+    expect(real.vistos.length).toBe(antes);
+    const bueno = await pedir({ 'sec-fetch-site': 'same-origin' });
+    expect(real.vistos.length).toBe(antes + 1);
+    expect(bueno.texto).not.toContain('La puerta no dejó pasar');
+  });
+
+  it('un throw dentro de los oyentes de reporte queda contenido: 500 y el servidor sigue', async () => {
+    await m.entrar(c, 'panel'); // pase fresco: el primer writeHead que se rompe es el 204 del oyente `end`
+    const espia = vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementationOnce(() => {
+      throw new Error('fallo en el oyente');
+    });
+    const r = await c.pedir(`https://${H}/__puerta/reporte`, { metodo: 'POST', cuerpo: '{}' });
+    espia.mockRestore();
+    expect(r.estado).toBe(500);
+    expect((await c.pedir(`https://${H}/__puerta/x`)).estado).toBe(404);
   });
 
   it('CSRF: GET /logout desde otro sistema → 403 y la sesion sigue; reporte con Origin ajeno → 403', async () => {
@@ -526,6 +552,7 @@ describe('servidor: salida', () => {
     expect(r.estado).toBe(200);
     expect(r.texto).toContain('Saliste de Panel corto.');
     expect(sc(r)).toContain('__Host-sys-pase=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+    expect(r.cabeceras['clear-site-data']).toBe('"storage"');
     expect(real.vistos.length).toBe(antes);
     // aun con el pase viejo, ana ya no entra
     const viejo = await ana.pedir(`https://${H}/`, { cabeceras: { cookie: '' } });
@@ -780,6 +807,25 @@ describe('servidor: la persona se va a medias', () => {
         }, ok ? 0 : 15 * (rechazos++ % 10));
         return;
       }
+      if (req.url === '/privada') {
+        const ok = (req.headers.cookie ?? '').includes(`sesion=${vigente}`);
+        if (ok) {
+          res.writeHead(200, { 'content-type': 'text/plain' });
+          res.end('privada');
+        } else {
+          res.writeHead(302, { location: '/' });
+          res.end();
+        }
+        return;
+      }
+      if (req.url === '/tira') {
+        // tira la sesion en cada peticion: cada reentrada sirve una vez
+        const ok = (req.headers.cookie ?? '').includes(`sesion=${vigente}`);
+        if (ok) vigente = 'tirada';
+        res.writeHead(ok ? 200 : 401, { 'content-type': 'text/plain' });
+        res.end(ok ? 'tira' : 'no');
+        return;
+      }
       if (req.url === '/pisa') {
         res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['__Host-sys-pase=malo; Path=/; Secure', '__host-sys-pase=malo2; Path=/', 'buena=1; Path=/'] });
         res.end('pisa');
@@ -893,6 +939,46 @@ describe('servidor: la persona se va a medias', () => {
     expect(entrar - antes).toBe(2);
     ahora += 60_000;
     await e.pedir(`https://${H}/no`);
+    expect(entrar - antes).toBe(3);
+  });
+
+  it('sesion caida de verdad durante la espera: sin bucle, pagina 503 con retry-after; pasada la espera vuelve a entrar', async () => {
+    const f = m.cliente();
+    await m.entrar(f, 'flujo', 'cinco');
+    expect((await f.pedir(`https://${H}/privada`)).estado).toBe(200);
+    expect((await f.pedir(`https://${H}/no`)).estado).toBe(401); // abre la espera de 60 s
+    vigente = 'perdida'; // ahora la sesion se cae de verdad
+    const antes = entrar;
+    const r = await f.pedir(`https://${H}/privada`, { seguir: true });
+    const saltos = f.respuestas.slice(f.respuestas.indexOf(r) - 1);
+    expect(r.estado).toBe(503);
+    expect(saltos.length).toBeLessThanOrEqual(2);
+    expect(r.texto).toContain('La sesión de Panel flujo se venció. Intenta de nuevo en un momento.');
+    expect(Number(r.cabeceras['retry-after'])).toBeGreaterThan(0);
+    expect(Number(r.cabeceras['retry-after'])).toBeLessThanOrEqual(60);
+    expect(r.cabeceras['content-security-policy']).toBe("default-src 'none'; style-src 'unsafe-inline'");
+    // un POST que parece caido durante la espera: la misma pagina 503, no la respuesta del sistema
+    const post = await f.pedir(`https://${H}/privada`, { metodo: 'POST', cuerpo: 'x=1' });
+    expect(post.estado).toBe(503);
+    expect(post.texto).toContain('se venció');
+    expect(entrar).toBe(antes);
+    ahora += 61_000;
+    const tras = await f.pedir(`https://${H}/privada`, { seguir: true });
+    expect(tras.estado).toBe(200);
+    expect(tras.texto).toBe('privada');
+    expect(entrar).toBe(antes + 1);
+  });
+
+  it('techo: 3 reentradas utiles en un minuto; la cuarta da la pagina de entrada fallida y no entra', async () => {
+    const g = m.cliente();
+    await m.entrar(g, 'flujo', 'seis');
+    expect((await g.pedir(`https://${H}/tira`)).estado).toBe(200);
+    const antes = entrar;
+    for (let i = 0; i < 3; i++) expect((await g.pedir(`https://${H}/tira`)).estado).toBe(200);
+    expect(entrar - antes).toBe(3);
+    const cuarta = await g.pedir(`https://${H}/tira`);
+    expect(cuarta.estado).toBe(502);
+    expect(cuarta.texto).toContain('No pudimos entrar a Panel flujo. Avisa a quien lo administra.');
     expect(entrar - antes).toBe(3);
   });
 

@@ -66,15 +66,19 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   se repite: 409. Solo la primera petición que ve caer una sesión lanza la entrada; las demás esperan esa.
 - Si tras volver a entrar la repetición sigue pareciendo caída (un 401 legítimo), no era pérdida de sesión: se
   entrega tal cual y se abre una espera de 60 s (se duplica hasta 15 min) en la que las señales de caída no
-  provocan otra entrada. Techo: 3 entradas por minuto por persona y sistema.
+  provocan otra entrada. Techo: 3 entradas por minuto por persona y sistema. Durante la espera, un GET a la
+  página de entrada (y lo que no es GET/HEAD y vuelve con señal de caída) recibe una página 503 propia con
+  `Retry-After`, en vez de atajar hacia la llegada (evita el bucle de redirecciones).
 - CSRF entre sistemas: todos los subdominios de la puerta son el mismo «site». Lo que no es GET/HEAD/OPTIONS,
   las salidas y `reporte` exigen un `Origin` del mismo sistema o, sin `Origin`, `Sec-Fetch-Site`
-  `same-origin`/`none` (o ausente); si no, 403. `salto` rechaza `Sec-Fetch-Site: cross-site`.
+  `same-origin`/`none` (o ausente); `Origin: null` (páginas con `no-referrer`) solo pasa con
+  `Sec-Fetch-Site: same-origin`. Si no, 403. `salto` rechaza `Sec-Fetch-Site: cross-site`.
 - `req.url` que empieza por `//` o lleva `\`: 400. `CONNECT` no se atiende (Node cierra la conexión).
 - Un 206 se entrega sin reescribir (su `content-range` debe seguir valiendo).
 - Una ruta o consulta de salida (`logout`, `salir`, …) no se reenvía: cierra la sesión y el pase de la
   persona en ese sistema (la sesión del sistema real no se cierra: vence sola).
 - Hermanos: antes de la primera petición (fetch o XHR asíncrono) a otro subdominio de la puerta, el calce
   pide `/__puerta/salto?a=<host>` y espera a que termine (una vez por host y página; se recuerda 5 minutos en
-  `sessionStorage`). WebSocket y EventSource no esperan.
+  `sessionStorage`; la página de salida manda `Clear-Site-Data: "storage"`). Un salto que no responde se corta
+  a los 5 s. Un `abort()` u `open()` antes del `send` diferido lo cancela. WebSocket y EventSource no esperan.
 - `bin/puerta-prueba.mjs` carga `dist/` (`npm run construir`) y el calce construido.

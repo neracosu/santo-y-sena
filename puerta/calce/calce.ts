@@ -194,7 +194,19 @@ function iniciar(config: Config): void {
     }
     if (recordado || !fetchOriginal) p = Promise.resolve();
     else {
-      p = fetchOriginal('/__puerta/salto?a=' + encodeURIComponent(host), { mode: 'no-cors', credentials: 'include' }).then(
+      // un salto colgado no deja colgadas las peticiones al hermano: tope de 5 s
+      let senal: AbortSignal | undefined;
+      try {
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') senal = AbortSignal.timeout(5000);
+        else if (typeof AbortController !== 'undefined') {
+          const ac = new AbortController();
+          setTimeout(() => ac.abort(), 5000);
+          senal = ac.signal;
+        }
+      } catch {
+        // sin tope
+      }
+      p = fetchOriginal('/__puerta/salto?a=' + encodeURIComponent(host), { mode: 'no-cors', credentials: 'include', ...(senal ? { signal: senal } : {}) }).then(
         (r) => {
           // opaca: llego al canje del hermano; un 4xx del propio origen no se recuerda
           if (r.type !== 'opaque' && !r.ok) return;
@@ -272,8 +284,19 @@ function iniciar(config: Config): void {
 
   if (typeof XMLHttpRequest !== 'undefined') {
     const hermanoXhr = new WeakMap<object, string>();
+    // cada open() o abort() invalida un send diferido que aun espera al salto
+    const turno = new WeakMap<object, number>();
+    const avanzar = (x: object): void => {
+      turno.set(x, (turno.get(x) ?? 0) + 1);
+    };
+    envolver(XMLHttpRequest.prototype, 'abort', (orig) => function (this: any, ...a: any[]) {
+      avanzar(this);
+      hermanoXhr.delete(this);
+      return orig.apply(this, a);
+    });
     envolver(XMLHttpRequest.prototype, 'open', (orig) => function (this: any, ...a: any[]) {
       if (a.length >= 2) a[1] = trAny(a[1]);
+      avanzar(this);
       hermanoXhr.delete(this);
       try {
         const asincrono = a.length < 3 || a[2] !== false;
@@ -289,7 +312,9 @@ function iniciar(config: Config): void {
       const h = hermanoXhr.get(this);
       if (!h) return orig.apply(this, a);
       hermanoXhr.delete(this);
+      const mio = turno.get(this);
       void saltar(h).then(() => {
+        if (turno.get(this) !== mio) return; // abortado o reabierto mientras esperaba
         try {
           orig.apply(this, a);
         } catch {

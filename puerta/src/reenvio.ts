@@ -34,7 +34,7 @@ export interface Reenvio {
   alSalir(persona: string, idSistema: string): void;
   puedeReentrar(persona: string, idSistema: string): boolean; // tope de reentradas (cuenta la que autoriza)
   // espera tras una reentrada que no sirvio (Ruling 23): mientras dura, las señales de caida no reentran
-  enEspera(persona: string, idSistema: string): boolean;
+  restanteEspera(persona: string, idSistema: string): number; // ms que faltan (0: sin espera)
   reentradaInutil(persona: string, idSistema: string): void;
   reentradaUtil(persona: string, idSistema: string): void;
   anotar(l: LineaRegistro): void;
@@ -53,13 +53,15 @@ export function mismoSistema(
   idSistema: string,
 ): boolean {
   const o = req.headers.origin;
+  // con Referrer-Policy no-referrer el navegador manda «Origin: null» aun al mismo origen (Ruling 25)
+  if (o === 'null') return req.headers['sec-fetch-site'] === 'same-origin';
   if (typeof o === 'string') {
     try {
       const u = new URL(o);
       if (u.protocol !== `${r.esquema}:` || u.port !== '') return false;
       return r.origenes.resolver(u.hostname)?.sistema.id === idSistema;
     } catch {
-      return false; // incluye «null»
+      return false;
     }
   }
   const sitio = req.headers['sec-fetch-site'];
@@ -160,7 +162,8 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
 
   if (salir) {
     r.alSalir(persona, sistema.id);
-    return pagina(paginas.salida(sistema.nombre), [r.pases.cabeceraBorrar()]);
+    // borra tambien lo que el calce recordo en sessionStorage (saltos a hermanos)
+    return pagina(paginas.salida(sistema.nombre), [r.pases.cabeceraBorrar()], { 'clear-site-data': '"storage"' });
   }
 
   // si la persona se va, se aborta lo que este pendiente hacia el sistema real
@@ -189,6 +192,15 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     res.writeHead(302, { location: destino, 'set-cookie': [paseRenovado], 'cache-control': 'no-store', 'content-length': '0' });
     res.end();
   };
+
+  const vencida = (ms: number): void => {
+    pagina(paginas.sesionVencida(sistema.nombre), [paseRenovado], { 'retry-after': String(Math.min(900, Math.max(1, Math.ceil(ms / 1000)))) });
+  };
+
+  // durante una espera, la pagina de entrada no se ataja hacia la llegada (seria un bucle de
+  // redirecciones si la sesion se cayo de verdad) ni se reenvia: pagina 503 propia (Ruling 26)
+  const espera = r.restanteEspera(persona, sistema.id);
+  if (espera > 0 && repetible && sinConsulta(urlReal) === sesion.entrada) return vencida(espera);
 
   // la pagina de entrada con una sesion viva no se muestra: se va directo a la pagina de llegada
   if (repetible && sinConsulta(urlReal) === sesion.entrada && sinConsulta(sesion.llegada) !== sesion.entrada) {
@@ -232,8 +244,14 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   }
   let leido = leer(sesion, resp);
 
-  // durante la espera tras una reentrada inutil, la respuesta se entrega tal cual
-  if (leido.caida && !r.enEspera(persona, sistema.id)) {
+  // durante la espera tras una reentrada inutil no se reentra: un GET recibe la respuesta tal cual;
+  // lo que no se puede repetir recibe la pagina 503, para que la persona sepa que no entro
+  const enEspera = leido.caida ? r.restanteEspera(persona, sistema.id) : 0;
+  if (enEspera > 0 && !repetible) {
+    descartar(resp.body);
+    return vencida(enEspera);
+  }
+  if (leido.caida && enEspera === 0) {
     descartar(resp.body);
     const vieja = sesion;
     // solo la primera peticion que ve caer ESTA sesion lanza la entrada (y cuenta para el tope);

@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +50,9 @@ beforeAll(async () => {
     const r = route.request();
     vistos.push({ url: r.url(), metodo: r.method(), cuerpo: r.postData(), t: Date.now() });
     const u = new URL(r.url());
+    if (u.pathname === '/__puerta/salto' && u.searchParams.get('a') === 'p-5555555555.puerta.test') {
+      return; // salto que nunca responde (el calce corta a los 5 s)
+    }
     if (u.pathname === '/__puerta/salto') {
       // salto lento: lo que espera al salto llega despues de que este termina
       await new Promise((ok) => setTimeout(ok, 200));
@@ -115,6 +120,66 @@ describe('calce en Chromium', () => {
     expect(v[0]!.url).toBe(`${PUERTA}/__puerta/salto?a=p-3333333333.puerta.test`);
     const pedido = v.find((x) => x.url === 'https://p-3333333333.puerta.test/xhr')!;
     expect(pedido.t).toBeGreaterThanOrEqual(finSaltos.find((f) => f.a === 'p-3333333333.puerta.test')!.t);
+  });
+
+  it('XHR a un hermano nuevo con abort() antes del send diferido: el hermano no recibe nada', async () => {
+    await page.evaluate((u) => {
+      const x = new XMLHttpRequest();
+      x.open('POST', u);
+      x.send('cuerpo');
+      x.abort();
+    }, 'https://p-4444444444.puerta.test/abortada');
+    await page.waitForTimeout(600);
+    expect(vistos.some((v) => v.url.includes('p-4444444444.puerta.test/abortada'))).toBe(false);
+  });
+
+  it('XHR con open() nuevo antes del send diferido: el envio viejo no sale con la configuracion nueva', async () => {
+    const i = vistos.length;
+    await page.evaluate(() => {
+      const x = new XMLHttpRequest();
+      x.open('POST', 'https://p-6666666666.puerta.test/primera');
+      x.send('uno');
+      x.open('GET', '/local-segunda'); // sin send: nada debe salir
+    });
+    await page.waitForTimeout(600);
+    const urls = urlsDesde(i);
+    expect(urls.filter((u) => u.includes('/primera') || u.endsWith('/local-segunda'))).toEqual([]);
+  });
+
+  it('un salto que no responde se corta a los 5 s y la peticion sigue', async () => {
+    const inicio = Date.now();
+    await page.evaluate((u) => fetch(u).then((r) => r.text()), 'https://p-5555555555.puerta.test/tras-salto-colgado');
+    const visto = vistos.find((v) => v.url === 'https://p-5555555555.puerta.test/tras-salto-colgado')!;
+    expect(visto.t - inicio).toBeGreaterThanOrEqual(4800);
+    expect(visto.t - inicio).toBeLessThan(8000);
+  }, 20_000);
+
+  it('Referrer-Policy no-referrer: un formulario POST al mismo origen lleva Origin: null y Sec-Fetch-Site: same-origin', async () => {
+    // cabeceras reales de red (page.route no ve las Sec-Fetch-*): servidor local, otro contexto sin rutas
+    let vistas: Record<string, unknown> | null = null;
+    const srv = createServer((req, res) => {
+      if (req.url === '/recibe-post') {
+        vistas = req.headers;
+        req.resume();
+        res.end('ok');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html', 'referrer-policy': 'no-referrer' });
+      res.end('<!doctype html><form method="post" action="/recibe-post"><input name="a" value="1"><button id="b">ir</button></form>');
+    });
+    await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', () => ok()));
+    const otro = await navegador.newContext();
+    try {
+      const p = await otro.newPage();
+      await p.goto(`http://127.0.0.1:${(srv.address() as AddressInfo).port}/sinref`);
+      await p.click('#b');
+      await p.waitForURL(/recibe-post/);
+      expect(vistas!['origin']).toBe('null');
+      expect(vistas!['sec-fetch-site']).toBe('same-origin');
+    } finally {
+      await otro.close();
+      await new Promise<void>((ok) => srv.close(() => ok()));
+    }
   });
 
   it('tras recargar, el salto recordado (sessionStorage, 5 min) no se repite', async () => {
