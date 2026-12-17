@@ -67,6 +67,16 @@ describe('archivos fijos de instalar.sh', () => {
     expect(h.indexOf('[P,L]')).toBeLessThan(h.indexOf('BEGIN cPanel'));
   });
 
+  it('root no hace chown ni chmod sobre el VAPID y el agente solo se reinicia por nucleo/local', () => {
+    const i = leer('instalar.sh');
+    for (const l of i.split('\n')) {
+      if (/^\s*#/.test(l)) continue;
+      if (/\b(chown|chmod)\b/.test(l)) expect(l).not.toContain('VAPID');
+    }
+    expect(i).toContain('CAMBIOS_AGENTE');
+    expect(i).toContain('if [ "$CAMBIOS_AGENTE" -eq 1 ] || [ "$CAMBIO_UNIDAD" -eq 1 ]');
+  });
+
   it('el lanzador y el instalador siguen sin tocar la unidad del agente (agente y relevo son archivos distintos)', () => {
     expect(leer('instalar.sh')).toContain('RUTA_UNIDAD_RELEVO');
     expect(leer('santo-agente.service')).not.toContain('santo-relevo');

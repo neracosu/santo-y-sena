@@ -83,7 +83,11 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
       (`600`, dueño `santo-relevo`) solo si no existen, instala `santo-relevo.service`, la arranca y
       comprueba `http://127.0.0.1:3050/api/salud` y `/api/vapid`. Esos pasos van antes de la
       comprobación de `santo estado` del punto anterior, que es lo último que corre. Escucha solo en
-      `127.0.0.1:3050`; para verlo desde internet falta el `.htaccess` (ver abajo).
+      `127.0.0.1:3050`. El agente solo se reinicia (y la bóveda se bloquea) si cambió `nucleo/`,
+      `local/` o su unidad; una actualización solo del relevo o de la PWA reinicia el relevo y no
+      toca la bóveda. Si el relevo no responde, el instalador igual comprueba el agente y termina con
+      error mostrando los dos resultados. Si ya existe `vapid.json`, root solo verifica que sea de
+      `santo-relevo` con modo `600` y se detiene si no (nunca lo corrige él). Para verlo desde internet falta el `.htaccess` (ver abajo).
    8. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
       `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`.
 

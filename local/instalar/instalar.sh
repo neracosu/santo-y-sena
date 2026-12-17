@@ -400,6 +400,13 @@ CAMBIOS=1
 if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO" "$DESTINO" > /dev/null 2>&1; then
   CAMBIOS=0
 fi
+# el agente (y con el la boveda desbloqueada) solo se reinicia si cambio nucleo/ o local/: una
+# actualizacion solo del relevo o de la PWA no lo toca
+CAMBIOS_AGENTE=1
+if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO/nucleo" "$DESTINO/nucleo" > /dev/null 2>&1 &&
+  diff -rq --no-dereference "$NUEVO/local" "$DESTINO/local" > /dev/null 2>&1; then
+  CAMBIOS_AGENTE=0
+fi
 if [ "$CAMBIOS" -eq 0 ]; then
   rm -rf -- "$NUEVO"
   echo "Sin cambios: $DESTINO ya estaba al día."
@@ -464,7 +471,7 @@ fi
 systemctl daemon-reload
 if systemctl is-active --quiet "$UNIDAD"; then
   systemctl enable "$UNIDAD"
-  if [ "$CAMBIOS" -eq 1 ] || [ "$CAMBIO_UNIDAD" -eq 1 ]; then
+  if [ "$CAMBIOS_AGENTE" -eq 1 ] || [ "$CAMBIO_UNIDAD" -eq 1 ]; then
     systemctl restart "$UNIDAD"
     echo "Reiniciado $UNIDAD (la bóveda quedó bloqueada: hay que desbloquearla de nuevo)."
   else
@@ -491,12 +498,15 @@ fi
 [ ! -L "$HOGAR_RELEVO" ] || falla "$HOGAR_RELEVO es un enlace; revísalo a mano."
 install -d -o "$USUARIO_RELEVO" -g "$USUARIO_RELEVO" -m 700 "$HOGAR_RELEVO"
 
-paso "Llaves VAPID del relevo en $VAPID (600, dueño $USUARIO_RELEVO): se generan solo si no existen; la clave privada no se muestra"
+paso "Llaves VAPID del relevo en $VAPID (600, dueño $USUARIO_RELEVO): se generan solo si no existen (si existen se comprueba dueño y modo, sin tocarlos); la clave privada no se muestra"
 [ ! -L "$VAPID" ] || falla "$VAPID es un enlace; revísalo a mano."
 if [ -e "$VAPID" ]; then
   [ -f "$VAPID" ] || falla "$VAPID existe y no es un archivo regular; revísalo a mano."
-  chown "$USUARIO_RELEVO:$USUARIO_RELEVO" "$VAPID"
-  chmod 600 "$VAPID"
+  # root no escribe nada dentro de $HOGAR_RELEVO (es de $USUARIO_RELEVO, que podria cambiar un
+  # enlace entre la comprobacion y el uso): solo se lee el dueno y el modo, y si no son los
+  # esperados se para
+  [ "$(stat -c '%U %a' -- "$VAPID")" = "$USUARIO_RELEVO 600" ] ||
+    falla "$VAPID debe ser de $USUARIO_RELEVO con modo 600 (es $(stat -c '%U %a' -- "$VAPID")). Revísalo a mano: root no lo corrige."
   echo "Ya existen las llaves VAPID (se conservan: cambiarlas invalida los avisos ya suscritos)."
 else
   # se generan como santo-relevo con el web-push de /opt/santo; 'wx' no pisa nada y la clave nunca va por argumentos
@@ -540,7 +550,7 @@ fi
 systemctl daemon-reload
 if systemctl is-active --quiet "$UNIDAD_RELEVO"; then
   systemctl enable "$UNIDAD_RELEVO"
-  if [ "$CAMBIOS" -eq 1 ] || [ "$CAMBIO_UNIDAD_RELEVO" -eq 1 ]; then
+  if [ "$CAMBIOS" -eq 1 ] || [ "$CAMBIO_UNIDAD_RELEVO" -eq 1 ]; then # relevo, pwa o unidad
     systemctl restart "$UNIDAD_RELEVO"
     echo "Reiniciado $UNIDAD_RELEVO."
   else
@@ -557,20 +567,21 @@ systemctl --no-pager --lines=5 status "$UNIDAD_RELEVO" || true
 
 paso "Comprobar que el relevo responde en $URL_RELEVO (/api/salud y /api/vapid)"
 RELEVO_OK=0
+RELEVO_BIEN=0
 for _ in $(seq 1 20); do
   if curl -fsS --max-time 3 "$URL_RELEVO/api/salud" > /dev/null 2>&1; then RELEVO_OK=1; break; fi
   sleep 0.5
 done
+# si el relevo falla se sigue con la comprobacion del agente y se sale con error al final, con los dos resultados
 if [ "$RELEVO_OK" -ne 1 ]; then
-  echo "El relevo no respondió en $URL_RELEVO/api/salud." >&2
+  echo "El relevo NO respondió en $URL_RELEVO/api/salud." >&2
   echo "Diagnóstico: systemctl status $UNIDAD_RELEVO; journalctl -u $UNIDAD_RELEVO -n 50 --no-pager" >&2
-  falla "el relevo no está sano."
+elif ! { curl -fsS --max-time 3 "$URL_RELEVO/api/salud"; echo; curl -fsS --max-time 3 -o /dev/null "$URL_RELEVO/api/vapid"; }; then
+  echo "El relevo responde, pero /api/vapid falla (¿llaves VAPID mal leídas? revisa journalctl -u $UNIDAD_RELEVO)." >&2
+else
+  RELEVO_BIEN=1
+  echo "El relevo responde (salud y llave VAPID pública)."
 fi
-curl -fsS --max-time 3 "$URL_RELEVO/api/salud"
-echo
-curl -fsS --max-time 3 -o /dev/null "$URL_RELEVO/api/vapid" ||
-  falla "el relevo responde pero /api/vapid falla (¿llaves VAPID mal leídas? revisa journalctl -u $UNIDAD_RELEVO)."
-echo "El relevo responde (salud y llave VAPID pública)."
 echo "Falta que la sesión principal ponga el .htaccess de santoysena.app (relevo/instalar/htaccess-santoysena.app)."
 
 
@@ -581,6 +592,11 @@ for _ in $(seq 1 20); do
 done
 ls -ld /run/santo "$SOCKET" 2> /dev/null || true
 if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
+  if [ "$RELEVO_BIEN" -ne 1 ]; then
+    echo
+    echo "Resultado: el agente responde (santo estado bien) pero el RELEVO FALLÓ (ver arriba). La instalación no está lista."
+    exit 1
+  fi
   echo
   echo "Instalación lista."
   if [ ! -e "$HOGAR/boveda.syb" ]; then
@@ -597,6 +613,11 @@ if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
 fi
 
 echo
+if [ "$RELEVO_BIEN" -ne 1 ]; then
+  echo "Resultado: el RELEVO falló y el agente también (ver abajo)."
+else
+  echo "Resultado: el relevo responde, pero el agente no."
+fi
 echo "'santo estado' falló como $USUARIO_IA."
 echo "Dueño, grupo y modo de lo que debería ver $USUARIO_IA (primero esto):"
 stat -c '  %U:%G %a  %n' /run/santo "$SOCKET" 2> /dev/null || echo "  /run/santo o el socket no existen: revisa systemctl status $UNIDAD"
