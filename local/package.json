@@ -13,11 +13,13 @@
     "@noble/hashes": "2.4.0",
     "@santo-y-sena/nucleo": "file:../nucleo",
     "mysql2": "3.24.6",
+    "qrcode": "1.5.4",
     "ssh2": "1.17.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
+    "@types/qrcode": "1.5.6",
     "@types/ssh2": "1.15.6",
     "typescript": "6.0.3",
     "vitest": "4.1.12"

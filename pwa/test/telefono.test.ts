@@ -28,7 +28,12 @@ const bytes = (x: BufferSource): Bytes =>
 
 // ---------- passkey de software ----------
 
-type OpcionesFalsas = { prfAlCrear?: 'resultados' | 'solo-enabled' | 'nada'; prfAlAfirmar?: boolean };
+type OpcionesFalsas = {
+  prfAlCrear?: 'resultados' | 'solo-enabled' | 'nada';
+  prfAlAfirmar?: boolean;
+  /** un relevo que cambia el idTel del mensaje ktel */
+  idTelEnMensaje?: string;
+};
 
 function credencialesFalsas(o: OpcionesFalsas = {}) {
   const aut = autenticadorNuevo();
@@ -165,9 +170,11 @@ async function emparejados(o: OpcionesFalsas = {}) {
   expect(deB64u(j.spki as string)).toEqual(cred.aut.spki);
 
   const ktel = azar(32);
-  const s = await hpkeSellarAuth(deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('ktel', idSesion), vacio, ktel);
   const idTel = 'abcdefghijk';
-  await agente.dejar(j.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel, enc: b64u(s.enc), ct: b64u(s.ct) });
+  const s = await hpkeSellarAuth(
+    deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('ktel', concatenar(idSesion, utf8(idTel))), vacio, ktel,
+  );
+  await agente.dejar(j.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel: o.idTelEnMensaje ?? idTel, enc: b64u(s.enc), ct: b64u(s.ct) });
   return { agente, tel, cred, almacen, j, ktel, idTel, idSesion, codigo };
 }
 
@@ -219,6 +226,13 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(cred.registro.gets).toHaveLength(1);
     await tel.recibir(0);
     expect(await tel.fase()).toBe('listo');
+  });
+
+  it('un ktel con el idTel cambiado por el relevo no abre: el telefono no queda emparejado con ese id', async () => {
+    const { tel } = await emparejados({ idTelEnMensaje: 'otroIdTel00' });
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(await tel.fase()).toBe('esperando-ktel');
+    expect((await tel.datosPublicos())?.idTel).toBeNull();
   });
 
   it('si K_tel llega sin la llave PRF en memoria, pide una huella para terminar', async () => {

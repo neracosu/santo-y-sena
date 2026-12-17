@@ -1,0 +1,195 @@
+// Identidad del agente (dispositivo.json) y cliente del relevo (relevo/src/servidor.ts).
+// El agente es dueno de su buzon con su llave Ed25519; el id del buzon es b64u(pkAgente) (11.4, 11.8).
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import {
+  azar, b64u, concatenar, deB64u, firmaNueva, firmar, hpkeNuevoDesde, sha256, verificar, type Bytes,
+} from '@santo-y-sena/nucleo/primitivas';
+import { escribirAtomico600 } from './telefonos.js';
+
+const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
+
+export type Dispositivo = {
+  /** id del buzon del agente en el relevo: b64u(pkAgente), 43 caracteres */
+  buzon: string;
+  /** Ed25519: se presenta ante el relevo */
+  firma: { publica: Bytes; privada: Bytes };
+  /** X25519 del agente para HPKE (pkAgente / skAgente) */
+  pkAgente: Bytes;
+  parAgente: CryptoKeyPair;
+};
+
+export class ErrorDispositivo extends Error {
+  constructor(m = 'El archivo de identidad del agente (dispositivo.json) no es válido.') {
+    super(m);
+    this.name = 'ErrorDispositivo';
+  }
+}
+
+type ArchivoDispositivo = { version: 1; ed25519: string; ed25519Publica: string; x25519: string; buzon: string };
+
+function bytes32(s: unknown): Bytes {
+  if (typeof s !== 'string') throw new ErrorDispositivo();
+  let b: Bytes;
+  try {
+    b = deB64u(s);
+  } catch {
+    throw new ErrorDispositivo();
+  }
+  if (b.length !== 32) throw new ErrorDispositivo();
+  return b;
+}
+
+async function leerDispositivo(ruta: string): Promise<Dispositivo> {
+  // contiene llaves privadas: si alguien abrio sus permisos, no se usa
+  if ((statSync(ruta).mode & 0o077) !== 0) {
+    throw new ErrorDispositivo('dispositivo.json tiene permisos abiertos; debe ser 600 y del usuario santo.');
+  }
+  let j: Partial<ArchivoDispositivo>;
+  try {
+    j = JSON.parse(readFileSync(ruta, 'utf8')) as Partial<ArchivoDispositivo>;
+  } catch {
+    throw new ErrorDispositivo();
+  }
+  if (j.version !== 1) throw new ErrorDispositivo();
+  const privada = bytes32(j.ed25519);
+  const publica = bytes32(j.ed25519Publica);
+  // la publica guardada debe ser la de la privada
+  const prueba = utf8('SyS v1 relevo dispositivo');
+  if (!verificar(publica, prueba, firmar(privada, prueba))) throw new ErrorDispositivo();
+  const ikm = bytes32(j.x25519);
+  try {
+    const x = await hpkeNuevoDesde(ikm);
+    if (j.buzon !== b64u(x.publica)) throw new ErrorDispositivo();
+    return { buzon: j.buzon, firma: { publica, privada }, pkAgente: x.publica, parAgente: x.par };
+  } finally {
+    ikm.fill(0);
+  }
+}
+
+/** Lee la identidad del agente; si no existe, la crea (600, sin pisar otra que aparezca a la vez). */
+export async function cargarDispositivo(ruta: string): Promise<Dispositivo> {
+  if (existsSync(ruta)) return leerDispositivo(ruta);
+  const f = firmaNueva();
+  const ikm = azar(32);
+  const x = await hpkeNuevoDesde(ikm);
+  const archivo: ArchivoDispositivo = {
+    version: 1,
+    ed25519: b64u(f.privada),
+    ed25519Publica: b64u(f.publica),
+    x25519: b64u(ikm),
+    buzon: b64u(x.publica),
+  };
+  ikm.fill(0);
+  try {
+    await escribirAtomico600(ruta, utf8(JSON.stringify(archivo) + '\n'), { sinPisar: true });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return leerDispositivo(ruta);
+    throw e;
+  }
+  return { buzon: archivo.buzon, firma: f, pkAgente: x.publica, parAgente: x.par };
+}
+
+// ---------- cliente ----------
+
+export class ErrorRelevo extends Error {
+  constructor(readonly estado: number) {
+    super(estado === 0 ? 'No se pudo hablar con el relevo.' : `El relevo respondió ${estado}.`);
+    this.name = 'ErrorRelevo';
+  }
+}
+
+/** Lo que el dueno de un buzon firma ante el relevo (11.8). */
+export function bytesFirmaRelevo(metodo: string, ruta: string, ts: number, cuerpo: Bytes): Bytes {
+  const t = new Uint8Array(8);
+  new DataView(t.buffer).setBigUint64(0, BigInt(ts), false);
+  return concatenar(utf8('SyS v1 relevo'), utf8(metodo), utf8(ruta), t, sha256(cuerpo));
+}
+
+const MARGEN_SONDEO_MS = 15_000;
+const LIMITE_PEDIDO_MS = 15_000;
+
+export class ClienteRelevo {
+  private ultimoTs = 0;
+  private readonly url: string;
+
+  constructor(
+    url: string,
+    private readonly ident: Dispositivo,
+    private readonly reloj: () => number = Date.now,
+  ) {
+    this.url = url.replace(/\/+$/, '');
+  }
+
+  get buzon(): string {
+    return this.ident.buzon;
+  }
+
+  // ts estrictamente creciente: el relevo acepta cada firma una sola vez
+  private firmado(metodo: string, ruta: string, cuerpo: Bytes): string {
+    this.ultimoTs = Math.max(this.reloj(), this.ultimoTs + 1);
+    const f = firmar(this.ident.firma.privada, bytesFirmaRelevo(metodo, ruta, this.ultimoTs, cuerpo));
+    return `${this.ultimoTs}.${b64u(f)}`;
+  }
+
+  private async pedido(ruta: string, init: RequestInit, limiteMs: number, senal?: AbortSignal): Promise<Response> {
+    const limite = AbortSignal.timeout(limiteMs);
+    const s = senal ? AbortSignal.any([senal, limite]) : limite;
+    try {
+      return await fetch(this.url + ruta, { ...init, signal: s });
+    } catch (e) {
+      if (senal?.aborted) throw e;
+      throw new ErrorRelevo(0);
+    }
+  }
+
+  /** Crea el buzon del agente (idempotente: con la misma llave el relevo responde 201). */
+  async asegurarBuzon(): Promise<void> {
+    const r = await this.pedido(
+      '/api/buzon',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: this.ident.buzon, tipo: 'ed25519', publica: b64u(this.ident.firma.publica) }),
+      },
+      LIMITE_PEDIDO_MS,
+    );
+    await r.body?.cancel();
+    if (r.status !== 201) throw new ErrorRelevo(r.status);
+  }
+
+  /** Deja un mensaje en el buzon de otro (no lleva firma). */
+  async mandar(buzon: string, cuerpo: object): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(buzon)) throw new ErrorRelevo(400);
+    const r = await this.pedido(
+      `/api/buzon/${buzon}/mensajes`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cuerpo }) },
+      LIMITE_PEDIDO_MS,
+    );
+    await r.body?.cancel();
+    if (r.status !== 202) throw new ErrorRelevo(r.status);
+  }
+
+  /** Sondeo largo del buzon propio: hasta `esperaS` segundos si no hay nada. Devuelve los cuerpos en orden. */
+  async recibir(esperaS: number, senal: AbortSignal): Promise<object[]> {
+    const ruta = `/api/buzon/${this.ident.buzon}/mensajes`;
+    const firma = this.firmado('GET', ruta, new Uint8Array(0));
+    const r = await this.pedido(
+      `${ruta}?espera=${Math.max(0, Math.floor(esperaS))}`,
+      { method: 'GET', headers: { 'x-santo-firma': firma } },
+      esperaS * 1000 + MARGEN_SONDEO_MS,
+      senal,
+    );
+    if (r.status !== 200) {
+      await r.body?.cancel();
+      throw new ErrorRelevo(r.status);
+    }
+    let j: { mensajes?: Array<{ cuerpo?: unknown }> };
+    try {
+      j = (await r.json()) as typeof j;
+    } catch {
+      throw new ErrorRelevo(r.status);
+    }
+    if (!Array.isArray(j.mensajes)) return [];
+    return j.mensajes.map((m) => m?.cuerpo).filter((c): c is object => typeof c === 'object' && c !== null);
+  }
+}

@@ -1,0 +1,94 @@
+// Telefonos emparejados (<estado>/telefonos.json, 600) y escritura atomica de los archivos de estado.
+// Solo datos publicos: la K_tel de cada telefono nunca toca el disco del agente (vive en su ranura).
+import { open, rename, unlink, chmod, link } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+
+export type TelefonoGuardado = {
+  /** idTel: 8 bytes al azar en base64url (11 caracteres); la ranura es tel:<id> */
+  id: string;
+  nombre: string;
+  /** los bytes van en base64url sin relleno */
+  credId: string;
+  spki: string;
+  /** ultimo contador de firmas aceptado (11.7 regla 5) */
+  contador: number;
+  pkLecturaX25519: string;
+  pkLecturaP256: string;
+  pkEntregaX25519: string;
+  buzonTel: string;
+  /** fecha ISO-8601 UTC del emparejamiento */
+  creado: string;
+};
+
+export const ID_TEL = /^[A-Za-z0-9_-]{1,32}$/;
+const B64U = /^[A-Za-z0-9_-]*$/;
+
+export class ErrorTelefonos extends Error {
+  constructor() {
+    super('El archivo de teléfonos emparejados no es válido.');
+    this.name = 'ErrorTelefonos';
+  }
+}
+
+function valido(x: unknown): x is TelefonoGuardado {
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;
+  const t = x as Record<string, unknown>;
+  const textos = ['credId', 'spki', 'pkLecturaX25519', 'pkLecturaP256', 'pkEntregaX25519'] as const;
+  return (
+    typeof t.id === 'string' && ID_TEL.test(t.id) &&
+    typeof t.nombre === 'string' &&
+    textos.every((k) => typeof t[k] === 'string' && B64U.test(t[k] as string)) &&
+    typeof t.contador === 'number' && Number.isInteger(t.contador) && t.contador >= 0 && t.contador <= 0xffffffff &&
+    typeof t.buzonTel === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(t.buzonTel) &&
+    typeof t.creado === 'string'
+  );
+}
+
+/** Lista de telefonos emparejados; vacia si el archivo no existe. */
+export function leerTelefonos(ruta: string): TelefonoGuardado[] {
+  if (!existsSync(ruta)) return [];
+  let v: unknown;
+  try {
+    v = JSON.parse(readFileSync(ruta, 'utf8'));
+  } catch {
+    throw new ErrorTelefonos();
+  }
+  if (!Array.isArray(v) || !v.every(valido)) throw new ErrorTelefonos();
+  return v;
+}
+
+export async function guardarTelefonos(ruta: string, lista: TelefonoGuardado[]): Promise<void> {
+  await escribirAtomico600(ruta, new TextEncoder().encode(JSON.stringify(lista, null, 2) + '\n'));
+}
+
+/**
+ * Escribe en un temporal 600 del mismo directorio, fsync y lo pone en su lugar. Con `sinPisar`, falla
+ * (EEXIST) si el archivo ya existe en vez de reemplazarlo: dos agentes no se pisan una identidad.
+ */
+export async function escribirAtomico600(ruta: string, datos: Uint8Array, o: { sinPisar?: boolean } = {}): Promise<void> {
+  const tmp = join(dirname(ruta), `.${basename(ruta)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  const fh = await open(tmp, 'wx', 0o600);
+  try {
+    await fh.writeFile(datos);
+    await fh.sync();
+  } catch (e) {
+    await fh.close();
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
+  await fh.close();
+  try {
+    await chmod(tmp, 0o600);
+    if (o.sinPisar) {
+      await link(tmp, ruta);
+      await unlink(tmp);
+    } else {
+      await rename(tmp, ruta);
+    }
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
+}

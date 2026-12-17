@@ -414,6 +414,10 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
    Los tres en base64url sin relleno (22, 43 y 43 caracteres). Lectura estricta: exactamente un `#`, el fragmento
    empieza por `p=`, tiene exactamente dos `.` y cada parte tiene su largo y es canónica; cualquier desviación es
    «enlace inválido». El fragmento no se envía al relevo.
+
+   **Buzón del agente.** Su id en el relevo es `base64url(pkAgente)` (43 caracteres) y su dueño es la clave
+   Ed25519 del agente (§11.8). El enlace no lo trae aparte: el teléfono lo calcula de `pkAgente`. El agente lo
+   crea (o confirma que existe con su clave) antes de mostrar el enlace.
 2. **Teléfono.** Crea la passkey (huella), obtiene `prf` y `llavePrf`, crea la llave de lectura y la de entrega,
    crea su buzón en el relevo (dueño: `pkLecturaP256`) y arma:
 
@@ -456,12 +460,14 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
 
    ```
    enc, ct = HPKE.SealAuth(pkR = pkEntregaX25519, skS = skAgente,
-                           info = "SyS v1 relevo" ‖ "ktel" ‖ idSesion, aad = vacío, pt = K_tel)
+                           info = "SyS v1 relevo" ‖ "ktel" ‖ idSesion ‖ ASCII(idTel), aad = vacío, pt = K_tel)
    {"t": "ktel", "sesion", "idTel", "enc", "ct"}
    ```
 
-   y borra `K_tel` de su memoria. El teléfono abre con `OpenAuth(pkS = pkAgente del enlace)`: solo el agente del
-   enlace pudo mandarlo. Guarda `pkAgente`, `idTel` y `K_tel` (esta última cifrada con `llavePrf`).
+   y borra `K_tel` de su memoria. El teléfono abre con `OpenAuth(pkS = pkAgente del enlace)` y el `info` armado
+   con su `idSesion` y el `idTel` del mensaje: solo el agente del enlace pudo mandarlo, y un relevo que cambie
+   `idTel` hace que no abra (`idSesion` mide 16 bytes fijos, así que el `info` es inequívoco). Guarda `pkAgente`,
+   `idTel` y `K_tel` (esta última cifrada con `llavePrf`).
 
 El `mac` impide que un relevo **sin** el enlace reemplace el mensaje del teléfono; el código lo impide **aunque**
 el enlace se haya filtrado (el modelo lo supone filtrado). `buzonTel` queda fuera de la transcripción: cambiarlo
@@ -597,11 +603,11 @@ Todos son JSON UTF-8, con los bytes en base64url sin relleno. **Las formas de lo
 
 **Separación de dominios.** Todo HPKE entre buzones usa `info = "SyS v1 relevo" ‖ ASCII(t)`, con `t` el tipo del
 mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`, `ktel`, `generada`), seguido de
-`idSesion` en `ktel` y de `id` en `generada`. Ningún `t` es prefijo de otro. El receptor DEBE abrir con el `info` del
+`idSesion ‖ ASCII(idTel)` en `ktel` y de `id` en `generada`. Ningún `t` es prefijo de otro. El receptor DEBE abrir con el `info` del
 `t` que espera y rechazar si el `t` del JSON interior (cuando lo hay) no es el mismo.
 
-- **Al buzón del agente** (`emparejar`, `respuesta`, `bloquear`, `revocar`): el JSON de arriba va sellado para el
-  agente, `enc, ct = HPKE.SealBase(pkR = pkAgente, info = "SyS v1 relevo" ‖ t, aad = vacío, pt = JSON)`, y se deja
+- **Al buzón del agente** (id `base64url(pkAgente)`, §11.4; `emparejar`, `respuesta`, `bloquear`, `revocar`): el
+  JSON de arriba va sellado para el agente, `enc, ct = HPKE.SealBase(pkR = pkAgente, info = "SyS v1 relevo" ‖ t, aad = vacío, pt = JSON)`, y se deja
   `{"t", "enc", "ct"}`. El relevo ve el tipo de mensaje, no su contenido.
 - **Al buzón del teléfono**: `solicitud` (§11.5), `ktel` (§11.4), `generada` (§11.7), `resuelta` (en claro: solo
   lleva `id`) y `{"t": "estado", "enc", "ct"}`, sellado como una solicitud (`SealAuth` para `pkLecturaX25519`,

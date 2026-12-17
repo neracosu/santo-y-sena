@@ -96,7 +96,7 @@ beforeEach(async () => {
   process.env.SANTO_SOCKET = join(dir, 'a.sock');
   vistos = [];
   agente = new Agente({
-    rutas: { estado: dir, boveda: join(dir, 'boveda.syb'), registro: join(dir, 'registro.jsonl'), socket: join(dir, 'a.sock') },
+    rutas: { estado: dir, boveda: join(dir, 'boveda.syb'), registro: join(dir, 'registro.jsonl'), socket: join(dir, 'a.sock'), dispositivo: join(dir, 'dispositivo.json'), telefonos: join(dir, 'telefonos.json'), relevo: 'http://127.0.0.1:9' },
     ejecutores: ejecutoresPrueba(),
   });
   await agente.escuchar();

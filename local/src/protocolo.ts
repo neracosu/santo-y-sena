@@ -16,6 +16,10 @@ export type Pedido =
   | { op: 'quitar'; frase: string; alias: string }
   | { op: 'permitir'; frase: string; alias: string; minutos?: number }
   | { op: 'revocar'; alias: string }
+  // emparejar abre un dialogo en la misma conexion: ver MensajeEmparejar
+  | { op: 'emparejar'; frase: string; nombre: string }
+  | { op: 'dispositivos'; frase: string }
+  | { op: 'olvidar'; frase: string; id: string }
   | {
       op: 'usar';
       alias: string;
@@ -33,7 +37,21 @@ export type Mensaje =
   | { t: 'salida'; d: string }
   | { t: 'error'; d: string }
   | { t: 'codigo'; n: number }
+  | MensajeEmparejar
   | Respuesta;
+
+/**
+ * Dialogo de emparejar (11.4), todo en la conexion que presento la frase:
+ * agente -> cliente: `enlace` (para el QR), `aviso` (un mensaje del telefono descartado),
+ * `codigo-pedido` (pedir los 6 digitos; con `d` si hay que repetirlo) y al final la `respuesta`
+ * (ok con `{ id, nombre }`). cliente -> agente: `{ t: 'codigo', codigo }`.
+ */
+export type MensajeEmparejar =
+  | { t: 'enlace'; enlace: string; vence: string }
+  | { t: 'aviso'; d: string }
+  | { t: 'codigo-pedido'; d?: string };
+
+export type CodigoEmparejar = { t: 'codigo'; codigo: string };
 
 // Lee JSON por lineas. Si una linea pasa de TOPE_LINEA, destruye el socket y lanza error.
 // Una linea que no es JSON lanza SyntaxError sin cerrar el socket: quien llama puede responder
@@ -87,6 +105,13 @@ export async function pedir(rutaSocket: string, p: Pedido): Promise<Respuesta> {
   } finally {
     s.destroy();
   }
+}
+
+/** Abre una conexion, manda el pedido y la deja abierta para un dialogo (emparejar). */
+export async function abrirDialogo(rutaSocket: string, p: Pedido): Promise<Socket> {
+  const s = await conectar(rutaSocket);
+  enviar(s, p);
+  return s;
 }
 
 export async function abrirUso(rutaSocket: string, p: Pedido & { op: 'usar' }): Promise<Duplex> {

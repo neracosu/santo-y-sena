@@ -304,10 +304,14 @@ export class Telefono {
     }
   }
 
-  /** Abre K_tel con la llave de entrega (11.4 paso 4) y la guarda solo bajo llavePrf. */
+  /**
+   * Abre K_tel con la llave de entrega (11.4 paso 4) y la guarda solo bajo llavePrf. El info lleva
+   * idSesion ‖ idTel: si el relevo cambia el idTel del mensaje, no abre.
+   */
   private async guardarKtel(t: DatosTel, g: KtelGuardado, llavePrf: CryptoKey): Promise<void> {
     const par = await this.parEntrega(t, llavePrf);
-    const ktel = await hpkeAbrirAuth(par, t.pkAgente, g.enc, infoRelevo('ktel', t.idSesion), new Uint8Array(0), g.ct);
+    const info = infoRelevo('ktel', concatenar(t.idSesion, utf8(g.idTel)));
+    const ktel = await hpkeAbrirAuth(par, t.pkAgente, g.enc, info, new Uint8Array(0), g.ct);
     try {
       if (ktel.length !== 32) throw new ErrorTelefono('La pieza del teléfono no tiene el largo esperado.');
       const nuevo: DatosTel = { ...t, idTel: g.idTel, ktel: await cifrarAes(llavePrf, ktel) };

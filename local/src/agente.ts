@@ -7,6 +7,9 @@ import {
   abrirConFrase,
   abrirConDk,
   guardarConDk,
+  agregarRanuraTel,
+  quitarRanuraTel,
+  ranuras,
   ErrorFrase,
   type Entrada,
   type Contenido,
@@ -14,8 +17,14 @@ import {
 } from './boveda.js';
 import { lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
-import type { rutas as rutasFn } from './config.js';
+import type { Rutas } from './config.js';
 import { ErrorUso } from './usos/error.js';
+import { azar, b64u, type Bytes } from '@santo-y-sena/nucleo/primitivas';
+import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
+import { guardarTelefonos, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
+import {
+  abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, normalizarCodigo, sobreKtel, type MensajeEmparejar,
+} from './emparejamiento.js';
 
 // ---- tipos publicos ----
 
@@ -37,7 +46,7 @@ export type CrearTachador = (secretos: Uint8Array[]) => Tachador;
 export const sinTachar: CrearTachador = () => ({ pasar: (b) => b, terminar: () => new Uint8Array(0) });
 
 export type OpcionesAgente = {
-  rutas: ReturnType<typeof rutasFn>;
+  rutas: Rutas;
   reloj?: () => number;
   ejecutores: Ejecutores;
   tachar?: CrearTachador;
@@ -56,6 +65,13 @@ export const DEMORA_FRASE_BASE_MS = 1000;
 export const DEMORA_FRASE_MAX_MS = 300_000;
 const TOPE_COLA_ENTRADA = 8 * 1024 * 1024;
 const REVISION_MS = 30_000;
+/** una sesion de emparejar vence a los 10 minutos (11.4) */
+export const VIDA_EMPAREJAR_MS = 10 * MIN;
+const MAX_SESIONES_EMPAREJAR = 3;
+// la boveda admite 8 ranuras: la de la frase y hasta 7 telefonos (11.9)
+const MAX_TELEFONOS = 7;
+const ESPERA_BUZON_S = 25;
+const PAUSA_BUZON_MAX_MS = 30_000;
 
 export const MENSAJE_BLOQUEADA =
   'La bóveda está bloqueada. Pídele a la persona que corra en su terminal: santo desbloquear';
@@ -68,6 +84,13 @@ const demasiados = (s: number) => `Demasiados intentos con la frase. Espera ${s}
 const SIN_BOVEDA = 'Todavía no hay bóveda. Créala en tu terminal con: santo iniciar';
 const noExiste = (alias: string) =>
   `No hay ninguna credencial con el alias «${alias}». Mira las disponibles con: santo lista`;
+export const EMPAREJAR_VENCIDA = 'La sesión de emparejar venció; no se emparejó nada. Vuelve a correr: santo emparejar';
+export const CODIGO_NO_COINCIDE = 'El código no coincide; no se emparejó nada.';
+export const AVISO_MAC_MALA =
+  'Llegó un mensaje de emparejar que no corresponde a este enlace y se descartó. Si no lo mandó tu teléfono, alguien más tiene el enlace: escribe solo el código que veas en tu teléfono.';
+const SIN_RELEVO =
+  'No se pudo hablar con el relevo de santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
+const telNoExiste = (id: string) => `No hay ningún teléfono con el identificador «${id}». Míralos con: santo dispositivos`;
 
 // ---- validacion de pedidos (el cliente no es de confianza) ----
 
@@ -102,6 +125,12 @@ const zEntrada = z.discriminatedUnion('tipo', [
   z.strictObject({ alias: zAlias, tipo: z.literal('http'), secreto: zSecreto, plantilla: zPlantillaHttp }),
 ]);
 const zUso = z.enum(['ssh', 'ssh-envoltura', 'mysql', 'mysqldump', 'http']);
+// nombre que la persona le da al telefono: sin controles ni marcas de direccion
+const zNombre = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine((x) => !/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(x) && x.trim() !== '');
 
 const zPedido = z.discriminatedUnion('op', [
   z.object({ op: z.literal('estado') }),
@@ -114,6 +143,9 @@ const zPedido = z.discriminatedUnion('op', [
   z.object({ op: z.literal('quitar'), frase: zFrase, alias: zAlias }),
   z.object({ op: z.literal('permitir'), frase: zFrase, alias: zAlias, minutos: z.number().optional() }),
   z.object({ op: z.literal('revocar'), alias: zAlias }),
+  z.object({ op: z.literal('emparejar'), frase: zFrase, nombre: zNombre }),
+  z.object({ op: z.literal('dispositivos'), frase: zFrase }),
+  z.object({ op: z.literal('olvidar'), frase: zFrase, id: z.string().regex(ID_TEL) }),
   z.object({
     op: z.literal('usar'),
     alias: zAlias,
@@ -125,6 +157,23 @@ const zPedido = z.discriminatedUnion('op', [
 ]);
 type PedidoValido = z.infer<typeof zPedido>;
 type PedidoUsar = Extract<PedidoValido, { op: 'usar' }>;
+type PedidoEmparejar = Extract<PedidoValido, { op: 'emparejar' }>;
+
+// Sesion de emparejar (11.4): vive en la conexion que presento la frase. DK queda en memoria hasta
+// que termina, para escribir la ranura del telefono.
+type SesionEmparejar = {
+  clave: string;
+  idSesion: Bytes;
+  secreto: Bytes;
+  dk: Bytes;
+  nombre: string;
+  vence: number;
+  s: Socket;
+  estado: 'esperando' | 'codigo' | 'entregando' | 'cerrada';
+  mensaje: MensajeEmparejar | null;
+  codigo: string | null;
+  timer: NodeJS.Timeout | undefined;
+};
 
 // ---- utilidades ----
 
@@ -224,7 +273,7 @@ class ColaBytes implements AsyncIterable<Uint8Array> {
 // ---- agente ----
 
 export class Agente {
-  private readonly r: ReturnType<typeof rutasFn>;
+  private readonly r: Rutas;
   private readonly reloj: () => number;
   private readonly ejecutores: Ejecutores;
   private readonly tachar: CrearTachador;
@@ -245,6 +294,10 @@ export class Agente {
   // usos en curso y su alias: revocar, quitar, vencer el permiso o bloquear los aborta (Ruling 14)
   private readonly enCurso = new Map<AbortController, string>();
   private serieActual: Promise<unknown> = Promise.resolve();
+  // emparejar y relevo
+  private readonly sesiones = new Map<string, SesionEmparejar>();
+  private relevoListo: Promise<{ disp: Dispositivo; cliente: ClienteRelevo }> | undefined;
+  private escucha: AbortController | undefined;
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -286,6 +339,9 @@ export class Agente {
   async cerrar(): Promise<void> {
     if (this.temporizador) clearInterval(this.temporizador);
     this.temporizador = undefined;
+    for (const ses of [...this.sesiones.values()]) this.cerrarSesion(ses);
+    this.escucha?.abort();
+    this.escucha = undefined;
     this.abortarUsos();
     for (const s of this.conexiones) s.destroy();
     const srv = this.servidor;
@@ -317,6 +373,9 @@ export class Agente {
         this.permisos.delete(alias);
         this.abortarUsos(alias);
       }
+    }
+    for (const ses of [...this.sesiones.values()]) {
+      if (t > ses.vence && ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
     }
   }
 
@@ -385,11 +444,25 @@ export class Agente {
     s.on('error', () => {});
     s.once('close', () => this.conexiones.delete(s));
     let uso: { cola: ColaBytes } | undefined;
+    let ses: SesionEmparejar | undefined;
     try {
       for await (const m of lineas(s)) {
+        if (ses) {
+          // el codigo solo vale por la conexion que presento la frase (11.4)
+          this.codigoRecibido(ses, m);
+          continue;
+        }
         if (!uso) {
           const p = zPedido.safeParse(m);
-          if (!p.success) return await responder(s, falla(PEDIDO_INVALIDO));
+          if (!p.success) {
+            if ((m as { t?: unknown } | null)?.t === 'codigo') this.anotarCodigoAjeno();
+            return await responder(s, falla(PEDIDO_INVALIDO));
+          }
+          if (p.data.op === 'emparejar') {
+            ses = await this.empezarEmparejar(s, p.data);
+            if (!ses) return;
+            continue;
+          }
           if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data));
           uso = await this.usar(s, p.data);
           if (!uso) return;
@@ -411,7 +484,7 @@ export class Agente {
     }
   }
 
-  private async operar(p: Exclude<PedidoValido, PedidoUsar>): Promise<Respuesta> {
+  private async operar(p: Exclude<PedidoValido, PedidoUsar | PedidoEmparejar>): Promise<Respuesta> {
     this.revisar();
     switch (p.op) {
       case 'estado':
@@ -449,6 +522,10 @@ export class Agente {
         return this.enSerie(() => this.quitar(p.frase, p.alias));
       case 'permitir':
         return this.enSerie(() => this.permitir(p.frase, p.alias, p.minutos));
+      case 'dispositivos':
+        return this.enSerie(() => this.dispositivos(p.frase));
+      case 'olvidar':
+        return this.enSerie(() => this.olvidar(p.frase, p.id));
     }
   }
 
@@ -619,6 +696,291 @@ export class Agente {
     return ok({ alias, vence: new Date(vence).toISOString() });
   }
 
+  // ---- telefonos: emparejar, dispositivos y olvidar (11.4) ----
+
+  // Identidad y cliente del relevo, creados la primera vez que hacen falta.
+  private relevo(): Promise<{ disp: Dispositivo; cliente: ClienteRelevo }> {
+    if (!this.relevoListo) {
+      const p = (async () => {
+        const disp = await cargarDispositivo(this.r.dispositivo);
+        return { disp, cliente: new ClienteRelevo(this.r.relevo, disp) };
+      })();
+      this.relevoListo = p;
+      p.catch(() => {
+        if (this.relevoListo === p) this.relevoListo = undefined;
+      });
+    }
+    return this.relevoListo;
+  }
+
+  // El buzon se escucha mientras haga falta: por ahora, mientras haya una sesion de emparejar.
+  private necesitaBuzon(): boolean {
+    return this.sesiones.size > 0;
+  }
+
+  private asegurarEscucha(): void {
+    if (this.escucha || !this.necesitaBuzon() || !this.servidor) return;
+    const ac = new AbortController();
+    this.escucha = ac;
+    void this.bucleBuzon(ac.signal).finally(() => {
+      if (this.escucha === ac) this.escucha = undefined;
+    });
+  }
+
+  private soltarEscucha(): void {
+    if (this.escucha && !this.necesitaBuzon()) {
+      this.escucha.abort();
+      this.escucha = undefined;
+    }
+  }
+
+  // Sondeo largo del buzon del agente. Si el relevo falla, espera (1 s, 2 s... hasta 30 s), vuelve a
+  // crear el buzon (el relevo pudo perder sus datos) y sigue.
+  private async bucleBuzon(senal: AbortSignal): Promise<void> {
+    let pausa = 1000;
+    let recrear = false;
+    while (!senal.aborted) {
+      try {
+        const { cliente } = await this.relevo();
+        if (recrear) await cliente.asegurarBuzon();
+        recrear = false;
+        const cuerpos = await cliente.recibir(ESPERA_BUZON_S, senal);
+        pausa = 1000;
+        // lo recibido ya se borro del relevo: se procesa aunque la escucha se haya soltado
+        for (const c of cuerpos) await this.procesarBuzon(c).catch(() => undefined);
+      } catch (e) {
+        if (senal.aborted) return;
+        recrear = true;
+        console.error('agente: relevo:', e instanceof Error ? e.message : 'error');
+        await dormir(pausa, senal);
+        pausa = Math.min(pausa * 2, PAUSA_BUZON_MAX_MS);
+      }
+    }
+  }
+
+  // Un mensaje del buzon del agente. La Task 7 solo atiende `emparejar`; lo demas se ignora.
+  private async procesarBuzon(c: object): Promise<void> {
+    const cuerpo = c as Record<string, unknown>;
+    if (cuerpo.t !== 'emparejar') return;
+    const { disp } = await this.relevo();
+    const m = await abrirEmparejar(disp.parAgente, cuerpo);
+    const ses = m ? this.sesiones.get(b64u(m.sesion)) : undefined;
+    if (!m || !ses || ses.estado !== 'esperando') {
+      // no abre, no es de una sesion viva o la sesion ya fijo su transcripcion: se descarta
+      this.anotarEmparejar('emparejar-descartado', 'rechazado');
+      return;
+    }
+    if (this.ahora() > ses.vence) {
+      this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
+      return;
+    }
+    const codigo = comprobarEmparejar(m, disp.pkAgente, ses.secreto);
+    if (!codigo) {
+      // mac mala: se avisa sin mostrar ni pedir codigo; la sesion sigue hasta vencer
+      this.anotarEmparejar('emparejar-mac', 'rechazado');
+      enviarSiAbierto(ses.s, { t: 'aviso', d: AVISO_MAC_MALA });
+      return;
+    }
+    ses.estado = 'codigo';
+    ses.mensaje = m;
+    ses.codigo = codigo;
+    enviarSiAbierto(ses.s, { t: 'codigo-pedido' });
+  }
+
+  private async empezarEmparejar(s: Socket, p: PedidoEmparejar): Promise<SesionEmparejar | undefined> {
+    const a = await this.enSerie(async () => {
+      this.revisar();
+      if (this.sesiones.size >= MAX_SESIONES_EMPAREJAR) {
+        return 'Hay demasiadas sesiones de emparejar abiertas; termina o cancela las otras primero.';
+      }
+      return this.comprobarFrase(p.frase, 'emparejar');
+    });
+    if (typeof a === 'string') {
+      await responder(s, falla(a));
+      return undefined;
+    }
+    const dk = a.dk;
+    let error: string | undefined;
+    try {
+      const tels = (await ranuras(this.r.boveda)).filter((x) => x.tipo === 'tel').length;
+      if (tels >= MAX_TELEFONOS) error = `Ya hay ${MAX_TELEFONOS} teléfonos emparejados, el máximo. Olvida uno con: santo olvidar <id>`;
+    } catch {
+      error = 'No se pudo leer la bóveda.';
+    }
+    let disp: Dispositivo | undefined;
+    if (!error) {
+      try {
+        const x = await this.relevo();
+        disp = x.disp;
+        await x.cliente.asegurarBuzon();
+      } catch (e) {
+        error = e instanceof ErrorRelevo ? SIN_RELEVO : 'No se pudo preparar la identidad del agente.';
+        if (!(e instanceof ErrorRelevo)) console.error('agente: dispositivo:', (e as Error).message);
+      }
+    }
+    if (error || !disp || s.destroyed) {
+      dk.fill(0);
+      await responder(s, falla(error ?? SIN_RELEVO));
+      return undefined;
+    }
+    const idSesion = azar(16);
+    const ses: SesionEmparejar = {
+      clave: b64u(idSesion),
+      idSesion,
+      secreto: azar(32),
+      dk,
+      nombre: p.nombre,
+      vence: this.ahora() + VIDA_EMPAREJAR_MS,
+      s,
+      estado: 'esperando',
+      mensaje: null,
+      codigo: null,
+      timer: undefined,
+    };
+    ses.timer = setTimeout(() => {
+      if (ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
+    }, VIDA_EMPAREJAR_MS);
+    ses.timer.unref();
+    this.sesiones.set(ses.clave, ses);
+    // si la persona cierra la conexion, la sesion se cancela
+    s.once('close', () => this.cerrarSesion(ses));
+    enviar(s, { t: 'enlace', enlace: enlaceEmparejar(idSesion, disp.pkAgente, ses.secreto), vence: new Date(ses.vence).toISOString() });
+    this.asegurarEscucha();
+    return ses;
+  }
+
+  // Termina la sesion: borra secreto y DK y, si se dice, responde y cierra la conexion.
+  private cerrarSesion(ses: SesionEmparejar, final?: Respuesta): void {
+    if (ses.estado === 'cerrada') return;
+    ses.estado = 'cerrada';
+    if (ses.timer) clearTimeout(ses.timer);
+    this.sesiones.delete(ses.clave);
+    ses.dk.fill(0);
+    ses.secreto.fill(0);
+    if (final) void responder(ses.s, final);
+    this.soltarEscucha();
+  }
+
+  private codigoRecibido(ses: SesionEmparejar, m: unknown): void {
+    const msg = m as { t?: unknown; codigo?: unknown } | null;
+    if (!msg || msg.t !== 'codigo' || typeof msg.codigo !== 'string' || msg.codigo.length > 64) return;
+    // un codigo antes de que llegue el telefono, o despues del unico intento, no cuenta
+    if (ses.estado !== 'codigo' || !ses.mensaje || !ses.codigo) return;
+    const c = normalizarCodigo(msg.codigo);
+    if (!c) {
+      enviarSiAbierto(ses.s, { t: 'codigo-pedido', d: 'Escribe exactamente 6 dígitos.' });
+      return;
+    }
+    this.revisar();
+    if ((ses.estado as SesionEmparejar['estado']) === 'cerrada') return;
+    if (this.ahora() > ses.vence) return this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
+    if (!codigosIguales(c, ses.codigo)) {
+      this.anotarEmparejar('emparejar', 'rechazado');
+      return this.cerrarSesion(ses, falla(CODIGO_NO_COINCIDE));
+    }
+    ses.estado = 'entregando';
+    // copias propias: si la conexion se cierra a mitad, cerrarSesion pone en cero las de la sesion
+    const dk = ses.dk.slice();
+    const m2 = ses.mensaje;
+    const idSesion = ses.idSesion.slice();
+    void this.enSerie(() => this.completarEmparejar(dk, m2, idSesion, ses.nombre))
+      .catch(() => falla('No se pudo emparejar el teléfono.'))
+      .then((r) => {
+        // si la conexion se cerro a mitad, la sesion ya esta cerrada y no hay a quien responder
+        if (ses.estado === 'entregando') ses.estado = 'codigo';
+        this.cerrarSesion(ses, r);
+      });
+  }
+
+  // Codigo correcto: K_tel e idTel nuevos, ranura tel:<idTel>, telefonos.json y el sobre al telefono.
+  // Si algo falla, se deshace lo hecho y no queda nada emparejado.
+  private async completarEmparejar(dk: Bytes, m: MensajeEmparejar, idSesion: Bytes, nombre: string): Promise<Respuesta> {
+    const ktel = azar(32);
+    const idTel = b64u(azar(8));
+    try {
+      const { disp, cliente } = await this.relevo();
+      const lista = leerTelefonos(this.r.telefonos);
+      if (lista.some((t) => t.credId === b64u(m.credId))) {
+        return falla('Esa passkey ya está emparejada. Olvida ese teléfono primero con: santo olvidar <id>');
+      }
+      await agregarRanuraTel(this.r.boveda, dk, idTel, ktel);
+      try {
+        const tel: TelefonoGuardado = {
+          id: idTel,
+          nombre,
+          credId: b64u(m.credId),
+          spki: b64u(m.spki),
+          contador: 0,
+          pkLecturaX25519: b64u(m.pkLecturaX25519),
+          pkLecturaP256: b64u(m.pkLecturaP256),
+          pkEntregaX25519: b64u(m.pkEntregaX25519),
+          buzonTel: m.buzonTel,
+          creado: new Date(this.ahora()).toISOString(),
+        };
+        await guardarTelefonos(this.r.telefonos, [...lista, tel]);
+        try {
+          await cliente.mandar(m.buzonTel, await sobreKtel(m.pkEntregaX25519, disp.parAgente, idSesion, idTel, ktel));
+        } catch (e) {
+          await guardarTelefonos(this.r.telefonos, lista);
+          throw e;
+        }
+      } catch (e) {
+        await quitarRanuraTel(this.r.boveda, dk, idTel).catch(() => undefined);
+        throw e;
+      }
+      this.anotarEmparejar('emparejar', 'ok', `tel:${idTel}`);
+      return ok({ id: idTel, nombre });
+    } catch (e) {
+      this.anotarEmparejar('emparejar', 'rechazado');
+      if (e instanceof ErrorRelevo) return falla(SIN_RELEVO);
+      console.error('agente: emparejar:', (e as Error).message);
+      return falla('No se pudo guardar el teléfono; no se emparejó nada.');
+    } finally {
+      ktel.fill(0);
+      dk.fill(0);
+    }
+  }
+
+  private async dispositivos(frase: string): Promise<Respuesta> {
+    const a = await this.comprobarFrase(frase, 'dispositivos');
+    if (typeof a === 'string') return falla(a);
+    a.dk.fill(0);
+    try {
+      return ok(leerTelefonos(this.r.telefonos).map((t) => ({ id: t.id, nombre: t.nombre, creado: t.creado })));
+    } catch {
+      return falla('No se pudo leer la lista de teléfonos.');
+    }
+  }
+
+  // Quita la ranura tel:<id> (lo que importa para la seguridad) y despues el telefono de la lista.
+  private async olvidar(frase: string, id: string): Promise<Respuesta> {
+    const a = await this.comprobarFrase(frase, 'olvidar');
+    if (typeof a === 'string') return falla(a);
+    try {
+      const lista = leerTelefonos(this.r.telefonos);
+      const tel = lista.find((t) => t.id === id);
+      const conRanura = (await ranuras(this.r.boveda)).some((x) => x.tipo === 'tel' && x.id === id);
+      if (!tel && !conRanura) return falla(telNoExiste(id));
+      if (conRanura) await quitarRanuraTel(this.r.boveda, a.dk, id);
+      if (tel) await guardarTelefonos(this.r.telefonos, lista.filter((t) => t.id !== id));
+      this.anotarEmparejar('olvidar', 'ok', `tel:${id}`);
+      return ok({ id, nombre: tel?.nombre ?? '' });
+    } catch {
+      return falla('No se pudo olvidar el teléfono.');
+    } finally {
+      a.dk.fill(0);
+    }
+  }
+
+  private anotarEmparejar(uso: string, resultado: 'ok' | 'rechazado', destino = '-'): void {
+    this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), alias: '-', uso, destino, codigo: null, origen: '-', resultado });
+  }
+
+  // Un codigo de emparejar por una conexion que no presento la frase: se ignora y se registra (11.4).
+  private anotarCodigoAjeno(): void {
+    this.anotarEmparejar('codigo-ajeno', 'rechazado');
+  }
+
   // ---- usos ----
 
   private anotarSeguro(f: FilaRegistro): void {
@@ -725,6 +1087,23 @@ function responder(s: Socket, msg: Mensaje): Promise<void> {
     if (s.destroyed || !s.writable) return res();
     s.once('close', () => res());
     s.end(JSON.stringify(msg) + '\n', () => res());
+  });
+}
+
+function enviarSiAbierto(s: Socket, msg: Mensaje): void {
+  if (!s.destroyed && s.writable) enviar(s, msg);
+}
+
+function dormir(ms: number, senal: AbortSignal): Promise<void> {
+  return new Promise((res) => {
+    if (senal.aborted) return res();
+    const t = setTimeout(fin, ms);
+    function fin() {
+      clearTimeout(t);
+      senal.removeEventListener('abort', fin);
+      res();
+    }
+    senal.addEventListener('abort', fin);
   });
 }
 

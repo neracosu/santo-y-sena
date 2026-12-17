@@ -272,11 +272,15 @@ describe('config', () => {
     const e = { ...process.env };
     delete process.env.SANTO_ESTADO;
     delete process.env.SANTO_SOCKET;
+    delete process.env.SANTO_RELEVO;
     expect(rutas()).toEqual({
       estado: '/var/lib/santo',
       boveda: '/var/lib/santo/boveda.syb',
       registro: '/var/lib/santo/registro.jsonl',
       socket: '/run/santo/agente.sock',
+      dispositivo: '/var/lib/santo/dispositivo.json',
+      telefonos: '/var/lib/santo/telefonos.json',
+      relevo: 'http://127.0.0.1:3050',
     });
     process.env.SANTO_ESTADO = '/x';
     process.env.SANTO_SOCKET = '/y/s.sock';

@@ -55,7 +55,7 @@ const FALTA = (a: string) => `Falta permiso para «${a}». Pídele a la persona 
 const BLOQUEADA = 'La bóveda está bloqueada. Pídele a la persona que corra en su terminal: santo desbloquear';
 
 let dir: string;
-let r: { estado: string; boveda: string; registro: string; socket: string };
+let r: import('../src/config.js').Rutas;
 let ahora: number;
 let agente: Agente | undefined;
 let soltar: (() => void) | undefined;
@@ -158,7 +158,7 @@ const pausa = (ms: number) => new Promise((res) => setTimeout(res, ms));
 beforeEach(async () => {
   opcionesArgon.m = 1024;
   dir = mkdtempSync(join(tmpdir(), 'santo-agente-'));
-  r = { estado: dir, boveda: join(dir, 'boveda.syb'), registro: join(dir, 'registro.jsonl'), socket: join(dir, 'a.sock') };
+  r = { estado: dir, boveda: join(dir, 'boveda.syb'), registro: join(dir, 'registro.jsonl'), socket: join(dir, 'a.sock'), dispositivo: join(dir, 'dispositivo.json'), telefonos: join(dir, 'telefonos.json'), relevo: 'http://127.0.0.1:9' };
   ahora = Date.parse('2026-12-16T12:00:00.000Z');
   recibido = undefined;
   soltar = undefined;

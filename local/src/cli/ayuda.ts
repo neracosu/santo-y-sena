@@ -21,6 +21,13 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo estado                          estado de la bóveda y de los permisos
   santo registro [n]                    los últimos n usos (20 si no dices)
 
+Teléfono aprobador (también piden la frase en tu terminal):
+  santo emparejar [nombre]              empareja un teléfono: muestra un código QR, lo escaneas con el
+                                        teléfono y escribes aquí el código de 6 dígitos que te muestra
+  santo dispositivos                    los teléfonos emparejados y su identificador
+  santo olvidar <id>                    quita un teléfono: ya no abre la bóveda (las copias anteriores
+                                        de la bóveda, como boveda.syb.bak, todavía lo tienen)
+
 Usos (los puede pedir la IA mientras haya permiso):
   santo ssh <alias> [comando remoto]
   santo mysql <alias> [-e SQL] [-N] [-B] [-t] [-v] [base]      (el SQL también por la entrada: santo mysql x base < consulta.sql)

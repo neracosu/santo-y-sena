@@ -7,6 +7,7 @@ import { correrAgente } from './cli/agente.js';
 import { AYUDA } from './cli/ayuda.js';
 import { correrMcp } from './cli/mcp.js';
 import * as ops from './cli/operaciones.js';
+import * as tels from './cli/emparejar.js';
 
 export { ErrorSinTerminal, ErrorCancelado, type Io } from './cli/comun.js';
 export { crearEjecutores } from './cli/agente.js';
@@ -76,6 +77,12 @@ export async function principal(argv: string[], io: Io): Promise<number> {
         return await ops.estado(c);
       case 'registro':
         return await ops.registro(args, c);
+      case 'emparejar':
+        return await tels.emparejar(args, c);
+      case 'dispositivos':
+        return await tels.dispositivos(c);
+      case 'olvidar':
+        return await tels.olvidar(args, c);
       case 'mcp':
         return await correrMcp(io);
       default: {
