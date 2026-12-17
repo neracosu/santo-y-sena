@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Corre todos los modelos ProVerif de la apertura aprobada y compara cada
-# linea RESULT con la esperada. Sale con 1 si algo difiere.
+# Corre todos los modelos ProVerif (apertura aprobada y aprobacion local) y
+# compara cada linea RESULT con la esperada. Sale con 1 si algo difiere.
 # Uso: protocolo/proverif/verificar.sh   (PROVERIF=/ruta/proverif opcional)
 set -u
 DIR=$(cd "$(dirname "$0")" && pwd)
@@ -26,7 +26,10 @@ esperado() {
 
 verificar() {
   local archivo=$1 esp=$2 obt
-  obt=$(timeout "$LIMITE" "$PV" -lib "$DIR/comun.pvl" "$DIR/$archivo" 2>&1 | grep '^RESULT')
+  # los nombres de las consultas de secreto llevan sus variables de sesion
+  # entre corchetes (k_tel[cod = v,...]): se quitan para comparar
+  obt=$(timeout "$LIMITE" "$PV" -lib "$DIR/comun.pvl" "$DIR/$archivo" 2>&1 | grep '^RESULT' |
+        sed -E 's/^(RESULT not attacker\([a-z_]+)\[[^]]*\]/\1[]/')
   if [ "$obt" = "$esp" ]; then
     echo "OK     $archivo"
   else
@@ -60,6 +63,43 @@ verificar alcance.pv "$(printf '%s\n' \
   'RESULT not event(EmisorAprueba(x)) is false.' \
   'RESULT not event(ReceptorFirmaValida(x)) is false.' \
   'RESULT not event(ReceptorAcepta(x)) is false.')"
+
+# ---------- Aprobacion local v1 (ESPECIFICACION.md, seccion 11) ----------
+
+l1='RESULT not attacker(k_tel[]) is'
+l2='RESULT not attacker(dk[]) is'
+l3='RESULT not attacker(clave_generada[]) is'
+l4='RESULT inj-event(AgenteAcepta(i,t,d_2)) ==> inj-event(TelefonoAprueba(i,t,d_2)) is'
+l4n='event(AgenteAcepta(i,t,d_2)) ==> event(TelefonoAprueba(i,t,d_2)) is'
+l5='RESULT event(AgenteEmpareja(p)) ==> event(PersonaConfirma(p)) is'
+
+# esperado_local <k_tel> <dk> <clave> <inj> <no-inj> <empareja>; clave "-" la omite
+esperado_local() {
+  printf '%s %s.\n%s %s.\n' "$l1" "$1" "$l2" "$2"
+  if [ "$3" != - ]; then printf '%s %s.\n' "$l3" "$3"; fi
+  printf '%s %s.\n' "$l4" "$4"
+  # si la inyectiva cae, ProVerif agrega la no inyectiva: "(even" si tambien
+  # cae, "(but" si sigue cierta
+  if [ "$4" = false ]; then
+    if [ "$5" = false ]; then printf 'RESULT (even %s %s.)\n' "$l4n" "$5"
+    else printf 'RESULT (but %s %s.)\n' "$l4n" "$5"; fi
+  fi
+  printf '%s %s.\n' "$l5" "$6"
+}
+
+verificar aprobacion-local.pv                      "$(esperado_local true true true true true true)"
+verificar mutantes/local-sin-frase-al-emparejar.pv  "$(esperado_local false false false false false false)"
+verificar mutantes/local-sin-codigo.pv              "$(esperado_local false false false false false false)"
+verificar mutantes/local-sin-un-solo-uso.pv         "$(esperado_local true true true false true true)"
+verificar mutantes/local-sin-autenticar-solicitud.pv "$(esperado_local false false - true true true)"
+# defensa en profundidad: no cae ninguna consulta (ver LEEME.md)
+verificar mutantes/local-sin-id-en-desbloqueo.pv    "$(esperado_local true true true true true true)"
+
+verificar alcance-local.pv "$(printf '%s\n' \
+  'RESULT not event(AgenteEmpareja(p)) is false.' \
+  'RESULT not event(TelefonoAprueba(i,t,d_2)) is false.' \
+  'RESULT not event(AgenteAcepta(i,t,d_2)) is false.' \
+  'RESULT not event(AgenteDesbloquea(i)) is false.')"
 
 if [ "$fallos" -ne 0 ]; then
   echo "Hay resultados distintos de los esperados."

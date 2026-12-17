@@ -1,0 +1,236 @@
+(* Santo y Sena: modelo formal de la "aprobacion local" v1 (fase 1b).
+   Fuente de verdad: protocolo/ESPECIFICACION.md, seccion 11.
+
+   Actores honestos: el agente (usuario santo, con la boveda), el telefono
+   (PWA + passkey) y la persona (conoce la frase, mira el codigo en el
+   telefono y lo escribe en su terminal).
+
+   Atacante: el relevo y la red (canal publico c) y la IA, que lee y escribe
+   el socket del agente por su propia conexion (tambien c) pero no conoce la
+   frase. Ademas:
+   - el enlace de emparejar (idSesion, pkAgente, secreto) se filtra: se
+     publica en c. Asi el codigo de 6 digitos es lo unico que frena al
+     relevo en el medio (el mac con el secreto no lo frena);
+   - la boveda en disco (ranuras y contenido cifrados) se publica en c;
+   - las respuestas del telefono y el mensaje de emparejar viajan en claro
+     (en la especificacion van en HPKE para pkAgente: el modelo es mas
+     fuerte sin esa capa);
+   - la solicitud va al telefono en HPKE modo auth desde la clave X25519 del
+     agente: es lo que la autentica (mutante local-sin-autenticar-solicitud).
+   La conexion de la CLI de la persona al socket (sock), su terminal
+   (terminal), el QR que muestra al telefono (qr) y la pantalla del telefono
+   (pantalla) son canales privados: ni el relevo ni la IA los leen ni los
+   escriben.
+
+   El codigo se modela como el hash completo codigo_emp(secreto, transcripcion):
+   sin colisiones. Acertar 1 en 10^6 con un intento por sesion es un
+   argumento en papel (LEEME.md).
+
+   Consultas:
+     secreto de k_tel, dk y la clave generada;
+     inyectiva: el agente acepta (id, tipo, detalle) solo si el telefono
+       aprobo esa solicitud, una aceptacion por aprobacion;
+     emparejamiento: el agente solo empareja una passkey que la persona
+       confirmo con el codigo.
+   Declaraciones comunes en comun.pvl (correr con -lib comun.pvl): se usan
+   c, key, skey, pkey, pk, hpke_sellar/hpke_abrir y aead_cifrar/aead_abrir. *)
+
+(* ---------- Canales privados ---------- *)
+
+free sock: channel [private].       (* CLI de la persona -> socket del agente *)
+free terminal: channel [private].   (* agente -> terminal de la persona *)
+free qr: channel [private].         (* la persona muestra el QR al telefono *)
+free pantalla: channel [private].   (* pantalla del telefono -> la persona *)
+free conexion: channel [private].   (* elige de que conexion lee el agente *)
+
+(* ---------- Secretos ---------- *)
+
+free frase: bitstring [private].
+free dk: key [private].             (* llave de datos de la boveda v2 *)
+
+(* ---------- Tipos y constantes ---------- *)
+
+type pskey.    (* privada P-256 (passkey o llave de lectura P-256) *)
+type ppkey.    (* publica P-256 (spki) *)
+
+const et_desbloqueo: bitstring.     (* "SyS v1 desbloqueo" *)
+const et_ktel: bitstring.           (* "SyS v1 ktel" *)
+const et_relevo: bitstring.         (* "SyS v1 relevo" *)
+const et_ranura: bitstring.         (* "SyS v1 ranura" *)
+const et_webauthn: bitstring.       (* rpIdHash, marcas UP y UV, tipo y origen fijos *)
+const vacio: bitstring.
+const cab_boveda: bitstring.        (* cabecera de la boveda v2; en el aad de las
+                                       ranuras va su descriptor: aqui da igual *)
+
+const op_emparejar: bitstring.
+const op_codigo: bitstring.
+const op_pedir: bitstring.
+const t_desbloquear: bitstring.
+const t_generar: bitstring.
+
+(* ---------- Primitivas ---------- *)
+
+fun kb(key): bitstring [data, typeConverter].
+
+(* challenge = SHA-256("SyS v1 aprobar-local" || solicitudCanonica) *)
+fun reto(bitstring): bitstring.
+(* codigo = HKDF(secreto, SHA-256(transcripcion), "SyS v1 emparejar", 4) mod 10^6 *)
+fun codigo_emp(bitstring, bitstring): bitstring.
+(* mac = HMAC-SHA256(secreto, transcripcion) *)
+fun hmac(bitstring, bitstring): bitstring.
+(* llave Argon2id de la frase *)
+fun argon(bitstring): key.
+
+(* ES256: firma de la passkey. No oculta el mensaje. *)
+fun ppk(pskey): ppkey.
+fun firmar_p(pskey, bitstring): bitstring.
+fun verificar_p(ppkey, bitstring, bitstring): bool
+reduc forall k: pskey, x: bitstring;
+  verificar_p(ppk(k), x, firmar_p(k, x)) = true.
+reduc forall k: pskey, x: bitstring; mensaje_p(firmar_p(k, x)) = x.
+
+(* HPKE modo base con texto bitstring (clave generada: la especificacion usa
+   modo auth; para el secreto da lo mismo) *)
+fun hpke_sellar_b(pkey, bitstring, bitstring): bitstring.
+fun hpke_abrir_b(skey, bitstring, bitstring): bitstring
+reduc forall sk: skey, i: bitstring, p: bitstring;
+  hpke_abrir_b(sk, i, hpke_sellar_b(pk(sk), i, p)) = p.
+
+(* HPKE modo auth: solo quien tiene skS sella algo que abre con pk(skS) *)
+fun hpke_a_sellar(pkey, skey, bitstring, bitstring): bitstring.
+fun hpke_a_abrir(skey, pkey, bitstring, bitstring): bitstring
+reduc forall skR: skey, skS: skey, i: bitstring, p: bitstring;
+  hpke_a_abrir(skR, pk(skS), i, hpke_a_sellar(pk(skR), skS, i, p)) = p.
+fun hpke_a_sellar_k(pkey, skey, bitstring, key): bitstring.
+fun hpke_a_abrir_k(skey, pkey, bitstring, bitstring): key
+reduc forall skR: skey, skS: skey, i: bitstring, p: key;
+  hpke_a_abrir_k(skR, pk(skS), i, hpke_a_sellar_k(pk(skR), skS, i, p)) = p.
+
+(* ---------- Eventos ---------- *)
+
+event PersonaConfirma(ppkey).
+event AgenteEmpareja(ppkey).
+event TelefonoAprueba(bitstring, bitstring, bitstring).
+event AgenteAcepta(bitstring, bitstring, bitstring).
+event AgenteDesbloquea(bitstring).
+
+(* ---------- Consultas ---------- *)
+
+query attacker(new k_tel).
+query attacker(dk).
+query attacker(new clave_generada).
+query i: bitstring, t: bitstring, d: bitstring;
+  inj-event(AgenteAcepta(i, t, d)) ==> inj-event(TelefonoAprueba(i, t, d)).
+query p: ppkey; event(AgenteEmpareja(p)) ==> event(PersonaConfirma(p)).
+
+(* ---------- Agente: solicitudes de un telefono emparejado ---------- *)
+
+let Solicitar(skA: skey, spki: ppkey, pkL: pkey, pkE: pkey,
+              n_ranura: bitstring, ranura: bitstring) =
+  (* la IA (o cualquiera) pide algo por el socket *)
+  in(c, (=op_pedir, tipo: bitstring, d: bitstring));
+  new id: bitstring;
+  new skEf: skey;
+  let sol = (id, tipo, d, pk(skEf)) in
+  (* al telefono, cifrada para su llave de lectura y autenticada (HPKE auth) *)
+  out(c, hpke_a_sellar(pkL, skA, et_relevo, sol));
+  (* un solo uso: una respuesta por solicitud *)
+  in(c, (=id, firma: bitstring, ctk: bitstring));
+  if verificar_p(spki, (et_webauthn, reto(sol)), firma) then
+  event AgenteAcepta(id, tipo, d);
+  if tipo = t_desbloquear then (
+    let kt = hpke_abrir(skEf, (et_desbloqueo, id), vacio, ctk) in
+    let kb(dk_abierta) = aead_abrir(kt, n_ranura, ranura, (et_ranura, cab_boveda)) in
+    event AgenteDesbloquea(id)
+  ) else if tipo = t_generar then (
+    new clave_generada: bitstring;
+    new n: bitstring;
+    (* se guarda en la boveda (en disco: al atacante) *)
+    out(c, (n, aead_cifrar(dk, n, clave_generada, cab_boveda)));
+    (* y se entrega una sola vez al telefono, para su llave de entrega *)
+    out(c, (id, hpke_sellar_b(pkE, (et_relevo, id), clave_generada)))
+  ).
+
+(* ---------- Agente: emparejar ---------- *)
+
+(* entrada/salida: la conexion al socket. La de la persona es privada
+   (sock/terminal); la de la IA es c. Se elige por el canal privado
+   conexion para que el proceso se escriba una sola vez. *)
+let Emparejar(skA: skey) =
+  in(conexion, (entrada: channel, salida: channel));
+  in(entrada, (=op_emparejar, f: bitstring));
+  (* emparejar exige la frase *)
+  if f = frase then
+  new ids: bitstring;
+  new secreto: bitstring;
+  let pka = pk(skA) in
+  out(salida, (ids, pka, secreto));
+  (* el enlace se filtra *)
+  out(c, (ids, pka, secreto));
+  in(c, (=ids, spki: ppkey, cred: bitstring, pkL: pkey, pkLp: ppkey, pkE: pkey, mac: bitstring));
+  let tr = (ids, pka, spki, cred, pkL, pkLp, pkE) in
+  if mac = hmac(secreto, tr) then
+  (* la persona escribe el codigo que ve en el telefono *)
+  in(entrada, (=op_codigo, =ids, cod: bitstring));
+  if cod = codigo_emp(secreto, tr) then
+  event AgenteEmpareja(spki);
+  new k_tel: key;
+  new n_ranura: bitstring;
+  let ranura = aead_cifrar(k_tel, n_ranura, kb(dk), (et_ranura, cab_boveda)) in
+  out(c, (n_ranura, ranura));
+  out(c, (ids, hpke_a_sellar_k(pkE, skA, (et_ktel, ids), k_tel)));
+  ! Solicitar(skA, spki, pkL, pkE, n_ranura, ranura).
+
+(* ---------- Persona ---------- *)
+
+let Persona =
+  out(sock, (op_emparejar, frase));
+  in(terminal, (ids: bitstring, pka: pkey, secreto: bitstring));
+  out(qr, (ids, pka, secreto));
+  in(pantalla, (=ids, cod: bitstring, spki: ppkey));
+  (* compara a la vista: confirma la passkey del telefono que tiene en la mano *)
+  event PersonaConfirma(spki);
+  out(sock, (op_codigo, ids, cod)).
+
+(* ---------- Telefono ---------- *)
+
+let Telefono =
+  in(qr, (ids: bitstring, pka: pkey, secreto: bitstring));
+  new skP: pskey;          (* passkey *)
+  new cred: bitstring;     (* credId *)
+  new skL: skey;           (* llave de lectura X25519 *)
+  new skLp: pskey;         (* llave de lectura P-256 *)
+  new skE: skey;           (* llave de entrega X25519 *)
+  let spki = ppk(skP) in
+  let tr = (ids, pka, spki, cred, pk(skL), ppk(skLp), pk(skE)) in
+  out(c, (ids, spki, cred, pk(skL), ppk(skLp), pk(skE), hmac(secreto, tr)));
+  (* el codigo en pantalla no bloquea al telefono *)
+  ( out(pantalla, (ids, codigo_emp(secreto, tr), spki)) | (
+  in(c, (=ids, ctk: bitstring));
+  let kt = hpke_a_abrir_k(skE, pka, (et_ktel, ids), ctk) in
+  ! (
+    in(c, cts: bitstring);
+    (* solo solicitudes autenticadas por el agente de este emparejamiento *)
+    let (id: bitstring, tipo: bitstring, d: bitstring, pkEf: pkey) =
+      hpke_a_abrir(skL, pka, et_relevo, cts) in
+    event TelefonoAprueba(id, tipo, d);
+    let firma = firmar_p(skP, (et_webauthn, reto((id, tipo, d, pkEf)))) in
+    if tipo = t_desbloquear then
+      out(c, (id, firma, hpke_sellar(pkEf, (et_desbloqueo, id), vacio, kt)))
+    else
+      out(c, (id, firma, vacio))
+  ) ) ).
+
+(* ---------- Sistema ---------- *)
+
+process
+  new skA: skey;
+  out(c, pk(skA));
+  (* ranura de la frase, en disco *)
+  new n_frase: bitstring;
+  out(c, (n_frase, aead_cifrar(argon(frase), n_frase, kb(dk), (et_ranura, cab_boveda))));
+  ( (! Emparejar(skA))
+  | (! out(conexion, (sock, terminal)))
+  | (! out(conexion, (c, c)))
+  | (! Persona)
+  | (! Telefono) )

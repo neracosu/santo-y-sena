@@ -1,7 +1,8 @@
-# Modelo formal en ProVerif: «apertura aprobada» v1
+# Modelo formal en ProVerif: «apertura aprobada» v1 y «aprobación local» v1
 
-Modelos del protocolo de `protocolo/ESPECIFICACION.md` (§4–§8) para el verificador
-[ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) 2.05.
+Modelos de los protocolos de `protocolo/ESPECIFICACION.md` (§4–§8, apertura aprobada; §11, aprobación local de la
+fase 1b) para el verificador [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) 2.05. La aprobación local
+tiene su propia sección: [Aprobación local v1](#aprobación-local-v1-fase-1b).
 
 | Archivo | Qué es | Secreto | P2 |
 |---|---|---|---|
@@ -15,6 +16,7 @@ Modelos del protocolo de `protocolo/ESPECIFICACION.md` (§4–§8) para el verif
 | `mutantes/sin-pkr-en-a.pv` | `A` (lo que firma E) no incluye `pk_R`. | `true` | `false` solo a nivel de firma |
 | `mutantes/sin-id-en-info.pv` | El `info` de HPKE no incluye `id`. | `true` | `true` |
 | `alcance.pv` | Control de alcance: la corrida honesta llega al final. | | |
+| `aprobacion-local.pv` y `mutantes/local-*.pv`, `alcance-local.pv` | Aprobación local v1 (§11): ver su sección. | | |
 | `verificar.sh` | Corre todo y compara cada `RESULT` con lo esperado. | | |
 
 ## Cómo correrlo
@@ -24,7 +26,7 @@ protocolo/proverif/verificar.sh
 ```
 
 Imprime `OK` o `FALLA` por archivo (con el `diff` de las líneas `RESULT`) y sale con `1` si algo difiere.
-Todo junto tarda menos de 2 segundos. Un archivo suelto:
+Todo junto tarda unos 12 segundos. Un archivo suelto:
 
 ```sh
 proverif -lib protocolo/proverif/comun.pvl protocolo/proverif/apertura-aprobada.pv | grep RESULT
@@ -142,6 +144,98 @@ O sea, R sí llega a abrir cuando E lo aprueba: las correspondencias de P2 no so
   fuera del modelo.
 - **Longitud de `m`**: el modelo simbólico no ve longitudes (§9 ya declara que se revela).
 - **Dispositivos tomados y llamada comprometida** (§9): fuera del modelo.
+
+## Aprobación local v1 (fase 1b)
+
+Modelo de la §11 de la especificación: emparejar el teléfono y aprobar solicitudes del agente con la passkey.
+
+| Archivo | Qué es | `k_tel` | `dk` | clave generada | Inyectiva | Emparejar |
+|---|---|---|---|---|---|---|
+| `aprobacion-local.pv` | El protocolo. | `true` | `true` | `true` | `true` | `true` |
+| `mutantes/local-sin-frase-al-emparejar.pv` | El agente empareja sin la frase. | `false` | `false` | `false` | `false` | `false` |
+| `mutantes/local-sin-codigo.pv` | El agente no pide el código de 6 dígitos. | `false` | `false` | `false` | `false` | `false` |
+| `mutantes/local-sin-un-solo-uso.pv` | El agente acepta varias respuestas por solicitud. | `true` | `true` | `true` | `false` (la no inyectiva sigue `true`) | `true` |
+| `mutantes/local-sin-autenticar-solicitud.pv` | La solicitud va en HPKE base: el teléfono no sabe si la mandó el agente. | `false` | `false` | (sin consulta) | `true` | `true` |
+| `mutantes/local-sin-id-en-desbloqueo.pv` | El `info` del HPKE de `K_tel` sin `id`. | `true` | `true` | `true` | `true` | `true` |
+| `alcance-local.pv` | Control de alcance: empareja, aprueba, acepta y desbloquea. | | | | | |
+
+Resultado del modelo (cada nombre secreto sale con sus variables de sesión entre corchetes, que `verificar.sh`
+quita para comparar):
+
+```
+RESULT not attacker(k_tel[...]) is true.
+RESULT not attacker(dk[]) is true.
+RESULT not attacker(clave_generada[...]) is true.
+RESULT inj-event(AgenteAcepta(i,t,d_2)) ==> inj-event(TelefonoAprueba(i,t,d_2)) is true.
+RESULT event(AgenteEmpareja(p)) ==> event(PersonaConfirma(p)) is true.
+```
+
+Cada archivo tarda menos de 2 segundos.
+
+### Qué modela
+
+- **Atacante**: el canal público `c` es el relevo y la red, y también **la IA**: abre su propia conexión al socket
+  del agente (por `c`) y le pide emparejar o cualquier solicitud (`op_pedir` con el tipo y el detalle que quiera),
+  pero no conoce la frase. Recibe además el **enlace de emparejar completo** (`idSesion`, `pkAgente`, `secreto`) y la
+  **bóveda en disco** (las ranuras y el contenido cifrados). El mensaje de emparejar y las respuestas del teléfono
+  viajan en claro (en la especificación van además en HPKE para `pkAgente`): el atacante ve más que en la realidad.
+- **Persona**: escribe la frase por su conexión al socket (canal privado `sock`), lee el enlace en su terminal
+  (`terminal`), se lo muestra al teléfono (`qr`), lee el código en la pantalla del teléfono (`pantalla`) y lo escribe
+  en `sock`. El evento `PersonaConfirma(spki)` dice «la persona confirmó el código del teléfono que tiene en la mano,
+  cuya passkey es `spki`». Los cuatro canales son privados: ni el relevo ni la IA los leen ni los escriben.
+- **Agente**: una clave X25519 `skAgente`. Por cada emparejamiento (por la conexión de la persona o por la de la IA,
+  elegida con el canal privado `conexion` para que el proceso se escriba una vez): exige la frase, crea `idSesion` y
+  `secreto`, verifica el `mac`, pide el código por la **misma** conexión, lo compara, crea `K_tel`, publica la ranura
+  y manda `K_tel` en HPKE auth para la llave de entrega. Después atiende solicitudes sin límite para ese teléfono:
+  `pk_efimera` nueva, solicitud en HPKE auth para la llave de lectura, **una** respuesta, verificación de la firma de
+  la passkey sobre el `challenge`, y según el tipo abre la ranura con `K_tel` o genera, guarda y entrega la clave.
+- **Teléfono**: recibe el enlace por `qr`, crea passkey, `credId`, llaves de lectura (X25519 y P-256) y de entrega,
+  manda la transcripción con el `mac`, muestra el código, abre `K_tel` (solo si viene del `pkAgente` del enlace) y
+  aprueba toda solicitud autenticada por el agente (aprobar todo le da más al atacante que rechazar).
+
+### Qué abstrae
+
+- **El código** es el hash completo `codigo_emp(secreto, transcripcion)`: sin colisiones. **Que el atacante con el
+  enlace acierte el código de 6 dígitos es un argumento en papel**: no puede elegir la transcripción del teléfono
+  honesto (no la conoce: va cifrada para el agente) y tiene un solo intento por sesión, así que acierta con
+  probabilidad 1/10⁶ por sesión.
+- **WebAuthn** se reduce a una firma de la passkey sobre `(et_webauthn, reto(solicitud))`: `rpIdHash`, las marcas
+  UP y UV, `type`, `origin` y el contador son constantes. El contador no se modela (las passkeys sincronizadas dan 0);
+  el «un solo uso» lo da que cada solicitud acepte una sola respuesta.
+- **Vencimientos, antifatiga, reinicios y el estado de la bóveda** (abierta o no) no se modelan: el agente usa `dk`
+  siempre, y acepta solicitudes sin límite, lo que le da más al atacante.
+- **Un teléfono por emparejamiento**: cada solicitud va al teléfono de ese emparejamiento. Con dos teléfonos, cada uno
+  tiene su `K_tel` y su ranura; el agente abre la ranura del `credId` que firmó.
+- **Detalle**: todos los tipos llevan `pk_efimera` en el modelo (en la especificación solo `desbloquear`); el teléfono
+  sella `K_tel` solo en `desbloquear`. La cabecera y el descriptor de la ranura son una constante pública.
+- **HPKE**: el modo auth se modela ideal (sin compromiso de la llave del receptor, KCI: ver §11.10 de la
+  especificación). La clave generada va en HPKE base en el modelo (la especificación usa auth; para el secreto da
+  igual).
+- **Primitivas ideales** como en la apertura aprobada; Argon2id es una función `argon(frase)` y la frase no se adivina.
+
+### Mutantes: qué consulta cae
+
+| Mutante | Cae | Por qué |
+|---|---|---|
+| `local-sin-frase-al-emparejar` | La correspondencia del emparejamiento, y con ella todo. | La IA abre su conexión, pide emparejar, hace de teléfono con un autenticador suyo, calcula el código y lo escribe por su propia conexión. El agente le entrega `K_tel` (ranura en disco → `dk` → clave generada) y acepta las aprobaciones de su passkey. |
+| `local-sin-codigo` | La correspondencia del emparejamiento, y con ella todo. | El relevo tiene el enlace filtrado: manda su propia transcripción con un `mac` válido y el agente la empareja. El `mac` solo protege si el enlace no se filtró. |
+| `local-sin-un-solo-uso` | Solo la inyectiva. | El relevo repite la respuesta del teléfono y el agente acepta dos veces una sola aprobación (dos permisos, dos generaciones). La no inyectiva sigue cierta. |
+| `local-sin-autenticar-solicitud` | `k_tel` y `dk`. | El relevo conoce `pkLecturaX25519` y fabrica un `desbloquear` con su propia `pk_efimera`: el teléfono, al aprobarlo, le sella `K_tel`. Por eso la solicitud va en HPKE auth desde `pkAgente` (§11.5). La consulta de la clave generada se quitó de este mutante: no termina (la saturación no converge cuando el atacante puede hacer firmar al teléfono solicitudes arbitrarias) y no hace falta, porque con `dk` el atacante abre la clave guardada en la bóveda. |
+| `local-sin-id-en-desbloqueo` | Ninguna. | `pk_efimera` es nueva en cada solicitud: un `K_tel` sellado para una solicitud no se abre en otra aunque el `info` no lleve `id`. El `id` queda como defensa en profundidad (separación de dominios), igual que `sin-id-en-info` en la apertura aprobada. Lo que impide la repetición de `K_tel` entre solicitudes es la `pk_efimera` de un solo uso (§11.5) y el «un solo uso» de la respuesta. |
+
+### Control de alcance
+
+`alcance-local.pv` es el modelo con consultas de alcanzabilidad; cada una da «A trace has been found»:
+
+```
+RESULT not event(AgenteEmpareja(p)) is false.
+RESULT not event(TelefonoAprueba(i,t,d_2)) is false.
+RESULT not event(AgenteAcepta(i,t,d_2)) is false.
+RESULT not event(AgenteDesbloquea(i)) is false.
+```
+
+`AgenteDesbloquea` llega solo si el agente abrió la ranura con el `K_tel` que le selló el teléfono: la corrida honesta
+completa existe.
 
 ## Instalación (sin root)
 

@@ -1,6 +1,6 @@
 # Santo y Seña: especificación del protocolo «apertura aprobada», v1
 
-Estado: borrador v1 (etapa 0). Este documento es la fuente de verdad del protocolo. El modelo formal
+Estado: borrador v1 (etapa 0; la sección 11 es de la fase 1b). Este documento es la fuente de verdad del protocolo. El modelo formal
 y el código de referencia lo implementan tal cual; si difieren, manda este texto.
 
 Palabras clave (DEBE, NO DEBE, PUEDE) como en RFC 2119.
@@ -314,3 +314,359 @@ byte todos los valores que trae.
   biblioteca, así que los vectores no traen `enc` ni `ct`. En su lugar traen `pk_R` (con `ikm_R`), el `info`
   (`hpke_info`), el `aad` (`hpke_aad`, igual a `A`) y el texto plano (`hpke_plano`, igual a `k_aprob`): una
   implementación conforme debe poder sellar con ellos y abrir con `sk_R`. `A` y `firma` no dependen de `enc` ni `ct`.
+
+## 11. Aprobación local v1 (fase 1b)
+
+Protocolo aparte de §1–§10: no comparte mensajes ni claves con la «apertura aprobada». Aquí el aprobador es
+el teléfono de la persona y lo que se aprueba es una acción del agente local (abrir la bóveda, dar un
+permiso, guardar o generar una credencial). Modelo formal: `protocolo/proverif/aprobacion-local.pv` (§11.12).
+
+### 11.1 Actores y modelo de amenazas
+
+- **Agente**: proceso del usuario de sistema `santo`. Guarda la bóveda (§11.9) y, mientras está abierta, la
+  llave de datos `DK` en memoria. Tiene una **clave de dispositivo** en su estado (archivo `600`, nunca en la
+  bóveda): un par X25519 (`skAgente`, `pkAgente`) para HPKE y un par Ed25519 para presentarse ante el relevo.
+- **Teléfono**: la PWA servida en `https://santoysena.app/app/`, con una passkey ES256 y la extensión PRF.
+- **Persona**: conoce la frase de la bóveda, tiene el teléfono en la mano y su terminal delante.
+- **Relevo**: servidor de buzones bajo `https://santoysena.app/api/`. No confiable.
+- **IA**: maneja una terminal de `micuenta` y el MCP; abre sus propias conexiones al socket del agente.
+
+El atacante:
+
+- controla el relevo y la red por completo (lee, altera, reordena, repite, descarta e inventa mensajes);
+- **es también la IA**: pide al agente por el socket todo lo que el socket permita, pero NO conoce la frase,
+  NO lee la conexión de la persona al socket ni la pantalla de su terminal;
+- PUEDE tener el enlace de emparejar completo (§11.4), incluido el secreto;
+- NO controla el teléfono, el agente ni lo que la persona ve en la pantalla del teléfono.
+
+### 11.2 Primitivas y convenciones
+
+Valen las de §3, con estos agregados:
+
+| Uso | Algoritmo |
+|---|---|
+| Aprobación | Aserción WebAuthn ES256 (ECDSA P-256 con SHA-256, firma DER tal cual la da `response.signature`). `rp.id = "santoysena.app"`, `origin = "https://santoysena.app"` |
+| Clave pública de la passkey | SPKI DER de P-256 sin comprimir, 91 bytes (`response.getPublicKey()`); el agente rechaza cualquier otro algoritmo o formato |
+| HPKE | la suite de §3, en modo base (`0x00`) y en modo auth (`0x02`, `SealAuth`/`OpenAuth` de RFC 9180 §5.1.3) |
+| MAC | HMAC-SHA256 (RFC 2104) |
+| Bóveda | XChaCha20-Poly1305 y Argon2id, como la 1a |
+| Guardado en el teléfono | AES-256-GCM de WebCrypto, nonce de 12 bytes al azar por cifrado, `aad` vacío |
+| Llave de lectura P-256 | ECDSA P-256 con SHA-256, firma en formato IEEE P1363 (`r ‖ s`, 64 bytes), como la da WebCrypto |
+
+Convenciones propias de esta sección:
+
+- `‖` es concatenación de bytes, como `||` en §3. «vacío» es la cadena de 0 bytes.
+- **Campo con largo**: `uint16_be(largo) ‖ bytes`. Lo usa la solicitud (§11.5).
+- **Tiempos en milisegundos**: `creada`, `vence` y `ts` son milisegundos Unix UTC en `uint64_be` (a diferencia
+  de §3, que usa segundos).
+- base64url sin relleno, con el decodificador estricto de §3.
+
+Etiquetas nuevas (cadenas ASCII exactas, sin byte nulo final, distintas de las de §3):
+
+| Etiqueta | Uso |
+|---|---|
+| `SyS v1 aprobar-local` | prefijo del `challenge` de cada solicitud |
+| `SyS v1 desbloqueo` | prefijo del `info` de HPKE de `K_tel` en un `desbloquear` (seguido de `id`) |
+| `SyS v1 emparejar` | `info` del HKDF del código de emparejamiento |
+| `SyS v1 prf` | entrada de la PRF: `eval.first = SHA-256("SyS v1 prf")` |
+| `SyS v1 ktel` | `info` del HKDF de `llavePrf`; prefijo del `info` de HPKE de `K_tel` al emparejar (seguido de `idSesion`) |
+| `SyS v1 ranura` | prefijo del `aad` de cada ranura de la bóveda v2 |
+| `SyS v1 relevo` | `info` de HPKE de los mensajes entre buzones (sola o seguida de `id`); prefijo de lo que se firma ante el relevo y de los mensajes de control |
+
+`SyS v1 ktel` y `SyS v1 relevo` tienen más de un uso, siempre en primitivas distintas: un HKDF directo frente a
+HPKE (que antepone sus propias etiquetas `HPKE-v1` en cada extracción y expansión), o una firma frente a HPKE.
+Ninguna entrada de un uso puede tomarse por la de otro. Dentro de las firmas con la etiqueta `SyS v1 relevo`, lo
+que la sigue distingue el uso (§11.8).
+
+### 11.3 Claves del teléfono y PRF
+
+- **Passkey**: `navigator.credentials.create` con `rp.id = "santoysena.app"`,
+  `pubKeyCredParams = [{type: "public-key", alg: -7}]`, `authenticatorSelection = {residentKey: "required",
+  userVerification: "required"}`, `hints = ["client-device"]` y `extensions.prf.eval.first = SHA-256("SyS v1 prf")`
+  (32 bytes). Si el teléfono no da PRF, el emparejamiento se detiene con un mensaje claro.
+- **Llave PRF**: con `prf` = `prf.results.first` (32 bytes),
+  `llavePrf = HKDF-SHA256(ikm = prf, salt = vacío, info = "SyS v1 ktel", L = 32)`. El `salt` vacío equivale a 32
+  bytes en cero (RFC 5869). `llavePrf` existe solo en memoria, tras una huella.
+- **Llave de lectura**: un par X25519 (`pkLecturaX25519`, 32 bytes crudos) y un par ECDSA P-256
+  (`pkLecturaP256`, 65 bytes: punto sin comprimir). No exportables, sin PRF. La X25519 abre las solicitudes; la
+  P-256 firma ante el relevo (es la dueña del buzón del teléfono), los rechazos y los mensajes de control.
+- **Llave de entrega**: un par X25519 (`pkEntregaX25519`, 32 bytes). Su privada se guarda **solo cifrada con
+  `llavePrf`**: lo que llega para ella (`K_tel` al emparejar y la clave generada) se lee únicamente tras una huella.
+- **`K_tel`** (32 bytes): se guarda solo cifrada con `llavePrf`.
+
+No pasan a otro aparato con la passkey sincronizada: la llave de lectura, la de entrega y `K_tel` viven en el
+IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato no abre la bóveda sin emparejarlo.
+
+### 11.4 Emparejamiento
+
+**Emparejar exige la frase**: es la única prueba de que lo pide la persona y no la IA. `santo dispositivos` y
+`santo olvidar <idTel>` también la exigen.
+
+1. **Agente.** La persona corre `santo emparejar` y escribe la frase. El agente abre la bóveda con ella (y así
+   tiene `DK`); si no abre, rechaza sin crear nada. Genera `idSesion` (16 bytes) y `secreto` (32 bytes), al azar.
+   La sesión vence a los **10 minutos**. La CLI muestra un código QR y el enlace:
+
+   ```
+   https://santoysena.app/app/#p=<idSesion>.<pkAgente>.<secreto>
+   ```
+
+   Los tres en base64url sin relleno (22, 43 y 43 caracteres). Lectura estricta: exactamente un `#`, el fragmento
+   empieza por `p=`, tiene exactamente dos `.` y cada parte tiene su largo y es canónica; cualquier desviación es
+   «enlace inválido». El fragmento no se envía al relevo.
+2. **Teléfono.** Crea la passkey (huella), obtiene `prf` y `llavePrf`, crea la llave de lectura y la de entrega,
+   crea su buzón en el relevo (dueño: `pkLecturaP256`) y arma:
+
+   ```
+   transcripcion = idSesion ‖ pkAgente ‖ spkiPasskey ‖ credId ‖ pkLecturaX25519 ‖ pkLecturaP256 ‖ pkEntregaX25519
+                   (16 + 32 + 91 + |credId| + 32 + 65 + 32 bytes)
+   mac           = HMAC-SHA256(clave = secreto, mensaje = transcripcion)
+   ```
+
+   `credId` (de 1 a 1023 bytes, el `rawId` de la passkey) es el único campo de largo variable: como todos los demás
+   son fijos, la concatenación es inequívoca. El teléfono manda al buzón del agente (§11.8):
+
+   ```
+   {"t": "emparejar", "sesion", "spki", "credId", "pkLecturaX25519", "pkLecturaP256", "pkEntregaX25519", "buzonTel", "mac"}
+   ```
+
+   con `sesion = idSesion`, y muestra el código (paso 3).
+3. **Código.** Los dos lados calculan:
+
+   ```
+   h      = HKDF-SHA256(ikm = secreto, salt = SHA-256(transcripcion), info = "SyS v1 emparejar", L = 4)
+   codigo = uint32_be(h) mod 1000000
+   ```
+
+   en decimal con **6 dígitos** y ceros a la izquierda (`004217`). El sesgo del `mod` (menor a 0,03 %) se acepta.
+   El agente, al recibir el mensaje: comprueba que la sesión está viva y que `sesion` es su `idSesion`, los largos,
+   que `spki` es P-256 (prefijo SPKI fijo) y `mac` en tiempo constante. Si `mac` no coincide, descarta el mensaje y
+   lo avisa en la terminal **sin mostrar ni pedir código**; la sesión sigue esperando hasta vencer. El primer
+   mensaje válido fija la transcripción; los siguientes se descartan. Entonces la CLI pide «Escribe el código de
+   6 dígitos que ves en el teléfono»: **la persona lo escribe** (no basta un «sí»). Se quitan espacios y guiones;
+   si no quedan exactamente 6 dígitos, se vuelve a pedir sin gastar el intento. Hay **un solo intento**: si no
+   coincide, la sesión se cierra y no se crea nada («El código no coincide; no se emparejó nada»).
+4. **Entrega de `K_tel`.** Si coincide, el agente genera `K_tel` (32 bytes al azar) e `idTel` (8 bytes al azar en
+   base64url, 11 caracteres), escribe la ranura `tel:<idTel>` (§11.9), guarda el teléfono
+   (`idTel`, nombre, `credId`, `spki`, contador 0, las tres claves públicas, `buzonTel`, fecha) y deja en `buzonTel`:
+
+   ```
+   enc, ct = HPKE.SealAuth(pkR = pkEntregaX25519, skS = skAgente,
+                           info = "SyS v1 ktel" ‖ idSesion, aad = vacío, pt = K_tel)
+   {"t": "ktel", "sesion", "idTel", "enc", "ct"}
+   ```
+
+   y borra `K_tel` de su memoria. El teléfono abre con `OpenAuth(pkS = pkAgente del enlace)`: solo el agente del
+   enlace pudo mandarlo. Guarda `pkAgente`, `idTel` y `K_tel` (esta última cifrada con `llavePrf`).
+
+El `mac` impide que un relevo **sin** el enlace reemplace el mensaje del teléfono; el código lo impide **aunque**
+el enlace se haya filtrado (el modelo lo supone filtrado). `buzonTel` queda fuera de la transcripción: cambiarlo
+solo desvía mensajes que van cifrados para el teléfono (negación de servicio).
+
+### 11.5 Solicitud
+
+Hay un solo formato para todo lo que se aprueba. Campos, en este orden:
+
+| # | Campo | Bytes | Contenido |
+|---|---|---|---|
+| 1 | `id` | 16 | al azar |
+| 2 | `tipo` | 7 a 11 | ASCII: `desbloquear`, `permiso`, `agregar` o `generar` |
+| 3 | `detalle` | 2 a 4096 | objeto JSON en UTF-8, según el tipo (abajo) |
+| 4 | `quien` | 1 a 255 | UTF-8: `cli@<máquina>` o `mcp@<máquina>` (`mcp` es la IA) |
+| 5 | `pk_efimera` | 32 o 0 | X25519 del agente, nueva para esta solicitud; 32 bytes en `desbloquear`, 0 en los demás |
+| 6 | `creada` | 8 | `uint64_be`, ms |
+| 7 | `vence` | 8 | `uint64_be`, ms; exactamente `creada + 300000` (5 minutos) |
+
+```
+solicitudCanonica = campo(id) ‖ campo(tipo) ‖ campo(detalle) ‖ campo(quien) ‖ campo(pk_efimera) ‖ campo(creada) ‖ campo(vence)
+campo(x)          = uint16_be(|x|) ‖ x
+challenge         = SHA-256("SyS v1 aprobar-local" ‖ solicitudCanonica)
+```
+
+El decodificador DEBE rechazar: bytes de más o de menos, un largo fuera de la tabla, un `tipo` desconocido, un
+`pk_efimera` que no corresponda al tipo, `vence ≠ creada + 300000` y un `detalle` que no sea un objeto JSON en
+UTF-8 válido. El `challenge` se calcula sobre los bytes recibidos, sin volver a serializar nada.
+
+`detalle` por tipo (lo arma el agente; el teléfono lo muestra):
+
+- `desbloquear`: `{}` o `{"alias": "<alias>"}`. Con `alias`, aprobarlo abre la bóveda **y** da el permiso de ese
+  alias: un solo aviso cuando un uso llega con la bóveda bloqueada.
+- `permiso`: `{"alias", "tipo", "destino"}`.
+- `agregar`: `{"alias", "tipo", "destino"}`. Nunca el valor de la credencial.
+- `generar`: `{"admin", "usuario", "base", "permisos"}`, con `admin` el alias de la credencial de cPanel y
+  `permisos` igual a `"SELECT"` o `"SELECT, INSERT, UPDATE, DELETE"`.
+
+**Envío.** Para cada teléfono emparejado, el agente deja en su `buzonTel`:
+
+```
+enc, ct = HPKE.SealAuth(pkR = pkLecturaX25519, skS = skAgente, info = "SyS v1 relevo", aad = vacío, pt = solicitudCanonica)
+{"t": "solicitud", "enc", "ct"}
+```
+
+El modo auth es la «firma» del agente sobre la solicitud: el teléfono abre con `OpenAuth(pkS = pkAgente)` y, si
+falla, la descarta sin mostrarla. Sin esto, un relevo que conozca `pkLecturaX25519` podría fabricar un
+`desbloquear` con su propia `pk_efimera` y quedarse con `K_tel` tras una huella legítima (mutante
+`local-sin-autenticar-solicitud`, §11.12). Si `vence` ya pasó según su reloj, el teléfono no deja aprobar y muestra
+«Venció; vuelve a pedirla».
+
+### 11.6 Respuesta del teléfono
+
+**Aprobar.** Tras mostrar el detalle, el teléfono pide la passkey:
+
+```
+navigator.credentials.get({publicKey: {rpId: "santoysena.app", challenge, allowCredentials: [{type: "public-key", id: credId}],
+                                       userVerification: "required", extensions: {prf: {eval: {first: SHA-256("SyS v1 prf")}}}}})
+```
+
+En un `desbloquear`, con la misma huella obtiene `llavePrf`, descifra `K_tel` y la sella para el agente:
+
+```
+enc, ct = HPKE.SealBase(pkR = pk_efimera, info = "SyS v1 desbloqueo" ‖ id, aad = vacío, pt = K_tel)   (enc 32, ct 48 bytes)
+```
+
+y manda al buzón del agente (§11.8):
+
+```
+{"t": "respuesta", "id", "decision": "aprobar",
+ "asercion": {"credId", "authenticatorData", "clientDataJSON", "firma"},
+ "ktel": {"enc", "ct"}}                                      (ktel solo en desbloquear)
+```
+
+**Rechazar** no cuesta huella: `{"t": "respuesta", "id", "decision": "rechazar", "firmaLectura"}`, con `firmaLectura`
+la firma de la llave de lectura P-256 sobre `challenge` (32 bytes). Una firma ante el relevo nunca mide 32 bytes
+(§11.8), así que no se confunden.
+
+### 11.7 Reglas del agente
+
+El agente acepta una aprobación solo si se cumple **todo** esto:
+
+1. `id` es de una solicitud **suya**, **pendiente** (no resuelta) y **viva** (`ahora ≤ vence` según su reloj). Las
+   solicitudes viven solo en memoria: tras un reinicio no queda ninguna y toda aprobación anterior se rechaza.
+2. `credId` es de un teléfono emparejado, y `firma` (DER) verifica con su `spki` sobre
+   `authenticatorData ‖ SHA-256(clientDataJSON)`.
+3. `authenticatorData` mide al menos 37 bytes; `rpIdHash` (bytes 0 a 31) es `SHA-256("santoysena.app")`; las marcas
+   (byte 32) tienen **UP** (`0x01`) y **UV** (`0x04`) encendidas.
+4. `clientDataJSON` es JSON UTF-8 con `type = "webauthn.get"`, `origin = "https://santoysena.app"` exacto,
+   `crossOrigin` ausente o `false`, sin `topOrigin`, y `challenge` (base64url sin relleno) igual al `challenge` de
+   esa solicitud, comparado en tiempo constante.
+5. Contador (`uint32_be` de los bytes 33 a 36): si es 0, se acepta sin cambiar nada (las passkeys sincronizadas dan
+   0); si no, DEBE ser mayor que el guardado para ese teléfono, y se guarda. Un contador que retrocede o se repite se
+   rechaza.
+
+**Un solo uso.** La primera respuesta válida (aprobación que cumple 1–5, o rechazo con `firmaLectura` válida de un
+teléfono emparejado) **resuelve** la solicitud antes de actuar. Toda respuesta posterior para ese `id` se descarta y
+el agente le manda a ese teléfono `{"t": "resuelta", "id"}` («Esa solicitud ya se resolvió»): si los dos teléfonos
+aprueban casi a la vez, cuenta la primera y no se dan dos permisos. Una respuesta inválida se descarta y se registra
+**sin** resolver la solicitud (si no, cualquiera la anularía). Una respuesta para una solicitud vencida se rechaza
+sin contar como rechazo de la antifatiga.
+
+**Al aceptar:**
+
+- `desbloquear`: exige `ktel`. `K_tel = HPKE.OpenBase(sk_efimera, enc, info = "SyS v1 desbloqueo" ‖ id, aad = vacío, ct)`
+  y con ella abre la ranura `tel:<idTel>` **del teléfono de ese `credId`** (§11.9) y obtiene `DK`. Si algo falla, no
+  se desbloquea y se registra (no cuenta como rechazo). `K_tel` y `sk_efimera` se ponen en cero después. La bóveda se
+  bloquea igual que en la 1a (8 h desde el desbloqueo o 2 h sin uso). Con `detalle.alias`, además da ese permiso.
+- `permiso`: el alias queda permitido **hasta que la bóveda se bloquee**; lo cortan `revocar`, `bloquear` y el
+  bloqueo automático, como en la 1a.
+- `agregar`: guarda la entrada que mandó la CLI, con `DK` (sin frase).
+- `generar`: genera una contraseña al azar de 24 caracteres, crea el usuario por la UAPI de cPanel (`SELECT` con
+  `--solo-lectura`; si no, `SELECT, INSERT, UPDATE, DELETE`; nunca `ALL`; nombres con el prefijo `micuenta_`), la
+  guarda en la bóveda y la entrega **una sola vez** al teléfono que aprobó:
+
+  ```
+  enc, ct = HPKE.SealAuth(pkR = pkEntregaX25519, skS = skAgente, info = "SyS v1 relevo" ‖ id, aad = vacío, pt = clave)
+  {"t": "generada", "id", "enc", "ct"}
+  ```
+
+  El teléfono la abre tras la huella (la privada de entrega está bajo `llavePrf`). A quien pidió solo vuelve el alias.
+
+**Quién dispara y antifatiga.** Un uso (CLI o MCP) sin permiso crea un `permiso` (o un `desbloquear` con `alias` si
+la bóveda está bloqueada) y espera la respuesta hasta **60 s**; si no llega: «Pedí aprobación en tu teléfono;
+vuelve a intentar». Como máximo **3** solicitudes pendientes; al menos **20 s** entre solicitudes del mismo alias;
+**3 rechazos seguidos** pausan las solicitudes **10 minutos**, con aviso en la terminal y en el registro. Una
+aprobación aceptada pone en cero la cuenta de rechazos.
+
+### 11.8 Mensajes entre buzones
+
+Todos son JSON UTF-8, con los bytes en base64url sin relleno.
+
+- **Al buzón del agente** (`emparejar`, `respuesta` y los de control): el JSON de arriba va sellado para el agente,
+  `enc, ct = HPKE.SealBase(pkR = pkAgente, info = "SyS v1 relevo", aad = vacío, pt = JSON)`, y se deja `{"enc", "ct"}`.
+  El relevo no ve ni el tipo de mensaje.
+- **Al buzón del teléfono**: `solicitud` (§11.5), `ktel` (§11.4), `generada` (§11.7), `resuelta` (en claro: solo
+  lleva `id`) y `{"t": "estado", "enc", "ct"}`, con el estado (bóveda abierta o no y permisos vigentes) sellado como
+  una solicitud (`SealAuth` para `pkLecturaX25519`, `info = "SyS v1 relevo"`).
+- **Control desde el teléfono** (bajar privilegios no cuesta huella): `{"t": "bloquear", "ts", "firmaLectura"}` y
+  `{"t": "revocar", "alias", "ts", "firmaLectura"}`, con `firmaLectura` de la llave de lectura P-256 sobre
+  `"SyS v1 relevo" ‖ uint64_be(ts) ‖ campo(t) ‖ campo(alias)` (`alias` vacío en `bloquear`). El agente los acepta
+  solo de un teléfono emparejado, con `ts` a ±120 s de su reloj y mayor que el último `ts` aceptado de ese teléfono.
+  Uno falso o repetido solo podría bloquear o revocar: nunca da acceso.
+- **Ante el relevo**, el dueño de un buzón firma `"SyS v1 relevo" ‖ método ‖ ruta ‖ ts ‖ SHA-256(cuerpo)`. El método
+  empieza por una letra ASCII y `uint64_be(ts)` de un tiempo actual empieza por `0x00`: las dos firmas de la llave de
+  lectura que llevan esta etiqueta no se confunden, y la de un rechazo (32 bytes sin etiqueta) tampoco.
+
+### 11.9 Bóveda v2
+
+```
+cabecera   = "SYSB2" ‖ uint8(n) ‖ desc_1 ‖ … ‖ desc_n                    (1 ≤ n ≤ 8)
+desc frase = uint8(1) ‖ uint32_be(m) ‖ uint32_be(t) ‖ uint8(p) ‖ sal(16)
+desc tel   = uint8(2) ‖ uint8(largo) ‖ idTel (ASCII)
+archivo    = cabecera ‖ (nonce_i(24) ‖ DKcifrada_i(48)) para i = 1…n ‖ nonce(24) ‖ contenidoCifrado
+
+DKcifrada_i      = XChaCha20-Poly1305.Seal(llave_i, nonce_i, DK, aad = "SyS v1 ranura" ‖ desc_i)
+contenidoCifrado = XChaCha20-Poly1305.Seal(DK, nonce, JSON del contenido, aad = cabecera)
+llave_frase      = Argon2id(frase, sal, m, t, p, L = 32)      (parámetros de la 1a)
+llave_tel        = K_tel                                       (32 bytes, directa)
+```
+
+- `DK` mide 32 bytes al azar y se crea con la bóveda (o en la migración).
+- El `aad` de cada ranura es **su propio descriptor**, no la cabecera entera: agregar o quitar una ranura no obliga
+  a volver a cifrar las demás, cuyas llaves el agente no tiene (la `K_tel` de otro teléfono). La lista completa de
+  ranuras queda autenticada por el `aad` del contenido: cambiar cualquier byte de la cabecera impide abrir.
+- Reglas de lectura: exactamente una ranura `frase`; `idTel` únicos, de 1 a 32 caracteres en `[A-Za-z0-9_-]`; ningún
+  tipo desconocido; los topes de Argon2id de la 1a; ni bytes de más ni de menos. Cualquier desviación: «archivo de
+  bóveda inválido».
+- Cada escritura usa nonces nuevos para lo que vuelve a cifrar; las ranuras que no cambian se copian tal cual.
+- **Migración**: una bóveda v1 (`SYSB1`) se convierte a v2 la primera vez que se abre con la frase: `DK` nueva, una
+  ranura `frase` con sal nueva, y el v1 se conserva como `.bak`.
+
+### 11.10 Lo que ve el relevo y lo que no cubre
+
+El relevo ve los ids de los buzones, tamaños y horas de los mensajes, `pkLecturaP256`, la clave Ed25519 del agente,
+las suscripciones de Web Push y los `id` de `resuelta`. No ve el detalle de las solicitudes, `K_tel`, `DK`, las
+credenciales, la clave generada ni el código de emparejamiento. El aviso push solo dice «Hay algo que aprobar».
+
+No cubre:
+
+- **PWA alterada** servida por un relevo comprometido: al aprobar algo legítimo podría quedarse con `K_tel`.
+- **Llave de lectura robada**: con su privada X25519, el modo auth de HPKE permite fabricar solicitudes que ese
+  teléfono acepta como del agente (KCI); con una huella engañada podría pedir `K_tel`. Quien la tiene ya ejecuta
+  código en el origen del teléfono: es el caso anterior.
+- **Teléfono robado y desbloqueado** con la huella o el PIN de su dueño, o la cuenta de Google tomada junto con un
+  teléfono emparejado.
+- **Adivinar el código**: con el enlace filtrado, 1 en 10⁶ por sesión (un intento por sesión).
+- **Disponibilidad**: el relevo puede retrasar, borrar o fabricar `resuelta`.
+
+### 11.11 Fase 2: aprobaciones ES256
+
+Las aprobaciones del teléfono son aserciones WebAuthn ES256, no firmas Ed25519. La fase 2 usará el mismo teléfono
+para aprobar invitaciones, así que la «apertura aprobada» (§5, firma Ed25519 de `IK_E`) tendrá que aceptar también
+una aprobación WebAuthn ES256. Se resuelve al diseñar la fase 2, con `version` nueva si hace falta.
+
+### 11.12 Propiedades y modelo formal
+
+`protocolo/proverif/aprobacion-local.pv`, con el relevo y la IA como atacante, verifica:
+
+- **Secreto** de `K_tel`, `DK` y la clave generada (con la bóveda en disco y el enlace de emparejar en manos del
+  atacante).
+- **Aprobación exacta e inyectiva**: `AgenteAcepta(id, tipo, detalle) ⇒ TelefonoAprueba(id, tipo, detalle)`, una
+  aceptación por aprobación (sin repeticiones).
+- **Emparejamiento**: el agente solo empareja la passkey cuyo código confirmó la persona; la IA sin la frase no
+  empareja nada.
+
+Los mutantes (`protocolo/proverif/mutantes/local-*.pv`) quitan un control cada uno y muestran el ataque: sin la
+frase, sin el código, sin un solo uso y sin autenticar la solicitud. Quitar `id` del `info` de `desbloquear` no hace
+caer ninguna consulta: con una `pk_efimera` nueva por solicitud, `id` en el `info` es defensa en profundidad. Detalle
+en `protocolo/proverif/LEEME.md`.
+
+Los vectores de prueba de la solicitud, el `challenge`, el código de emparejamiento y la bóveda v2 se publican en
+`protocolo/vectores-v1.json`.
