@@ -202,11 +202,21 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
     });
   };
 
-  const servidor = createServer(async (req, res) => {
+  const atender = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://x');
     const ruta = url.pathname;
     const metodo = req.method ?? 'GET';
     const cabeceras = req.headers;
+
+    if (metodo === 'POST') {
+      const o = cabeceras.origin;
+      if ((o !== undefined && o !== origen) || cabeceras.host !== host) {
+        vistos.push({ metodo, ruta: req.url ?? '/', cabeceras, cuerpo: Buffer.alloc(0) });
+        req.resume();
+        html(res, 403, '<h1>403</h1><p>Origen no permitido</p>');
+        return;
+      }
+    }
 
     if (metodo === 'POST' && ruta === '/subir') {
       const bytes = await contarCuerpo(req);
@@ -218,14 +228,6 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
 
     const cuerpo = await leerCuerpo(req);
     vistos.push({ metodo, ruta: req.url ?? '/', cabeceras, cuerpo });
-
-    if (metodo === 'POST') {
-      const o = cabeceras.origin;
-      if ((o !== undefined && o !== origen) || cabeceras.host !== host) {
-        html(res, 403, '<h1>403</h1><p>Origen no permitido</p>');
-        return;
-      }
-    }
 
     const form = new URLSearchParams(cuerpo.toString('utf8'));
     const cookies = cookiesDe(cabeceras);
@@ -266,7 +268,15 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
       for (let resto = mb * 1_048_576; resto > 0; ) {
         const parte = resto >= trozo.length ? trozo : trozo.subarray(0, resto);
         resto -= parte.length;
-        if (!res.write(parte)) await new Promise((r) => res.once('drain', r));
+        if (!res.write(parte)) await new Promise<void>((r) => {
+          const listo = (): void => {
+            res.off('drain', listo);
+            res.off('close', listo);
+            r();
+          };
+          res.on('drain', listo);
+          res.on('close', listo); // el cliente aborto: 'drain' ya no llegara
+        });
         if (res.destroyed) return;
       }
       res.end();
@@ -316,6 +326,11 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
     }
 
     html(res, 404, '<h1>404</h1>');
+  };
+
+  const servidor = createServer((req, res) => {
+    // si el cliente aborta a medio cuerpo, cerrar sin ruido y sin promesa rechazada
+    atender(req, res).catch(() => res.destroy());
   });
 
   const puerto = await escuchar(servidor);

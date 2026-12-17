@@ -41,4 +41,12 @@ describe('fuenteDeArchivo', () => {
     await chmod(ruta, 0o600);
     await expect(fuenteDeArchivo(ruta).obtener('toString')).rejects.toThrow('No hay clave de prueba para «toString»');
   });
+
+  it('un archivo mal formado da un error fijo que no filtra su contenido', async () => {
+    await writeFile(ruta, '{"panel": {"usuario": "admin", "clave": "SECRETISIMA" ');
+    await chmod(ruta, 0o600);
+    const error = await fuenteDeArchivo(ruta).obtener('panel').catch((e: Error) => e);
+    expect((error as Error).message).toBe('El archivo de claves de prueba no es JSON válido');
+    expect((error as Error).message).not.toContain('SECRETISIMA');
+  });
 });

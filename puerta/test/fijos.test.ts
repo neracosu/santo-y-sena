@@ -49,6 +49,30 @@ describe('panelClasico', () => {
     expect(r.status).toBe(403);
   });
 
+  it('un POST a /subir con Origin ajeno tambien da 403', async () => {
+    const p = await panel();
+    const r = await fetch(`${p.url}/subir`, { method: 'POST', headers: { origin: 'https://otro.ejemplo' }, body: 'x' });
+    expect(r.status).toBe(403);
+  });
+
+  it('un cliente que aborta a medio subir o a medio bajar no deja el servidor colgado', async () => {
+    const p = await panel();
+    const ab = new AbortController();
+    const largo = fetch(`${p.url}/bajar?mb=2048`, { signal: ab.signal }).then((r) => r.body!.getReader().read());
+    await largo;
+    ab.abort();
+    await new Promise((res) => setTimeout(res, 100));
+    expect((await fetch(`${p.url}/`)).status).toBe(200);
+    const { request } = await import('node:http');
+    await new Promise<void>((res) => {
+      const rq = request(`${p.url}/subir`, { method: 'POST', headers: { 'content-length': '1000000' } });
+      rq.on('error', () => res());
+      rq.write('abc', () => setTimeout(() => rq.destroy(), 30));
+    });
+    await new Promise((res) => setTimeout(res, 100));
+    expect((await fetch(`${p.url}/`)).status).toBe(200);
+  });
+
   it('GET /bajar?mb=2 devuelve 2 097 152 bytes', async () => {
     const p = await panel();
     const r = await fetch(`${p.url}/bajar?mb=2`);
