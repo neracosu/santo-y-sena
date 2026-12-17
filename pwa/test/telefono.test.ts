@@ -418,6 +418,49 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect((await otro.datosPublicos())?.buzonTel).toBe(j.buzonTel);
   });
 
+  it('volver a emparejar no borra el emparejamiento anterior hasta que llega la K_tel nueva', async () => {
+    const { tel, almacen, j } = await emparejados();
+    await tel.recibir(0);
+    expect(await tel.fase()).toBe('listo');
+    const viejo = j.buzonTel as string;
+    // un segundo emparejamiento con otro agente
+    const otroAgente = await agenteNuevo();
+    const idSesion = azar(16);
+    const enlace = `#p=${b64u(idSesion)}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`;
+    await tel.emparejar(leerEnlace(enlace), 'x');
+    expect(await tel.fase()).toBe('esperando-ktel');
+    // el anterior sigue: su buzon existe y sus datos estan apartados
+    const dejarEn = (b: string) => fetch(`${base}/api/buzon/${b}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo: { t: 'x' } }) });
+    expect((await dejarEn(viejo)).status).toBe(202);
+    expect(await almacen.leer('telAnterior')).toBeDefined();
+    // llega la K_tel nueva: ahora si se borra el anterior (y su buzon)
+    const [m] = await otroAgente.leer();
+    const jn = await otroAgente.abrir(m!);
+    const ktel = azar(32);
+    const sobre = await hpkeSellarAuth(deB64u(jn.pkEntregaX25519 as string), otroAgente.par, infoRelevo('ktel', concatenar(idSesion, utf8('nuevoIdTel1'))), vacio, ktel);
+    await otroAgente.dejar(jn.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel: 'nuevoIdTel1', enc: b64u(sobre.enc), ct: b64u(sobre.ct) });
+    expect(await tel.recibir(0)).toEqual([{ t: 'emparejado' }]);
+    expect(await tel.fase()).toBe('listo');
+    expect((await tel.datosPublicos())?.idTel).toBe('nuevoIdTel1');
+    expect(await almacen.leer('telAnterior')).toBeUndefined();
+    expect((await dejarEn(viejo)).status).toBe(404);
+  });
+
+  it('si el emparejamiento nuevo no se confirma en 10 minutos, vuelve el anterior', async () => {
+    const { tel: primero, almacen, cred, j, idTel } = await emparejados();
+    await primero.recibir(0);
+    const reloj = { t: Date.now() };
+    const tel = new Telefono({ almacen, credenciales: cred.c, base, reloj: () => reloj.t });
+    const otroAgente = await agenteNuevo();
+    await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`), 'x');
+    expect(await tel.fase()).toBe('esperando-ktel');
+    // el codigo no coincidio: el agente nunca manda K_tel
+    reloj.t += 10 * 60_000 + 1;
+    expect(await tel.fase()).toBe('listo');
+    expect(await tel.datosPublicos()).toEqual({ idTel, buzonTel: j.buzonTel });
+    expect(await almacen.leer('telAnterior')).toBeUndefined();
+  });
+
   it('activa los avisos con la suscripcion firmada', async () => {
     const { tel } = await emparejados();
     expect(await tel.vapid()).toBe('VAPIDPUB');

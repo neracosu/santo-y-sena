@@ -100,17 +100,70 @@ export class Telefono {
     return t;
   }
 
+  private clienteDe(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): ClienteRelevo {
+    return new ClienteRelevo({
+      base: this.d.base ?? '',
+      buzon: t.buzonTel,
+      firmar: (m) => firmarP256(t.lecturaP256.privateKey, m),
+      reloj: this.reloj,
+      fetch: this.d.fetch,
+    });
+  }
+
   private relevo(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): ClienteRelevo {
-    if (!this.cliente || this.cliente.buzon !== t.buzonTel) {
-      this.cliente = new ClienteRelevo({
-        base: this.d.base ?? '',
-        buzon: t.buzonTel,
-        firmar: (m) => firmarP256(t.lecturaP256.privateKey, m),
-        reloj: this.reloj,
-        fetch: this.d.fetch,
-      });
-    }
+    if (!this.cliente || this.cliente.buzon !== t.buzonTel) this.cliente = this.clienteDe(t);
     return this.cliente;
+  }
+
+  /** Borra el buzon de un emparejamiento que ya no se usa (sin relevo, queda y vence solo a los 30 dias). */
+  private async borrarBuzon(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): Promise<void> {
+    try {
+      await this.clienteDe(t).borrar();
+    } catch {
+      // sin relevo no se puede; el relevo lo borra a los 30 dias sin lectura
+    }
+  }
+
+  // ---------- volver a emparejar ----------
+  // Un emparejamiento anterior (con K_tel) no se borra al empezar otro: se aparta bajo 'telAnterior' y se
+  // borra solo cuando llega la K_tel nueva. Si el nuevo no se confirma en 10 minutos (el codigo no
+  // coincidio, se cerro la terminal...), vuelve el anterior.
+
+  private async apartarAnterior(): Promise<void> {
+    const t = await this.datos();
+    this.prfEmparejo = null;
+    this.cliente = null;
+    this.registrado = false;
+    await this.d.almacen.borrar('ktelPendiente');
+    if (!t) return;
+    // uno a medias (sin K_tel) no se conserva; si habia uno apartado, sigue apartado
+    if (t.ktel) await this.d.almacen.guardar('telAnterior', t);
+    else await this.borrarBuzon(t);
+    await this.d.almacen.borrar('tel');
+  }
+
+  /** Llego la K_tel nueva: el emparejamiento anterior (si lo habia) se borra con lo que recibio. */
+  private async confirmarNuevo(): Promise<void> {
+    const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
+    if (!ant) return;
+    await this.borrarBuzon(ant);
+    for (const k of ['solicitudes', 'resueltas', 'estado', 'generadas']) await this.d.almacen.borrar(k);
+    await this.d.almacen.borrar('telAnterior');
+  }
+
+  /** Si el emparejamiento nuevo no se confirmo a tiempo, vuelve el anterior. */
+  private async restaurarSiVencio(): Promise<void> {
+    const t = await this.datos();
+    if (!t || t.ktel || this.reloj() <= t.creado + VIDA_EMPAREJO_MS) return;
+    const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
+    // si K_tel ya llego y solo falta la huella, se termina con terminarEmparejo
+    if (!ant || (await this.d.almacen.leer<KtelGuardado>('ktelPendiente'))) return;
+    await this.borrarBuzon(t);
+    await this.d.almacen.guardar('tel', ant);
+    await this.d.almacen.borrar('telAnterior');
+    this.prfEmparejo = null;
+    this.cliente = null;
+    this.registrado = false;
   }
 
   private async llaveAparato(): Promise<CryptoKey> {
@@ -123,6 +176,7 @@ export class Telefono {
   }
 
   async fase(): Promise<Fase> {
+    await this.restaurarSiVencio();
     const t = await this.datos();
     if (!t) return 'nuevo';
     if (t.ktel) return 'listo';
@@ -137,14 +191,11 @@ export class Telefono {
 
   /** Borra todo lo de este telefono (y su buzon en el relevo, si se puede). */
   async olvidar(): Promise<void> {
+    // sin relevo igual se borra lo local
     const t = await this.datos();
-    if (t) {
-      try {
-        await this.relevo(t).borrar();
-      } catch {
-        // sin relevo igual se borra lo local
-      }
-    }
+    if (t) await this.borrarBuzon(t);
+    const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
+    if (ant) await this.borrarBuzon(ant);
     this.prfEmparejo = null;
     this.cliente = null;
     this.registrado = false;
@@ -159,8 +210,8 @@ export class Telefono {
     const pk = await crearPasskey(this.d.credenciales, { userId: azar(16), nombre, challenge: azar(32) });
     const llavePrf = await llavePrfDe(pk.prf);
     pk.prf.fill(0);
-    // lo de un emparejamiento anterior se borra solo si la passkey nueva salio bien
-    await this.olvidar();
+    // lo de un emparejamiento anterior se aparta (no se borra) solo si la passkey nueva salio bien
+    await this.apartarAnterior();
 
     const lecturaP256 = await p256Nueva();
     const pkLecturaP256 = await publicaP256(lecturaP256.publicKey);
@@ -244,6 +295,7 @@ export class Telefono {
 
   /** Lee el buzon (sondeo largo de `espera` s) y procesa lo que llegue. */
   async recibir(espera: number, senal?: AbortSignal): Promise<Evento[]> {
+    await this.restaurarSiVencio();
     const t = await this.datosSeguro();
     // la primera lectura de cada apertura vuelve a registrar el buzon (idempotente): el relevo borra los
     // que su dueno no lee en 30 dias
@@ -345,6 +397,7 @@ export class Telefono {
       const nuevo: DatosTel = { ...t, idTel: g.idTel, ktel: await cifrarAes(llavePrf, ktel) };
       await this.d.almacen.guardar('tel', nuevo);
       await this.d.almacen.borrar('ktelPendiente');
+      await this.confirmarNuevo();
     } finally {
       ktel.fill(0);
     }
