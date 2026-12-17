@@ -265,12 +265,14 @@ export class Aprobaciones {
     } catch {
       enviadas = 0;
     }
-    if (enviadas > 0 || this.vivas.get(v.clave) !== v) return;
-    this.descartar(v);
+    if (enviadas > 0) return;
+    // no llego a ningun telefono: no cuenta para la regla de 20 s (tampoco si se cancelo mientras se mandaba)
     if (this.ultimaPorAlias.get(v.alias) === v.creada) {
       if (ultimaPrevia === undefined) this.ultimaPorAlias.delete(v.alias);
       else this.ultimaPorAlias.set(v.alias, ultimaPrevia);
     }
+    if (this.vivas.get(v.clave) !== v) return;
+    this.descartar(v);
     this.avisar(v, senal.aborted ? { ok: false, motivo: 'cancelada' } : { ok: false, motivo: 'relevo' });
   }
 
@@ -288,8 +290,9 @@ export class Aprobaciones {
         res(r);
       };
       const irse = (motivo: Motivo) => {
-        if (cancelarAlIrse) this.cancelar(v);
+        // primero se contesta a este (cancelar avisaria «cancelada» a todos, tambien a el)
         fin({ ok: false, motivo });
+        if (cancelarAlIrse) this.cancelar(v);
       };
       const alIrse = () => {
         if (v.enviando) alIrseAntes?.();

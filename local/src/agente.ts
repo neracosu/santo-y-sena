@@ -57,6 +57,8 @@ export type OpcionesAgente = {
   tachar?: CrearTachador;
   /** cuanto espera un uso la aprobacion del telefono (60 s; las pruebas lo acortan) */
   esperaAprobacionMs?: number;
+  /** SOLO PARA PRUEBAS: se espera justo antes de abrir la ranura del telefono (para probar un bloqueo a mitad) */
+  antesDeAbrirConTelefono?: () => Promise<void>;
 };
 
 // ---- constantes ----
@@ -103,6 +105,7 @@ const SIN_RELEVO =
   'No se pudo hablar con el relevo de santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
 const telNoExiste = (id: string) => `No hay ningún teléfono con el identificador «${id}». Míralos con: santo dispositivos`;
 export { ESPERANDO_TELEFONO };
+const BLOQUEADA_A_MITAD = 'La bóveda se bloqueó mientras se abría; vuelve a intentar.';
 export const PEDI_APROBACION = 'Pedí aprobación en tu teléfono; vuelve a intentar.';
 export const mensajeRechazada = (alias: string) => `Rechazaste el uso de «${alias}» en el teléfono.`;
 const SIN_RELEVO_APROBAR = 'No se pudo avisar a tu teléfono: el relevo no responde.';
@@ -344,6 +347,9 @@ export class Agente {
   private nTelefonos = 0;
   private cerrando = false;
   private estadoProgramado = false;
+  // sube en cada bloqueo: lo que se abre o guarda tras un await comprueba que no hubo un bloqueo en el medio
+  private generacion = 0;
+  private readonly antesDeAbrirConTelefono: (() => Promise<void>) | undefined;
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -351,6 +357,7 @@ export class Agente {
     this.ejecutores = o.ejecutores;
     this.tachar = o.tachar ?? crearTachador;
     this.esperaMs = o.esperaAprobacionMs ?? ESPERA_APROBACION_MS;
+    this.antesDeAbrirConTelefono = o.antesDeAbrirConTelefono;
     this.aprob = new Aprobaciones({
       reloj: () => this.ahora(),
       relevo: () => this.relevo(),
@@ -450,6 +457,7 @@ export class Agente {
 
   private bloquear(): void {
     const cambia = this.entradas !== null || this.permisos.size > 0;
+    this.generacion++;
     // un bloqueo no se deshace aprobando una solicitud vieja
     this.aprob.cancelarTodas();
     this.abortarUsos();
@@ -703,10 +711,10 @@ export class Agente {
    * Agrega una entrada sin frase, con la DK en memoria. Solo con la boveda desbloqueada.
    * No es una operacion del socket: la llama el agente tras una aprobacion en el telefono.
    */
-  agregarAprobado(entrada: Entrada): Promise<Respuesta> {
+  agregarAprobado(entrada: Entrada, generacion = this.generacion): Promise<Respuesta> {
     return this.enSerie(async () => {
       this.revisar();
-      if (!this.entradas || !this.dk) return falla(MENSAJE_BLOQUEADA);
+      if (!this.entradas || !this.dk || generacion !== this.generacion) return falla(MENSAJE_BLOQUEADA);
       const v = zEntrada.safeParse(entrada);
       if (!v.success) return falla(PEDIDO_INVALIDO);
       const dk = this.dk.slice();
@@ -718,6 +726,8 @@ export class Agente {
         } catch {
           return falla('No se pudo leer la bóveda.');
         }
+        // si se bloqueo mientras se leia, no se guarda en una boveda que la persona cerro
+        if (generacion !== this.generacion) return falla(BLOQUEADA_A_MITAD);
         return await this.guardarNueva(dk, contenido, v.data as Entrada);
       } finally {
         dk.fill(0);
@@ -1142,16 +1152,24 @@ export class Agente {
   // Lo que se hace al aceptar una aprobacion (11.7). El telefono ya se verifico y la solicitud ya se resolvio.
   private async actuar(v: Viva, tel: TelefonoGuardado, ktel: Bytes | null): Promise<true | string> {
     const alias = typeof v.detalle.alias === 'string' ? v.detalle.alias : '';
+    // antes de cualquier await: un bloqueo que llegue mientras tanto no se deshace al terminar
+    const generacion = this.generacion;
     switch (v.tipo) {
       case 'desbloquear':
         return this.enSerie(async () => {
           if (!ktel) return 'La llave del teléfono no llegó; no se abrió la bóveda.';
+          if (generacion !== this.generacion) return BLOQUEADA_A_MITAD;
           let a: { dk: Uint8Array; contenido: Contenido };
           try {
+            await this.antesDeAbrirConTelefono?.();
             // la ranura del telefono de ese credId (11.9)
             a = await abrirConTelefono(this.r.boveda, tel.id, ktel);
           } catch {
             return 'La llave del teléfono no abrió la bóveda; no se desbloqueó.';
+          }
+          if (generacion !== this.generacion) {
+            a.dk.fill(0);
+            return BLOQUEADA_A_MITAD;
           }
           const nuevas = a.contenido.entradas.map((e) => this.aMemoria(e));
           if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
@@ -1166,7 +1184,7 @@ export class Agente {
         });
       case 'permiso': {
         this.revisar();
-        if (!this.entradas) return 'La bóveda se bloqueó antes de la aprobación.';
+        if (!this.entradas || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
         if (!this.entradas.some((e) => e.alias === alias)) return noExiste(alias);
         // vale hasta que la boveda se bloquee
         this.permisos.set(alias, Infinity);
@@ -1175,7 +1193,7 @@ export class Agente {
         return true;
       }
       case 'agregar': {
-        const r = await this.agregarAprobado(v.datos as Entrada);
+        const r = await this.agregarAprobado(v.datos as Entrada, generacion);
         return r.ok ? true : r.mensaje;
       }
       case 'generar':
