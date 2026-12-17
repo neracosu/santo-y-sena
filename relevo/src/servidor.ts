@@ -226,13 +226,17 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       // solo quien tiene la privada registra un buzon: firma de la llave que se registra (11.8)
       const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
       const ahora = reloj();
-      if (
-        !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(j.tipo, j.publica, f, 'POST', ruta, cuerpo) ||
-        !usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)
-      ) return json(res, 401, { error: 'Firma no válida.' });
+      if (!f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(j.tipo, j.publica, f, 'POST', ruta, cuerpo)) {
+        return json(res, 401, { error: 'Firma no válida.' });
+      }
       const existe = buzones.obtener(j.id) !== undefined;
       const ip = ipDe(req);
+      // los topes van antes de recordar la firma: un alta rechazada no deja nada en memoria
       if (!existe && !creacionesPorIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.' });
+      if (!existe && !buzones.hayLugar()) return json(res, 429, { error: 'Hay demasiados buzones.' });
+      if (!usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)) {
+        return json(res, 401, { error: 'Firma no válida.' });
+      }
       const r = buzones.crear(j.id, j.tipo, j.publica);
       if (r === 'conflicto') return json(res, 409, { error: 'El buzón ya existe con otra llave.' });
       if (r === 'tope') return json(res, 429, { error: 'Hay demasiados buzones.' });

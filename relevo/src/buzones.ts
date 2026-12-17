@@ -93,6 +93,11 @@ export class Buzones {
     return this.mapa.get(id);
   }
 
+  /** Si cabe un buzon nuevo. */
+  hayLugar(): boolean {
+    return this.mapa.size < this.topes.buzones;
+  }
+
   crear(id: string, tipo: Tipo, publica: string, persistir = true): 'creado' | 'conflicto' | 'tope' {
     const b = this.mapa.get(id);
     if (b) {

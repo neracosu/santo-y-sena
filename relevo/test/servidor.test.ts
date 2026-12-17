@@ -250,9 +250,18 @@ describe('relevo', () => {
 
   it('64 buzones como mucho y el buzon lleno da 429 con acentos', async () => {
     const s = await levantar({ topes: { creacionesPorIpHora: 1000, depositosPorIpMin: 1000 } });
-    for (let i = 0; i < 64; i++) expect((await crear(s.base, 'n' + i, duenoEd())).status).toBe(201);
-    const r = await crear(s.base, 'n64', duenoEd());
+    const duenos = Array.from({ length: 64 }, () => duenoEd());
+    for (let i = 0; i < 64; i++) expect((await crear(s.base, 'n' + i, duenos[i]!)).status).toBe(201);
+    const nuevo = duenoEd();
+    const cuerpo = JSON.stringify({ id: 'n64', tipo: nuevo.tipo, publica: nuevo.publica });
+    const alta = { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': await nuevo.firmar('POST', '/api/buzon', s.reloj.t, cuerpo) } };
+    const r = await fetch(`${s.base}/api/buzon`, alta);
     expect(r.status).toBe(429);
+    // el alta rechazada no gasto su firma: con lugar, la misma peticion entra
+    const ruta = '/api/buzon/n63';
+    const fb = await duenos[63]!.firmar('DELETE', ruta, s.reloj.t);
+    expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE', headers: { 'x-santo-firma': fb } })).status).toBe(204);
+    expect((await fetch(`${s.base}/api/buzon`, alta)).status).toBe(201);
     for (let i = 0; i < 50; i++) expect((await dejar(s.base, 'n0', { t: 'x' })).status).toBe(202);
     const l = await dejar(s.base, 'n0', { t: 'x' });
     expect(l.status).toBe(429);
