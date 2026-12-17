@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import {
   azar, fijarAzar, sha256, hkdf, cifrar, descifrar, ErrorCifrado,
   firmaNueva, firmar, verificar, hpkeNuevo, hpkeNuevoDesde, hpkeSellar, hpkeAbrir,
+  hpkeSellarAuth, hpkeAbrirAuth, hmacSha256,
   b64u, deB64u,
 } from "../src/primitivas.js";
 
@@ -142,5 +143,36 @@ describe("base64url", () => {
     expect(() => deB64u("AA+/")).toThrow();
     expect(() => deB64u("A")).toThrow();
     expect(() => deB64u("AA A")).toThrow();
+  });
+});
+
+describe("hpke modo auth", () => {
+  it("ida y vuelta con la publica del emisor", async () => {
+    const receptor = await hpkeNuevo();
+    const emisor = await hpkeNuevo();
+    const { enc: e, ct } = await hpkeSellarAuth(receptor.publica, emisor.par, enc("info"), enc("aad"), enc("K_tel"));
+    expect(e).toHaveLength(32);
+    const pt = await hpkeAbrirAuth(receptor.par, emisor.publica, e, enc("info"), enc("aad"), ct);
+    expect(new TextDecoder().decode(pt)).toBe("K_tel");
+  });
+  it("falla con otra publica de emisor", async () => {
+    const receptor = await hpkeNuevo();
+    const emisor = await hpkeNuevo();
+    const otro = await hpkeNuevo();
+    const { enc: e, ct } = await hpkeSellarAuth(receptor.publica, emisor.par, enc("info"), enc(""), enc("x"));
+    await expect(hpkeAbrirAuth(receptor.par, otro.publica, e, enc("info"), enc(""), ct)).rejects.toThrow();
+  });
+  it("lo sellado en modo base no abre en modo auth", async () => {
+    const receptor = await hpkeNuevo();
+    const emisor = await hpkeNuevo();
+    const { enc: e, ct } = await hpkeSellar(receptor.publica, enc("info"), enc(""), enc("x"));
+    await expect(hpkeAbrirAuth(receptor.par, emisor.publica, e, enc("info"), enc(""), ct)).rejects.toThrow();
+  });
+});
+
+describe("hmacSha256", () => {
+  it("RFC 4231 caso 2", () => {
+    const m = hmacSha256(enc("Jefe"), enc("what do ya want for nothing?"));
+    expect(aHex(m)).toBe("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
   });
 });

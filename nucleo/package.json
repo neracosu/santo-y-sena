@@ -7,6 +7,10 @@
     "./primitivas": {
       "types": "./src/primitivas.ts",
       "default": "./dist/primitivas.js"
+    },
+    "./aprobacion-local": {
+      "types": "./src/aprobacion-local.ts",
+      "default": "./dist/aprobacion-local.js"
     }
   },
   "scripts": {

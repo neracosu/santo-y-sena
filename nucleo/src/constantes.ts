@@ -12,3 +12,16 @@ export const MAX_INTENTOS = 5;
 export const VIGENCIA_INVITACION_MS = 72 * 3600e3;
 export const VIGENCIA_MAXIMA_MS = 7 * 24 * 3600e3;
 export const VIGENCIA_SOLICITUD_MS = 24 * 3600e3;
+
+// ---------- Aprobacion local v1 (fase 1b, spec seccion 11) ----------
+export const ETIQUETA_APROBAR_LOCAL = "SyS v1 aprobar-local";
+export const ETIQUETA_DESBLOQUEO = "SyS v1 desbloqueo";
+export const ETIQUETA_EMPAREJAR = "SyS v1 emparejar";
+export const ETIQUETA_PRF = "SyS v1 prf";
+export const ETIQUETA_KTEL = "SyS v1 ktel";
+export const ETIQUETA_RANURA = "SyS v1 ranura";
+export const ETIQUETA_RELEVO = "SyS v1 relevo";
+
+export const RP_ID = "santoysena.app";
+export const ORIGEN = "https://santoysena.app";
+export const VIGENCIA_LOCAL_MS = 300_000;

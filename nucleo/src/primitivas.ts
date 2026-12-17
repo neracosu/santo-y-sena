@@ -3,6 +3,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 as sha256Noble } from "@noble/hashes/sha2.js";
 import { hkdf as hkdfNoble } from "@noble/hashes/hkdf.js";
+import { hmac } from "@noble/hashes/hmac.js";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { CipherSuite } from "@hpke/core";
 import { DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/dhkem-x25519";
@@ -57,6 +58,11 @@ export function sha256(...partes: Bytes[]): Bytes {
 export function hkdf(ikm: Bytes, salt: Bytes, info: string | Bytes, largo: number): Bytes {
   const infoBytes = typeof info === "string" ? new TextEncoder().encode(info) : info;
   return hkdfNoble(sha256Noble, ikm, salt, infoBytes, largo);
+}
+
+/** HMAC-SHA256 (RFC 2104). */
+export function hmacSha256(k: Bytes, m: Bytes): Bytes {
+  return hmac(sha256Noble, k, m);
 }
 
 // ---------- AEAD del secreto: XChaCha20-Poly1305 ----------
@@ -134,6 +140,25 @@ export async function hpkeSellar(pk: Bytes, info: Bytes, aad: Bytes, texto: Byte
 export async function hpkeAbrir(par: CryptoKeyPair, enc: Bytes, info: Bytes, aad: Bytes, ct: Bytes): Promise<Bytes> {
   const s = suite();
   return new Uint8Array(await s.open({ recipientKey: par, enc, info }, ct, aad));
+}
+
+// ---------- HPKE modo auth (0x02, RFC 9180 seccion 5.1.3), misma suite (spec seccion 11.2) ----------
+
+export async function hpkeSellarAuth(
+  pk: Bytes, parEmisor: CryptoKeyPair, info: Bytes, aad: Bytes, texto: Bytes,
+): Promise<{ enc: Bytes; ct: Bytes }> {
+  const s = suite();
+  const recipientPublicKey = await s.kem.deserializePublicKey(pk);
+  const r = await s.seal({ recipientPublicKey, senderKey: parEmisor, info }, texto, aad);
+  return { enc: new Uint8Array(r.enc), ct: new Uint8Array(r.ct) };
+}
+
+export async function hpkeAbrirAuth(
+  par: CryptoKeyPair, pkEmisor: Bytes, enc: Bytes, info: Bytes, aad: Bytes, ct: Bytes,
+): Promise<Bytes> {
+  const s = suite();
+  const senderPublicKey = await s.kem.deserializePublicKey(pkEmisor);
+  return new Uint8Array(await s.open({ recipientKey: par, enc, info, senderPublicKey }, ct, aad));
 }
 
 // ---------- base64url sin relleno, canonico ----------

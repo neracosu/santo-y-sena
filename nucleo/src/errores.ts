@@ -71,3 +71,14 @@ export class ErrorServidor extends ErrorProtocolo {
     );
   }
 }
+
+const MENSAJES_LOCAL: Record<string, string> = {
+  solicitud: "La solicitud no es válida.",
+  emparejar: "Los datos del emparejamiento no son válidos.",
+};
+// Aprobacion local (spec seccion 11): solicitud o emparejamiento mal formados.
+export class ErrorLocal extends ErrorProtocolo {
+  constructor(motivo: "solicitud" | "emparejar", detalle?: string) {
+    super("ErrorLocal", detalle ? `${motivo}:${detalle}` : motivo, MENSAJES_LOCAL[motivo]!);
+  }
+}
