@@ -946,3 +946,108 @@ describe('agregar: borrar el original', () => {
     }
   });
 });
+
+describe('agregar guiado (--desde y deteccion)', () => {
+  const llaveHost = utils.generateKeyPairSync('ed25519');
+  const pubHost = llaveHost.public.trim().split(/\s+/).slice(0, 2).join(' ');
+  const escaneo = `[127.0.0.1]:2222 ${pubHost}\n`;
+
+  it('--desde my.cnf: pregunta alias, bases y dump; manda la entrada mysql correcta', async () => {
+    await preparar();
+    const arch = join(dir, 'my.cnf');
+    writeFileSync(arch, `[client]\nuser=neri\npassword="${CLAVE_SQL} # x"\nhost=db.interno\nport=3307\n`, { mode: 0o600 });
+    const r = await correr(['agregar', '--desde', arch], { preguntas: ['', 'tienda', 's', 's'], ocultos: [FRASE] });
+    expect(r.error).toBe('');
+    expect(r.codigo).toBe(0);
+    expect(r.hechas.filter((h) => h.startsWith('pregunta:')).length).toBe(4);
+    expect(r.hechas[0]).toContain('mysql-neri');
+    expect(existsSync(arch)).toBe(false);
+    const c = await abrirBoveda(join(dir, 'boveda.syb'), FRASE);
+    expect(c.entradas[0]).toEqual({
+      alias: 'mysql-neri',
+      tipo: 'mysql',
+      secreto: `${CLAVE_SQL} # x`,
+      plantilla: { host: 'db.interno', puerto: 3307, usuario: 'neri', bases: ['tienda'], permiteDump: true },
+    });
+  });
+
+  it('--desde my.cnf con otros grupos: no ofrece borrar', async () => {
+    await preparar();
+    const arch = join(dir, 'my2.cnf');
+    writeFileSync(arch, `[client]\nuser=neri\npassword=abc\n[mysqldump]\nquick\n`);
+    const r = await correr(['agregar', 'bd2', '--desde', arch], { preguntas: ['tienda', 'n'], ocultos: [FRASE] });
+    expect(r.codigo).toBe(0);
+    expect(r.hechas.some((h) => h.includes('Borro'))).toBe(false);
+    expect(existsSync(arch)).toBe(true);
+  });
+
+  it('--desde config:prod: lee el IdentityFile, fija la huella y no ofrece borrar el config', async () => {
+    await preparar();
+    const cliente = utils.generateKeyPairSync('ed25519');
+    const llave = join(dir, 'id_prod');
+    writeFileSync(llave, cliente.private, { mode: 0o600 });
+    const cfg = join(dir, 'config');
+    writeFileSync(cfg, `Host prod\n  HostName 127.0.0.1\n  Port 2222\n  User despliegue\n  IdentityFile ${llave}\n`);
+    let escaneado: [string, number] | undefined;
+    const r = await correr(['agregar', '--desde', `${cfg}:prod`], {
+      preguntas: ['1', 's', ''],
+      ocultos: [FRASE],
+      escanear: async (h, p) => {
+        escaneado = [h, p];
+        return escaneo;
+      },
+    });
+    expect(r.error).toBe('');
+    expect(r.codigo).toBe(0);
+    expect(escaneado).toEqual(['127.0.0.1', 2222]);
+    expect(r.hechas.some((h) => h.includes('Borro'))).toBe(false);
+    expect(existsSync(cfg)).toBe(true);
+    const c = await abrirBoveda(join(dir, 'boveda.syb'), FRASE);
+    const e = c.entradas[0]!;
+    expect(e.alias).toBe('ssh-127.0.0.1');
+    expect(e.plantilla).toEqual({ host: '127.0.0.1', puerto: 2222, usuario: 'despliegue', huellaHost: `[127.0.0.1]:2222 ${pubHost}` });
+    expect(e.secreto.startsWith('-----BEGIN OPENSSH PRIVATE KEY-----')).toBe(true);
+  });
+
+  it('--desde llave suelta: pregunta host y usuario y ofrece borrarla (default No)', async () => {
+    await preparar();
+    const cliente = utils.generateKeyPairSync('ed25519');
+    const llave = join(dir, 'id_suelta');
+    writeFileSync(llave, cliente.private, { mode: 0o600 });
+    const r = await correr(['agregar', 'srv', '--desde', llave], {
+      preguntas: ['127.0.0.1', '2222', 'root', '1', 's', ''],
+      ocultos: [FRASE],
+      escanear: async () => escaneo,
+    });
+    expect(r.codigo).toBe(0);
+    expect(r.hechas.some((h) => h.includes('Borro el archivo original') && h.includes('(s/N)'))).toBe(true);
+    expect(existsSync(llave)).toBe(true);
+  });
+
+  it('sin --desde: la primera pregunta decide el tipo (https)', async () => {
+    await preparar();
+    const r = await correr(['agregar'], {
+      preguntas: [`https://127.0.0.1:${puertoWeb}/api`, 'bearer', ''],
+      ocultos: [CLAVE_HTTP, FRASE],
+    });
+    expect(r.error).toBe('');
+    expect(r.codigo).toBe(0);
+    expect(r.hechas[0]).toContain('Pega el destino');
+    const c = await abrirBoveda(join(dir, 'boveda.syb'), FRASE);
+    expect(c.entradas[0]!.alias).toBe('http-127.0.0.1');
+  });
+
+  it('destino no reconocido y http:// se rechazan sin agregar nada', async () => {
+    await preparar();
+    expect((await correr(['agregar'], { preguntas: ['http://x.test/api'] })).codigo).toBe(1);
+    expect((await correr(['agregar'], { preguntas: ['cualquier cosa'] })).codigo).toBe(1);
+    expect((await abrirBoveda(join(dir, 'boveda.syb'), FRASE)).entradas).toEqual([]);
+  });
+
+  it('--desde con ruta que no existe: error legible', async () => {
+    await preparar();
+    const r = await correr(['agregar', '--desde', join(dir, 'nada:prod')]);
+    expect(r.codigo).toBe(1);
+    expect(r.error).toMatch(/No se pudo leer/);
+  });
+});

@@ -9,6 +9,11 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo agregar <ssh|mysql|http> <alias> [--archivo ruta]
                                         agrega una credencial; el secreto se escribe sin eco o se lee
                                         del archivo (después ofrece borrarlo)
+  santo agregar [<alias>] [--desde <ruta>[:<entrada>]]
+                                        deduce el tipo: --desde ~/.my.cnf[:grupo] (mysql), --desde
+                                        ~/.ssh/config:<Host> (ssh con su llave), --desde <llave privada>;
+                                        sin --desde pregunta «el destino» (usuario@host, URL https o mysql).
+                                        Nunca ofrece borrar ~/.ssh/config ni un my.cnf con otros grupos
   santo permitir <alias> [duración]     da permiso de uso: 30m, 2h, 90m... (2 h si no dices; máximo 12 h)
   santo revocar <alias>                 quita el permiso y corta los usos en curso de ese alias
   santo quitar <alias>                  borra la credencial de la bóveda
