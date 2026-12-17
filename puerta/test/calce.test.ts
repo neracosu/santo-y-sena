@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { traducirParaCalce, origenNoTraducible, leerConfig } from '../calce/calce.js';
+import { traducirParaCalce, origenNoTraducible, leerConfig, hermanoDe } from '../calce/calce.js';
 
 const P = 'https://p-0123456789.puerta.test';
 const P2 = 'https://p-aaaaaaaaaa.puerta.test';
@@ -73,6 +73,12 @@ describe('limpieza de la entrada', () => {
   });
 });
 
+describe('origenNoTraducible, hermanos de la puerta', () => {
+  it('un hermano de la puerta no se reporta', () => {
+    expect(origenNoTraducible('https://p-cccccccccc.puerta.test/api', base, pares)).toBeNull();
+  });
+});
+
 describe('origenNoTraducible, propio origen', () => {
   it('un WebSocket al propio host no se reporta', () => {
     expect(origenNoTraducible('wss://p-0123456789.puerta.test/ws', base, pares)).toBeNull();
@@ -82,20 +88,35 @@ describe('origenNoTraducible, propio origen', () => {
 describe('leerConfig', () => {
   const con = (config?: string) => ({ dataset: { config } });
   it('lee una config valida', () => {
-    expect(leerConfig(con(JSON.stringify({ pares: [{ real: 'https://a', puerta: 'https://b' }], hermanosSinPase: ['x', 'x', 'y'] })))).toEqual({
+    expect(leerConfig(con(JSON.stringify({ pares: [{ real: 'https://a', puerta: 'https://b' }], otro: 1 })))).toEqual({
       pares: [{ real: 'https://a', puerta: 'https://b' }],
-      hermanosSinPase: ['x', 'y'],
     });
   });
   it('devuelve null con config ausente, malformada o sin pares', () => {
     expect(leerConfig(null)).toBeNull();
     expect(leerConfig(con(undefined))).toBeNull();
     expect(leerConfig(con('{no es json'))).toBeNull();
-    expect(leerConfig(con('{"hermanosSinPase":[]}'))).toBeNull();
+    expect(leerConfig(con('{"otro":[]}'))).toBeNull();
     expect(leerConfig(con('null'))).toBeNull();
   });
   it('importar el modulo bajo vitest no toca globales', () => {
     expect(typeof document).toBe('undefined');
     expect(typeof (globalThis as Record<string, unknown>).fetch).toBe('function');
+  });
+});
+
+describe('hermanoDe', () => {
+  it('host de la puerta del mismo dominio y distinto del actual', () => {
+    expect(hermanoDe(`${P2}/api?x=1`, base)).toBe('p-aaaaaaaaaa.puerta.test');
+    expect(hermanoDe('//p-aaaaaaaaaa.puerta.test/api', base)).toBe('p-aaaaaaaaaa.puerta.test');
+  });
+  it('no: el propio host, relativas, otro dominio, hosts que no son de la puerta, otros esquemas', () => {
+    expect(hermanoDe(`${P}/api`, base)).toBeNull();
+    expect(hermanoDe('/api', base)).toBeNull();
+    expect(hermanoDe('https://p-aaaaaaaaaa.otra.test/api', base)).toBeNull();
+    expect(hermanoDe('https://p-aaaaaaaaaa.puerta.test.evil/api', base)).toBeNull();
+    expect(hermanoDe('https://api.puerta.test/x', base)).toBeNull();
+    expect(hermanoDe('data:text/plain,x', base)).toBeNull();
+    expect(hermanoDe(`${P2}/x`, 'https://otra.test/pagina')).toBeNull();
   });
 });

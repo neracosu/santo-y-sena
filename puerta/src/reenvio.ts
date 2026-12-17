@@ -31,14 +31,40 @@ export interface Reenvio {
   esquema: 'https' | 'http';
   salida(s: Sistema): Dispatcher;
   calce: string; // ruta del calce
-  hermanosSinPase(persona: string, idSistema: string, host: string): string[];
   alSalir(persona: string, idSistema: string): void;
   puedeReentrar(persona: string, idSistema: string): boolean; // tope de reentradas (cuenta la que autoriza)
+  // espera tras una reentrada que no sirvio (Ruling 23): mientras dura, las señales de caida no reentran
+  enEspera(persona: string, idSistema: string): boolean;
+  reentradaInutil(persona: string, idSistema: string): void;
+  reentradaUtil(persona: string, idSistema: string): void;
   anotar(l: LineaRegistro): void;
 }
 
 // Peticiones de salida: no se reenvian; cierran la sesion y el pase de la persona en ese sistema.
 export const SALIR = /(^|[\/_.-])(logout|log_out|signout|sign_out|logoff|salir)([\/_.?&=-]|$)|[?&]action=logout/i;
+
+// Proteccion contra CSRF entre sistemas: todos los subdominios de la puerta son el mismo «site», asi que
+// SameSite no separa un sistema de otro. Para lo que no es GET/HEAD/OPTIONS y para las salidas: si viene
+// Origin, debe ser un host de la puerta del MISMO sistema; si no viene, Sec-Fetch-Site debe ser
+// same-origin o none (o no venir).
+export function mismoSistema(
+  r: Pick<Reenvio, 'origenes' | 'esquema'>,
+  req: Pick<IncomingMessage, 'headers'>,
+  idSistema: string,
+): boolean {
+  const o = req.headers.origin;
+  if (typeof o === 'string') {
+    try {
+      const u = new URL(o);
+      if (u.protocol !== `${r.esquema}:` || u.port !== '') return false;
+      return r.origenes.resolver(u.hostname)?.sistema.id === idSistema;
+    } catch {
+      return false; // incluye «null»
+    }
+  }
+  const sitio = req.headers['sec-fetch-site'];
+  return sitio === undefined || sitio === 'same-origin' || sitio === 'none';
+}
 
 const sinConsulta = (url: string): string => {
   const u = new URL(url);
@@ -62,6 +88,8 @@ function esTiempo(e: unknown): boolean {
   return (code !== undefined && TIEMPO.has(code)) || e.name === 'TimeoutError' || /tiempo permitido/.test(e.message);
 }
 
+const esPase = (nombre: string): boolean => nombre.toLowerCase() === COOKIE_PASE.toLowerCase();
+
 function cookiesDelNavegador(cookie: string | undefined): Map<string, string> {
   const m = new Map<string, string>();
   for (const par of (cookie ?? '').split(';')) {
@@ -83,13 +111,14 @@ function cookiesParaNavegador(sesion: Sesion, urlReal: string, cookieNavegador: 
     const par = linea.split(';', 1)[0]!;
     const i = par.indexOf('=');
     const nombre = par.slice(0, i);
+    if (esPase(nombre)) continue; // una cookie del sistema con el nombre del pase nunca lo pisa
     presentes.add(nombre);
     if (tiene.get(nombre) !== par.slice(i + 1)) salida.push(linea);
   }
   const ahora = Date.now();
   for (const linea of setCookie) {
     const c = Cookie.parse(linea, { loose: true });
-    if (!c || !c.key || c.httpOnly || c.key === COOKIE_PASE || presentes.has(c.key) || !tiene.has(c.key)) continue;
+    if (!c || !c.key || c.httpOnly || esPase(c.key) || presentes.has(c.key) || !tiene.has(c.key)) continue;
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(c.key)) continue;
     const borra = (typeof c.maxAge === 'number' && c.maxAge <= 0) || (c.expires instanceof Date && c.expires.getTime() <= ahora);
     if (borra) salida.push(`${c.key}=; Path=${c.path ?? '/'}; Max-Age=0; Secure`);
@@ -125,7 +154,11 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     paginas.enviarPagina(res, p, { 'set-cookie': cookies, ...extra });
   };
 
-  if (SALIR.test(ruta)) {
+  const salir = SALIR.test(ruta);
+  const inseguro = metodo !== 'GET' && metodo !== 'HEAD' && metodo !== 'OPTIONS';
+  if ((inseguro || salir) && !mismoSistema(r, req, sistema.id)) return pagina(paginas.prohibido(sistema.nombre));
+
+  if (salir) {
     r.alSalir(persona, sistema.id);
     return pagina(paginas.salida(sistema.nombre), [r.pases.cabeceraBorrar()]);
   }
@@ -199,12 +232,18 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   }
   let leido = leer(sesion, resp);
 
-  if (leido.caida) {
+  // durante la espera tras una reentrada inutil, la respuesta se entrega tal cual
+  if (leido.caida && !r.enEspera(persona, sistema.id)) {
     descartar(resp.body);
-    // un sistema que parece caido tras cada entrada no provoca una tormenta de entradas a la cuenta real
-    if (!r.puedeReentrar(persona, sistema.id)) return pagina(paginas.entradaFallida(sistema.nombre));
     const vieja = sesion;
-    r.sesiones.marcarCaida(persona, sistema.id);
+    // solo la primera peticion que ve caer ESTA sesion lanza la entrada (y cuenta para el tope);
+    // las demas se suman a la entrada en curso o usan la sesion que ya la reemplazo
+    const lanza = r.sesiones.vigente(persona, sistema.id, vieja);
+    if (lanza) {
+      // techo: un sistema que parece caido tras cada entrada no provoca una tormenta de entradas
+      if (!r.puedeReentrar(persona, sistema.id)) return pagina(paginas.entradaFallida(sistema.nombre));
+      r.sesiones.marcarCaida(persona, sistema.id, vieja);
+    }
     try {
       sesion = await r.sesiones.de(persona, sistema);
     } catch {
@@ -226,12 +265,11 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       return caido(e);
     }
     leido = leer(sesion, resp);
-    if (leido.caida) {
-      // la direccion no sirve con la sesion nueva: a la pagina de llegada
-      descartar(resp.body);
-      const destino = sinConsulta(urlReal) === sinConsulta(sesion.llegada) ? null : mapa.aPuerta(sesion.llegada);
-      if (destino) return redirigir(destino);
-      return pagina(paginas.entradaFallida(sistema.nombre));
+    // si la repeticion sigue pareciendo caida no era perdida de sesion (un 401 legitimo, por ejemplo):
+    // se entrega tal cual y se abre la espera; si ya no, la reentrada sirvio
+    if (lanza) {
+      if (leido.caida) r.reentradaInutil(persona, sistema.id);
+      else r.reentradaUtil(persona, sistema.id);
     }
   }
 
@@ -252,11 +290,9 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   const hallazgos: Hallazgos = { campoDeClave: false };
   // la salida HTML pasa despues por la sustitucion de origenes: con '/' como \u002f ninguna forma de un
   // origen (literal, escapada, codificada ni //host) aparece en el config y los `real` llegan intactos al calce
-  const config = JSON.stringify({ pares: mapa.pares(), hermanosSinPase: r.hermanosSinPase(persona, sistema.id, acceso.host) }).replace(
-    /\//g,
-    '\\u002f',
-  );
-  const rw = reescritor({
+  const config = JSON.stringify({ pares: mapa.pares() }).replace(/\//g, '\\u002f');
+  // un 206 es un trozo: reescribirlo romperia su content-range; va intacto
+  const rw = resp.statusCode === 206 ? null : reescritor({
     tipo: str(resp.headers['content-type']),
     codificacion: str(resp.headers['content-encoding']),
     mapa,
@@ -309,30 +345,23 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
 
 // Si la llegada cambio entre sesiones en algunos segmentos (un token de sesion en la ruta, como el cpsess
 // de cPanel), la misma ruta con esos segmentos cambiados por los nuevos; null si no aplica.
-function trasladar(ruta: string, vieja: Sesion, nueva: Sesion): string | null {
+export function trasladar(ruta: string, vieja: Sesion, nueva: Sesion): string | null {
   const a = new URL(vieja.llegada).pathname.split('/');
   const b = new URL(nueva.llegada).pathname.split('/');
   if (a.length !== b.length) return null;
-  const cambios = new Map<string, string>();
+  const q = ruta.indexOf('?');
+  const segs = (q < 0 ? ruta : ruta.slice(0, q)).split('/');
+  let cambio = false;
   for (let i = 0; i < a.length; i++) {
     if (a[i] === b[i]) continue;
     if (a[i] === '' || b[i] === '') return null;
-    cambios.set(a[i]!, b[i]!);
-  }
-  if (cambios.size === 0) return null;
-  const q = ruta.indexOf('?');
-  const camino = q < 0 ? ruta : ruta.slice(0, q);
-  let cambio = false;
-  const nuevo = camino
-    .split('/')
-    .map((seg) => {
-      const n = cambios.get(seg);
-      if (n === undefined) return seg;
+    // solo el segmento que ocupa la MISMA posicion que en la llegada vieja
+    if (segs[i] === a[i]) {
+      segs[i] = b[i]!;
       cambio = true;
-      return n;
-    })
-    .join('/');
-  return cambio ? nuevo + (q < 0 ? '' : ruta.slice(q)) : null;
+    }
+  }
+  return cambio ? segs.join('/') + (q < 0 ? '' : ruta.slice(q)) : null;
 }
 
 // Descarta un cuerpo sin leerlo (undici emite RequestAbortedError al destruirlo a medias).

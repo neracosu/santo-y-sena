@@ -9,7 +9,6 @@ export interface Par {
 
 interface Config {
   pares: Par[];
-  hermanosSinPase: string[];
 }
 
 const ESQUEMA_O_DOBLE_BARRA = /^[\u0000-\u0020]*(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
@@ -79,7 +78,25 @@ export function origenNoTraducible(url: string, base: string, pares: Par[]): str
     const propio = resolver(base, base);
     if (propio && n.origin === propio.origin) return null;
     if (pares.some((p) => origenDe(p.puerta) === n.origin)) return null;
+    if (hermanoDe(u.href, base)) return null; // otro subdominio de la puerta: no es ajeno
     return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+const HOST_PUERTA = /^p-[0-9a-f]{10}\.(.+)$/;
+
+// Host de un hermano (otro subdominio opaco del mismo dominio de la puerta) al que va `url`; null si no.
+export function hermanoDe(url: string, base: string): string | null {
+  try {
+    const actual = new URL(base);
+    const m = HOST_PUERTA.exec(actual.hostname);
+    if (!m) return null;
+    const u = new URL(url, base);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.host === actual.host) return null;
+    const n = HOST_PUERTA.exec(u.hostname);
+    return n && n[1] === m[1] ? u.host : null;
   } catch {
     return null;
   }
@@ -92,8 +109,7 @@ export function leerConfig(script: { dataset?: { config?: string } } | null): Co
     const c = JSON.parse(crudo) as Partial<Config>;
     if (!c || !Array.isArray(c.pares)) return null;
     const pares = c.pares.filter((p): p is Par => !!p && typeof p.real === 'string' && typeof p.puerta === 'string');
-    const hermanos = Array.isArray(c.hermanosSinPase) ? [...new Set(c.hermanosSinPase.filter((h) => typeof h === 'string'))] : [];
-    return { pares, hermanosSinPase: hermanos };
+    return { pares };
   } catch {
     return null;
   }
@@ -161,6 +177,48 @@ function iniciar(config: Config): void {
     return x;
   }
 
+  // Salto a un hermano antes de la primera peticion hacia el: el pase de ese host se pide una vez por
+  // pagina (promesa unica) y se recuerda 5 minutos en sessionStorage. Si falla, la peticion sigue igual.
+  const saltos = new Map<string, Promise<void>>();
+  const VIGENCIA_SALTO = 5 * 60_000;
+  function saltar(host: string): Promise<void> {
+    let p = saltos.get(host);
+    if (p) return p;
+    const llave = 'sys-salto:' + host;
+    let recordado = false;
+    try {
+      const t = Number(sessionStorage.getItem(llave));
+      recordado = t > 0 && Date.now() - t < VIGENCIA_SALTO;
+    } catch {
+      // sin sessionStorage
+    }
+    if (recordado || !fetchOriginal) p = Promise.resolve();
+    else {
+      p = fetchOriginal('/__puerta/salto?a=' + encodeURIComponent(host), { mode: 'no-cors', credentials: 'include' }).then(
+        (r) => {
+          // opaca: llego al canje del hermano; un 4xx del propio origen no se recuerda
+          if (r.type !== 'opaque' && !r.ok) return;
+          try {
+            sessionStorage.setItem(llave, String(Date.now()));
+          } catch {
+            // sin sessionStorage
+          }
+        },
+        () => undefined,
+      );
+    }
+    saltos.set(host, p);
+    return p;
+  }
+  function esperaDe(url: unknown): Promise<void> | null {
+    try {
+      const h = typeof url === 'string' || url instanceof URL ? hermanoDe(String(url), location.href) : null;
+      return h ? saltar(h) : null;
+    } catch {
+      return null;
+    }
+  }
+
   // Envuelve un metodo solo si existe; si el envoltorio falla se llama al original.
   function envolver(objeto: any, nombre: string, hacer: (orig: (...a: any[]) => any) => (this: any, ...a: any[]) => any): void {
     try {
@@ -205,14 +263,40 @@ function iniciar(config: Config): void {
       nueva = entrada;
       pendiente = null;
     }
-    if (pendiente) return pendiente.then((r) => orig.call(this, r, ...resto), () => orig.call(this, entrada, ...resto));
-    return orig.call(this, nueva, ...resto);
+    const llamar = (): unknown =>
+      pendiente ? pendiente.then((r) => orig.call(this, r, ...resto), () => orig.call(this, entrada, ...resto)) : orig.call(this, nueva, ...resto);
+    const destino = typeof Request !== 'undefined' && entrada instanceof Request ? (pendiente ? tr(entrada.url) : entrada.url) : nueva;
+    const espera = esperaDe(destino);
+    return espera ? espera.then(llamar) : llamar();
   });
 
   if (typeof XMLHttpRequest !== 'undefined') {
+    const hermanoXhr = new WeakMap<object, string>();
     envolver(XMLHttpRequest.prototype, 'open', (orig) => function (this: any, ...a: any[]) {
       if (a.length >= 2) a[1] = trAny(a[1]);
+      hermanoXhr.delete(this);
+      try {
+        const asincrono = a.length < 3 || a[2] !== false;
+        const h = asincrono && a.length >= 2 ? hermanoDe(String(a[1]), location.href) : null;
+        if (h) hermanoXhr.set(this, h);
+      } catch {
+        // sin salto
+      }
       return orig.apply(this, a);
+    });
+    // solo los XHR asincronos esperan al salto: se difiere el send
+    envolver(XMLHttpRequest.prototype, 'send', (orig) => function (this: any, ...a: any[]) {
+      const h = hermanoXhr.get(this);
+      if (!h) return orig.apply(this, a);
+      hermanoXhr.delete(this);
+      void saltar(h).then(() => {
+        try {
+          orig.apply(this, a);
+        } catch {
+          // abortado mientras esperaba
+        }
+      });
+      return undefined;
     });
   }
 
@@ -320,17 +404,6 @@ function iniciar(config: Config): void {
     if (sw) Object.defineProperty(sw, 'register', { configurable: true, writable: true, value: bloquear });
   } catch {
     // sin service workers o no redefinible
-  }
-
-  // salto silencioso a los hermanos sin pase: una peticion al origen actual por cada uno
-  if (fetchOriginal) {
-    for (const host of config.hermanosSinPase) {
-      try {
-        void fetchOriginal('/__puerta/salto?a=' + encodeURIComponent(host), { mode: 'no-cors', credentials: 'include' }).catch(() => {});
-      } catch {
-        // errores tragados
-      }
-    }
   }
 }
 

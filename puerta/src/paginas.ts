@@ -89,6 +89,19 @@ export const salida = (nombre: string): Pagina => ({
   html: documento('Santo y Seña', `<h1>Saliste de ${escapar(nombre)}.</h1>`),
 });
 
+export const prohibido = (nombre: string): Pagina => ({
+  estado: 403,
+  html: documento(
+    'Santo y Seña',
+    `<h1>La puerta no dejó pasar esta petición a ${escapar(nombre)}.</h1><p>No viene de una página de este sistema.</p>`,
+  ),
+});
+
+export const errorInterno = (): Pagina => ({
+  estado: 500,
+  html: documento('Santo y Seña', '<h1>Algo falló en la puerta. Intenta de nuevo en un momento.</h1>'),
+});
+
 export const noEncontrado = (): Pagina => ({ estado: 404, html: documento('Santo y Seña', '<h1>No encontrado.</h1>') });
 
 export const peticionMala = (estado = 400): Pagina => ({

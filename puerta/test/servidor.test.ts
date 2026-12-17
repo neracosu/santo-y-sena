@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { request } from 'undici';
 import { readFileSync, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -7,6 +7,8 @@ import { createServer, type Server } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { enlaceDeEntrada, hostDe, ipDe } from '../src/servidor.js';
+import { trasladar } from '../src/reenvio.js';
+import type { Sesion } from '../src/sesiones.js';
 import type { ResultadoEntrada } from '../src/entrada/navegador.js';
 import type { Sistema } from '../src/tipos.js';
 import { appDeUnaPagina, CLAVE, panelClasico, type AppDeUnaPagina, type SistemaDeMentira } from './fijos/sistemas.js';
@@ -26,6 +28,19 @@ const valoresDeSesion = (real: SistemaDeMentira): Set<string> => {
   return s;
 };
 
+// HTTP/1.1 a mano (para lo que undici no deja mandar o normaliza): devuelve lo recibido hasta el cierre
+function crudo(puerto: number, texto: string, esperaMs = 300): Promise<string> {
+  return new Promise((res) => {
+    const s = connect(puerto, '127.0.0.1');
+    let datos = '';
+    s.on('data', (t) => (datos += t.toString('latin1')));
+    s.on('close', () => res(datos));
+    s.on('error', () => undefined);
+    s.write(texto);
+    setTimeout(() => s.end(), esperaMs);
+  });
+}
+
 describe('ipDe y hostDe', () => {
   const req = (par: string, cab: Record<string, string>) => ({ socket: { remoteAddress: par }, headers: cab }) as never;
   it('detras de Apache (par local) toma la ULTIMA de X-Forwarded-For', () => {
@@ -41,6 +56,21 @@ describe('ipDe y hostDe', () => {
   it('hostDe: minusculas y sin puerto', () => {
     expect(hostDe({ headers: { host: 'P-ABC.Puerta.Test:443' } } as never)).toBe('p-abc.puerta.test');
     expect(hostDe({ headers: {} } as never)).toBe('');
+  });
+});
+
+describe('trasladar', () => {
+  const ses = (llegada: string) => ({ llegada }) as Sesion;
+  const vieja = ses('http://r/cpsess111/frontend/inicio');
+  const nueva = ses('http://r/cpsess222/frontend/inicio');
+  it('cambia solo el segmento de la misma posicion', () => {
+    expect(trasladar('/cpsess111/frontend/x?a=1', vieja, nueva)).toBe('/cpsess222/frontend/x?a=1');
+    expect(trasladar('/otra/cpsess111/x', vieja, nueva)).toBeNull();
+    expect(trasladar('/cpsess111/cpsess111', vieja, nueva)).toBe('/cpsess222/cpsess111');
+  });
+  it('null si no cambio nada o la ruta no lleva el segmento viejo', () => {
+    expect(trasladar('/x', vieja, nueva)).toBeNull();
+    expect(trasladar('/cpsess111/x', vieja, vieja)).toBeNull();
   });
 });
 
@@ -84,6 +114,26 @@ describe('servidor: camino feliz con panelClasico', () => {
       const r = await c.pedir(`https://${H}/__puerta/canjear?vale=${vale}&volver=${encodeURIComponent(v)}`);
       expect(r.estado, JSON.stringify(v)).toBe(v === '/%0a' ? 302 : 400);
     }
+  });
+
+  it('volver con caracteres fuera de latin1: se manda serializado y el proceso sigue vivo', async () => {
+    const vale = m.puerta.pases.crearVale('prueba', 'panel', H);
+    const r = await c.pedir(`https://${H}/__puerta/canjear?vale=${vale}&volver=%2F%E4%B8%80%3Fa%3D%C3%B1`);
+    expect(r.estado).toBe(302);
+    expect(r.cabeceras.location).toBe('/%E4%B8%80?a=%C3%B1');
+    expect((await c.pedir(`https://${H}/`)).estado).not.toBe(500);
+  });
+
+  it('un error interno forzado: 500 con pagina fija y el servidor sigue atendiendo', async () => {
+    const espia = vi.spyOn(m.puerta.pases, 'verificar').mockImplementationOnce(() => {
+      throw new Error('detalle interno que no debe salir');
+    });
+    const r = await c.pedir(`https://${H}/`);
+    espia.mockRestore();
+    expect(r.estado).toBe(500);
+    expect(r.texto).toContain('Algo falló en la puerta. Intenta de nuevo en un momento.');
+    expect(r.texto).not.toContain('detalle interno');
+    expect((await c.pedir(`https://${H}/__puerta/x`)).estado).toBe(404);
   });
 
   it('vale malo o de otro host: 401 y sin pase', async () => {
@@ -130,8 +180,22 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect(sc(privada).some((l) => l.startsWith(`${PASE}=`))).toBe(true);
   });
 
+  it('GET a la pagina de entrada con sesion viva: 302 a la llegada, sin tocar el sistema; solo con la ruta identica', async () => {
+    const antes = real.vistos.length;
+    for (const ruta of ['/', '/?a=1']) {
+      const r = await c.pedir(`https://${H}${ruta}`);
+      expect(r.estado, ruta).toBe(302);
+      expect(r.cabeceras.location).toBe(privada.url);
+    }
+    expect(real.vistos.length).toBe(antes);
+    // otra ruta (aunque empiece igual) se reenvia
+    const otra = await c.pedir(`https://${H}/no-es-la-entrada`);
+    expect(otra.estado).toBe(404);
+    expect(real.vistos.at(-1)!.ruta).toBe('/no-es-la-entrada');
+  });
+
   it('el sistema vio su Host, su cookie de sesion y no vio el pase', () => {
-    const ultimo = real.vistos.at(-1)!;
+    const ultimo = real.vistos.filter((v) => v.ruta.startsWith('/sess')).at(-1)!;
     expect(ultimo.cabeceras.host).toBe(new URL(real.url).host);
     expect(String(ultimo.cabeceras.cookie)).toMatch(/sesion=/);
     for (const v of real.vistos) expect(String(v.cabeceras.cookie ?? '')).not.toContain(PASE);
@@ -153,6 +217,47 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect(visto.cabeceras.origin).toBe(real.url);
     expect(String(visto.cabeceras.cookie)).toContain(`csrftoken=${csrf}`);
     expect(visto.cuerpo.toString()).toBe(`dato=x&csrf=${csrf}`);
+  });
+
+  it('CSRF: POST con Origin de otro sistema de la misma puerta → 403 y el sistema no lo ve', async () => {
+    const ruta = new URL(privada.url).pathname.replace('/inicio', '/accion');
+    const antes = real.vistos.length;
+    const casos: Array<Record<string, string>> = [
+      { origin: `https://${m.host('otro')}` },
+      { origin: 'null' },
+      { origin: 'https://otro.ejemplo' },
+      { 'sec-fetch-site': 'same-site' },
+      { 'sec-fetch-site': 'cross-site' },
+    ];
+    for (const cab of casos) {
+      const r = await c.pedir(`https://${H}${ruta}`, { metodo: 'POST', cuerpo: 'dato=x', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', ...cab } });
+      expect(r.estado, JSON.stringify(cab)).toBe(403);
+      expect(r.texto).toContain('La puerta no dejó pasar esta petición');
+    }
+    expect(real.vistos.length).toBe(antes);
+  });
+
+  it('CSRF: POST con Origin de un hermano del mismo sistema pasa; sin Origin ni Sec-Fetch-Site tambien', async () => {
+    const hermano = m.host('panel', otroReal.url); // otro origen permitido del mismo sistema
+    const ruta = new URL(privada.url).pathname.replace('/inicio', '/accion');
+    const antes = real.vistos.length;
+    const r = await c.pedir(`https://${H}${ruta}`, { metodo: 'POST', cuerpo: 'dato=x', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', origin: `https://${hermano}`, 'sec-fetch-site': 'same-site' } });
+    expect(real.vistos.length).toBe(antes + 1); // llego al sistema (que decide con su propio Origin)
+    expect(r.texto).not.toContain('La puerta no dejó pasar');
+    const sin = await c.pedir(`https://${H}${ruta}`, { metodo: 'POST', cuerpo: 'dato=x', cabeceras: { 'content-type': 'application/x-www-form-urlencoded' } });
+    expect(sin.estado).toBe(200);
+    const mismo = await c.pedir(`https://${H}${ruta}`, { metodo: 'POST', cuerpo: 'dato=x', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' } });
+    expect(mismo.estado).toBe(200);
+  });
+
+  it('CSRF: GET /logout desde otro sistema → 403 y la sesion sigue; reporte con Origin ajeno → 403', async () => {
+    const r = await c.pedir(`https://${H}/logout`, { cabeceras: { 'sec-fetch-site': 'same-site', origin: `https://${m.host('otro')}` } });
+    expect(r.estado).toBe(403);
+    expect((await c.pedir(privada.url)).estado).toBe(200);
+    const antes = m.puerta.reportes().get('panel') ?? 0;
+    const rep = await c.pedir(`https://${H}/__puerta/reporte`, { metodo: 'POST', cuerpo: '{}', cabeceras: { origin: `https://${m.host('otro')}` } });
+    expect(rep.estado).toBe(403);
+    expect(m.puerta.reportes().get('panel') ?? 0).toBe(antes);
   });
 
   it('el pase esta atado a la IP: otra IP detras de Apache da 401', async () => {
@@ -187,6 +292,22 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect(real.vistos.length).toBe(antes);
   });
 
+  it('rutas ambiguas (//… o con \\): 400 antes de decidir nada; nunca llegan al sistema', async () => {
+    const antes = real.vistos.length;
+    for (const ruta of ['//__puerta/x', '/\\__puerta/x', '//otro.ejemplo/a', '/a\\b']) {
+      const r = await crudo(m.puerta.puerto, `GET ${ruta} HTTP/1.1\r\nHost: ${H}\r\nCookie: ${PASE}=${c.cookie(H, PASE)}\r\nConnection: close\r\n\r\n`);
+      expect(r, ruta).toMatch(/^HTTP\/1\.1 400 /);
+    }
+    expect(real.vistos.length).toBe(antes);
+  });
+
+  it('CONNECT no se reenvia: Node cierra la conexion sin respuesta', async () => {
+    const antes = real.vistos.length;
+    const r = await crudo(m.puerta.puerto, `CONNECT ${new URL(real.url).host} HTTP/1.1\r\nHost: ${H}\r\n\r\n`);
+    expect(r).toBe('');
+    expect(real.vistos.length).toBe(antes);
+  });
+
   it('calce.<hash>.js: solo con el hash bueno, con su tipo y cache', async () => {
     const hash = readFileSync(join(DIR_CALCE, 'HASH'), 'utf8').trim();
     const r = await c.pedir(`https://${H}/__puerta/calce.${hash}.js`);
@@ -204,8 +325,14 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect(m.puerta.reportes().get('panel')).toBe(antes + 1);
     const sinPase = await m.cliente().pedir(`https://${H}/__puerta/reporte`, { metodo: 'POST', cuerpo: '{}' });
     expect(sinPase.estado).toBe(401);
-    const grande = await c.pedir(`https://${H}/__puerta/reporte`, { metodo: 'POST', cuerpo: 'x'.repeat(5000) }).catch(() => null);
-    if (grande) expect(grande.estado).toBe(413);
+    const cab = `Host: ${H}\r\nCookie: ${PASE}=${c.cookie(H, PASE)}\r\nContent-Type: application/json\r\n`;
+    // declarado de mas
+    const declarado = await crudo(m.puerta.puerto, `POST /__puerta/reporte HTTP/1.1\r\n${cab}Content-Length: 5000\r\n\r\n`);
+    expect(declarado).toMatch(/^HTTP\/1\.1 413 /);
+    // en trozos, sin largo declarado
+    const trozo = 'x'.repeat(3000);
+    const enTrozos = await crudo(m.puerta.puerto, `POST /__puerta/reporte HTTP/1.1\r\n${cab}Transfer-Encoding: chunked\r\n\r\n${(3000).toString(16)}\r\n${trozo}\r\n${(3000).toString(16)}\r\n${trozo}\r\n0\r\n\r\n`);
+    expect(enTrozos).toMatch(/^HTTP\/1\.1 413 /);
     expect(m.puerta.reportes().get('panel')).toBe(antes + 1);
   });
 
@@ -219,7 +346,7 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect((await c.pedir(`https://${H}/__puerta/salud`)).estado).toBe(404);
   });
 
-  it('CONNECT y TRACE: 405; Upgrade websocket: 426; nada llega al sistema', async () => {
+  it('TRACE: 405; Upgrade websocket: 426; nada llega al sistema', async () => {
     const antes = real.vistos.length;
     expect((await c.pedir(`https://${H}/`, { metodo: 'TRACE' })).estado).toBe(405);
     // undici no deja mandar Upgrade en request(): se habla HTTP a mano
@@ -328,7 +455,8 @@ describe('servidor: sesion vencida y salida', () => {
   const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   beforeAll(async () => {
-    real = await panelClasico({ venceMs: 200 });
+    // margen holgado: la persona sigue la redireccion mucho antes de 1,5 s; la espera de 1,6 s la vence
+    real = await panelClasico({ venceMs: 1500 });
     m = await montar([{ id: 'panel', nombre: 'Panel corto', real }]);
     H = m.host('panel');
   }, 60_000);
@@ -342,7 +470,7 @@ describe('servidor: sesion vencida y salida', () => {
     const primera = await c.pedir(`https://${H}/`, { seguir: true });
     expect(primera.estado).toBe(200);
     expect(primera.texto).toContain('Inicio del panel');
-    await esperar(300);
+    await esperar(1600);
     const r = await c.pedir(primera.url, { seguir: true });
     expect(r.estado).toBe(200);
     expect(r.texto).toContain('Inicio del panel');
@@ -355,7 +483,7 @@ describe('servidor: sesion vencida y salida', () => {
     await m.entrar(c, 'panel', 'dos');
     const p = await c.pedir(`https://${H}/`, { seguir: true });
     const ruta = new URL(p.url).pathname.replace('/inicio', '/accion');
-    await esperar(300);
+    await esperar(1600);
     const antes = real.vistos.filter((v) => v.metodo === 'POST' && v.ruta === ruta).length;
     const r = await c.pedir(`https://${H}${ruta}`, { metodo: 'POST', cuerpo: 'dato=unico', cabeceras: { 'content-type': 'application/x-www-form-urlencoded' } });
     expect(r.estado).toBe(409);
@@ -448,10 +576,12 @@ describe('servidor: tiempos, cortes y flujo (Review Focus)', () => {
     let c: Cliente;
     let H: string;
     const resueltos: string[] = [];
+    let testigo: SistemaDeMentira;
 
     beforeAll(async () => {
       real = await panelClasico({ lento: 'corta' });
-      m = await montar([{ id: 'panel', nombre: 'Panel', real }], {
+      testigo = await panelClasico();
+      m = await montar([{ id: 'panel', nombre: 'Panel', real }, { id: 'testigo', real: testigo }], {
         resolver: async (h) => {
           resueltos.push(h);
           return ['127.0.0.1'];
@@ -514,6 +644,7 @@ describe('servidor: tiempos, cortes y flujo (Review Focus)', () => {
     }, 60_000);
 
     it('la redireccion a https://fuera.ejemplo/ muestra «quiere llevarte» y la puerta no sale hacia alla', async () => {
+      const antes = real.vistos.length;
       const r = await c.pedir(`https://${H}/fuera`);
       expect(r.estado).toBe(200);
       expect(r.texto).toContain('Panel quiere llevarte a fuera.ejemplo, que está fuera de este sistema.');
@@ -521,7 +652,10 @@ describe('servidor: tiempos, cortes y flujo (Review Focus)', () => {
       expect(r.texto).toContain('<a href="https://fuera.ejemplo/" rel="noreferrer noopener">Abrir fuera de la puerta</a>');
       expect(r.cabeceras.location).toBeUndefined();
       expect(r.cabeceras['content-security-policy']).toBe("default-src 'none'; style-src 'unsafe-inline'");
-      expect(resueltos.filter((h) => h.includes('fuera'))).toEqual([]);
+      // la puerta solo pidio /fuera al sistema real, y nada mas salio de ella (ni DNS ni otro sistema)
+      expect(real.vistos.slice(antes).map((v) => `${v.metodo} ${v.ruta}`)).toEqual(['GET /fuera']);
+      expect(resueltos).toEqual([]);
+      expect(testigo.vistos).toEqual([]);
     });
   });
 });
@@ -566,16 +700,13 @@ describe('servidor: salto entre hermanos (appDeUnaPagina)', () => {
     await m?.cerrar();
   });
 
-  it('la pagina descubre la API y, desde la siguiente, el calce pide salto hacia ella', async () => {
-    const primera = await c.pedir(`https://${H}/`);
-    expect(primera.estado).toBe(200);
-    // la etiqueta del calce sale antes de leer el cuerpo: el hermano descubierto en esta pagina
-    // entra en la configuracion de la siguiente
+  it('la primera pagina ya trae la API traducida a su hermano (el calce saltara antes de pedirla)', async () => {
     const r = await c.pedir(`https://${H}/`);
+    expect(r.estado).toBe(200);
     HA = m.host('app', app.urlApi);
-    const config = JSON.parse(/data-config="([^"]+)"/.exec(r.texto)![1]!.replace(/&quot;/g, '"')) as { hermanosSinPase: string[] };
-    expect(config.hermanosSinPase).toEqual([HA]);
     expect(r.texto).toContain(`https://${HA}/api/datos`);
+    const config = JSON.parse(/data-config="([^"]+)"/.exec(r.texto)![1]!.replace(/&quot;/g, '"')) as Record<string, unknown>;
+    expect(Object.keys(config)).toEqual(['pares']);
   });
 
   it('salto con pase: 302 a canjear en el hermano; canjeado, la API responde con la sesion', async () => {
@@ -592,9 +723,6 @@ describe('servidor: salto entre hermanos (appDeUnaPagina)', () => {
     expect(api.estado).toBe(200);
     expect(JSON.parse(api.texto)).toEqual({ ok: true });
     expect(api.cabeceras['access-control-allow-origin']).toBe(`https://${H}`);
-    // ya con pase en la API, el calce no vuelve a pedir el salto
-    const r2 = await c.pedir(`https://${H}/`);
-    expect(JSON.parse(/data-config="([^"]+)"/.exec(r2.texto)![1]!.replace(/&quot;/g, '"')).hermanosSinPase).toEqual([]);
   });
 
   it('salto a otro sistema, a un host desconocido o a si mismo: 400; sin pase: 401', async () => {
@@ -603,6 +731,11 @@ describe('servidor: salto entre hermanos (appDeUnaPagina)', () => {
       expect(r.estado, a).toBe(400);
     }
     expect((await m.cliente().pedir(`https://${H}/__puerta/salto?a=${HA}`)).estado).toBe(401);
+  });
+
+  it('salto pedido desde otro sitio (Sec-Fetch-Site: cross-site): 403', async () => {
+    const r = await c.pedir(`https://${H}/__puerta/salto?a=${HA}`, { cabeceras: { 'sec-fetch-site': 'cross-site' } });
+    expect(r.estado).toBe(403);
   });
 
   it('el pase del hermano vale solo en el hermano', async () => {
@@ -616,6 +749,10 @@ describe('servidor: la persona se va a medias', () => {
   // sistema minimo: /infinito manda sin fin; /tragar lee sin fin; anota cuando su lado se cierra
   const eventos: string[] = [];
   let entrar = 0;
+  let rechazos = 0;
+  let vigente = ''; // la unica sesion que /dato acepta (la de la ultima entrada)
+  let url = '';
+  let ahora = Date.now(); // reloj inyectado
   let srv: Server;
   let m: Montaje;
   let c: Cliente;
@@ -632,6 +769,26 @@ describe('servidor: la persona se va a medias', () => {
         res.on('drain', empujar);
         res.on('close', () => eventos.push(res.writableFinished ? 'infinito-terminado' : 'infinito-abortado'));
         empujar();
+        return;
+      }
+      if (req.url === '/dato') {
+        const ok = (req.headers.cookie ?? '').includes(`sesion=${vigente}`);
+        // los 401 salen escalonados: algunos llegan cuando la sesion nueva ya esta instalada
+        setTimeout(() => {
+          res.writeHead(ok ? 200 : 401, { 'content-type': 'text/plain' });
+          res.end(ok ? 'dato' : 'no');
+        }, ok ? 0 : 15 * (rechazos++ % 10));
+        return;
+      }
+      if (req.url === '/pisa') {
+        res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['__Host-sys-pase=malo; Path=/; Secure', '__host-sys-pase=malo2; Path=/', 'buena=1; Path=/'] });
+        res.end('pisa');
+        return;
+      }
+      if (req.url === '/parcial') {
+        const cuerpo = `<a href="${url}/x">parte</a>`;
+        res.writeHead(206, { 'content-type': 'text/html', 'content-range': `bytes 100-${99 + cuerpo.length}/5000`, 'content-length': String(cuerpo.length) });
+        res.end(cuerpo);
         return;
       }
       if (req.url === '/no') {
@@ -659,15 +816,24 @@ describe('servidor: la persona se va a medias', () => {
       res.end('ok');
     });
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
-    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
     const entradas = {
       entrar: async (): Promise<ResultadoEntrada> => {
         entrar++;
-        return { ok: true, cookies: [], ua: 'UA', llegada: `${url}/dentro`, receta: null, entrada: `${url}/` };
+        await new Promise((r) => setTimeout(r, 30)); // una entrada tarda algo: las concurrentes la encuentran en curso
+        vigente = `s${entrar}`;
+        return {
+          ok: true,
+          cookies: [{ name: 'sesion', value: vigente, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false }],
+          ua: 'UA',
+          llegada: `${url}/dentro`,
+          receta: null,
+          entrada: `${url}/`,
+        };
       },
       cerrar: async () => undefined,
     };
-    m = await montar([{ id: 'flujo', nombre: 'Panel flujo', real: { url, vistos: [], cerrar: () => new Promise<void>((r) => { srv.close(() => r()); srv.closeAllConnections(); }) } }], { entradas });
+    m = await montar([{ id: 'flujo', nombre: 'Panel flujo', real: { url, vistos: [], cerrar: () => new Promise<void>((r) => { srv.close(() => r()); srv.closeAllConnections(); }) } }], { entradas, reloj: () => ahora });
     H = m.host('flujo');
     c = m.cliente();
     await m.entrar(c, 'flujo');
@@ -692,14 +858,60 @@ describe('servidor: la persona se va a medias', () => {
     expect(eventos).toContain('infinito-abortado');
   });
 
-  it('un sistema que parece caido tras cada entrada: a lo sumo 3 reentradas por minuto, luego 502', async () => {
+  it('10 peticiones a la vez sobre una sesion caida: UNA entrada y las 10 terminan bien', async () => {
+    const d = m.cliente();
+    await m.entrar(d, 'flujo', 'concurrente');
+    expect((await d.pedir(`https://${H}/dato`)).estado).toBe(200);
+    vigente = 'otra'; // el sistema real tiro la sesion
+    const antes = entrar;
+    const rs = await Promise.all(Array.from({ length: 10 }, () => d.pedir(`https://${H}/dato`)));
+    expect(rs.map((r) => r.estado)).toEqual(Array(10).fill(200));
+    expect(rs.some((r) => r.texto.includes('No pudimos entrar'))).toBe(false);
+    expect(entrar - antes).toBe(1);
+  });
+
+  it('un 401 que sigue tras reentrar no es sesion caida: una entrada, el 401 tal cual y espera de 60 s (que se duplica)', async () => {
+    const e = m.cliente();
+    await m.entrar(e, 'flujo', 'cuatro');
+    expect((await e.pedir(`https://${H}/dato`)).estado).toBe(200);
     const antes = entrar;
     const estados: number[] = [];
-    for (let i = 0; i < 6; i++) estados.push((await c.pedir(`https://${H}/no`)).estado);
+    for (let i = 0; i < 3; i++) estados.push((await e.pedir(`https://${H}/no`)).estado);
+    expect(estados).toEqual([401, 401, 401]);
+    expect(e.respuestas.at(-1)!.texto).toBe('no');
+    expect(entrar - antes).toBe(1);
+    // la sesion sigue sirviendo para lo demas
+    expect((await e.pedir(`https://${H}/dato`)).estado).toBe(200);
+    ahora += 59_000;
+    await e.pedir(`https://${H}/no`);
+    expect(entrar - antes).toBe(1);
+    ahora += 2_000; // pasados 60 s: una reentrada mas, que tampoco sirve
+    expect((await e.pedir(`https://${H}/no`)).estado).toBe(401);
+    expect(entrar - antes).toBe(2);
+    ahora += 61_000; // ahora la espera es de 120 s
+    await e.pedir(`https://${H}/no`);
+    expect(entrar - antes).toBe(2);
+    ahora += 60_000;
+    await e.pedir(`https://${H}/no`);
     expect(entrar - antes).toBe(3);
-    expect(estados.slice(0, 3)).toEqual([302, 302, 302]); // a la llegada de la sesion nueva
-    expect(estados.slice(3)).toEqual([502, 502, 502]);
-    expect(c.respuestas.at(-1)!.texto).toContain('No pudimos entrar a Panel flujo. Avisa a quien lo administra.');
+  });
+
+  it('una cookie legible del sistema con el nombre del pase no pisa el pase', async () => {
+    const r = await c.pedir(`https://${H}/pisa`);
+    const lineas = sc(r);
+    expect(lineas.filter((l) => /^__host-sys-pase=/i.test(l))).toHaveLength(1);
+    expect(lineas.find((l) => /^__host-sys-pase=/i.test(l))).toMatch(/^__Host-sys-pase=[A-Za-z0-9_-]{43};/);
+    expect(lineas.join('\n')).not.toContain('malo');
+    expect(lineas.some((l) => l.startsWith('buena=1'))).toBe(true);
+  });
+
+  it('206 de un tipo reescribible: se entrega intacto, con su content-range y su largo', async () => {
+    const r = await c.pedir(`https://${H}/parcial`, { cabeceras: { range: 'bytes=100-' } });
+    const cuerpo = `<a href="${url}/x">parte</a>`;
+    expect(r.estado).toBe(206);
+    expect(r.texto).toBe(cuerpo);
+    expect(r.cabeceras['content-range']).toBe(`bytes 100-${99 + cuerpo.length}/5000`);
+    expect(r.cabeceras['content-length']).toBe(String(cuerpo.length));
   });
 
   it('Location de fuera en una respuesta que no redirige: se quita y el cuerpo llega', async () => {

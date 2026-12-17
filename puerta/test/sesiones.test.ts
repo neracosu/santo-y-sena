@@ -329,6 +329,21 @@ describe('Sesiones', () => {
     expect(entradas.entrar).toHaveBeenCalledTimes(4);
   });
 
+  it('marcarCaida con la sesion vista: no marca una sesion nueva que ya la reemplazo; vigente lo dice', async () => {
+    const { entradas } = falsas();
+    const ses = crear({ entradas, fuente: fuente() });
+    const vieja = await ses.de('ana', sis('uno'));
+    expect(ses.vigente('ana', 'uno', vieja)).toBe(true);
+    ses.marcarCaida('ana', 'uno', vieja);
+    expect(ses.vigente('ana', 'uno', vieja)).toBe(false);
+    const nueva = await ses.de('ana', sis('uno'));
+    expect(nueva).not.toBe(vieja);
+    ses.marcarCaida('ana', 'uno', vieja); // una peticion en vuelo con la vieja
+    expect(ses.vigente('ana', 'uno', nueva)).toBe(true);
+    expect(await ses.de('ana', sis('uno'))).toBe(nueva);
+    expect(entradas.entrar).toHaveBeenCalledTimes(2);
+  });
+
   it('cerrarTodas cierra las sesiones de todas las personas y vacia sus frascos', async () => {
     const { entradas } = falsas();
     const ses = crear({ entradas, fuente: fuente() });

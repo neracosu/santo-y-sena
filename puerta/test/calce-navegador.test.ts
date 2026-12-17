@@ -8,6 +8,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 // Prueba en Chromium real, sin red: dos origenes de mentira atendidos con context.route.
 const REAL = 'https://real.test';
 const PUERTA = 'https://p-0000000000.puerta.test';
+const HERMANO = 'https://p-1111111111.puerta.test';
 const CHROME = join(homedir(), '.cache/ms-playwright/chromium-1243/chrome-linux64/chrome');
 const aqui = new URL('..', import.meta.url).pathname;
 
@@ -15,6 +16,7 @@ interface Visto {
   url: string;
   metodo: string;
   cuerpo: string | null;
+  t: number;
 }
 
 let navegador: Browser;
@@ -23,8 +25,9 @@ let page: Page;
 let calce = '';
 const vistos: Visto[] = [];
 const sockets: string[] = [];
+const finSaltos: Array<{ a: string; t: number }> = [];
 
-const config = { pares: [{ real: REAL, puerta: PUERTA }], hermanosSinPase: ['hermano.test', 'hermano.test'] };
+const config = { pares: [{ real: REAL, puerta: PUERTA }] };
 const pagina = `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <script src="/__puerta/calce.js" data-config='${JSON.stringify(config)}'></script>
 <form id="f1" method="post" action="${REAL}/envio"><input name="a" value="1"><button id="b1">ir</button></form>
@@ -43,8 +46,15 @@ beforeAll(async () => {
   ctx = await navegador.newContext({ ignoreHTTPSErrors: true });
   await ctx.route('**/*', async (route) => {
     const r = route.request();
-    vistos.push({ url: r.url(), metodo: r.method(), cuerpo: r.postData() });
+    vistos.push({ url: r.url(), metodo: r.method(), cuerpo: r.postData(), t: Date.now() });
     const u = new URL(r.url());
+    if (u.pathname === '/__puerta/salto') {
+      // salto lento: lo que espera al salto llega despues de que este termina
+      await new Promise((ok) => setTimeout(ok, 200));
+      finSaltos.push({ a: u.searchParams.get('a') ?? '', t: Date.now() });
+      // (la cadena 302 → canje en el hermano se prueba en servidor.test.ts; aqui basta un 204)
+      return route.fulfill({ status: 204, body: '' });
+    }
     if (u.pathname === '/pagina') return route.fulfill({ status: 200, contentType: 'text/html', body: pagina });
     if (u.pathname === '/__puerta/calce.js') return route.fulfill({ status: 200, contentType: 'text/javascript', body: calce });
     if (u.pathname.startsWith('/__puerta/')) return route.fulfill({ status: 204, body: '' });
@@ -69,9 +79,50 @@ async function reiniciar(): Promise<void> {
 }
 
 describe('calce en Chromium', () => {
-  it('pide el salto al hermano una sola vez, al origen actual', () => {
-    const saltos = vistos.filter((v) => v.url.includes('/__puerta/salto'));
-    expect(saltos.map((v) => v.url)).toEqual([`${PUERTA}/__puerta/salto?a=hermano.test`]);
+  it('al cargar no pide ningun salto', () => {
+    expect(vistos.filter((v) => v.url.includes('/__puerta/salto'))).toEqual([]);
+  });
+
+  it('fetch a un hermano nuevo: primero el salto (que termina), despues la peticion; la segunda sin salto', async () => {
+    const i = vistos.length;
+    await page.evaluate((u) => fetch(u).then((r) => r.text()), `${HERMANO}/api/datos`);
+    const v = desde(i);
+    expect(v.map((x) => x.url).filter((x) => !x.endsWith('/__puerta/reporte'))).toEqual([`${PUERTA}/__puerta/salto?a=p-1111111111.puerta.test`, `${HERMANO}/api/datos`]);
+    const fin = finSaltos.find((f) => f.a === 'p-1111111111.puerta.test')!;
+    expect(v.find((x) => x.url === `${HERMANO}/api/datos`)!.t).toBeGreaterThanOrEqual(fin.t);
+    const j = vistos.length;
+    await page.evaluate((u) => fetch(u).then((r) => r.text()), `${HERMANO}/api/otra`);
+    expect(urlsDesde(j).filter((x) => !x.endsWith('/__puerta/reporte'))).toEqual([`${HERMANO}/api/otra`]);
+  });
+
+  it('otro hermano: su propio salto antes de la peticion', async () => {
+    const i = vistos.length;
+    await page.evaluate((u) => fetch(u).then((r) => r.text()), 'https://p-2222222222.puerta.test/x');
+    expect(urlsDesde(i)[0]).toBe(`${PUERTA}/__puerta/salto?a=p-2222222222.puerta.test`);
+    expect(urlsDesde(i).at(-1)).toBe('https://p-2222222222.puerta.test/x');
+  });
+
+  it('XMLHttpRequest asincrono a un hermano nuevo: el send espera al salto', async () => {
+    const i = vistos.length;
+    const estado = await page.evaluate((u) => new Promise<number>((ok) => {
+      const x = new XMLHttpRequest();
+      x.open('GET', u);
+      x.onloadend = () => ok(x.status);
+      x.send();
+    }), 'https://p-3333333333.puerta.test/xhr');
+    expect(estado).toBe(200);
+    const v = desde(i);
+    expect(v[0]!.url).toBe(`${PUERTA}/__puerta/salto?a=p-3333333333.puerta.test`);
+    const pedido = v.find((x) => x.url === 'https://p-3333333333.puerta.test/xhr')!;
+    expect(pedido.t).toBeGreaterThanOrEqual(finSaltos.find((f) => f.a === 'p-3333333333.puerta.test')!.t);
+  });
+
+  it('tras recargar, el salto recordado (sessionStorage, 5 min) no se repite', async () => {
+    await page.reload();
+    await page.waitForTimeout(200);
+    const i = vistos.length;
+    await page.evaluate((u) => fetch(u).then((r) => r.text()), `${HERMANO}/api/tras-recargar`);
+    expect(urlsDesde(i).filter((u) => u.includes('/__puerta/salto'))).toEqual([]);
   });
 
   it('fetch(string) llega a la puerta y no al real', async () => {

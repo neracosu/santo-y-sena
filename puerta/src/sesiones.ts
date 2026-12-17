@@ -162,9 +162,17 @@ export class Sesiones {
     return sesion;
   }
 
-  marcarCaida(persona: string, idSistema: string): void {
+  // Con `vista`, solo marca si la sesion instalada es esa: una peticion en vuelo con una sesion vieja
+  // no tumba la que ya la reemplazo.
+  marcarCaida(persona: string, idSistema: string, vista?: Sesion): void {
     const c = this.casillas.get(this.llave(persona, idSistema));
-    if (c?.sesion) c.caida = true;
+    if (c?.sesion && (vista === undefined || c.sesion === vista)) c.caida = true;
+  }
+
+  // true si `s` es la sesion instalada y no esta marcada como caida.
+  vigente(persona: string, idSistema: string, s: Sesion): boolean {
+    const c = this.casillas.get(this.llave(persona, idSistema));
+    return !!c && c.sesion === s && !c.caida;
   }
 
   cerrar(persona: string, idSistema?: string): void {

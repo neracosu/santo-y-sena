@@ -11,7 +11,7 @@ import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, Pases } from './pases.js';
-import { reenviar, type Acceso } from './reenvio.js';
+import { mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro } from './registro.js';
 import { salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
@@ -102,14 +102,15 @@ export function enlaceDeEntrada(ctx: Pick<ContextoPuerta, 'origenes' | 'pases'>,
 }
 
 // Ruta local para `volver`: una sola barra al inicio, sin controles ni barras invertidas, y que
-// no salga del origen al interpretarla.
-function volverValido(v: string): boolean {
-  if (v.length === 0 || v.length > 2048 || v[0] !== '/' || v[1] === '/' || v[1] === '\\') return false;
-  if (/[\x00-\x20\x7f\\]/.test(v)) return false;
+// no salga del origen al interpretarla. Devuelve su forma serializada (solo ASCII, apta para Location).
+function volverLocal(v: string): string | null {
+  if (v.length === 0 || v.length > 2048 || v[0] !== '/' || v[1] === '/' || v[1] === '\\') return null;
+  if (/[\x00-\x20\x7f\\]/.test(v)) return null;
   try {
-    return new URL(v, 'https://base.invalid').origin === 'https://base.invalid';
+    const u = new URL(v, 'https://base.invalid');
+    return u.origin === 'https://base.invalid' ? u.pathname + u.search + u.hash : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -138,9 +139,10 @@ function leerCalce(dir: string): Calce {
   return { ruta: `/__puerta/calce.${hash}.js`, js };
 }
 
-const DURA_PASE_MS = 15 * 60_000;
 const TOPE_REPORTE = 4096;
 const TOPE_REENTRADAS = 3;
+const ESPERA_BASE_MS = 60_000;
+const ESPERA_TOPE_MS = 15 * 60_000;
 
 export async function crearPuerta(o: OpcionesPuerta): Promise<{
   puerto: number;
@@ -170,22 +172,6 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     return d;
   };
 
-  // Hosts donde cada persona tiene un pase vivo (aproximado): el calce pide salto solo a los demas.
-  const vivos = new Map<string, number>();
-  const llaveVivo = (persona: string, host: string): string => `${persona}\u0000${host}`;
-  const anotarVivo = (persona: string, host: string): void => {
-    if (vivos.size >= 100_000) for (const [k, v] of vivos) if (v <= reloj()) vivos.delete(k);
-    vivos.set(llaveVivo(persona, host), reloj() + DURA_PASE_MS);
-  };
-  const hermanosSinPase = (persona: string, idSistema: string, host: string): string[] =>
-    origenes
-      .hermanos(idSistema)
-      .map((h) => h.host)
-      .filter((h) => h !== host && (vivos.get(llaveVivo(persona, h)) ?? 0) <= reloj());
-  const olvidar = (persona: string, idSistema: string): void => {
-    for (const h of origenes.hermanos(idSistema)) vivos.delete(llaveVivo(persona, h.host));
-  };
-
   // reentradas por (persona, sistema): a lo sumo TOPE_REENTRADAS por minuto
   const reentradas = new Map<string, number[]>();
   const puedeReentrar = (persona: string, idSistema: string): boolean => {
@@ -200,6 +186,20 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     reentradas.set(k, recientes);
     if (reentradas.size > 10_000) for (const [x, v] of reentradas) if (v.every((t) => ahora - t >= 60_000)) reentradas.delete(x);
     return true;
+  };
+
+  // espera tras una reentrada inutil: 60 s, se duplica hasta 15 min; se borra con una reentrada util
+  const esperas = new Map<string, { hasta: number; ms: number }>();
+  const llave = (persona: string, idSistema: string): string => `${persona}\u0000${idSistema}`;
+  const enEspera = (persona: string, idSistema: string): boolean => reloj() < (esperas.get(llave(persona, idSistema))?.hasta ?? 0);
+  const reentradaInutil = (persona: string, idSistema: string): void => {
+    const previa = esperas.get(llave(persona, idSistema));
+    const ms = previa ? Math.min(previa.ms * 2, ESPERA_TOPE_MS) : ESPERA_BASE_MS;
+    if (esperas.size > 10_000) for (const [k, v] of esperas) if (v.hasta + ESPERA_TOPE_MS < reloj()) esperas.delete(k);
+    esperas.set(llave(persona, idSistema), { hasta: reloj() + ms, ms });
+  };
+  const reentradaUtil = (persona: string, idSistema: string): void => {
+    esperas.delete(llave(persona, idSistema));
   };
 
   const enviar = (res: ServerResponse, p: paginas.Pagina, extra: Record<string, string | string[]> = {}): void =>
@@ -224,13 +224,13 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
 
     if (ruta === '/__puerta/canjear') {
       if (!lectura) return enviar(res, paginas.peticionMala(405));
-      const volver = url.searchParams.get('volver');
-      if (volver !== null && !volverValido(volver)) return enviar(res, paginas.peticionMala());
+      const crudoVolver = url.searchParams.get('volver');
+      const volver = crudoVolver === null ? null : volverLocal(crudoVolver);
+      if (crudoVolver !== null && volver === null) return enviar(res, paginas.peticionMala());
       const ip = ipDe(req);
       const pase = pases.canjear(url.searchParams.get('vale') ?? '', host, ip);
       const v = pase ? pases.verificar(pase, host, ip) : null;
       if (!pase || !v) return enviar(res, paginas.sinPase(sistema.nombre));
-      anotarVivo(v.persona, host);
       const cab = { 'set-cookie': pases.cabeceraSetCookie(pase), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
       if (volver === null) res.writeHead(204, cab);
       else res.writeHead(302, { ...cab, location: volver, 'content-length': '0' });
@@ -241,8 +241,15 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     if (ruta === '/__puerta/salto' || ruta === '/__puerta/reporte') {
       const acceso = autenticar(contexto, req);
       if (!acceso) return enviar(res, paginas.sinPase(sistema.nombre));
-      anotarVivo(acceso.persona, host);
       const renovado = pases.cabeceraSetCookie(acceso.pase);
+      const ajeno =
+        ruta === '/__puerta/salto'
+          ? req.headers['sec-fetch-site'] === 'cross-site'
+          : !mismoSistema({ origenes, esquema }, req, acceso.sistema.id);
+      if (ajeno) {
+        req.resume();
+        return enviar(res, paginas.prohibido(sistema.nombre), { 'set-cookie': renovado });
+      }
 
       if (ruta === '/__puerta/salto') {
         if (!lectura) return enviar(res, paginas.peticionMala(405));
@@ -271,9 +278,11 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       // reporte del calce: solo se cuenta; el cuerpo no se guarda ni se registra
       if (metodo !== 'POST') return enviar(res, paginas.peticionMala(405));
       const declarado = Number(req.headers['content-length'] ?? '0');
+      // 413 y se deja de leer; el socket se cierra cuando la respuesta ya salio
       const demasiado = (): void => {
+        req.pause();
+        res.once('finish', () => req.destroy());
         enviar(res, paginas.peticionMala(413), { connection: 'close' });
-        req.destroy();
       };
       if (declarado > TOPE_REPORTE) return demasiado();
       let n = 0;
@@ -294,6 +303,24 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     enviar(res, paginas.noEncontrado());
   };
 
+  // ningun fallo (sincrono o de una promesa) tumba el proceso: 500 fijo, o se corta la conexion
+  const fallo = (res: ServerResponse): void => {
+    try {
+      if (!res.headersSent) enviar(res, paginas.errorInterno());
+      else res.destroy();
+    } catch {
+      res.destroy();
+    }
+  };
+  const atenderSeguro = (req: IncomingMessage, res: ServerResponse): void => {
+    try {
+      atender(req, res);
+    } catch {
+      req.resume();
+      fallo(res);
+    }
+  };
+
   const atender = (req: IncomingMessage, res: ServerResponse): void => {
     const metodo = req.method ?? 'GET';
     if (metodo === 'CONNECT' || metodo === 'TRACE' || metodo === 'TRACK') {
@@ -302,7 +329,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     }
     const host = hostDe(req);
     const crudo = req.url ?? '';
-    if (!crudo.startsWith('/')) {
+    // una sola forma de leer la ruta: nada de //autoridad ni barras invertidas
+    if (!crudo.startsWith('/') || crudo.startsWith('//') || crudo.includes('\\')) {
       req.resume();
       return enviar(res, paginas.peticionMala());
     }
@@ -341,30 +369,30 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       req.resume();
       return enviar(res, paginas.sinPase(destino.sistema.nombre));
     }
-    anotarVivo(acceso.persona, host);
     void reenviar(
       {
         ...contexto,
         esquema,
         salida,
         calce: calce.ruta,
-        hermanosSinPase,
         alSalir: (persona, idSistema) => {
           sesiones.cerrar(persona, idSistema);
           pases.revocar(persona, idSistema);
-          olvidar(persona, idSistema);
         },
         puedeReentrar,
+        enEspera,
+        reentradaInutil,
+        reentradaUtil,
         anotar: (l) => registro.anotar(l),
       },
       acceso,
       req,
       res,
-    ).catch(() => res.destroy());
+    ).catch(() => fallo(res));
   };
 
   // requestTimeout 0: una subida grande y lenta no se corta a los 300 s; headersTimeout sigue en 60 s
-  const servidor = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, atender);
+  const servidor = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, atenderSeguro);
   servidor.on('clientError', (_e, socket) => socket.destroy());
   await new Promise<void>((res, rej) => {
     servidor.once('error', rej);
