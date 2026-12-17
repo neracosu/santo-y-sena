@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
-import { getDomain } from 'tldts';
+import { getPublicSuffix } from 'tough-cookie';
 import type { Sistema } from './tipos.js';
 
 // Dominio "registrable" de un host. Hosts IP y de una sola etiqueta (127.0.0.1, localhost)
@@ -8,7 +8,8 @@ import type { Sistema } from './tipos.js';
 function dominioDe(host: string): string {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (isIP(h) !== 0) return h;
-  return getDomain(h) ?? h;
+  // tough-cookie usa la PSL con sufijos privados (herokuapp.com, github.io): devuelve el dominio registrable
+  return getPublicSuffix(h, { allowSpecialUseDomain: true, ignoreError: true }) ?? h;
 }
 
 function hostDeOrigen(origen: string): { origen: string; host: string } | null {
@@ -27,16 +28,21 @@ interface Entrada {
   origenReal: string;
 }
 
+const TOPE_POR_SISTEMA = 64;
+
 export class Origenes {
   private readonly porId = new Map<string, Sistema>();
   private readonly porHost = new Map<string, Entrada>();
   private readonly permitidos = new Map<string, Set<string>>();
 
+  private readonly dominio: string;
+
   constructor(
-    private readonly dominio: string,
+    dominio: string,
     private readonly secreto: Uint8Array,
     sistemas: Sistema[],
   ) {
+    this.dominio = dominio.toLowerCase();
     for (const s of sistemas) {
       if (!/^[a-z0-9-]{1,32}$/.test(s.id)) throw new Error(`Identificador de sistema inválido: «${s.id}»`);
       if (this.porId.has(s.id)) throw new Error(`Identificador de sistema repetido: «${s.id}»`);
@@ -46,6 +52,11 @@ export class Origenes {
       if (inicio) dominios.add(dominioDe(inicio.host));
       for (const p of s.permitidos ?? []) dominios.add(dominioDe(p));
       this.permitidos.set(s.id, dominios);
+    }
+    // el origen de inicio queda registrado de entrada: un marcador sobrevive a un reinicio
+    for (const s of this.porId.values()) {
+      const inicio = hostDeOrigen(s.inicio);
+      if (inicio) this.hostDe(s.id, inicio.origen);
     }
   }
 
@@ -59,7 +70,10 @@ export class Origenes {
     const host = `p-${hmac}.${this.dominio}`;
     const previo = this.porHost.get(host);
     if (previo && (previo.sistema.id !== idSistema || previo.origenReal !== o.origen)) return null; // colision
-    if (!previo) this.porHost.set(host, { sistema, origenReal: o.origen });
+    if (!previo) {
+      if (this.hermanos(idSistema).length >= TOPE_POR_SISTEMA) return null;
+      this.porHost.set(host, { sistema, origenReal: o.origen });
+    }
     return host;
   }
 

@@ -85,4 +85,33 @@ describe('Origenes', () => {
     expect(() => new Origenes('puerta.test', secreto, [sis('con.punto', 'https://a.com/')])).toThrow();
     expect(() => new Origenes('puerta.test', secreto, [sis('a', 'https://a.com/'), sis('a', 'https://b.com/')])).toThrow();
   });
+
+  it('un hosting compartido no permite sitios de terceros (sufijos privados)', () => {
+    const x = new Origenes('puerta.test', secreto, [sis('h', 'https://panel.herokuapp.com/'), sis('g', 'https://mio.github.io/')]);
+    expect(x.hostDe('h', 'https://panel.herokuapp.com')).toMatch(/^p-/);
+    expect(x.hostDe('h', 'https://otro.herokuapp.com')).toBeNull();
+    expect(x.hostDe('g', 'https://ajeno.github.io')).toBeNull();
+  });
+
+  it('registra de entrada el origen de inicio de cada sistema', () => {
+    const x = new Origenes('puerta.test', secreto, [sis('a', 'https://panel.cliente.com:2083/inicio')]);
+    const esperado = new Origenes('puerta.test', secreto, [sis('a', 'https://panel.cliente.com:2083/inicio')]).hostDe('a', 'https://panel.cliente.com:2083')!;
+    expect(x.resolver(esperado)).toMatchObject({ origenReal: 'https://panel.cliente.com:2083' });
+    expect(x.hermanos('a')).toHaveLength(1);
+  });
+
+  it('tope de 64 origenes por sistema', () => {
+    const x = new Origenes('puerta.test', secreto, [sis('a', 'https://panel.cliente.com/')]);
+    for (let i = 0; i < 63; i++) expect(x.hostDe('a', `https://panel.cliente.com:${3000 + i}`)).not.toBeNull();
+    expect(x.hermanos('a')).toHaveLength(64);
+    expect(x.hostDe('a', 'https://panel.cliente.com:9999')).toBeNull();
+    expect(x.hostDe('a', 'https://panel.cliente.com:3000')).not.toBeNull(); // uno ya registrado sigue valiendo
+  });
+
+  it('normaliza el dominio de la puerta a minusculas', () => {
+    const x = new Origenes('Puerta.TEST', secreto, [sis('a', 'https://panel.cliente.com/')]);
+    const h = x.hostDe('a', 'https://panel.cliente.com')!;
+    expect(h).toMatch(/^p-[0-9a-f]{10}\.puerta\.test$/);
+    expect(x.resolver(h)).not.toBeNull();
+  });
 });
