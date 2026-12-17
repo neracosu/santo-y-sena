@@ -91,6 +91,8 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     p.catch((e: unknown) => {
       const st = (e as { statusCode?: number } | null)?.statusCode;
       if ((st === 404 || st === 410) && buzones.obtener(id)?.push?.endpoint === sub.endpoint) buzones.fijarPush(id, null);
+    }).catch(() => {
+      // guardar fallo: la suscripcion sigue en memoria y se reintenta con el siguiente 404/410
     });
   };
 

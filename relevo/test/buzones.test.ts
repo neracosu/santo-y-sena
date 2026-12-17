@@ -1,4 +1,4 @@
-import { mkdtempSync, statSync, readFileSync } from 'node:fs';
+import { mkdtempSync, statSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -76,5 +76,15 @@ describe('buzones', () => {
     });
     expect(() => b.crear('n', 'ed25519', 'K')).toThrow();
     expect(b.obtener('n')).toBeUndefined();
+  });
+
+  it('al cargar descarta suscripciones fuera de la lista de servicios push', () => {
+    const rel = { t: 1000 };
+    const { ruta } = nuevo(rel);
+    const mk = (endpoint: string) => ({ tipo: 'ed25519', publica: 'K', siguiente: 1, mensajes: [], push: { endpoint, keys: { p256dh: 'k', auth: 'a' } } });
+    writeFileSync(ruta, JSON.stringify({ buzones: { a: mk('https://127.0.0.1/x'), b: mk('https://fcm.googleapis.com/x') } }));
+    const b = new Buzones(ruta, () => rel.t);
+    expect(b.obtener('a')?.push).toBeNull();
+    expect(b.obtener('b')?.push?.endpoint).toBe('https://fcm.googleapis.com/x');
   });
 });

@@ -1,6 +1,7 @@
 // Almacen de buzones: JSON en disco (escritura atomica, modo 600), cargado en memoria al arrancar.
 // Los mensajes son opacos: el relevo nunca los interpreta.
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { suscripcionValida } from './push.js';
 import { dirname, basename, join } from 'node:path';
 
 export const VENCE_MAX_MS = 86_400_000;
@@ -35,7 +36,10 @@ export class Buzones {
   ) {
     if (existsSync(ruta)) {
       const j = JSON.parse(readFileSync(ruta, 'utf8')) as { buzones?: Record<string, Buzon> };
-      for (const [id, b] of Object.entries(j.buzones ?? {})) this.mapa.set(id, b);
+      for (const [id, b] of Object.entries(j.buzones ?? {})) {
+        if (b.push && !suscripcionValida(b.push)) b.push = null;
+        this.mapa.set(id, b);
+      }
       this.purgar();
     }
   }

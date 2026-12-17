@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -303,5 +303,34 @@ describe('relevo', () => {
     symlinkSync(join(s.dir, 'package.json'), join(s.dir, 'dist', 'enlace.json'));
     expect((await fetch(`${s.base}/app/enlace.json`)).status).toBe(404);
     expect((await fetch(`${s.base}/app/`)).status).toBe(200);
+  });
+
+  it('un 410 del push con guardar fallando no tumba el proceso', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rl-'));
+    const puerto = 20000 + Math.floor(Math.random() * 20000);
+    const datosDir = join(dir, 'datos');
+    mkdirSync(datosDir);
+    const r = crearRelevo({
+      datos: join(datosDir, 'b.json'),
+      puerto,
+      dirPwa: dir,
+      push: async () => {
+        chmodSync(datosDir, 0o500); // desde aqui guardar falla
+        throw Object.assign(new Error('gone'), { statusCode: 410 });
+      },
+    });
+    await r.escuchar();
+    cierres.push(() => r.cerrar());
+    const base = `http://127.0.0.1:${puerto}`;
+    const d = duenoEd();
+    await crear(base, 'w1', d);
+    const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/x', keys: { p256dh: 'k', auth: 'a' } } });
+    const f = await d.firmar('PUT', '/api/buzon/w1/push', Date.now(), cuerpo);
+    await fetch(`${base}/api/buzon/w1/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
+    // el mensaje se guarda antes de que el push falle; despues guardar lanza
+    expect((await dejar(base, 'w1', { t: 'x' })).status).toBe(202);
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await fetch(`${base}/api/salud`)).status).toBe(200);
+    chmodSync(datosDir, 0o700);
   });
 });
