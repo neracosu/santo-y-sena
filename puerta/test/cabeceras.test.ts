@@ -23,6 +23,9 @@ describe('haciaReal', () => {
     'x-forwarded-proto': 'https',
     forwarded: 'for=1.2.3.4',
     via: '1.1 x',
+    'x-real-ip': '1.2.3.4',
+    'cf-connecting-ip': '1.2.3.4',
+    'x-client-ip': '1.2.3.4',
     connection: 'keep-alive',
     'accept-encoding': 'gzip, deflate, zstd',
     accept: 'text/html',
@@ -43,7 +46,7 @@ describe('haciaReal', () => {
 
   it('quita rastros del proxy y fija accept-encoding', () => {
     const r = haciaReal(entrada, ctx);
-    for (const k of ['x-forwarded-for', 'x-forwarded-proto', 'forwarded', 'via', 'connection']) expect(r).not.toHaveProperty(k);
+    for (const k of ['x-forwarded-for', 'x-forwarded-proto', 'forwarded', 'via', 'connection', 'x-real-ip', 'cf-connecting-ip', 'x-client-ip']) expect(r).not.toHaveProperty(k);
     expect(r['accept-encoding']).toBe('gzip, br');
     expect(r.accept).toBe('text/html');
   });
@@ -59,6 +62,10 @@ describe('haciaReal', () => {
     const r = haciaReal({ origin: 'https://otro.net', referer: 'https://otro.net/x' }, ctx);
     expect(r.origin).toBe(REAL);
     expect(r.referer).toBe(`${REAL}/`);
+  });
+
+  it('Origin null pasa como null', () => {
+    expect(haciaReal({ origin: 'null' }, ctx).origin).toBe('null');
   });
 
   it('quita cabeceras hop-by-hop', () => {
@@ -125,5 +132,89 @@ describe('haciaPersona', () => {
     expect(r.cabeceras['content-security-policy']).toBe(`frame-ancestors 'self' https://${H}`);
     expect(r.cabeceras['access-control-allow-origin']).toBe(`https://${H}`);
     expect(haciaPersona({ 'access-control-allow-origin': '*' }, ctx).cabeceras['access-control-allow-origin']).toBe('*');
+  });
+
+  // --- ronda 1 ---
+  it("CSP con 'unsafe-inline' en script-src: sin nonce, con 'self'", () => {
+    const a = haciaPersona({ 'content-security-policy': "script-src 'unsafe-inline' 'unsafe-eval'" }, ctx);
+    expect(a.cabeceras['content-security-policy']).toBe("script-src 'unsafe-inline' 'unsafe-eval' 'self'");
+    const b = haciaPersona({ 'content-security-policy': "script-src 'self' 'unsafe-inline'" }, ctx);
+    expect(b.cabeceras['content-security-policy']).toBe("script-src 'self' 'unsafe-inline'");
+  });
+
+  it("'unsafe-inline' con nonce, hash o strict-dynamic ya presentes: se agrega el nonce", () => {
+    for (const x of ["'nonce-abc'", "'sha256-AAA='", "'strict-dynamic'"]) {
+      const r = haciaPersona({ 'content-security-policy': `script-src 'unsafe-inline' ${x}` }, ctx);
+      expect(r.cabeceras['content-security-policy']).toBe(`script-src 'unsafe-inline' ${x} 'nonce-N0NCE'`);
+    }
+  });
+
+  it("default-src con 'unsafe-inline' y sin script-src: no hay nonce, script-src copia y agrega 'self'", () => {
+    const a = haciaPersona({ 'content-security-policy': "default-src 'unsafe-inline' data:" }, ctx);
+    expect(a.cabeceras['content-security-policy']).toBe("default-src 'unsafe-inline' data:; script-src 'unsafe-inline' data: 'self'");
+    const b = haciaPersona({ 'content-security-policy': "default-src 'self' 'unsafe-inline'" }, ctx);
+    expect(b.cabeceras['content-security-policy']).toBe("default-src 'self' 'unsafe-inline'");
+  });
+
+  it('script-src-elem recibe el nonce', () => {
+    const r = haciaPersona({ 'content-security-policy': "script-src-elem 'self'" }, ctx);
+    expect(r.cabeceras['content-security-policy']).toBe("script-src-elem 'self' 'nonce-N0NCE'");
+  });
+
+  it('Location con barra invertida o caracteres de control sale por fuera', () => {
+    for (const l of ['/\\evil.com/x', '\\\\evil.com', '/\t/evil.com', '/\n/evil.com']) {
+      const r = haciaPersona({ location: l }, ctx);
+      expect(r.cabeceras).not.toHaveProperty('location');
+      expect(r.fuera).toBe('//evil.com' + (l.endsWith('/x') ? '/x' : ''));
+    }
+  });
+
+  it('Location //host y mailto:', () => {
+    const r = haciaPersona({ location: `//panel.cliente.com:2083/p` }, ctx);
+    expect(r.cabeceras.location).toBe(`https://${H}/p`);
+    const m = haciaPersona({ location: 'mailto:a@b.c' }, ctx);
+    expect(m.fuera).toBe('mailto:a@b.c');
+    expect(m.cabeceras).not.toHaveProperty('location');
+  });
+
+  it('//host usa el esquema de origenReal cuando viene', () => {
+    const oh = new Origenes('puerta.test', secreto, [{ id: 'h', nombre: 'h', inicio: 'http://127.0.0.1:5000/', alias: 'h', permitirInternos: true }]);
+    const mh = mapaDe(oh, 'h');
+    const hh = oh.hostDe('h', 'http://127.0.0.1:5000')!;
+    const r = haciaPersona({ location: '//127.0.0.1:5000/z' }, { mapa: mh, nonceCalce: 'n', origenReal: 'http://127.0.0.1:5000' });
+    expect(r.cabeceras.location).toBe(`https://${hh}/z`);
+    expect(r.fuera).toBeNull();
+  });
+
+  it('traduce Refresh, Link y Content-Location', () => {
+    const r = haciaPersona(
+      { refresh: `0; url=${REAL}/x`, link: `<${REAL}/s.css>; rel=preload`, 'content-location': `${REAL}/y` },
+      ctx,
+    );
+    expect(r.cabeceras.refresh).toBe(`0; url=https://${H}/x`);
+    expect(r.cabeceras.link).toBe(`<https://${H}/s.css>; rel=preload`);
+    expect(r.cabeceras['content-location']).toBe(`https://${H}/y`);
+  });
+
+  it('varias politicas CSP separadas por coma, o en arreglo, se tratan por separado', () => {
+    const esperado = "script-src 'self' 'nonce-N0NCE', default-src 'self'; script-src 'self' 'nonce-N0NCE'";
+    const a = haciaPersona({ 'content-security-policy': "script-src 'self', default-src 'self'" }, ctx);
+    expect(a.cabeceras['content-security-policy']).toBe(esperado);
+    const b = haciaPersona({ 'content-security-policy': ["script-src 'self'", "default-src 'self'"] }, ctx);
+    expect(b.cabeceras['content-security-policy']).toBe(esperado);
+  });
+
+  it('CSP: hosts sin esquema (con o sin puerto) de origenes asignados se traducen; comodines no', () => {
+    const r = haciaPersona({ 'content-security-policy': "img-src panel.cliente.com:2083 *.cliente.com otro.net; connect-src PANEL.cliente.com:2083" }, ctx);
+    expect(r.cabeceras['content-security-policy']).toBe(`img-src ${H} *.cliente.com otro.net; connect-src ${H}`);
+    const o2 = new Origenes('puerta.test', secreto, [sis('a', 'https://panel.cliente.com/')]);
+    const H2 = o2.hostDe('a', 'https://panel.cliente.com')!;
+    const r2 = haciaPersona({ 'content-security-policy': 'img-src panel.cliente.com' }, { mapa: mapaDe(o2, 'a'), nonceCalce: 'n' });
+    expect(r2.cabeceras['content-security-policy']).toBe(`img-src ${H2}`);
+  });
+
+  it('content-security-policy-report-only se traduce sin nonce', () => {
+    const r = haciaPersona({ 'content-security-policy-report-only': `script-src ${REAL}` }, ctx);
+    expect(r.cabeceras['content-security-policy-report-only']).toBe(`script-src https://${H}`);
   });
 });

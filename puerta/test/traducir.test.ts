@@ -103,4 +103,13 @@ describe('traducirTexto', () => {
   it('no distingue mayusculas en el host', () => {
     expect(traducirTexto('https://PANEL.cliente.com:2083/', mapa)).toBe(`https://${h}/`);
   });
+
+  it('un origen real prefijo de otro: cada uno va a su host', () => {
+    const o4 = new Origenes('puerta.test', secreto, [sis('a', 'https://h.cliente.com/', { permitidos: ['cliente.com'] })]);
+    const m = mapaDe(o4, 'a');
+    m.aPuerta('https://h.cliente.com:8443/');
+    const corto = o4.hostDe('a', 'https://h.cliente.com');
+    const largo = o4.hostDe('a', 'https://h.cliente.com:8443');
+    expect(traducirTexto('https://h.cliente.com/a https://h.cliente.com:8443/b', m)).toBe(`https://${corto}/a https://${largo}/b`);
+  });
 });
