@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { traducirParaCalce, origenNoTraducible } from '../calce/calce.js';
+import { traducirParaCalce, origenNoTraducible, leerConfig } from '../calce/calce.js';
 
 const P = 'https://p-0123456789.puerta.test';
 const P2 = 'https://p-aaaaaaaaaa.puerta.test';
@@ -62,5 +62,40 @@ describe('origenNoTraducible', () => {
     for (const u of ['/x', P + '/x', 'https://panel.cliente.com:2083/x', 'data:,a', 'https://u:p@otro.com/x', 'mailto:a@b.c']) {
       expect(origenNoTraducible(u, base, pares)).toBeNull();
     }
+  });
+});
+
+describe('limpieza de la entrada', () => {
+  it('traduce aunque la URL traiga tabuladores, saltos o controles iniciales', () => {
+    expect(traducirParaCalce('ht\ttps://panel.cliente.com:2083/x', base, pares)).toBe(P + '/x');
+    expect(traducirParaCalce('https://panel.cli\nente.com:2083/x', base, pares)).toBe(P + '/x');
+    expect(traducirParaCalce('\u0001 https://panel.cliente.com:2083/x', base, pares)).toBe(P + '/x');
+  });
+});
+
+describe('origenNoTraducible, propio origen', () => {
+  it('un WebSocket al propio host no se reporta', () => {
+    expect(origenNoTraducible('wss://p-0123456789.puerta.test/ws', base, pares)).toBeNull();
+  });
+});
+
+describe('leerConfig', () => {
+  const con = (config?: string) => ({ dataset: { config } });
+  it('lee una config valida', () => {
+    expect(leerConfig(con(JSON.stringify({ pares: [{ real: 'https://a', puerta: 'https://b' }], hermanosSinPase: ['x', 'x', 'y'] })))).toEqual({
+      pares: [{ real: 'https://a', puerta: 'https://b' }],
+      hermanosSinPase: ['x', 'y'],
+    });
+  });
+  it('devuelve null con config ausente, malformada o sin pares', () => {
+    expect(leerConfig(null)).toBeNull();
+    expect(leerConfig(con(undefined))).toBeNull();
+    expect(leerConfig(con('{no es json'))).toBeNull();
+    expect(leerConfig(con('{"hermanosSinPase":[]}'))).toBeNull();
+    expect(leerConfig(con('null'))).toBeNull();
+  });
+  it('importar el modulo bajo vitest no toca globales', () => {
+    expect(typeof document).toBe('undefined');
+    expect(typeof (globalThis as Record<string, unknown>).fetch).toBe('function');
   });
 });

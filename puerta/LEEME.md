@@ -24,3 +24,14 @@ Estado: entrega 1 en construcción. Reglas y valores del pase, el vale y los sub
   sirve (por ejemplo, un CDN no permitido).
 - Límite conocido: una racha de más de ~1 KB de caracteres de URL sin ningún separador no es texto
   normal; ahí se corta por ventana y un origen que justo la cruce podría quedar sin traducir.
+
+## El calce (`calce/calce.ts`)
+
+Script sin dependencias que la puerta inyecta al inicio de cada página HTML. `node calce/construir.mjs` lo
+deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
+
+- **Hueco conocido:** `location.assign`, `location.replace` y `location.href = …` no se pueden redefinir. Se
+  atrapan con la Navigation API (`navigation.addEventListener('navigate', …)`); en navegadores sin ella
+  (por ejemplo Firefox) esas navegaciones hacia el origen real no se traducen.
+- Un envío de formulario con cuerpo (`formData`) que llegue por la Navigation API no se redirige; los
+  formularios se traducen antes, por su `action` y por el `formaction` del botón.

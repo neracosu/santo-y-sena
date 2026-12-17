@@ -12,7 +12,12 @@ interface Config {
   hermanosSinPase: string[];
 }
 
-const ESQUEMA_O_DOBLE_BARRA = /^\s*(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
+const ESQUEMA_O_DOBLE_BARRA = /^[\u0000-\u0020]*(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
+
+// El navegador quita tabuladores y saltos de linea de cualquier URL antes de interpretarla.
+function limpiar(url: string): string {
+  return url.replace(/[\t\n\r]/g, '');
+}
 const REDES = new Set(['http:', 'https:', 'ws:', 'wss:']);
 
 function resolver(url: string, base: string): URL | null {
@@ -45,7 +50,7 @@ function origenDe(texto: string): string | null {
 // Devuelve la URL traducida a la puerta, o la misma cadena si no hay nada que traducir.
 export function traducirParaCalce(url: string, base: string, pares: Par[]): string {
   try {
-    if (!ESQUEMA_O_DOBLE_BARRA.test(url)) return url;
+    if (!ESQUEMA_O_DOBLE_BARRA.test(limpiar(url))) return url;
     const u = resolver(url, base);
     if (!u || !REDES.has(u.protocol) || u.username || u.password) return url;
     const esWs = u.protocol === 'ws:' || u.protocol === 'wss:';
@@ -65,28 +70,29 @@ export function traducirParaCalce(url: string, base: string, pares: Par[]): stri
 // Origen (solo origen, nunca ruta ni consulta) de una absoluta ajena que no se pudo traducir; null si no aplica.
 export function origenNoTraducible(url: string, base: string, pares: Par[]): string | null {
   try {
-    if (!ESQUEMA_O_DOBLE_BARRA.test(url)) return null;
+    if (!ESQUEMA_O_DOBLE_BARRA.test(limpiar(url))) return null;
     const u = resolver(url, base);
     if (!u || !REDES.has(u.protocol) || u.username || u.password) return null;
     if (traducirParaCalce(url, base, pares) !== url) return null;
+    const n = new URL(u.href);
+    aHttp(n);
     const propio = resolver(base, base);
-    const o = u.origin;
-    if (propio && (o === propio.origin || o === `${u.protocol === 'ws:' ? 'http:' : 'https:'}//${propio.host}`)) return null;
-    if (pares.some((p) => origenDe(p.puerta) === origenDe(`${u.protocol}//${u.host}`))) return null;
-    return o;
+    if (propio && n.origin === propio.origin) return null;
+    if (pares.some((p) => origenDe(p.puerta) === n.origin)) return null;
+    return u.origin;
   } catch {
     return null;
   }
 }
 
-function leerConfig(script: HTMLScriptElement | null): Config | null {
+export function leerConfig(script: { dataset?: { config?: string } } | null): Config | null {
   try {
-    const crudo = script?.dataset.config;
+    const crudo = script?.dataset?.config;
     if (!crudo) return null;
     const c = JSON.parse(crudo) as Partial<Config>;
     if (!c || !Array.isArray(c.pares)) return null;
     const pares = c.pares.filter((p): p is Par => !!p && typeof p.real === 'string' && typeof p.puerta === 'string');
-    const hermanos = Array.isArray(c.hermanosSinPase) ? c.hermanosSinPase.filter((h) => typeof h === 'string') : [];
+    const hermanos = Array.isArray(c.hermanosSinPase) ? [...new Set(c.hermanosSinPase.filter((h) => typeof h === 'string'))] : [];
     return { pares, hermanosSinPase: hermanos };
   } catch {
     return null;
@@ -166,29 +172,47 @@ function iniciar(config: Config): void {
     }
   }
 
+  // Reconstruye una Request hacia la URL traducida; el cuerpo se copia explicitamente (un stream no sirve de init).
+  async function reconstruir(t: string, r: Request): Promise<Request> {
+    const init: RequestInit = {
+      method: r.method,
+      headers: r.headers,
+      credentials: r.credentials,
+      mode: r.mode === 'navigate' ? undefined : r.mode,
+      cache: r.cache,
+      redirect: r.redirect,
+      referrer: r.referrer,
+      referrerPolicy: r.referrerPolicy,
+      integrity: r.integrity,
+      keepalive: r.keepalive,
+      signal: r.signal,
+    };
+    if (r.body) init.body = await r.clone().arrayBuffer();
+    return new Request(t, init);
+  }
+
   envolver(w, 'fetch', (orig) => function (this: any, entrada: any, ...resto: any[]) {
+    let nueva: unknown = entrada;
+    let pendiente: Promise<Request> | null = null;
     try {
       if (typeof Request !== 'undefined' && entrada instanceof Request) {
         const t = tr(entrada.url);
-        if (t !== entrada.url) return orig.call(this, new Request(t, entrada), ...resto);
+        if (t !== entrada.url) pendiente = reconstruir(t, entrada);
       } else {
-        return orig.call(this, trAny(entrada), ...resto);
+        nueva = trAny(entrada);
       }
     } catch {
-      // cae al original
+      nueva = entrada;
+      pendiente = null;
     }
-    return orig.call(this, entrada, ...resto);
+    if (pendiente) return pendiente.then((r) => orig.call(this, r, ...resto), () => orig.call(this, entrada, ...resto));
+    return orig.call(this, nueva, ...resto);
   });
 
   if (typeof XMLHttpRequest !== 'undefined') {
-    envolver(XMLHttpRequest.prototype, 'open', (orig) => function (this: any, metodo: any, url: any, ...resto: any[]) {
-      let u = url;
-      try {
-        u = trAny(url);
-      } catch {
-        u = url;
-      }
-      return orig.call(this, metodo, u, ...resto);
+    envolver(XMLHttpRequest.prototype, 'open', (orig) => function (this: any, ...a: any[]) {
+      if (a.length >= 2) a[1] = trAny(a[1]);
+      return orig.apply(this, a);
     });
   }
 
@@ -198,12 +222,8 @@ function iniciar(config: Config): void {
       if (typeof Nativo !== 'function') continue;
       w[nombre] = new Proxy(Nativo, {
         construct(objetivo, args, nuevo) {
-          let a = args;
-          try {
-            a = [trAny(args[0]), ...args.slice(1)];
-          } catch {
-            a = args;
-          }
+          const a = args.slice();
+          if (a.length > 0) a[0] = trAny(a[0]);
           return Reflect.construct(objetivo, a, nuevo === w[nombre] ? objetivo : nuevo);
         },
       });
@@ -212,20 +232,16 @@ function iniciar(config: Config): void {
     }
   }
 
-  envolver(w, 'open', (orig) => function (this: any, url?: any, ...resto: any[]) {
-    return orig.call(this, url === undefined ? url : trAny(url), ...resto);
+  envolver(w, 'open', (orig) => function (this: any, ...a: any[]) {
+    if (a.length > 0 && a[0] !== undefined) a[0] = trAny(a[0]);
+    return orig.apply(this, a);
   });
 
   if (typeof history !== 'undefined') {
     for (const nombre of ['pushState', 'replaceState']) {
-      envolver(History.prototype, nombre, (orig) => function (this: any, estado: any, titulo: any, url?: any, ...resto: any[]) {
-        let u = url;
-        try {
-          u = url == null ? url : trAny(url);
-        } catch {
-          u = url;
-        }
-        return orig.call(this, estado, titulo, u, ...resto);
+      envolver(History.prototype, nombre, (orig) => function (this: any, ...a: any[]) {
+        if (a.length >= 3 && a[2] != null) a[2] = trAny(a[2]);
+        return orig.apply(this, a);
       });
     }
   }
@@ -248,37 +264,60 @@ function iniciar(config: Config): void {
     });
     try {
       document.addEventListener('submit', (e) => {
-        if (e.target instanceof HTMLFormElement) traducirAccion(e.target);
+        try {
+          if (e.target instanceof HTMLFormElement) traducirAccion(e.target);
+          const b = (e as SubmitEvent).submitter;
+          const fa = b?.getAttribute('formaction');
+          if (b && fa) {
+            const t = tr(fa);
+            if (t !== fa) b.setAttribute('formaction', t);
+          }
+        } catch {
+          // se envia tal cual
+        }
       }, true);
     } catch {
       // sin escucha global
     }
   }
 
-  // location.assign/replace no se pueden redefinir en la mayoria de navegadores; se intenta y se calla.
-  for (const nombre of ['assign', 'replace']) {
-    try {
-      const orig = (location as any)[nombre];
-      if (typeof orig !== 'function') continue;
-      Object.defineProperty(location, nombre, {
-        configurable: true,
-        value: function (this: any, url: any) {
-          return orig.call(location, trAny(url));
-        },
+  // location.assign/replace/href no son redefinibles: se atrapa la navegacion con la Navigation API, donde exista.
+  try {
+    const nav = w.navigation;
+    if (nav && typeof nav.addEventListener === 'function') {
+      nav.addEventListener('navigate', (e: any) => {
+        try {
+          if (!e.cancelable || e.hashChange || e.downloadRequest != null || e.formData) return;
+          const url = e.destination?.url;
+          if (typeof url !== 'string') return;
+          const t = traducirParaCalce(url, location.href, pares);
+          if (t === url) {
+            reportar(url);
+            return;
+          }
+          e.preventDefault();
+          if (e.navigationType === 'replace') location.replace(t);
+          else location.assign(t);
+        } catch {
+          // la navegacion sigue su curso
+        }
       });
-    } catch {
-      // no permitido: se omite
     }
+  } catch {
+    // sin Navigation API: hueco conocido
   }
 
+  const bloquear = () => Promise.reject(new Error('Bloqueado por Santo y Seña'));
+  try {
+    if (typeof ServiceWorkerContainer !== 'undefined') {
+      Object.defineProperty(ServiceWorkerContainer.prototype, 'register', { configurable: true, writable: true, value: bloquear });
+    }
+  } catch {
+    // no redefinible en el prototipo
+  }
   try {
     const sw = navigator.serviceWorker;
-    if (sw && typeof sw.register === 'function') {
-      Object.defineProperty(sw, 'register', {
-        configurable: true,
-        value: () => Promise.reject(new Error('Bloqueado por Santo y Seña')),
-      });
-    }
+    if (sw) Object.defineProperty(sw, 'register', { configurable: true, writable: true, value: bloquear });
   } catch {
     // sin service workers o no redefinible
   }
