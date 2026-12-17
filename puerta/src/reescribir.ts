@@ -1,6 +1,6 @@
 import { pipeline, Transform, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from 'node:zlib';
 import { HTMLRewriter } from 'html-rewriter-wasm';
 import { traducirTexto, type Mapa } from './traducir.js';
 
@@ -21,6 +21,7 @@ export interface OpcionesReescritor {
   mapa: Mapa;
   calce?: { src: string; nonce: string; config: string }; // solo para HTML
   hallazgos?: Hallazgos;
+  origenReal?: string; // origen real del sistema: da el esquema de las URL sin esquema (//host)
 }
 
 const TIPOS_TEXTO = new Set([
@@ -37,13 +38,21 @@ function esTextoReescribible(base: string): boolean {
   return TIPOS_TEXTO.has(base) || base.endsWith('+json') || base.endsWith('+xml');
 }
 
-function descompresor(codificacion: string | undefined): Transform | null | undefined {
+// Fabrica de descompresor (se crea al llegar el primer trozo, porque deflate se decide por el primer byte)
+type Fabrica = (primero: Buffer) => Transform;
+
+// Content-Encoding: deflate deberia ser zlib, pero algunos servidores mandan deflate crudo
+function esZlib(b: Buffer): boolean {
+  return b.length >= 2 && (b[0]! & 0x0f) === 8 && ((b[0]! << 8) | b[1]!) % 31 === 0;
+}
+
+function descompresor(codificacion: string | undefined): Fabrica | null | undefined {
   // undefined: sin compresion; null: codificacion que no sabemos deshacer
   const c = (codificacion ?? '').trim().toLowerCase();
   if (c === '' || c === 'identity') return undefined;
-  if (c === 'gzip' || c === 'x-gzip') return createGunzip();
-  if (c === 'br') return createBrotliDecompress();
-  if (c === 'deflate') return createInflate();
+  if (c === 'gzip' || c === 'x-gzip') return () => createGunzip();
+  if (c === 'br') return () => createBrotliDecompress();
+  if (c === 'deflate') return (primero) => (esZlib(primero) ? createInflate() : createInflateRaw());
   return null;
 }
 
@@ -69,6 +78,9 @@ const TOPE_VISTOS = 4096;
 // esquema://host[:puerto] en forma literal, escapada (https:\/\/) o codificada (https%3A%2F%2F)
 const DESCUBRE = /(https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)((?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+)(?:(?::|%3A)(\d{1,5}))?/gi;
 
+// cualquier inicio posible de un origen, con o sin esquema
+const FRONTERA = /(?:(?:https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)|\/\/)(?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(?:(?::|%3A)\d{1,5})?/gi;
+
 class Sustituidor {
   private resto = '';
   private readonly vistos = new Set<string>();
@@ -89,13 +101,25 @@ class Sustituidor {
       }
       // una racha sin separadores mas larga que la ventana (no es texto normal): se corta por ventana
       const ventana = this.ventana();
-      if (s.length - corte > ventana) corte = s.length - ventana;
+      if (s.length - corte > ventana) corte = this.corteSeguro(s, s.length - ventana);
     }
     this.resto = s.slice(corte);
     const listo = s.slice(0, corte);
     if (listo === '') return '';
     this.descubrir(listo);
     return traducirTexto(listo, this.mapa);
+  }
+
+  // Corte por ventana dentro de una racha larga: si cae dentro de un origen (o pegado a su final, donde
+  // aun cuenta el lookahead de la sustitucion), se retrocede al inicio de ese origen.
+  private corteSeguro(s: string, corte: number): number {
+    for (const m of s.matchAll(FRONTERA)) {
+      const a = m.index;
+      const b = a + m[0].length + 6;
+      if (a >= corte) break;
+      if (corte < b) return a;
+    }
+    return corte;
   }
 
   // El largo de la forma mas larga de un origen asignado (la codificada triplica los separadores)
@@ -155,28 +179,31 @@ class Reescritura extends Transform {
   private descompresor: Transform | undefined;
   private listo: Promise<void> | undefined;
 
-  constructor(base: string, descomp: Transform | undefined, private readonly o: OpcionesReescritor) {
+  constructor(base: string, private readonly fabrica: Fabrica | undefined, private readonly o: OpcionesReescritor) {
     super();
     this.sust = new Sustituidor(o.mapa);
     this.html = base === 'text/html';
     if (this.html) this.armarHtml();
-    if (descomp) {
-      this.descompresor = descomp;
-      const sumidero = new Writable({
-        write: (trozo: Buffer, _enc, cb) => {
-          this.alimentar(trozo).then(() => cb(), cb);
-        },
+  }
+
+  private armarDescompresor(primero: Buffer): Transform {
+    const descomp = this.fabrica!(primero);
+    this.descompresor = descomp;
+    const sumidero = new Writable({
+      write: (trozo: Buffer, _enc, cb) => {
+        this.alimentar(trozo).then(() => cb(), cb);
+      },
+    });
+    this.listo = new Promise<void>((resolver, rechazar) => {
+      pipeline(descomp, sumidero, (err) => {
+        if (err) {
+          rechazar(err);
+          this.destroy(err);
+        } else resolver();
       });
-      this.listo = new Promise<void>((resolver, rechazar) => {
-        pipeline(descomp, sumidero, (err) => {
-          if (err) {
-            rechazar(err);
-            this.destroy(err);
-          } else resolver();
-        });
-      });
-      this.listo.catch(() => {}); // el rechazo se atiende en _flush o con destroy
-    }
+    });
+    this.listo.catch(() => {}); // el rechazo se atiende en _flush o con destroy
+    return descomp;
   }
 
   private armarHtml(): void {
@@ -195,9 +222,15 @@ class Reescritura extends Transform {
     }
 
     // urls sin esquema (//host/...) en atributos: asigna el host hermano para que la sustitucion lo cambie
+    let esquemaBase = 'https:';
+    try {
+      if (this.o.origenReal) esquemaBase = new URL(this.o.origenReal).protocol;
+    } catch {
+      // se queda en https
+    }
     const relativas = /(?:^|[\s,;=])\/\/((?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(?::\d{1,5})?)/g;
     const descubrirRelativas = (valor: string) => {
-      for (const m of valor.matchAll(relativas)) this.sust.descubrirOrigen(`https://${m[1]!.toLowerCase()}`);
+      for (const m of valor.matchAll(relativas)) this.sust.descubrirOrigen(`${esquemaBase}//${m[1]!.toLowerCase()}`);
     };
     for (const a of ATRIBUTOS_URL) {
       rw.on(`[${a}]`, {
@@ -217,7 +250,7 @@ class Reescritura extends Transform {
     // SRI: la puerta modifica el contenido de lo que sirve, asi que el hash dejaria de coincidir
     const sirveLaPuerta = (url: string): boolean => {
       const v = url.trim();
-      if (v.startsWith('//')) return mapa.aPuerta('https:' + v) !== null;
+      if (v.startsWith('//')) return mapa.aPuerta(esquemaBase + v) !== null;
       if (/^[a-z][a-z0-9+.-]*:/i.test(v)) return /^(https?|wss?):/i.test(v) && mapa.aPuerta(v) !== null;
       return true; // relativa: mismo origen
     };
@@ -258,7 +291,7 @@ class Reescritura extends Transform {
     } else {
       texto = trozo.toString('latin1');
     }
-    this.emitir(this.sust.empujar(texto, false));
+    await this.emitir(this.sust.empujar(texto, false));
   }
 
   private async terminar(): Promise<void> {
@@ -271,11 +304,26 @@ class Reescritura extends Transform {
       texto = this.salidaHtml + this.decodificador.end();
       this.salidaHtml = '';
     }
-    this.emitir(this.sust.empujar(texto, true));
+    await this.emitir(this.sust.empujar(texto, true));
   }
 
-  private emitir(texto: string): void {
-    if (texto !== '' && !this.destroyed) this.push(Buffer.from(texto, 'latin1'));
+  // Empuja la salida y, si el lector esta lleno, espera a que lea (contrapresion hasta el descompresor)
+  private async emitir(texto: string): Promise<void> {
+    if (texto === '' || this.destroyed) return;
+    if (!this.push(Buffer.from(texto, 'latin1')) && !this.destroyed) {
+      await new Promise<void>((resolver) => {
+        this.alLeer = resolver;
+      });
+    }
+  }
+
+  private alLeer: (() => void) | undefined;
+
+  override _read(n: number): void {
+    super._read(n);
+    const r = this.alLeer;
+    this.alLeer = undefined;
+    r?.();
   }
 
   private liberar(): void {
@@ -285,7 +333,7 @@ class Reescritura extends Transform {
   }
 
   override _transform(trozo: Buffer, _enc: BufferEncoding, cb: (e?: Error | null) => void): void {
-    if (this.descompresor) this.descompresor.write(trozo, (err) => cb(err));
+    if (this.fabrica) (this.descompresor ?? this.armarDescompresor(trozo)).write(trozo, (err) => cb(err));
     else this.alimentar(trozo).then(() => cb(), cb);
   }
 
@@ -303,6 +351,9 @@ class Reescritura extends Transform {
   override _destroy(err: Error | null, cb: (e?: Error | null) => void): void {
     this.liberar();
     this.descompresor?.destroy();
+    const r = this.alLeer;
+    this.alLeer = undefined;
+    r?.();
     cb(err);
   }
 }

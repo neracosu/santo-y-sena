@@ -1,5 +1,5 @@
 import { Readable, type Transform } from 'node:stream';
-import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib';
 import { HTMLRewriter } from 'html-rewriter-wasm';
 import { describe, expect, it, vi } from 'vitest';
 import { Origenes } from '../src/origenes.js';
@@ -71,6 +71,14 @@ describe('reescritor: descompresion', () => {
       expect(sal.toString()).toBe(`<a href="https://${h}/x">ok</a>`);
     }
   });
+  it('deflate acepta formato zlib y deflate crudo', async () => {
+    const html = '<a href="https://panel.cliente.com:2083/x">ok</a>';
+    for (const cuerpo of [deflateSync(html), deflateRawSync(html)]) {
+      const { rw, h } = nuevo('text/html', { codificacion: 'deflate' });
+      const sal = await correr(rw, [cuerpo.subarray(0, 5), cuerpo.subarray(5)]);
+      expect(sal.toString()).toBe(`<a href="https://${h}/x">ok</a>`);
+    }
+  });
   it('un gzip corrupto da error en el flujo', async () => {
     const { rw } = nuevo('text/html', { codificacion: 'gzip' });
     await expect(correr(rw, [Buffer.from('esto no es gzip')])).rejects.toThrow();
@@ -98,6 +106,15 @@ describe('reescritor: atributos HTML', () => {
     expect(hermano).toMatch(/^https:\/\/p-[0-9a-f]{10}\.puerta\.test\/x\.png$/);
     expect(texto).toContain(`src="${hermano}"`);
     expect(texto).toContain('href="https://malo.net/y"');
+  });
+
+  it('url sin esquema usa el esquema del origen real indicado', async () => {
+    const o = new Origenes('puerta.test', secreto, [sis('a', 'http://panel.cliente.com:8080/')]);
+    const mapa = mapaDe(o, 'a');
+    const rw = reescritor({ tipo: 'text/html', codificacion: undefined, mapa, origenReal: 'http://panel.cliente.com:8080/' })!;
+    const sal = (await correr(rw, ['<script src="//api.cliente.com/x.js" integrity="sha256-Z"></script>'])).toString();
+    const hp = mapa.aPuerta('http://api.cliente.com/')!.replace('https://', '').replace(/\/$/, '');
+    expect(sal).toBe(`<script src="//${hp}/x.js"></script>`);
   });
 
   it('url sin esquema en atributo asigna el hermano y se traduce', async () => {
@@ -179,14 +196,41 @@ describe('reescritor: texto en flujo', () => {
   });
 
   it('forma escapada y codificada partida en cada posicion', async () => {
-    const formas = ['{"u":"https:\\/\\/panel.cliente.com:2083\\/x"}', 'q=https%3A%2F%2Fpanel.cliente.com%3A2083%2Fx&z=1'];
+    const formas = [
+      (h: string) => ['{"u":"https:\\/\\/panel.cliente.com:2083\\/x"}', `{"u":"https:\\/\\/${h}\\/x"}`],
+      (h: string) => ['q=https%3A%2F%2Fpanel.cliente.com%3A2083%2Fx&z=1', `q=https%3A%2F%2F${h}%2Fx&z=1`],
+    ];
     for (const f of formas) {
-      const entrada = Buffer.from(f);
-      for (let i = 0; i <= entrada.length; i++) {
-        const { rw } = nuevo('application/json');
-        const sal = (await correr(rw, [entrada.subarray(0, i), entrada.subarray(i)])).toString();
-        expect(sal, `${f} corte ${i}`).not.toContain('panel.cliente.com');
-        expect(sal.length).toBeLessThan(f.length + 10);
+      const [entrada, _] = f('');
+      const buf = Buffer.from(entrada!);
+      for (let i = 0; i <= buf.length; i++) {
+        const { rw, h } = nuevo('application/json');
+        const sal = (await correr(rw, [buf.subarray(0, i), buf.subarray(i)])).toString();
+        expect(sal, `${entrada} corte ${i}`).toBe(f(h)[1]);
+      }
+    }
+  });
+
+  it('origen dentro de un atributo html partido en cada posicion', async () => {
+    const entrada = Buffer.from('<a href="https://panel.cliente.com:2083/x" title="t">z</a>');
+    for (let i = 0; i <= entrada.length; i++) {
+      const { rw, h } = nuevo('text/html');
+      const sal = await correr(rw, [entrada.subarray(0, i), entrada.subarray(i)]);
+      expect(sal.toString(), `corte ${i}`).toBe(`<a href="https://${h}/x" title="t">z</a>`);
+    }
+  });
+
+  it('racha sin separadores mayor que la ventana con un origen', async () => {
+    const largo = 'a'.repeat(3000);
+    const casos = [`x https://panel.cliente.com:2083/${largo} y`, `${largo}https://panel.cliente.com:2083/z y`];
+    for (const c of casos) {
+      const b = Buffer.from(c);
+      for (const paso of [700, 1]) {
+        const { rw, h } = nuevo('text/css');
+        const trozos: Buffer[] = [];
+        for (let i = 0; i < b.length; i += paso) trozos.push(b.subarray(i, i + paso));
+        const sal = (await correr(rw, trozos)).toString();
+        expect(sal).toBe(c.replace('panel.cliente.com:2083', h));
       }
     }
   });
@@ -259,6 +303,25 @@ describe('reescritor: bytes fuera de ASCII', () => {
     const { rw } = nuevo('text/html');
     const sal = await correr(rw, [html.subarray(0, 50), html.subarray(50, 200), html.subarray(200)]);
     expect(sal.equals(html)).toBe(true);
+  });
+});
+
+describe('reescritor: contrapresion', () => {
+  it('con compresion, el cuerpo descomprimido no se acumula si el consumidor no lee', async () => {
+    const gz = gzipSync(Buffer.alloc(64 * 1024 * 1024, 97));
+    expect(gz.length).toBeLessThan(1024 * 1024);
+    const { rw } = nuevo('text/css', { codificacion: 'gzip' });
+    rw.write(gz);
+    rw.end();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(rw.readableLength).toBeLessThan(4 * 1024 * 1024);
+    let total = 0;
+    await new Promise<void>((resolver, rechazar) => {
+      rw.on('data', (d: Buffer) => (total += d.length));
+      rw.on('end', resolver);
+      rw.on('error', rechazar);
+    });
+    expect(total).toBe(64 * 1024 * 1024);
   });
 });
 
