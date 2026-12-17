@@ -342,7 +342,8 @@ describe('telefono en Chromium con autenticador virtual', () => {
       isError?: boolean;
     }>;
     await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
-    await pagina.getByText('Lo pide la IA. Si no lo esperabas, recházalo.').waitFor({ timeout: ESPERA });
+    await pagina.getByText('Dice venir de la IA (', { exact: false }).waitFor({ timeout: ESPERA });
+    await pagina.getByText('Este origen lo declara quien pide; si no lo esperabas, rechaza.').waitFor({ timeout: ESPERA });
     // mientras la solicitud esta abierta, nada corrio
     expect(usos).toEqual([]);
     await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();

@@ -1,7 +1,7 @@
 // Pantallas del telefono (spec 4.1). Solo DOM con textContent: nada del agente se interpreta como HTML.
 // Sin estilos en linea (la CSP no los permite): todo por clases de estilo.css.
 import type { Estado } from './logica.js';
-import { hora, textoQuien, textoSolicitud, vigencia, AVISO_VENCIDA } from './logica.js';
+import { hora, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN, AVISO_VENCIDA } from './logica.js';
 import type { Pendiente } from './telefono.js';
 
 type Hijo = Node | string | null | undefined | false;
@@ -285,7 +285,7 @@ export function pantallaDetalle(o: {
   const volver = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
   volver.addEventListener('click', o.alVolver);
   const filas: Array<[string, string]> = [
-    ['Lo pide', textoQuien(s.quien)],
+    ['Origen', textoQuien(s.quien)],
     ['Pedida a las', hora(s.creada)],
     ['La solicitud vence', `${hora(s.vence)}${v.viva ? ` (${minutos(v.restanteMs)})` : ''}`],
     ...t.lineas,
@@ -297,7 +297,7 @@ export function pantallaDetalle(o: {
     el('p', { class: 'eti' }, s.tipo === 'desbloquear' ? 'Abrir' : s.tipo === 'generar' ? 'Crear' : s.tipo === 'agregar' ? 'Guardar' : 'Permiso'),
     el('h1', {}, t.titulo),
     el('dl', { class: 'filas caja' }, ...filas.map(([k, val]) => el('div', {}, el('dt', {}, k), el('dd', {}, val)))),
-    s.quien.startsWith('mcp@') ? el('p', { class: 'aviso' }, 'Lo pide la IA. Si no lo esperabas, recházalo.') : null,
+    el('p', { class: 'aviso' }, AVISO_ORIGEN),
     v.viva ? null : el('p', { class: 'alerta' }, AVISO_VENCIDA),
     err,
     v.viva ? boton('Aprobar con mi huella', 'btn', o.alAprobar, err) : null,

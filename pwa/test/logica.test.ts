@@ -3,6 +3,7 @@ import { b64u, deB64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { codificarSolicitud, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import {
+  AVISO_ORIGEN,
   armarControl,
   armarEmparejar,
   armarRespuestaAprobar,
@@ -109,8 +110,8 @@ describe('textos de las solicitudes', () => {
       ['Tipo', 'ssh'],
       ['Destino', 'd\uFFFDz\uFFFD'],
     ]);
-    expect(textoQuien('mcp@vps\u202E1')).toBe('La IA (MCP) en vps\uFFFD1');
-    expect(textoQuien('otro\u2067')).toBe('otro\uFFFD');
+    expect(textoQuien('mcp@vps\u202E1')).toBe('Dice venir de la IA (vps\uFFFD1)');
+    expect(textoQuien('otro\u2067')).toBe('Dice venir de «otro\uFFFD»');
     // invisibles de ancho cero, BOM y separadores de linea y parrafo
     expect(textoSolicitud(sol('desbloquear', { alias: 'a\u200Bb\u200Cc\u200Dd\uFEFFe\u2028f\u2029g' })).titulo).toBe(
       'Abrir la bóveda y permitir usar «a\uFFFDb\uFFFDc\uFFFDd\uFFFDe\uFFFDf\uFFFDg»',
@@ -122,9 +123,11 @@ describe('textos de las solicitudes', () => {
   });
 
   it('quien lo pide', () => {
-    expect(textoQuien('mcp@vps1')).toBe('La IA (MCP) en vps1');
-    expect(textoQuien('cli@vps1')).toBe('La terminal en vps1');
-    expect(textoQuien('otro')).toBe('otro');
+    // lo declara quien pide: no se muestra como un hecho
+    expect(textoQuien('mcp@vps1')).toBe('Dice venir de la IA (vps1)');
+    expect(textoQuien('cli@vps1')).toBe('Dice venir de la terminal en vps1');
+    expect(textoQuien('otro')).toBe('Dice venir de «otro»');
+    expect(AVISO_ORIGEN).toBe('Este origen lo declara quien pide; si no lo esperabas, rechaza.');
   });
 
   it('una solicitud vencida no se deja aprobar', () => {
