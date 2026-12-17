@@ -82,6 +82,15 @@ describe('archivos fijos de instalar.sh', () => {
     expect(leer('santo-agente.service')).not.toContain('santo-relevo');
   });
 
+  it('preparar.sh falla si construir la PWA cambia pwa/HASH (lo servido debe ser lo publicado)', () => {
+    const p = leer('preparar.sh');
+    const construir = p.indexOf('(cd "$RAIZ/pwa" && npm run --silent construir)');
+    const comparar = p.indexOf('git -C "$RAIZ" diff --quiet --exit-code -- pwa/HASH');
+    expect(construir).toBeGreaterThan(0);
+    expect(comparar).toBeGreaterThan(construir);
+    expect(p.slice(comparar, p.indexOf('\n', comparar))).toContain('|| falla');
+  });
+
   it('el heredoc LANZADOR es identico byte a byte a lanzador-santo.sh', () => {
     expect(heredoc(leer('instalar.sh'), 'LANZADOR')).toBe(leer('lanzador-santo.sh'));
   });

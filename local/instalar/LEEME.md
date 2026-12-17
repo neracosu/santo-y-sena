@@ -19,7 +19,7 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 
 | Archivo | Quién lo corre | Qué hace |
 |---|---|---|
-| `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo`, `local` y `relevo`, construye la PWA (`pwa/dist`) y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/` y solo las dependencias de producción (`npm ci --omit=dev`). Al final prueba `santo ayuda` y que cargue el relevo desde esa carpeta. |
+| `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo`, `local` y `relevo`, construye la PWA (`pwa/dist`; se detiene si el build no da el `pwa/HASH` del repositorio) y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/` y solo las dependencias de producción (`npm ci --omit=dev`). Al final prueba `santo ayuda` y que cargue el relevo desde esa carpeta. |
 | `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo`, crea el usuario y el grupo, instala el servicio y lo arranca. Se puede repetir sin daño. |
 | `santo-agente.service` | (referencia) | La unidad de systemd del agente, endurecida. `instalar.sh` lleva una copia fija dentro y nunca lee este archivo; una prueba exige que las dos sean idénticas. |
 | `../../relevo/instalar/santo-relevo.service` | (referencia) | La unidad del relevo (teléfono aprobador), con el mismo endurecimiento y usuario propio `santo-relevo`. Igual que la otra: va fija dentro de `instalar.sh` y una prueba exige que sean idénticas. |
@@ -118,6 +118,22 @@ relevo van arriba del bloque de cPanel y la redirección a https sin `www` queda
 agrega `RewriteCond %{REQUEST_FILENAME} !-f`. Se comprueba con `https://santoysena.app/api/salud` (200),
 `https://santoysena.app/app/` (200) y que la landing siga en 200.
 
+### Comprobar que la PWA servida es la publicada
+
+`pwa/HASH` (en el repositorio) tiene el SHA-256 de `app.js` y `sw.js` tal como los construye el commit.
+`preparar.sh` se detiene si al construir la PWA ese archivo cambia: lo que se instala es lo publicado. Para
+comparar con lo que sirve santoysena.app (desde cualquier máquina, por ejemplo después de instalar o si algo
+te parece raro):
+
+```bash
+curl -fsS https://santoysena.app/app/app.js | sha256sum
+curl -fsS https://santoysena.app/app/sw.js | sha256sum
+cat pwa/HASH                     # en el commit que instalaste: los dos números deben coincidir
+```
+
+Si no coinciden, no apruebes nada en el teléfono hasta saber por qué (ver
+[Riesgos que quedan](#riesgos-que-quedan)).
+
 ## Desinstalar
 
 Como root, desde la copia de root (ver el paso 2):
@@ -160,6 +176,43 @@ santo bloquear                 # cierra la bóveda, borra los permisos y corta t
 santo estado                   # estado de la bóveda y de los permisos
 santo registro                 # los últimos usos
 ```
+
+### El teléfono aprobador
+
+Con un teléfono emparejado ya no hace falta escribir la frase para el día a día: el teléfono aprueba
+con tu huella. Sirve Chrome en Android o Safari en iOS 18 o superior (en el iPhone, la app instalada en la
+pantalla de inicio para recibir avisos). La frase sigue siendo el respaldo de todo.
+
+```bash
+/usr/local/bin/santo emparejar "Teléfono de Neri"   # frase; muestra un QR: lo abres con el teléfono,
+                                                     # pones la huella y escribes aquí los 6 dígitos que ves
+santo desbloquear              # sin --frase: llega una solicitud al teléfono y la apruebas con la huella
+santo desbloquear --frase      # el respaldo de siempre, con la frase
+santo dispositivos             # frase; los teléfonos emparejados y su identificador
+santo olvidar <id>             # frase; ese teléfono ya no abre la bóveda
+```
+
+- **Emparejar** exige la frase y el código que **escribes** tú (no basta un «sí»). Se pueden emparejar
+  varios teléfonos (cada uno tiene su ranura en la bóveda). Volver a emparejar un teléfono no borra su
+  emparejamiento anterior hasta que el nuevo termina; si el nuevo no termina en 10 minutos, vuelve el anterior.
+- **Desbloquear**: un uso de la IA con la bóveda bloqueada pide al teléfono abrirla y, con el mismo aviso,
+  el permiso de esa credencial.
+- **Permisos**: un uso sin permiso (de la IA o tuyo) pide la aprobación al teléfono y espera hasta 60 s.
+  Aprobado, el permiso vale **hasta que la bóveda se bloquee** (8 h desde que se abrió o 2 h sin uso). Si
+  no llega a tiempo: «Pedí aprobación en tu teléfono; vuelve a intentar». `santo permitir` sigue
+  funcionando con la frase. Desde el teléfono puedes revocar un permiso o bloquear la bóveda sin huella.
+- **Antifatiga**: como mucho 3 solicitudes pendientes, 20 s entre dos del mismo alias y, tras 3 rechazos
+  seguidos, 10 minutos sin pedir nada (se avisa en la terminal y queda en el registro).
+- **Guardar**: con la bóveda abierta, `santo agregar` se aprueba en el teléfono, sin frase.
+- **Generar**: `santo generar mysql <alias-cpanel> [<alias-nuevo>] --usuario <n> --base <b> [--solo-lectura]`
+  crea el usuario MySQL por cPanel tras tu aprobación; la clave la ves **una sola vez** en el teléfono
+  que aprobó (con tu huella) y queda guardada en la bóveda.
+- **Mira de dónde dice venir.** Cada solicitud muestra «Dice venir de la terminal en …» o «Dice venir de
+  la IA (…)»: lo declara quien pide y la IA puede decir que es la terminal. Si no esperabas esa
+  solicitud, recházala.
+- Abre la app del teléfono al menos una vez al mes: el relevo borra los buzones que nadie lee en 30 días
+  (al abrirla, el teléfono lo registra de nuevo). Si el teléfono no recibe nada, ábrela.
+- Sin relevo o sin teléfono, todo sigue con la frase: `santo desbloquear --frase` y `santo permitir`.
 
 ### Conectar la IA (Claude Code)
 
@@ -227,6 +280,30 @@ Lo que santo **no** cubre en este nivel, dicho sin rodeos:
   alias `-` rechazadas); si pasa, `micuenta` está comprometido.
 - **Las «bases permitidas» de MySQL no son control de acceso.** Lo que el SQL puede leer o cambiar
   lo deciden los `GRANT` del usuario MySQL (ver [MySQL](#mysql)). Un usuario MySQL por credencial.
+
+Con el teléfono aprobador (fase 1b):
+
+- **Una PWA alterada.** La app del teléfono la sirve el relevo desde santoysena.app. Si alguien cambiara
+  lo que se sirve (el relevo o el sitio comprometidos), al aprobar algo legítimo podría quedarse con la
+  llave del teléfono y abrir la bóveda. Lo acotan la CSP, la passkey obligatoria y el HASH publicado:
+  compáralo con lo servido (ver [Comprobar que la PWA servida es la publicada](#comprobar-que-la-pwa-servida-es-la-publicada)).
+  Lo cierra una app instalada (fase 2).
+- **La passkey se sincroniza con tu cuenta de Google.** Proteger esa cuenta es parte de proteger la bóveda:
+  usa la verificación en dos pasos. La passkey sola, en otro aparato, no abre la bóveda (las llaves del
+  teléfono no salen de él), pero la cuenta de Google tomada junto con un teléfono emparejado sí.
+- **Guarda la frase fuera del servidor** (en papel o en tu gestor de contraseñas). Si pierdes los
+  teléfonos y la frase, pierdes la bóveda.
+- **Olvidar un teléfono no cambia la llave de la bóveda.** `santo olvidar` quita su ranura de la bóveda y
+  del `.bak`, pero tus respaldos anteriores la conservan: si perdiste el teléfono, bórralos.
+- **El origen de una solicitud lo declara quien pide.** «Dice venir de la terminal» puede ser la IA.
+  Rechaza lo que no esperabas.
+- **El relevo ve metadatos.** No ve qué se pide, las claves ni el código de emparejar, pero sí cuándo llega
+  cada mensaje y a qué buzón, de qué tipo es (solicitud, respuesta, estado...), desde qué IP, cuándo lee
+  cada dueño y las suscripciones de avisos. Los avisos que leen Google o Apple solo dicen «Hay algo que
+  aprobar» o «Llegó una clave generada».
+- **Disponibilidad.** El relevo es público y tiene topes (64 buzones, 50 mensajes por buzón, 30 mensajes
+  por minuto por IP): alguien que los llene puede dejar sin avisos al teléfono un rato. La frase sigue
+  funcionando siempre.
 
 ## Si algo falla
 

@@ -63,6 +63,9 @@ echo "== 4/7 Construir la PWA"
 for f in index.html app.js sw.js; do
   [ -f "$RAIZ/pwa/dist/$f" ] || falla "la PWA no dejó dist/$f"
 done
+# el build tiene que dar el HASH publicado en el repo: si no, lo que se serviria no es lo que se puede comparar
+command -v git > /dev/null || falla "hace falta git para comparar pwa/HASH."
+git -C "$RAIZ" diff --quiet --exit-code -- pwa/HASH || falla "construir la PWA cambió pwa/HASH: el build no corresponde al HASH publicado. Revisa el cambio (git diff pwa/HASH) y commitéalo antes de instalar."
 
 echo "== 5/7 Armar $STAGING"
 # solo se borra una carpeta que ya fue de preparacion (tiene la marca) o que esta vacia
