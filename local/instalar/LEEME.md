@@ -19,9 +19,11 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 
 | Archivo | Quién lo corre | Qué hace |
 |---|---|---|
-| `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo` y `local` y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/` y solo las dependencias de producción (`npm ci --omit=dev`). Al final prueba `santo ayuda` desde esa carpeta. |
+| `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo`, `local` y `relevo`, construye la PWA (`pwa/dist`) y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/` y solo las dependencias de producción (`npm ci --omit=dev`). Al final prueba `santo ayuda` y que cargue el relevo desde esa carpeta. |
 | `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo`, crea el usuario y el grupo, instala el servicio y lo arranca. Se puede repetir sin daño. |
 | `santo-agente.service` | (referencia) | La unidad de systemd del agente, endurecida. `instalar.sh` lleva una copia fija dentro y nunca lee este archivo; una prueba exige que las dos sean idénticas. |
+| `../../relevo/instalar/santo-relevo.service` | (referencia) | La unidad del relevo (teléfono aprobador), con el mismo endurecimiento y usuario propio `santo-relevo`. Igual que la otra: va fija dentro de `instalar.sh` y una prueba exige que sean idénticas. |
+| `../../relevo/instalar/htaccess-santoysena.app` | `micuenta` (sin root) | El `.htaccess` de `~/public_html/santoysena.app/`: la redirección a https sin `www` de hoy más `/api/` y `/app/` hacia el relevo (`127.0.0.1:3050`), arriba del bloque de cPanel. `instalar.sh` no lo toca: se copia a mano. |
 | `lanzador-santo.sh` | (referencia) | El lanzador `/usr/local/bin/santo`. Igual que la unidad: va fijo dentro de `instalar.sh` y una prueba exige que sean idénticos. |
 | `desinstalar.sh` | root | Quita el servicio y el programa. Pregunta aparte antes de borrar la bóveda y el usuario. |
 
@@ -76,7 +78,13 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
       reinicia (la bóveda queda bloqueada).
    6. Comprueba como `micuenta` que `santo estado` responde. Si todavía no hay bóveda, termina
       pidiéndote que la crees **ya** (ver el paso 4 de abajo).
-   7. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
+   7. (Fase 1b, el relevo) Crea el usuario de sistema `santo-relevo` (hogar `/var/lib/santo-relevo`,
+      `700`; no está en `santo-uso`), genera las llaves VAPID en `/var/lib/santo-relevo/vapid.json`
+      (`600`, dueño `santo-relevo`) solo si no existen, instala `santo-relevo.service`, la arranca y
+      comprueba `http://127.0.0.1:3050/api/salud` y `/api/vapid`. Esos pasos van antes de la
+      comprobación de `santo estado` del punto anterior, que es lo último que corre. Escucha solo en
+      `127.0.0.1:3050`; para verlo desde internet falta el `.htaccess` (ver abajo).
+   8. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
       `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`.
 
    **Una vez instalado**, el programa en `/opt/santo` y `/usr/local/bin/santo` es de root: un sitio
@@ -98,6 +106,14 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 Para actualizar: repetir 1 y 2 (copiando de nuevo los scripts a `/root/santo-instalar`). Si hubo
 cambios, después hay que desbloquear de nuevo.
 
+## El `.htaccess` de santoysena.app (relevo)
+
+Lo aplica `micuenta`, sin root: copiar `relevo/instalar/htaccess-santoysena.app` a
+`~/public_html/santoysena.app/.htaccess` (guardando antes una copia del actual). Las reglas del
+relevo van arriba del bloque de cPanel y la redirección a https sin `www` queda igual. Nunca se
+agrega `RewriteCond %{REQUEST_FILENAME} !-f`. Se comprueba con `https://santoysena.app/api/salud` (200),
+`https://santoysena.app/app/` (200) y que la landing siga en 200.
+
 ## Desinstalar
 
 Como root, desde la copia de root (ver el paso 2):
@@ -106,10 +122,12 @@ Como root, desde la copia de root (ver el paso 2):
 /root/santo-instalar/desinstalar.sh
 ```
 
-Detiene y deshabilita el servicio y borra `/opt/santo`, `/usr/local/bin/santo` y la unidad. Luego
-pregunta **aparte** si borra `/var/lib/santo` (la bóveda: se pierden las credenciales) y si borra el
-usuario `santo` y el grupo `santo-uso` (el usuario solo se borra si es el que creó `instalar.sh`:
-de sistema, sin shell y con hogar `/var/lib/santo`). Si agregaste `/run/santo` a CageFS, quítalo a mano.
+Detiene y deshabilita el agente y el relevo y borra `/opt/santo`, `/usr/local/bin/santo` y las dos
+unidades. Luego pregunta **aparte** si borra `/var/lib/santo` (la bóveda: se pierden las credenciales),
+si borra `/var/lib/santo-relevo` (buzones y llaves VAPID: los teléfonos emparejados dejan de servir) y
+si borra el usuario `santo` y el grupo `santo-uso` (el usuario solo se borra si es el que creó `instalar.sh`:
+de sistema, sin shell y con hogar `/var/lib/santo`). El usuario `santo-relevo` se pregunta aparte. Si agregaste `/run/santo` a CageFS, quítalo a mano, y
+quita las reglas `/api` y `/app` del `.htaccess` de santoysena.app.
 
 ## Uso diario
 
@@ -211,4 +229,6 @@ Lo que santo **no** cubre en este nivel, dicho sin rodeos:
 - `systemctl status santo-agente` y `journalctl -u santo-agente -n 50 --no-pager` (como root).
 - «No se pudo conectar con el agente»: revisa que el servicio esté activo, que `id` muestre
   `santo-uso` (si no, entra de nuevo por SSH) y que `ls -l /run/santo` funcione como `micuenta`
-  (si no, es CageFS: ver el paso 7).
+  (si no, es CageFS: ver el paso 8).
+- El relevo: `systemctl status santo-relevo` y `journalctl -u santo-relevo -n 50 --no-pager` (como root);
+  `curl -fsS http://127.0.0.1:3050/api/salud` debe dar `{"ok":true}`.

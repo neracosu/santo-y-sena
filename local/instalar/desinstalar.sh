@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # desinstalar.sh: quita santo del servidor. Se corre como root.
-# Detiene y deshabilita el servicio y borra /opt/santo, /usr/local/bin/santo y la unidad.
-# La boveda (/var/lib/santo) y el usuario/grupo se borran solo si se confirma aparte.
+# Detiene y deshabilita el agente y el relevo y borra /opt/santo, /usr/local/bin/santo y las unidades.
+# La boveda (/var/lib/santo), los datos del relevo (/var/lib/santo-relevo) y los usuarios/grupo se
+# borran solo si se confirma aparte.
 set -euo pipefail
 
 USUARIO=santo
@@ -11,6 +12,10 @@ DESTINO=/opt/santo
 LANZADOR=/usr/local/bin/santo
 UNIDAD=santo-agente.service
 RUTA_UNIDAD=/etc/systemd/system/$UNIDAD
+USUARIO_RELEVO=santo-relevo
+HOGAR_RELEVO=/var/lib/santo-relevo
+UNIDAD_RELEVO=santo-relevo.service
+RUTA_UNIDAD_RELEVO=/etc/systemd/system/$UNIDAD_RELEVO
 
 falla() {
   echo "desinstalar.sh: $*" >&2
@@ -38,15 +43,16 @@ done
 SYS_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { print $2 }' /etc/login.defs 2> /dev/null || true)"
 case "$SYS_UID_MAX" in '' | *[!0-9]*) SYS_UID_MAX=999 ;; esac
 
-# 0 si el usuario santo es el que crea instalar.sh: de sistema, sin shell, hogar /var/lib/santo
+# 0 si el usuario es el que crea instalar.sh: de sistema, sin shell, con su hogar
+# es_nuestro_usuario <nombre> <hogar>
 es_nuestro_usuario() {
-  local nombre clave uid gid gecos home shell
-  IFS=: read -r nombre clave uid gid gecos home shell <<< "$(getent passwd "$USUARIO")"
+  local u="$1" h="$2" nombre clave uid gid gecos home shell
+  IFS=: read -r nombre clave uid gid gecos home shell <<< "$(getent passwd "$u")"
   case "$uid" in '' | *[!0-9]*) return 1 ;; esac
   [ "$uid" -gt 0 ] && [ "$uid" -le "$SYS_UID_MAX" ] || return 1
-  [ "$home" = "$HOGAR" ] || return 1
+  [ "$home" = "$h" ] || return 1
   case "$shell" in /usr/sbin/nologin | /bin/false) ;; *) return 1 ;; esac
-  [ "$(id -gn "$USUARIO")" = "$USUARIO" ]
+  [ "$(id -gn "$u")" = "$u" ]
 }
 
 # pregunta "texto": 0 si la respuesta es si
@@ -59,7 +65,7 @@ pregunta() {
   esac
 }
 
-echo "Se va a detener y deshabilitar $UNIDAD y borrar $DESTINO, $LANZADOR y $RUTA_UNIDAD."
+echo "Se va a detener y deshabilitar $UNIDAD y $UNIDAD_RELEVO y borrar $DESTINO, $LANZADOR, $RUTA_UNIDAD y $RUTA_UNIDAD_RELEVO."
 pregunta "¿Seguir?" || { echo "Cancelado."; exit 1; }
 
 if [ -f "$RUTA_UNIDAD" ]; then
@@ -70,6 +76,16 @@ if [ -f "$RUTA_UNIDAD" ]; then
   echo "Servicio detenido y unidad borrada."
 else
   echo "No había unidad instalada."
+fi
+
+if [ -f "$RUTA_UNIDAD_RELEVO" ]; then
+  systemctl disable --now "$UNIDAD_RELEVO" || true
+  rm -f "$RUTA_UNIDAD_RELEVO"
+  systemctl daemon-reload
+  systemctl reset-failed "$UNIDAD_RELEVO" 2> /dev/null || true
+  echo "Relevo detenido y unidad borrada."
+else
+  echo "No había unidad del relevo instalada."
 fi
 
 # el lanzador de instalar.sh (archivo de root que llama a /opt/santo) o el enlace de versiones viejas
@@ -105,10 +121,24 @@ elif [ -d "$HOGAR" ]; then
 fi
 
 echo
+if [ -L "$HOGAR_RELEVO" ]; then
+  echo "AVISO: $HOGAR_RELEVO es un enlace; no se toca."
+elif [ -d "$HOGAR_RELEVO" ]; then
+  echo "Los datos del relevo están en $HOGAR_RELEVO (buzones y llaves VAPID)."
+  echo "Borrarlos invalida los teléfonos emparejados y los avisos ya suscritos."
+  if pregunta "¿Borrar $HOGAR_RELEVO?"; then
+    rm -rf "$HOGAR_RELEVO"
+    echo "Borrado $HOGAR_RELEVO."
+  else
+    echo "Se conserva $HOGAR_RELEVO."
+  fi
+fi
+
+echo
 if id "$USUARIO" > /dev/null 2>&1 || getent group "$GRUPO_USO" > /dev/null; then
   if pregunta "¿Borrar el usuario $USUARIO y el grupo $GRUPO_USO?"; then
     if id "$USUARIO" > /dev/null 2>&1; then
-      if es_nuestro_usuario; then
+      if es_nuestro_usuario "$USUARIO" "$HOGAR"; then
         userdel "$USUARIO"
         echo "Borrado el usuario $USUARIO."
       else
@@ -123,6 +153,22 @@ if id "$USUARIO" > /dev/null 2>&1 || getent group "$GRUPO_USO" > /dev/null; then
     echo "Se conservan el usuario y el grupo."
   fi
 fi
+
+echo
+if id "$USUARIO_RELEVO" > /dev/null 2>&1; then
+  if pregunta "¿Borrar el usuario $USUARIO_RELEVO?"; then
+    if es_nuestro_usuario "$USUARIO_RELEVO" "$HOGAR_RELEVO"; then
+      userdel "$USUARIO_RELEVO"
+      echo "Borrado el usuario $USUARIO_RELEVO."
+    else
+      echo "AVISO: el usuario $USUARIO_RELEVO no es el que crea instalar.sh (uid, shell u hogar distintos); no se borra. Revísalo a mano."
+    fi
+  else
+    echo "Se conserva el usuario $USUARIO_RELEVO."
+  fi
+fi
+
+echo "Recuerda quitar a mano las reglas /api y /app del .htaccess de santoysena.app (relevo/instalar/htaccess-santoysena.app)."
 
 if [ -f /etc/cagefs/cagefs.mp ] && grep -qx '/run/santo' /etc/cagefs/cagefs.mp; then
   echo

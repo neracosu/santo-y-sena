@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 const leer = (n: string) => readFileSync(new URL(`../instalar/${n}`, import.meta.url), 'utf8');
+const leerRelevo = (n: string) => readFileSync(new URL(`../../relevo/instalar/${n}`, import.meta.url), 'utf8');
 
 // instalar.sh lleva la unidad y el lanzador fijos en heredocs; los archivos del repo son las copias de referencia
 function heredoc(script: string, marca: string): string {
@@ -16,6 +17,59 @@ function heredoc(script: string, marca: string): string {
 describe('archivos fijos de instalar.sh', () => {
   it('el heredoc UNIDAD es identico byte a byte a santo-agente.service', () => {
     expect(heredoc(leer('instalar.sh'), 'UNIDAD')).toBe(leer('santo-agente.service'));
+  });
+
+  it('el heredoc UNIDAD_RELEVO es identico byte a byte a santo-relevo.service', () => {
+    expect(heredoc(leer('instalar.sh'), 'UNIDAD_RELEVO')).toBe(leerRelevo('santo-relevo.service'));
+  });
+
+  it('la unidad del relevo: usuario propio, mismo endurecimiento, sin AF_UNIX y con sus rutas', () => {
+    const lineas = leerRelevo('santo-relevo.service').split('\n');
+    for (const o of [
+      'User=santo-relevo',
+      'Group=santo-relevo',
+      'StateDirectory=santo-relevo',
+      'StateDirectoryMode=0700',
+      'ReadWritePaths=/var/lib/santo-relevo',
+      'ExecStart=/usr/bin/node /opt/santo/relevo/bin/relevo.mjs',
+      'Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist',
+      'NoNewPrivileges=yes',
+      'ProtectSystem=strict',
+      'ProtectHome=yes',
+      'ProtectProc=invisible',
+      'CapabilityBoundingSet=',
+      'RestrictNamespaces=yes',
+      'RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK',
+      'SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect',
+      'SystemCallErrorNumber=EPERM',
+      'SystemCallArchitectures=native',
+    ]) {
+      expect(lineas).toContain(o);
+    }
+    expect(lineas.join('\n')).not.toMatch(/^RuntimeDirectory/m);
+    expect(lineas.join('\n')).not.toMatch(/^SupplementaryGroups/m);
+  });
+
+  it('el .htaccess de santoysena.app: redireccion de hoy, proxy arriba del bloque de cPanel y sin condicion de archivo', () => {
+    const h = leerRelevo('htaccess-santoysena.app');
+    const reglas = h.split('\n').filter((l) => /^(Rewrite|<IfModule)/.test(l));
+    expect(reglas).toEqual([
+      'RewriteEngine On',
+      'RewriteCond %{HTTPS} !=on [OR]',
+      'RewriteCond %{HTTP_HOST} !^santoysena\\.app$ [NC]',
+      'RewriteRule ^ https://santoysena.app%{REQUEST_URI} [R=301,L]',
+      'RewriteRule ^app$ https://santoysena.app/app/ [R=301,L]',
+      'RewriteRule ^api/(.*)$ http://127.0.0.1:3050/api/$1 [P,L]',
+      'RewriteRule ^app/(.*)$ http://127.0.0.1:3050/app/$1 [P,L]',
+      '<IfModule mime_module>',
+    ]);
+    expect(h).not.toContain('REQUEST_FILENAME');
+    expect(h.indexOf('[P,L]')).toBeLessThan(h.indexOf('BEGIN cPanel'));
+  });
+
+  it('el lanzador y el instalador siguen sin tocar la unidad del agente (agente y relevo son archivos distintos)', () => {
+    expect(leer('instalar.sh')).toContain('RUTA_UNIDAD_RELEVO');
+    expect(leer('santo-agente.service')).not.toContain('santo-relevo');
   });
 
   it('el heredoc LANZADOR es identico byte a byte a lanzador-santo.sh', () => {

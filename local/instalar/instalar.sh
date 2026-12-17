@@ -4,9 +4,9 @@
 # Muestra cada paso y pide confirmacion antes de hacerlo, salvo con --si.
 #
 # Este script debe correr desde una carpeta bajo /root (copiarlo antes, ver LEEME.md). La
-# unidad de systemd y el lanzador /usr/local/bin/santo van fijos aqui dentro (unidad_fijada,
-# lanzador_fijado); santo-agente.service y lanzador-santo.sh en el repo son solo las copias de
-# referencia y una prueba de vitest exige que sean identicas. La carpeta de preparacion es de micuenta: se lee como micuenta (tar),
+# unidades de systemd y el lanzador /usr/local/bin/santo van fijos aqui dentro (unidad_fijada,
+# unidad_relevo_fijada, lanzador_fijado); santo-agente.service, relevo/instalar/santo-relevo.service
+# y lanzador-santo.sh en el repo son solo las copias de referencia y una prueba de vitest exige que sean identicas. La carpeta de preparacion es de micuenta: se lee como micuenta (tar),
 # se arma aparte en /opt/santo.nuevo, se revisa y normaliza, y solo entonces reemplaza
 # /opt/santo. Nunca se hace chmod/chown a traves de un enlace.
 #
@@ -25,6 +25,14 @@ LANZADOR=/usr/local/bin/santo
 UNIDAD=santo-agente.service
 RUTA_UNIDAD=/etc/systemd/system/$UNIDAD
 SOCKET=/run/santo/agente.sock
+
+# el relevo (fase 1b): usuario propio, sin acceso a la boveda del agente
+USUARIO_RELEVO=santo-relevo
+HOGAR_RELEVO=/var/lib/santo-relevo
+UNIDAD_RELEVO=santo-relevo.service
+RUTA_UNIDAD_RELEVO=/etc/systemd/system/$UNIDAD_RELEVO
+VAPID=$HOGAR_RELEVO/vapid.json
+URL_RELEVO=http://127.0.0.1:3050
 
 falla() {
   echo "instalar.sh: $*" >&2
@@ -136,6 +144,69 @@ WantedBy=multi-user.target
 UNIDAD
 }
 
+# la unidad del relevo, fija: nunca se lee de un archivo
+unidad_relevo_fijada() {
+  cat << 'UNIDAD_RELEVO'
+# Servicio del relevo de Santo y Sena: buzones cifrados y aviso push entre el agente y el telefono.
+# instalar.sh lleva este mismo texto fijo (heredoc UNIDAD_RELEVO) y lo escribe en /etc/systemd/system/;
+# este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
+# Escucha solo en 127.0.0.1:3050; Apache lo expone en santoysena.app/api/ y /app/.
+[Unit]
+Description=Santo y Sena: relevo de aprobaciones (buzones y Web Push)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=santo-relevo
+Group=santo-relevo
+Environment=HOME=/var/lib/santo-relevo NODE_ENV=production
+Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist
+# /usr/bin/node existe en este servidor (enlace a nsolid)
+ExecStart=/usr/bin/node /opt/santo/relevo/bin/relevo.mjs
+Restart=on-failure
+RestartSec=5
+
+StateDirectory=santo-relevo
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/santo-relevo
+UMask=0077
+LimitCORE=0
+
+# Mismo endurecimiento que santo-agente.service. Sin MemoryDenyWriteExecute (el JIT de Node necesita
+# W+X) ni ProcSubset=pid (Node lee /proc/meminfo y otros). Sin AF_UNIX: el relevo no abre sockets de
+# archivo; sale a internet solo por https para el aviso Web Push.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_NETLINK: getaddrinfo de Node lo usa para resolver nombres con AI_ADDRCONFIG
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# @system-service ya trae @process y @network-io; pkey_* lo pide V8 al arrancar. Lo que quede
+# fuera falla con EPERM en vez de matar el proceso.
+SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+UNIDAD_RELEVO
+}
+
 # el lanzador /usr/local/bin/santo, fijo: limpia el entorno antes de llamar a node (I2)
 lanzador_fijado() {
   cat << 'LANZADOR'
@@ -151,18 +222,19 @@ LANZADOR
 SYS_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { print $2 }' /etc/login.defs 2> /dev/null || true)"
 case "$SYS_UID_MAX" in '' | *[!0-9]*) SYS_UID_MAX=999 ;; esac
 
-# un usuario santo existente debe ser el nuestro: de sistema, sin shell, hogar /var/lib/santo
+# un usuario existente (santo o santo-relevo) debe ser el nuestro: de sistema, sin shell, con su hogar
+# comprobar_usuario <nombre> <hogar>
 comprobar_usuario() {
-  local nombre clave uid gid gecos home shell
-  IFS=: read -r nombre clave uid gid gecos home shell <<< "$(getent passwd "$USUARIO")"
+  local u="$1" h="$2" nombre clave uid gid gecos home shell
+  IFS=: read -r nombre clave uid gid gecos home shell <<< "$(getent passwd "$u")"
   [ "$uid" -gt 0 ] && [ "$uid" -le "$SYS_UID_MAX" ] ||
-    falla "el usuario $USUARIO existe con uid $uid (debe ser de sistema, 1..$SYS_UID_MAX). Revísalo a mano."
-  [ "$home" = "$HOGAR" ] || falla "el usuario $USUARIO existe con hogar $home (debe ser $HOGAR). Revísalo a mano."
+    falla "el usuario $u existe con uid $uid (debe ser de sistema, 1..$SYS_UID_MAX). Revísalo a mano."
+  [ "$home" = "$h" ] || falla "el usuario $u existe con hogar $home (debe ser $h). Revísalo a mano."
   case "$shell" in
     /usr/sbin/nologin | /bin/false) ;;
-    *) falla "el usuario $USUARIO existe con shell $shell (debe ser /usr/sbin/nologin o /bin/false). Revísalo a mano." ;;
+    *) falla "el usuario $u existe con shell $shell (debe ser /usr/sbin/nologin o /bin/false). Revísalo a mano." ;;
   esac
-  [ "$(id -gn "$USUARIO")" = "$USUARIO" ] || falla "el grupo principal de $USUARIO no es $USUARIO. Revísalo a mano."
+  [ "$(id -gn "$u")" = "$u" ] || falla "el grupo principal de $u no es $u. Revísalo a mano."
 }
 
 # un grupo santo-uso existente solo puede tener a micuenta y santo
@@ -182,7 +254,8 @@ comprobar_grupo() {
   [ -z "$primarios" ] || falla "hay usuarios con $GRUPO_USO como grupo principal: $primarios. Revísalo a mano."
 }
 
-if id "$USUARIO" > /dev/null 2>&1; then comprobar_usuario; fi
+if id "$USUARIO" > /dev/null 2>&1; then comprobar_usuario "$USUARIO" "$HOGAR"; fi
+if id "$USUARIO_RELEVO" > /dev/null 2>&1; then comprobar_usuario "$USUARIO_RELEVO" "$HOGAR_RELEVO"; fi
 if getent group "$GRUPO_USO" > /dev/null; then comprobar_grupo; fi
 id "$USUARIO_IA" > /dev/null 2>&1 || falla "no existe el usuario $USUARIO_IA"
 
@@ -192,7 +265,7 @@ DUENO="$(stat -c %U -- "$STAGING")"
 [ "$DUENO" != root ] || falla "la carpeta de preparación es de root; debe armarla $USUARIO_IA con preparar.sh."
 [ "$DUENO" = "$USUARIO_IA" ] || falla "la carpeta de preparación es de $DUENO; se espera $USUARIO_IA."
 # lo lee el dueno, no root: la marca de preparar.sh y las dependencias ya instaladas
-for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs; do
+for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs -d:relevo/node_modules -f:relevo/dist/servidor.js -f:relevo/dist/push.js -f:relevo/bin/relevo.mjs -f:pwa/dist/index.html -f:pwa/dist/app.js -f:pwa/dist/sw.js; do
   runuser -u "$DUENO" -- test "${f%%:*}" "$STAGING/${f#*:}" ||
     falla "falta $STAGING/${f#*:}: no es una carpeta de preparación completa (corre de nuevo preparar.sh)."
 done
@@ -204,7 +277,8 @@ fi
 # lo que se arma en /opt/santo.nuevo y los temporales se borran al salir, pase lo que pase
 TMP_UNIDAD=""
 TMP_LANZADOR=""
-trap 'rm -rf -- "$NUEVO"; [ -z "$TMP_UNIDAD" ] || rm -f -- "$TMP_UNIDAD"; [ -z "$TMP_LANZADOR" ] || rm -f -- "$TMP_LANZADOR"' EXIT
+TMP_UNIDAD_RELEVO=""
+trap 'rm -rf -- "$NUEVO"; [ -z "$TMP_UNIDAD" ] || rm -f -- "$TMP_UNIDAD"; [ -z "$TMP_UNIDAD_RELEVO" ] || rm -f -- "$TMP_UNIDAD_RELEVO"; [ -z "$TMP_LANZADOR" ] || rm -f -- "$TMP_LANZADOR"' EXIT
 
 N=0
 # paso "descripcion": la muestra y, sin --si, pide confirmacion
@@ -231,7 +305,7 @@ else
   useradd --system --user-group --home-dir "$HOGAR" --no-create-home --shell /usr/sbin/nologin "$USUARIO"
   echo "Creado el usuario $USUARIO."
 fi
-comprobar_usuario
+comprobar_usuario "$USUARIO" "$HOGAR"
 [ ! -L "$HOGAR" ] || falla "$HOGAR es un enlace; revísalo a mano."
 install -d -o "$USUARIO" -g "$USUARIO" -m 700 "$HOGAR"
 if [ -e "$HOGAR/.ssh" ]; then
@@ -256,7 +330,7 @@ done
 comprobar_grupo
 echo "Nota: las sesiones de $USUARIO_IA ya abiertas no ven el grupo nuevo; hace falta entrar de nuevo por SSH."
 
-paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO"
+paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO (lleva nucleo, local, relevo y pwa/dist)"
 rm -rf -- "$NUEVO"
 mkdir -m 700 -- "$NUEVO"
 # root nunca recorre la carpeta de micuenta: la lee micuenta y root solo desempaca el flujo
@@ -313,11 +387,14 @@ find "$NUEVO" -type d -exec chmod 755 {} +
 find "$NUEVO" -type f -exec chmod 644 {} +
 find "$NUEVO" -type f -path "$NUEVO/local/bin/santo.mjs" -exec chmod 755 {} +
 # 4) lo minimo para que arranque, como archivos regulares
-for f in local/bin/santo.mjs local/dist/cli.js local/package.json nucleo/dist/primitivas.js nucleo/package.json; do
+for f in local/bin/santo.mjs local/dist/cli.js local/package.json nucleo/dist/primitivas.js nucleo/package.json \
+  relevo/bin/relevo.mjs relevo/dist/servidor.js relevo/dist/push.js relevo/package.json pwa/dist/index.html pwa/dist/app.js pwa/dist/sw.js; do
   [ -f "$NUEVO/$f" ] && [ ! -L "$NUEVO/$f" ] || falla "falta $f en la copia (corre de nuevo preparar.sh)."
 done
 [ "$(realpath -m -- "$NUEVO/local/node_modules/@santo-y-sena/nucleo")" = "$NUEVO/nucleo" ] ||
   falla "local/node_modules/@santo-y-sena/nucleo no apunta a nucleo (corre de nuevo preparar.sh)."
+[ "$(realpath -m -- "$NUEVO/relevo/node_modules/@santo-y-sena/nucleo")" = "$NUEVO/nucleo" ] ||
+  falla "relevo/node_modules/@santo-y-sena/nucleo no apunta a nucleo (corre de nuevo preparar.sh)."
 # 5) cambiar solo si hay diferencias
 CAMBIOS=1
 if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO" "$DESTINO" > /dev/null 2>&1; then
@@ -398,7 +475,106 @@ else
 fi
 systemctl --no-pager --lines=5 status "$UNIDAD" || true
 
-paso "Comprobar como $USUARIO_IA que 'santo estado' responde"
+# ---------- el relevo (fase 1b) ----------
+
+paso "Usuario de sistema '$USUARIO_RELEVO' sin shell de entrada, hogar $HOGAR_RELEVO (700); no está en $GRUPO_USO ni toca la bóveda"
+if id "$USUARIO_RELEVO" > /dev/null 2>&1; then
+  echo "Ya existe el usuario $USUARIO_RELEVO (comprobado: de sistema, sin shell, hogar $HOGAR_RELEVO)."
+else
+  useradd --system --user-group --home-dir "$HOGAR_RELEVO" --no-create-home --shell /usr/sbin/nologin "$USUARIO_RELEVO"
+  echo "Creado el usuario $USUARIO_RELEVO."
+fi
+comprobar_usuario "$USUARIO_RELEVO" "$HOGAR_RELEVO"
+if id -nG "$USUARIO_RELEVO" | tr ' ' '\n' | grep -qx "$GRUPO_USO"; then
+  falla "$USUARIO_RELEVO está en $GRUPO_USO y no debe (daría acceso al socket del agente). Revísalo a mano."
+fi
+[ ! -L "$HOGAR_RELEVO" ] || falla "$HOGAR_RELEVO es un enlace; revísalo a mano."
+install -d -o "$USUARIO_RELEVO" -g "$USUARIO_RELEVO" -m 700 "$HOGAR_RELEVO"
+
+paso "Llaves VAPID del relevo en $VAPID (600, dueño $USUARIO_RELEVO): se generan solo si no existen; la clave privada no se muestra"
+[ ! -L "$VAPID" ] || falla "$VAPID es un enlace; revísalo a mano."
+if [ -e "$VAPID" ]; then
+  [ -f "$VAPID" ] || falla "$VAPID existe y no es un archivo regular; revísalo a mano."
+  chown "$USUARIO_RELEVO:$USUARIO_RELEVO" "$VAPID"
+  chmod 600 "$VAPID"
+  echo "Ya existen las llaves VAPID (se conservan: cambiarlas invalida los avisos ya suscritos)."
+else
+  # se generan como santo-relevo con el web-push de /opt/santo; 'wx' no pisa nada y la clave nunca va por argumentos
+  (cd / && runuser -u "$USUARIO_RELEVO" -- /usr/bin/node --input-type=module -e '
+import { createRequire } from "node:module";
+import { writeFileSync } from "node:fs";
+const webpush = createRequire("/opt/santo/relevo/package.json")("web-push");
+const k = webpush.generateVAPIDKeys();
+const v = { subject: "https://santoysena.app", publicKey: k.publicKey, privateKey: k.privateKey };
+writeFileSync(process.argv[1], JSON.stringify(v) + "\n", { flag: "wx", mode: 0o600 });
+' "$VAPID") || falla "no se pudieron generar las llaves VAPID (¿falta web-push en $DESTINO/relevo/node_modules?)."
+  [ -f "$VAPID" ] || falla "no quedó $VAPID."
+  echo "Llaves VAPID generadas."
+fi
+echo "$(stat -c '%U:%G %a' -- "$VAPID")  $VAPID"
+
+echo
+CAMBIO_UNIDAD_RELEVO=0
+if [ -f "$RUTA_UNIDAD_RELEVO" ]; then
+  if unidad_relevo_fijada | cmp -s - "$RUTA_UNIDAD_RELEVO"; then
+    echo "La unidad del relevo instalada ya es igual a la de este instalador."
+  else
+    CAMBIO_UNIDAD_RELEVO=1
+    echo "Cambios de la unidad del relevo respecto de la instalada:"
+    diff -u "$RUTA_UNIDAD_RELEVO" <(unidad_relevo_fijada) || true
+  fi
+else
+  CAMBIO_UNIDAD_RELEVO=1
+  echo "Unidad del relevo que se va a instalar:"
+  unidad_relevo_fijada
+fi
+paso "Instalar $RUTA_UNIDAD_RELEVO (la que va fija en este instalador), systemctl daemon-reload y enable --now (si ya corría y hubo cambios, se reinicia)"
+if [ "$CAMBIO_UNIDAD_RELEVO" -eq 1 ]; then
+  TMP_UNIDAD_RELEVO="$(mktemp)"
+  unidad_relevo_fijada > "$TMP_UNIDAD_RELEVO"
+  install -o root -g root -m 644 "$TMP_UNIDAD_RELEVO" "$RUTA_UNIDAD_RELEVO"
+  rm -f -- "$TMP_UNIDAD_RELEVO"
+  TMP_UNIDAD_RELEVO=""
+  echo "Unidad del relevo instalada."
+fi
+systemctl daemon-reload
+if systemctl is-active --quiet "$UNIDAD_RELEVO"; then
+  systemctl enable "$UNIDAD_RELEVO"
+  if [ "$CAMBIOS" -eq 1 ] || [ "$CAMBIO_UNIDAD_RELEVO" -eq 1 ]; then
+    systemctl restart "$UNIDAD_RELEVO"
+    echo "Reiniciado $UNIDAD_RELEVO."
+  else
+    echo "$UNIDAD_RELEVO ya estaba activo y sin cambios; no se reinicia."
+  fi
+else
+  # un puerto 3050 ocupado por otro programa haria fallar el arranque: se avisa antes
+  if command -v ss > /dev/null 2>&1 && ss -H -ltn 'sport = :3050' | grep -q .; then
+    falla "el puerto 3050 ya está en uso por otro programa; libéralo antes de arrancar $UNIDAD_RELEVO (ss -ltnp 'sport = :3050')."
+  fi
+  systemctl enable --now "$UNIDAD_RELEVO"
+fi
+systemctl --no-pager --lines=5 status "$UNIDAD_RELEVO" || true
+
+paso "Comprobar que el relevo responde en $URL_RELEVO (/api/salud y /api/vapid)"
+RELEVO_OK=0
+for _ in $(seq 1 20); do
+  if curl -fsS --max-time 3 "$URL_RELEVO/api/salud" > /dev/null 2>&1; then RELEVO_OK=1; break; fi
+  sleep 0.5
+done
+if [ "$RELEVO_OK" -ne 1 ]; then
+  echo "El relevo no respondió en $URL_RELEVO/api/salud." >&2
+  echo "Diagnóstico: systemctl status $UNIDAD_RELEVO; journalctl -u $UNIDAD_RELEVO -n 50 --no-pager" >&2
+  falla "el relevo no está sano."
+fi
+curl -fsS --max-time 3 "$URL_RELEVO/api/salud"
+echo
+curl -fsS --max-time 3 -o /dev/null "$URL_RELEVO/api/vapid" ||
+  falla "el relevo responde pero /api/vapid falla (¿llaves VAPID mal leídas? revisa journalctl -u $UNIDAD_RELEVO)."
+echo "El relevo responde (salud y llave VAPID pública)."
+echo "Falta que la sesión principal ponga el .htaccess de santoysena.app (relevo/instalar/htaccess-santoysena.app)."
+
+
+paso "Comprobar como $USUARIO_IA que 'santo estado' responde (el agente sigue vivo junto al relevo)"
 for _ in $(seq 1 20); do
   [ -S "$SOCKET" ] && break
   sleep 0.5
