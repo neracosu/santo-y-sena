@@ -18,6 +18,9 @@ export type Pedido =
   // sin frase: lo aprueba el telefono (11.7)
   | { op: 'desbloquear'; frase?: string }
   | { op: 'agregar'; frase?: string; entrada: Entrada }
+  // generar un usuario MySQL por cPanel: lo aprueba el telefono y la clave solo va al telefono (11.7);
+  // `nuevo` es el alias de la credencial nueva (por defecto, el nombre completo del usuario)
+  | { op: 'generar'; tipo: 'mysql'; admin: string; nuevo?: string; usuario: string; base: string; soloLectura: boolean; origen: 'cli' | 'mcp' }
   | { op: 'quitar'; frase: string; alias: string }
   | { op: 'permitir'; frase: string; alias: string; minutos?: number }
   | { op: 'revocar'; alias: string }

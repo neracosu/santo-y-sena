@@ -182,5 +182,37 @@ export function crearServidorMcp(rutaSocket: string): McpServer {
     },
   );
 
+  server.registerTool(
+    'generar_mysql',
+    {
+      description:
+        'Pide crear un usuario MySQL por cPanel con una credencial http cpanel. La persona lo aprueba en su teléfono y ahí ve la clave una sola vez; tú recibes solo el alias nuevo. Nunca da todos los permisos.',
+      inputSchema: {
+        admin: z.string().describe('Alias de la credencial http con la forma cpanel.'),
+        nuevo: z.string().optional().describe('Alias de la credencial nueva (por defecto, el nombre completo del usuario).'),
+        usuario: z.string().describe('Nombre del usuario MySQL; el prefijo de la cuenta se agrega si falta.'),
+        base: z.string().describe('Nombre de la base de datos existente; el prefijo se agrega si falta.'),
+        solo_lectura: z.boolean().optional().describe('Solo SELECT (por defecto, SELECT, INSERT, UPDATE y DELETE).'),
+      },
+    },
+    async ({ admin, nuevo, usuario, base, solo_lectura }) => {
+      let esperando = false;
+      try {
+        const r = await pedir(
+          rutaSocket,
+          { op: 'generar', tipo: 'mysql', admin, ...(nuevo !== undefined ? { nuevo } : {}), usuario, base, soloLectura: solo_lectura ?? false, origen: 'mcp' },
+          (m) => {
+            if (m.t === 'esperando') esperando = true;
+          },
+        );
+        if (!r.ok) return texto(esperando ? `${ESPERANDO_TELEFONO}\n${r.mensaje}` : r.mensaje, true);
+        const alias = (r.datos as { alias: string }).alias;
+        return texto(`Listo: credencial «${alias}» creada. La clave la ves una sola vez en tu teléfono.`);
+      } catch {
+        return texto(noConecta(rutaSocket).message, true);
+      }
+    },
+  );
+
   return server;
 }

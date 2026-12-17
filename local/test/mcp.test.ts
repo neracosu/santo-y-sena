@@ -130,7 +130,7 @@ describe('servidor mcp', () => {
 
   it('ofrece las cuatro herramientas', async () => {
     const l = await cliente!.listTools();
-    expect(l.tools.map((t) => t.name).sort()).toEqual(['http', 'lista', 'mysql', 'ssh']);
+    expect(l.tools.map((t) => t.name).sort()).toEqual(['generar_mysql', 'http', 'lista', 'mysql', 'ssh']);
     const http = l.tools.find((t) => t.name === 'http')!;
     expect(http.description).toContain('ruta completa');
     expect(http.description).toContain('prefijo base');

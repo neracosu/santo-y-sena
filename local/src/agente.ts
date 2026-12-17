@@ -21,6 +21,7 @@ import { ESPERANDO_TELEFONO, lineas, enviar, type Mensaje, type Respuesta, type 
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
 import type { Rutas } from './config.js';
 import { ErrorUso } from './usos/error.js';
+import { borrarUsuarioMysql, generarMysql, prepararNombres } from './generar.js';
 import { azar, b64u, deB64u, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
 import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
@@ -57,6 +58,8 @@ export type OpcionesAgente = {
   tachar?: CrearTachador;
   /** cuanto espera un uso la aprobacion del telefono (60 s; las pruebas lo acortan) */
   esperaAprobacionMs?: number;
+  /** fetch para hablar con cPanel al generar (las pruebas lo reemplazan; nunca se contacta un cPanel real en ellas) */
+  fetch?: typeof fetch;
   /** SOLO PARA PRUEBAS: se espera justo antes de abrir la ranura del telefono (para probar un bloqueo a mitad) */
   antesDeAbrirConTelefono?: () => Promise<void>;
 };
@@ -167,6 +170,16 @@ const zPedido = z.discriminatedUnion('op', [
   // sin frase: lo aprueba el telefono
   z.object({ op: z.literal('desbloquear'), frase: zFrase.optional() }),
   z.object({ op: z.literal('agregar'), frase: zFrase.optional(), entrada: zEntrada }),
+  z.object({
+    op: z.literal('generar'),
+    tipo: z.literal('mysql'),
+    admin: zAlias,
+    nuevo: zAlias.optional(),
+    usuario: z.string().min(1).max(64),
+    base: z.string().min(1).max(64),
+    soloLectura: z.boolean(),
+    origen: z.enum(['cli', 'mcp']),
+  }),
   z.object({ op: z.literal('quitar'), frase: zFrase, alias: zAlias }),
   z.object({ op: z.literal('permitir'), frase: zFrase, alias: zAlias, minutos: z.number().optional() }),
   z.object({ op: z.literal('revocar'), alias: zAlias }),
@@ -185,7 +198,8 @@ const zPedido = z.discriminatedUnion('op', [
 type PedidoValido = z.infer<typeof zPedido>;
 type PedidoUsar = Extract<PedidoValido, { op: 'usar' }>;
 type PedidoEmparejar = Extract<PedidoValido, { op: 'emparejar' }>;
-type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada };
+type PedidoGenerar = Extract<PedidoValido, { op: 'generar' }>;
+type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada } | PedidoGenerar;
 // lo que se le pide al telefono para un uso
 type Chequeo = { listo: EntradaMem; vence: number } | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem } | { error: string; mem?: EntradaMem };
 
@@ -344,6 +358,7 @@ export class Agente {
   // aprobaciones del telefono (11.5 a 11.8)
   private readonly aprob: Aprobaciones;
   private readonly esperaMs: number;
+  private readonly fetchCpanel: typeof fetch | undefined;
   private nTelefonos = 0;
   private cerrando = false;
   private estadoProgramado = false;
@@ -357,6 +372,7 @@ export class Agente {
     this.ejecutores = o.ejecutores;
     this.tachar = o.tachar ?? crearTachador;
     this.esperaMs = o.esperaAprobacionMs ?? ESPERA_APROBACION_MS;
+    this.fetchCpanel = o.fetch;
     this.antesDeAbrirConTelefono = o.antesDeAbrirConTelefono;
     this.aprob = new Aprobaciones({
       reloj: () => this.ahora(),
@@ -550,7 +566,12 @@ export class Agente {
             conTelefono = true;
             continue;
           }
-          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data as Exclude<PedidoValido, PedidoUsar | PedidoEmparejar>));
+          if (p.data.op === 'generar') {
+            this.pedirAlTelefono(s, p.data);
+            conTelefono = true;
+            continue;
+          }
+          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data as Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar>));
           uso = await this.usar(s, p.data);
           if (!uso) return;
           continue;
@@ -571,7 +592,7 @@ export class Agente {
     }
   }
 
-  private async operar(p: Exclude<PedidoValido, PedidoUsar | PedidoEmparejar>): Promise<Respuesta> {
+  private async operar(p: Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar>): Promise<Respuesta> {
     this.revisar();
     switch (p.op) {
       case 'estado': {
@@ -1197,7 +1218,7 @@ export class Agente {
         return r.ok ? true : r.mensaje;
       }
       case 'generar':
-        return 'Generar todavía no está disponible.';
+        return this.generarAprobado(v, tel, generacion);
     }
   }
 
@@ -1236,7 +1257,13 @@ export class Agente {
     const ac = new AbortController();
     s.once('close', () => ac.abort());
     const avisar = () => enviarSiAbierto(s, { t: 'esperando' });
-    void (p.op === 'desbloquear' ? this.desbloquearConTelefono(ac.signal, avisar) : this.agregarConTelefono(p.entrada, ac.signal, avisar))
+    const trabajo =
+      p.op === 'desbloquear'
+        ? this.desbloquearConTelefono(ac.signal, avisar)
+        : p.op === 'agregar'
+          ? this.agregarConTelefono(p.entrada, ac.signal, avisar)
+          : this.generarConTelefono(p, ac.signal, avisar);
+    void trabajo
       .catch(() => falla('No se pudo pedir la aprobación al teléfono.'))
       .then((r) => responder(s, r));
   }
@@ -1275,6 +1302,87 @@ export class Agente {
       this.mensajeTelefono(r, `Rechazaste guardar «${entrada.alias}» en el teléfono.`, 'Guárdala con la frase.', entrada.alias),
       r.motivo,
     );
+  }
+
+  // generar: pide la aprobacion `generar`; al aceptarla, `actuar` crea el usuario, lo guarda y entrega la clave.
+  private async generarConTelefono(p: PedidoGenerar, senal: AbortSignal, avisar: () => void): Promise<Respuesta> {
+    this.revisar();
+    if (!this.entradas || !this.dk) return falla('La bóveda está bloqueada; para generar tiene que estar abierta.', 'bloqueada');
+    if (this.telefonos().length === 0) {
+      return falla('Generar necesita un teléfono emparejado: ahí se entrega la clave una sola vez. Empareja uno con: santo emparejar', 'sin-telefono');
+    }
+    const admin = this.entradas.find((e) => e.alias === p.admin);
+    if (!admin) return falla(noExiste(p.admin));
+    const adminEntrada = this.deMemoria(admin);
+    let n: ReturnType<typeof prepararNombres>;
+    try {
+      n = prepararNombres(adminEntrada, p.usuario, p.base);
+    } catch (e) {
+      return falla(e instanceof Error ? e.message : PEDIDO_INVALIDO);
+    }
+    const nuevo = p.nuevo ?? n.usuario;
+    if (this.entradas.some((e) => e.alias === nuevo)) {
+      return falla(`Ya existe una credencial con el alias «${nuevo}». Quítala primero con: santo quitar ${nuevo}`);
+    }
+    avisar();
+    const permisos = p.soloLectura ? 'SELECT' : 'SELECT, INSERT, UPDATE, DELETE';
+    // nunca la clave ni el token en el detalle (11.5)
+    const detalle = { alias: nuevo, admin: p.admin, usuario: n.usuario, base: n.base, permisos };
+    const r = await this.aprob.pedir('generar', detalle, quienPide(p.origen), VIGENCIA_LOCAL_MS, senal, {
+      alias: nuevo,
+      datos: { admin: p.admin, nuevo, usuario: n.usuario, base: n.base, soloLectura: p.soloLectura },
+      cancelarAlIrse: true,
+    });
+    if (r.ok) return ok({ alias: nuevo });
+    return falla(this.mensajeTelefono(r, `Rechazaste generar «${nuevo}» en el teléfono.`, 'Genera el usuario a mano en cPanel y agrégalo con santo agregar.', nuevo), r.motivo);
+  }
+
+  // la entrada en claro, solo para pasarla un instante a quien habla con cPanel
+  private deMemoria(e: EntradaMem): Entrada {
+    return { alias: e.alias, tipo: e.tipo, plantilla: e.plantilla, secreto: dec.decode(e.secreto) } as Entrada;
+  }
+
+  // Lo que se hace al aprobarse `generar` (11.7). Devuelve true o el texto del error.
+  private async generarAprobado(v: Viva, tel: TelefonoGuardado, generacion: number): Promise<true | string> {
+    const d = v.datos as { admin: string; nuevo: string; usuario: string; base: string; soloLectura: boolean };
+    this.revisar();
+    const mem = this.entradas?.find((e) => e.alias === d.admin);
+    if (!this.entradas || !this.dk || generacion !== this.generacion || !mem) return 'La bóveda se bloqueó antes de la aprobación.';
+    const admin = this.deMemoria(mem);
+    if (admin.tipo !== 'http') return 'La credencial de administración no es http.';
+    let g: Awaited<ReturnType<typeof generarMysql>>;
+    try {
+      g = await generarMysql({ admin, alias: d.nuevo, usuario: d.usuario, base: d.base, soloLectura: d.soloLectura, ...(this.fetchCpanel ? { fetch: this.fetchCpanel } : {}) });
+    } catch (e) {
+      return e instanceof Error ? e.message : 'cPanel falló.';
+    }
+    const deshacer = () => borrarUsuarioMysql(admin, g.entrada.plantilla.usuario, this.fetchCpanel);
+    // si se bloqueo mientras cPanel respondia, no se entrega ni se guarda nada: se deshace
+    if (generacion !== this.generacion) {
+      await deshacer();
+      return `${BLOQUEADA_A_MITAD} Se borró el usuario creado.`;
+    }
+    const clave = cod.encode(g.clave);
+    try {
+      // se entrega primero: si el telefono no la recibe, no queda una credencial cuya clave nadie conoce
+      try {
+        const { disp, cliente } = await this.relevo();
+        const x = await hpkeSellarAuth(deB64u(tel.pkEntregaX25519), disp.parAgente, infoRelevo('generada', v.id), new Uint8Array(0), clave);
+        await cliente.mandar(tel.buzonTel, { t: 'generada', id: b64u(v.id), enc: b64u(x.enc), ct: b64u(x.ct) });
+      } catch {
+        await deshacer();
+        return 'No se pudo entregar la clave al teléfono; se borró el usuario creado. Vuelve a intentar.';
+      }
+      // si la boveda se cerro en el medio, no se guarda en una boveda cerrada
+      const r = await this.agregarAprobado(g.entrada, generacion);
+      if (!r.ok) {
+        const borrado = await deshacer();
+        return `${r.mensaje}${borrado ? ' Se borró el usuario creado.' : ` No se pudo borrar el usuario «${g.entrada.plantilla.usuario}» de cPanel; bórralo a mano.`}`;
+      }
+      return true;
+    } finally {
+      clave.fill(0);
+    }
   }
 
   /** Texto para quien pidio cuando el telefono no aprobo. */

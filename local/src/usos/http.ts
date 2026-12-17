@@ -11,7 +11,7 @@ const PROHIBIDAS = new Set(['authorization', 'cookie', 'host', 'proxy-authorizat
 type Opciones = { permitirHttp?: boolean };
 type Pedido = { metodo: string; ruta: string; cabeceras: [string, string][]; cuerpo: boolean };
 
-function baseValida(p: PlantillaHttp, o: Opciones): URL {
+export function baseValida(p: PlantillaHttp, o: Opciones): URL {
   let b: URL;
   try {
     b = new URL(p.base);
@@ -93,7 +93,7 @@ function urlInicial(ruta: string, base: URL): URL {
 }
 
 /** Devuelve la URL a pedir y las cabeceras de autenticacion, recalculadas para esa URL. */
-function autenticar(e: Entrada & { tipo: 'http' }, u: URL, extra: [string, string][]): { url: URL; cab: Headers } {
+export function autenticar(e: Entrada & { tipo: 'http' }, u: URL, extra: [string, string][]): { url: URL; cab: Headers } {
   const a = e.plantilla.auth;
   const url = new URL(u);
   const cab = new Headers();

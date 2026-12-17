@@ -2,6 +2,7 @@ import type { UsoTipo } from './protocolo.js';
 import { ErrorCancelado, ErrorCli, ErrorSinTerminal, MENSAJE_SIN_TERMINAL, linea, type Io, type IoCompleta } from './cli/comun.js';
 import { crearTerminal } from './cli/terminal.js';
 import { agregar, escanearReal } from './cli/agregar.js';
+import { generar } from './cli/generar.js';
 import { correrUso } from './cli/uso.js';
 import { correrAgente } from './cli/agente.js';
 import { AYUDA } from './cli/ayuda.js';
@@ -65,6 +66,8 @@ export async function principal(argv: string[], io: Io): Promise<number> {
         return await ops.bloquear(c);
       case 'agregar':
         return await agregar(args, c);
+      case 'generar':
+        return await generar(args, c);
       case 'permitir':
         return await ops.permitir(args, c);
       case 'revocar':
