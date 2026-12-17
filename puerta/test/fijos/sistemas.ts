@@ -1,0 +1,482 @@
+// Sistemas de mentira para probar la puerta. Escuchan en 127.0.0.1, puerto 0 (al azar).
+// Cada fabrica devuelve { url, cerrar(), vistos } (appDeUnaPagina agrega urlApi).
+// `vistos` guarda cada peticion tal como llego (metodo, ruta, cabeceras, cuerpo).
+//
+// === panelClasico(opts?) === un panel tipo cPanel
+//   opts: { dosPasos?, totp?, venceMs?, lento? }
+//   Usuario "admin", clave "secreta" (constantes USUARIO y CLAVE). `totp` = semilla base32 que exige un
+//   segundo factor (codigo de 6 digitos). `venceMs` = vida de la sesion (por defecto una hora).
+//   Rutas publicas:
+//     GET  /                       formulario usuario/clave (con dosPasos, solo usuario)
+//     POST /login                  entrada normal (usuario + clave) -> 302 /sess<10 digitos>/inicio
+//     POST /login/usuario          (dosPasos) paso 1: devuelve el formulario de la clave
+//     POST /login/clave            (dosPasos) paso 2: usuario oculto + clave
+//     GET  /totp, POST /totp       (si hay `totp`) pide `codigo`; la sesion solo nace con el codigo bueno
+//     GET  /salir                  borra la sesion y la cookie, 302 a /
+//     POST /subir                  cuenta los bytes del cuerpo en flujo -> JSON { bytes }
+//     GET  /bajar?mb=N             N MiB en flujo (chunked), N entre 0 y 4096
+//     GET  /gzip, GET /br          pagina HTML con Content-Encoding gzip / br (por ruta, no por Accept-Encoding)
+//     GET  /latin1                 pagina en ISO-8859-1 (cabecera y meta) con tildes
+//     GET  /fuera                  302 a https://fuera.ejemplo/
+//     GET  /estatico/app.js        el script que la pagina carga con <script integrity=...>
+//     GET  /lento                  solo con opts.lento: 'cuelga' no responde nunca; 'corta' manda cabeceras
+//                                  y un trozo y destruye el socket
+//   Rutas privadas (cookie `sesion` HttpOnly valida y token del path igual al de la sesion; si no, 302 a /):
+//     GET|POST /sess<10 digitos>/<lo que sea>   pagina de inicio con enlaces absolutos a su propio origen
+//                                  (tambien escapados `http:\/\/...` dentro de un <script type=application/json>),
+//                                  CSP con nonce, script inline con nonce y <script integrity>.
+//   Cookies: `sesion` (HttpOnly, Path=/, SameSite=Lax) y `csrftoken` (legible, Path=/). Con totp, entre el
+//   paso de la clave y el del codigo hay una cookie `previa` (HttpOnly).
+//   Todo POST con cabecera Origin que no sea el origen propio, o con Host que no sea el propio, da 403.
+//   (Sin Origin se acepta, como hace un cliente que no es navegador.)
+//
+// === appDeUnaPagina() === app de una pagina con API en un segundo origen
+//   url = origen de la pagina, urlApi = segundo servidor http en otro puerto (mismo host 127.0.0.1, asi que
+//   el navegador manda las mismas cookies a ambos).
+//   En `url`:
+//     GET /entrar                  pone la cookie `sesion` (HttpOnly) y 302 a /
+//     GET /                        HTML minimo que llama a `urlApi`/api/datos con credenciales
+//     GET /eventos                 SSE (text/event-stream): sin cookie 401; con cookie manda `data: tic N`
+//                                  cada 50 ms hasta que el cliente cierre
+//     GET /ws  (upgrade)           WebSocket de eco escrito a mano: sin cookie acepta el handshake y cierra
+//                                  con codigo 4401; con cookie devuelve cada mensaje de texto o binario
+//   En `urlApi`:
+//     GET /api/datos               JSON { ok: true }; sin cookie 401. CORS: Allow-Origin = `url`,
+//                                  Allow-Credentials true (responde tambien el OPTIONS de preflight).
+
+import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { Secret, TOTP } from 'otpauth';
+
+export interface PeticionVista {
+  metodo: string;
+  ruta: string; // path + query tal como llego
+  cabeceras: IncomingHttpHeaders;
+  cuerpo: Buffer; // vacio en /subir (solo se cuentan los bytes)
+}
+
+export interface SistemaDeMentira {
+  url: string;
+  cerrar(): Promise<void>;
+  vistos: PeticionVista[];
+}
+
+export interface OpcionesPanel {
+  dosPasos?: boolean;
+  totp?: string;
+  venceMs?: number;
+  lento?: 'cuelga' | 'corta';
+}
+
+export const USUARIO = 'admin';
+export const CLAVE = 'secreta';
+
+function escuchar(servidor: Server): Promise<number> {
+  return new Promise((res, rej) => {
+    servidor.once('error', rej);
+    servidor.listen(0, '127.0.0.1', () => res((servidor.address() as AddressInfo).port));
+  });
+}
+
+function cerrarServidor(servidor: Server): Promise<void> {
+  return new Promise((res) => {
+    servidor.close(() => res());
+    servidor.closeAllConnections();
+  });
+}
+
+function leerCuerpo(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((res, rej) => {
+    const trozos: Buffer[] = [];
+    req.on('data', (t: Buffer) => trozos.push(t));
+    req.on('end', () => res(Buffer.concat(trozos)));
+    req.on('error', rej);
+  });
+}
+
+function contarCuerpo(req: IncomingMessage): Promise<number> {
+  return new Promise((res, rej) => {
+    let n = 0;
+    req.on('data', (t: Buffer) => {
+      n += t.length;
+    });
+    req.on('end', () => res(n));
+    req.on('error', rej);
+  });
+}
+
+function cookiesDe(cabeceras: IncomingHttpHeaders): Record<string, string> {
+  const salida: Record<string, string> = {};
+  for (const par of (cabeceras.cookie ?? '').split(';')) {
+    const i = par.indexOf('=');
+    if (i > 0) salida[par.slice(0, i).trim()] = par.slice(i + 1).trim();
+  }
+  return salida;
+}
+
+function html(res: ServerResponse, estado: number, cuerpo: string, extra: Record<string, string | string[]> = {}): void {
+  res.writeHead(estado, { 'content-type': 'text/html; charset=utf-8', ...extra });
+  res.end(cuerpo);
+}
+
+function redirigir(res: ServerResponse, destino: string, cookies: string[] = []): void {
+  res.writeHead(302, { location: destino, ...(cookies.length ? { 'set-cookie': cookies } : {}) });
+  res.end();
+}
+
+const APP_JS = 'document.documentElement.dataset.cargado = "si";\n';
+const APP_JS_INTEGRIDAD = `sha256-${createHash('sha256').update(APP_JS).digest('base64')}`;
+
+// ---------------------------------------------------------------------------------------------
+// panelClasico
+
+interface Sesion {
+  vence: number;
+  token: string; // el sess<10 digitos> de la ruta
+}
+
+export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeMentira> {
+  const vistos: PeticionVista[] = [];
+  const sesiones = new Map<string, Sesion>();
+  const previas = new Set<string>(); // usuario y clave bien, falta el codigo
+  const venceMs = opts.venceMs ?? 3_600_000;
+  let origen = '';
+  let host = '';
+
+  const formulario = (error = '', paso: 'todo' | 'usuario' | 'clave' = opts.dosPasos ? 'usuario' : 'todo', usuario = ''): string => {
+    const accion = paso === 'todo' ? '/login' : paso === 'usuario' ? '/login/usuario' : '/login/clave';
+    const campoUsuario =
+      paso === 'clave'
+        ? `<input type="hidden" name="usuario" value="${usuario}">`
+        : '<label>Usuario <input name="usuario" type="text"></label>';
+    const campoClave = paso === 'usuario' ? '' : '<label>Clave <input name="clave" type="password"></label>';
+    return `<!doctype html><html><head><meta charset="utf-8"><title>Panel de pruebas</title></head><body>
+<h1>Panel de pruebas</h1>${error ? `<p class="error">${error}</p>` : ''}
+<form method="post" action="${accion}">${campoUsuario}${campoClave}<button type="submit">Entrar</button></form>
+</body></html>`;
+  };
+
+  const formularioCodigo = (error = ''): string => `<!doctype html><html><head><meta charset="utf-8"><title>Verificación</title></head><body>
+<h1>Verificación en dos pasos</h1>${error ? `<p class="error">${error}</p>` : ''}
+<form method="post" action="/totp"><label>Código <input name="codigo" type="text"></label><button type="submit">Verificar</button></form>
+</body></html>`;
+
+  const abrirSesion = (res: ServerResponse): void => {
+    const idSesion = randomBytes(24).toString('hex');
+    const token = `sess${String(randomInt(0, 1e10)).padStart(10, '0')}`;
+    sesiones.set(idSesion, { vence: Date.now() + venceMs, token });
+    redirigir(res, `/${token}/inicio`, [
+      `sesion=${idSesion}; HttpOnly; Path=/; SameSite=Lax`,
+      `csrftoken=${randomBytes(16).toString('hex')}; Path=/`,
+      'previa=; Path=/; HttpOnly; Max-Age=0',
+    ]);
+  };
+
+  const credencialesBuenas = (u: string | null, c: string | null): boolean => u === USUARIO && c === CLAVE;
+
+  const pasarPorCredenciales = (res: ServerResponse): void => {
+    if (opts.totp) {
+      const previa = randomBytes(16).toString('hex');
+      previas.add(previa);
+      redirigir(res, '/totp', [`previa=${previa}; HttpOnly; Path=/; SameSite=Lax`]);
+    } else abrirSesion(res);
+  };
+
+  const paginaPrivada = (res: ServerResponse, token: string): void => {
+    const nonce = randomBytes(12).toString('base64');
+    const enlace = `${origen}/${token}/otra`;
+    const cuerpo = `<!doctype html><html><head><meta charset="utf-8"><title>Inicio del panel</title></head><body>
+<h1>Inicio del panel</h1>
+<a id="otra" href="${enlace}">Otra página</a>
+<a href="${origen}/salir">Salir</a>
+<a href="/fuera">Sitio externo</a>
+<form method="post" action="${origen}/${token}/accion"><input name="dato" value="x"><button>Enviar</button></form>
+<script type="application/json" id="datos">${JSON.stringify({ enlace }).replace(/\//g, '\\/')}</script>
+<script nonce="${nonce}">window.__panel = { base: "${origen}/${token}/" };</script>
+<script src="${origen}/estatico/app.js" integrity="${APP_JS_INTEGRIDAD}" crossorigin="anonymous"></script>
+</body></html>`;
+    html(res, 200, cuerpo, {
+      'content-security-policy': `default-src 'self'; script-src 'self' 'nonce-${nonce}'; object-src 'none'`,
+    });
+  };
+
+  const servidor = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const ruta = url.pathname;
+    const metodo = req.method ?? 'GET';
+    const cabeceras = req.headers;
+
+    if (metodo === 'POST' && ruta === '/subir') {
+      const bytes = await contarCuerpo(req);
+      vistos.push({ metodo, ruta: req.url ?? '/', cabeceras, cuerpo: Buffer.alloc(0) });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ bytes }));
+      return;
+    }
+
+    const cuerpo = await leerCuerpo(req);
+    vistos.push({ metodo, ruta: req.url ?? '/', cabeceras, cuerpo });
+
+    if (metodo === 'POST') {
+      const o = cabeceras.origin;
+      if ((o !== undefined && o !== origen) || cabeceras.host !== host) {
+        html(res, 403, '<h1>403</h1><p>Origen no permitido</p>');
+        return;
+      }
+    }
+
+    const form = new URLSearchParams(cuerpo.toString('utf8'));
+    const cookies = cookiesDe(cabeceras);
+
+    if (metodo === 'GET' && ruta === '/') return html(res, 200, formulario());
+    if (metodo === 'POST' && ruta === '/login' && !opts.dosPasos) {
+      if (credencialesBuenas(form.get('usuario'), form.get('clave'))) return pasarPorCredenciales(res);
+      return html(res, 200, formulario('Usuario o clave incorrectos.'));
+    }
+    if (metodo === 'POST' && ruta === '/login/usuario' && opts.dosPasos) {
+      const u = form.get('usuario') ?? '';
+      if (u !== USUARIO) return html(res, 200, formulario('Usuario desconocido.'));
+      return html(res, 200, formulario('', 'clave', u));
+    }
+    if (metodo === 'POST' && ruta === '/login/clave' && opts.dosPasos) {
+      if (credencialesBuenas(form.get('usuario'), form.get('clave'))) return pasarPorCredenciales(res);
+      return html(res, 200, formulario('Clave incorrecta.', 'clave', form.get('usuario') ?? ''));
+    }
+    if (ruta === '/totp' && opts.totp) {
+      if (!cookies.previa || !previas.has(cookies.previa)) return redirigir(res, '/');
+      if (metodo === 'GET') return html(res, 200, formularioCodigo());
+      if (metodo === 'POST') {
+        const totp = new TOTP({ secret: Secret.fromBase32(opts.totp) });
+        const bueno = totp.validate({ token: (form.get('codigo') ?? '').trim(), window: 1 }) !== null;
+        if (!bueno) return html(res, 200, formularioCodigo('Código incorrecto.'));
+        previas.delete(cookies.previa);
+        return abrirSesion(res);
+      }
+    }
+    if (metodo === 'GET' && ruta === '/salir') {
+      if (cookies.sesion) sesiones.delete(cookies.sesion);
+      return redirigir(res, '/', ['sesion=; Path=/; HttpOnly; Max-Age=0']);
+    }
+    if (metodo === 'GET' && ruta === '/bajar') {
+      const mb = Math.min(4096, Math.max(0, Number(url.searchParams.get('mb') ?? '1') || 0));
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const trozo = Buffer.alloc(65_536, 0x61);
+      for (let resto = mb * 1_048_576; resto > 0; ) {
+        const parte = resto >= trozo.length ? trozo : trozo.subarray(0, resto);
+        resto -= parte.length;
+        if (!res.write(parte)) await new Promise((r) => res.once('drain', r));
+        if (res.destroyed) return;
+      }
+      res.end();
+      return;
+    }
+    if (metodo === 'GET' && (ruta === '/gzip' || ruta === '/br')) {
+      const crudo = Buffer.from(`<!doctype html><html><body><p>comprimido ${ruta.slice(1)} ${origen}/x</p></body></html>`);
+      const codificado = ruta === '/gzip' ? gzipSync(crudo) : brotliCompressSync(crudo);
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-encoding': ruta.slice(1),
+        'content-length': codificado.length,
+      });
+      res.end(codificado);
+      return;
+    }
+    if (metodo === 'GET' && ruta === '/latin1') {
+      const texto =
+        '<!doctype html><html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-8859-1"></head>' +
+        `<body><p>Canción, año y niño</p><a href="${origen}/latin1">aquí</a></body></html>`;
+      res.writeHead(200, { 'content-type': 'text/html; charset=ISO-8859-1' });
+      res.end(Buffer.from(texto, 'latin1'));
+      return;
+    }
+    if (metodo === 'GET' && ruta === '/fuera') return redirigir(res, 'https://fuera.ejemplo/');
+    if (metodo === 'GET' && ruta === '/estatico/app.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'access-control-allow-origin': '*' });
+      res.end(APP_JS);
+      return;
+    }
+    if (ruta === '/lento' && opts.lento) {
+      if (opts.lento === 'cuelga') return; // nunca responde; cerrar() corta el socket
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      res.write(Buffer.alloc(1024, 0x62));
+      setTimeout(() => res.destroy(), 20);
+      return;
+    }
+
+    const privada = /^\/(sess\d{10})(\/|$)/.exec(ruta);
+    if (privada) {
+      const sesion = cookies.sesion ? sesiones.get(cookies.sesion) : undefined;
+      if (!sesion || sesion.vence <= Date.now() || sesion.token !== privada[1]) {
+        if (cookies.sesion) sesiones.delete(cookies.sesion);
+        return redirigir(res, '/');
+      }
+      return paginaPrivada(res, sesion.token);
+    }
+
+    html(res, 404, '<h1>404</h1>');
+  });
+
+  const puerto = await escuchar(servidor);
+  host = `127.0.0.1:${puerto}`;
+  origen = `http://${host}`;
+  return { url: origen, vistos, cerrar: () => cerrarServidor(servidor) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// appDeUnaPagina
+
+export interface AppDeUnaPagina extends SistemaDeMentira {
+  urlApi: string;
+}
+
+const GUID_WS = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+function marco(opcode: number, carga: Buffer): Buffer {
+  const n = carga.length;
+  const cab = n < 126 ? Buffer.from([0x80 | opcode, n]) : n < 65_536 ? Buffer.from([0x80 | opcode, 126, n >> 8, n & 255]) : Buffer.concat([Buffer.from([0x80 | opcode, 127]), Buffer.alloc(8)]);
+  if (n >= 65_536) cab.writeBigUInt64BE(BigInt(n), 2);
+  return Buffer.concat([cab, carga]);
+}
+
+// Eco WebSocket minimo (RFC 6455): marcos enmascarados del cliente, sin fragmentacion ni extensiones.
+function ecoWebSocket(socket: Socket, cabeceras: IncomingHttpHeaders, conCookie: boolean): void {
+  const clave = String(cabeceras['sec-websocket-key'] ?? '');
+  const acepta = createHash('sha1').update(clave + GUID_WS).digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acepta}\r\n\r\n`);
+  if (!conCookie) {
+    const carga = Buffer.alloc(2 + 12);
+    carga.writeUInt16BE(4401, 0);
+    carga.write('sin sesion', 2);
+    socket.end(marco(0x8, carga.subarray(0, 12)));
+    return;
+  }
+  let pendiente = Buffer.alloc(0);
+  socket.on('data', (t: Buffer) => {
+    pendiente = Buffer.concat([pendiente, t]);
+    for (;;) {
+      if (pendiente.length < 2) return;
+      const opcode = pendiente[0]! & 0x0f;
+      let largo = pendiente[1]! & 0x7f;
+      let pos = 2;
+      if (largo === 126) {
+        if (pendiente.length < 4) return;
+        largo = pendiente.readUInt16BE(2);
+        pos = 4;
+      } else if (largo === 127) {
+        if (pendiente.length < 10) return;
+        largo = Number(pendiente.readBigUInt64BE(2));
+        pos = 10;
+      }
+      const enmascarado = (pendiente[1]! & 0x80) !== 0;
+      const mascara = enmascarado ? pendiente.subarray(pos, pos + 4) : null;
+      if (enmascarado) pos += 4;
+      if (pendiente.length < pos + largo) return;
+      const carga = Buffer.from(pendiente.subarray(pos, pos + largo));
+      if (mascara) for (let i = 0; i < carga.length; i++) carga[i]! ^= mascara[i % 4]!;
+      pendiente = pendiente.subarray(pos + largo);
+      if (opcode === 0x8) {
+        socket.end(marco(0x8, carga.subarray(0, 2)));
+        return;
+      }
+      if (opcode === 0x9) socket.write(marco(0xa, carga));
+      else if (opcode === 0x1 || opcode === 0x2) socket.write(marco(opcode, carga));
+    }
+  });
+  socket.on('error', () => socket.destroy());
+}
+
+export async function appDeUnaPagina(): Promise<AppDeUnaPagina> {
+  const vistos: PeticionVista[] = [];
+  let url = '';
+  let urlApi = '';
+  const sockets = new Set<Socket>();
+
+  const registrar = (req: IncomingMessage): void => {
+    vistos.push({ metodo: req.method ?? 'GET', ruta: req.url ?? '/', cabeceras: req.headers, cuerpo: Buffer.alloc(0) });
+  };
+  const conSesion = (req: IncomingMessage): boolean => (cookiesDe(req.headers).sesion ?? '').startsWith('ok-');
+
+  const principal = createServer((req, res) => {
+    registrar(req);
+    const ruta = new URL(req.url ?? '/', 'http://x').pathname;
+    if (ruta === '/entrar') return redirigir(res, '/', [`sesion=ok-${randomBytes(12).toString('hex')}; HttpOnly; Path=/; SameSite=Lax`]);
+    if (ruta === '/eventos') {
+      if (!conSesion(req)) {
+        res.writeHead(401, { 'content-type': 'text/plain' });
+        res.end('sin sesion');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      let n = 0;
+      const reloj = setInterval(() => res.write(`data: tic ${++n}\n\n`), 50);
+      res.on('close', () => clearInterval(reloj));
+      return;
+    }
+    if (ruta === '/') {
+      html(
+        res,
+        200,
+        `<!doctype html><html><head><meta charset="utf-8"><title>App de una página</title></head><body>
+<div id="salida">cargando</div>
+<script>fetch("${urlApi}/api/datos", { credentials: "include" }).then(r => r.json()).then(d => { document.getElementById("salida").textContent = JSON.stringify(d); });</script>
+</body></html>`,
+      );
+      return;
+    }
+    html(res, 404, '<h1>404</h1>');
+  });
+  principal.on('upgrade', (req, socket) => {
+    registrar(req);
+    const ruta = new URL(req.url ?? '/', 'http://x').pathname;
+    if (ruta !== '/ws' || String(req.headers.upgrade).toLowerCase() !== 'websocket') {
+      socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    sockets.add(socket as Socket);
+    socket.on('close', () => sockets.delete(socket as Socket));
+    ecoWebSocket(socket as Socket, req.headers, conSesion(req));
+  });
+
+  const api = createServer((req, res) => {
+    registrar(req);
+    const cors = {
+      'access-control-allow-origin': url,
+      'access-control-allow-credentials': 'true',
+      'access-control-allow-headers': 'content-type',
+      vary: 'Origin',
+    };
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, cors);
+      res.end();
+      return;
+    }
+    const ruta = new URL(req.url ?? '/', 'http://x').pathname;
+    if (ruta === '/api/datos') {
+      if (!conSesion(req)) {
+        res.writeHead(401, { ...cors, 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      res.writeHead(200, { ...cors, 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404, cors);
+    res.end();
+  });
+
+  const [puerto, puertoApi] = await Promise.all([escuchar(principal), escuchar(api)]);
+  url = `http://127.0.0.1:${puerto}`;
+  urlApi = `http://127.0.0.1:${puertoApi}`;
+  return {
+    url,
+    urlApi,
+    vistos,
+    async cerrar() {
+      for (const s of sockets) s.destroy();
+      await Promise.all([cerrarServidor(principal), cerrarServidor(api)]);
+    },
+  };
+}

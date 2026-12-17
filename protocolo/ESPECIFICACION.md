@@ -729,3 +729,75 @@ Los vectores de prueba de la solicitud, el `challenge`, el código de emparejami
 `npm run vectores` en `nucleo/` (`nucleo/test/fijos/vectores.ts`, deterministas a partir de la semilla); las pruebas
 de `nucleo/` comprueban que el archivo coincide con lo generado y `local/test/boveda.test.ts` abre la bóveda del
 vector con la frase y con `K_tel`.
+
+## 12. La puerta, entrega 1
+
+La puerta es un proxy inverso (`puerta/`) que deja a una persona usar un sistema web sin que la contraseña ni la
+cookie de sesión real lleguen a su navegador. Esta sección fija los valores y las invariantes de la entrega 1. El
+protocolo con el agente y con el teléfono (quién pide la entrada, quién la aprueba y cómo viaja el vale) llega en la
+entrega 2, con su modelo ProVerif; aquí la puerta se prueba sola, contra sistemas de mentira.
+
+### 12.1 Subdominio opaco
+
+Cada sistema registrado se sirve en su propio subdominio, que no revela el nombre ni la marca del sistema real:
+
+    p-<10 hex> = "p-" + primeros 10 hex de HMAC-SHA256(secreto de la instalación, idSistema ‖ "\n" ‖ origenReal)
+
+El secreto de la instalación es local a la puerta y no sale de ella. Dos sistemas, o dos orígenes reales del mismo
+sistema, dan subdominios distintos.
+
+### 12.2 El pase
+
+Tras una entrada válida, la puerta le da a la persona un **pase**:
+
+- cookie `__Host-sys-pase`, con `HttpOnly; Secure; SameSite=Lax; Path=/` y sin `Domain`;
+- valor opaco de 32 bytes al azar (base64url), sin significado fuera de la tabla de la puerta;
+- dura **15 minutos** y se renueva con el uso; tope de jornada de **8 horas** (configurable);
+- atado a la IP de la persona: la última de `X-Forwarded-For` si el par es `127.0.0.1`, como `ipDe` del relevo.
+
+El pase vale solo en el subdominio donde se emitió. Como la cookie va sin `Domain` y con el prefijo `__Host-`, el
+navegador no la manda a ningún otro subdominio; además la puerta guarda con cada pase el subdominio al que
+pertenece y rechaza el que llegue a otro.
+
+### 12.3 El vale
+
+El **vale** es el medio de pasar de «la entrada fue aprobada» a «el navegador tiene un pase»:
+
+- 32 bytes al azar;
+- **un solo uso**: al canjearlo se borra, valga o no el canje;
+- vence a los **60 segundos**;
+- vale para **un solo subdominio**: canjearlo en otro falla y lo consume.
+
+### 12.4 Prefijo reservado
+
+Las rutas propias de la puerta cuelgan de `/__puerta/` y **nunca se reenvían** al sistema real. Una petición del
+navegador bajo ese prefijo que la puerta no conozca recibe 404 de la puerta, no del sistema.
+
+### 12.5 Cookies
+
+- Toda cookie que la puerta deja pasar al navegador va **sin `Domain`**, para que quede atada al subdominio opaco.
+- Las cookies `HttpOnly` del sistema real **nunca** pasan: la puerta las guarda en su propio almacén y las
+  presenta ella al sistema real.
+
+### 12.6 Tiempos hacia el sistema real
+
+Conexión **10 s**; cabeceras de respuesta **60 s**; flujo sin actividad **120 s**. Para la entrada con Chromium:
+**45 s** como máximo, cola de **2** a la vez y un perfil nuevo en cada entrada.
+
+### 12.7 Invariantes
+
+1. **Ninguna cookie `HttpOnly` del sistema real llega al navegador**, ni la contraseña, ni aparecen en un mensaje
+   de error, en el registro o en el disco de la puerta.
+2. **La puerta solo conecta a orígenes registrados**: el de `inicio` de cada `Sistema`, más los dominios
+   registrables de `permitidos`. Una redirección o un enlace a otro origen no se sigue; sale al navegador como
+   enlace externo o se rechaza. Sin `permitirInternos`, tampoco conecta a IP internas ni usa `http`.
+3. **El pase de un subdominio no vale en otro** (§12.2), y un vale canjeado en el subdominio equivocado queda
+   consumido.
+4. Los nombres de subdominio no dependen del nombre del sistema real (§12.1).
+
+### 12.8 Lo que queda fuera de la entrega 1
+
+El protocolo con el agente y el teléfono (cómo se pide, se aprueba y se entrega el vale) y su modelo formal en
+ProVerif llegan en la entrega 2. Mientras tanto, la entrega 1 se prueba con sistemas de mentira en puertos al
+azar (`puerta/test/fijos/sistemas.ts`) y cuentas desechables; el archivo de claves de prueba vive fuera del repo
+con modo `600` y la puerta se niega a leerlo con otro modo.
