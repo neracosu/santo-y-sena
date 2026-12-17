@@ -17,6 +17,7 @@ import { Client } from '../../local/node_modules/@modelcontextprotocol/sdk/dist/
 import { InMemoryTransport } from '../../local/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
 import { Agente, ESPERANDO_TELEFONO, type Ejecutores } from '../../local/src/agente.js';
+import { ENTRE_ALIAS_MS } from '../../local/src/aprobaciones.js';
 import { opcionesArgon, ranuras, type Entrada } from '../../local/src/boveda.js';
 import { pedir, type Pedido, type Respuesta } from '../../local/src/protocolo.js';
 import { leerRegistro } from '../../local/src/registro.js';
@@ -74,6 +75,11 @@ let cdp: CDPSession;
 let idAutenticador = '';
 let mcp: Client | undefined;
 const usos: Array<{ alias: string; args: string[] }> = [];
+// el reloj del agente se adelanta para no esperar los 20 s de la antifatiga entre pedidos del mismo alias
+let desfase = 0;
+const saltarAntifatiga = () => {
+  desfase += ENTRE_ALIAS_MS + 1000;
+};
 const erroresPagina: string[] = [];
 const entornoPrevio: Record<string, string | undefined> = {};
 
@@ -194,7 +200,7 @@ beforeAll(async () => {
     entornoPrevio[k] = process.env[k];
     process.env[k] = v;
   }
-  agente = new Agente({ rutas: r, ejecutores });
+  agente = new Agente({ rutas: r, ejecutores, reloj: () => Date.now() + desfase });
   await agente.escuchar();
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
   for (const e of [http('api'), http('web')]) expect((await op({ op: 'agregar', frase: FRASE, entrada: e })).ok).toBe(true);
@@ -337,6 +343,8 @@ describe('telefono en Chromium con autenticador virtual', () => {
     }>;
     await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
     await pagina.getByText('Lo pide la IA. Si no lo esperabas, recházalo.').waitFor({ timeout: ESPERA });
+    // mientras la solicitud esta abierta, nada corrio
+    expect(usos).toEqual([]);
     await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
 
     const res = await llamada;
@@ -373,8 +381,24 @@ describe('telefono en Chromium con autenticador virtual', () => {
     await hasta(async () => (await estado()).permisos.length === 0);
     expect(registro().filter((f) => f.uso === 'revocar' && f.resultado === 'ok')).toMatchObject([{ alias: 'api', origen: 'tel' }]);
     await pagina.getByText('No hay permisos vigentes.').waitFor({ timeout: ESPERA });
-    // sin el permiso, el agente desbloqueado vuelve a pedir aprobacion para «api»
     expect((await estado()).desbloqueada).toBe(true);
+
+    // el efecto se sostiene: un uso nuevo de «api» vuelve a pedir aprobacion y no corre mientras tanto
+    saltarAntifatiga();
+    const antes = usos.length;
+    const llamada = mcp!.callTool({ name: 'http', arguments: { alias: 'api', metodo: 'GET', ruta: '/v1/z' } }) as Promise<{
+      content: { text: string }[];
+      isError?: boolean;
+    }>;
+    await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
+    await dormir(500);
+    expect(usos.length).toBe(antes);
+    await pagina.getByRole('button', { name: 'Rechazar' }).click();
+    const res = await llamada;
+    expect(res.isError).toBe(true);
+    expect(res.content[0]!.text).toContain('Rechazaste el uso de «api» en el teléfono.');
+    expect(usos.length).toBe(antes);
+    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
   });
 
   it('bloquear desde el telefono cierra la boveda', async () => {
@@ -382,6 +406,23 @@ describe('telefono en Chromium con autenticador virtual', () => {
     await hasta(async () => (await estado()).desbloqueada === false);
     expect(registro().some((f) => f.uso === 'bloquear' && f.resultado === 'ok')).toBe(true);
     await pagina.locator('span.est', { hasText: 'bloqueada' }).waitFor({ timeout: ESPERA });
+
+    // el efecto se sostiene: con la boveda bloqueada un uso no corre; pide abrirla y, rechazado, falla
+    saltarAntifatiga();
+    const antes = usos.length;
+    const llamada = mcp!.callTool({ name: 'http', arguments: { alias: 'web', metodo: 'GET', ruta: '/v1/w' } }) as Promise<{
+      content: { text: string }[];
+      isError?: boolean;
+    }>;
+    await abrirSolicitud('Abrir la bóveda y permitir usar «web»');
+    await dormir(500);
+    expect(usos.length).toBe(antes);
+    expect((await estado()).desbloqueada).toBe(false);
+    await pagina.getByRole('button', { name: 'Rechazar' }).click();
+    const res = await llamada;
+    expect(res.isError).toBe(true);
+    expect(usos.length).toBe(antes);
+    expect((await estado()).desbloqueada).toBe(false);
   });
 
   it('la pagina no tuvo errores ni violaciones de CSP', () => {

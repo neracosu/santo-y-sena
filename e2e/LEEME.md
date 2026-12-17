@@ -29,8 +29,13 @@ Necesita `openssl` y el Chromium de Playwright en
 2. **Desbloquear**: con la bóveda bloqueada, `santo desbloquear` sin frase; la página aprueba con la huella.
 3. **Permiso**: la IA usa `api` por el servidor MCP del agente; la página muestra «Lo pide la IA» y aprueba.
 4. **Rechazo**: la IA usa `web`; la página rechaza (sin tocar la passkey: el contador no sube).
-5. **Revocar** el permiso de `api` desde la página.
-6. **Bloquear** la bóveda desde la página.
+5. **Revocar** el permiso de `api` desde la página; un uso nuevo de `api` vuelve a pedir aprobación,
+   no corre mientras espera y, rechazado, falla.
+6. **Bloquear** la bóveda desde la página; un uso de `web` pide abrir la bóveda, no corre y, rechazado,
+   falla con la bóveda todavía bloqueada.
+
+El reloj del agente se adelanta 21 s antes de esos dos usos para no esperar los 20 s de la antifatiga
+entre pedidos del mismo alias.
 7. La página no tuvo errores de consola ni violaciones de la CSP.
 
 ## Origen y certificado
