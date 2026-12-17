@@ -279,6 +279,10 @@ describe('emparejar', () => {
 
   it('sin frase o con frase mala: rechazo, sin enlace', async () => {
     expect(await op({ op: 'emparejar', nombre: 'x' })).toEqual({ t: 'respuesta', ok: false, mensaje: 'Pedido inválido' });
+    // nombres con caracteres enganosos (los mismos que neutraliza la PWA)
+    for (const c of ['\u061C', '\u200B', '\u200C', '\u200D', '\uFEFF', '\u202E', '\u2066', '\u0007']) {
+      expect(await op({ op: 'emparejar', frase: FRASE, nombre: `Tel${c}efono` })).toEqual({ t: 'respuesta', ok: false, mensaje: 'Pedido inválido' });
+    }
     const d = await dialogo({ op: 'emparejar', frase: 'otra frase cualquiera', nombre: 'x' });
     expect(await d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: 'La frase no abre la bóveda.' });
     expect(existsSync(r.dispositivo)).toBe(false);

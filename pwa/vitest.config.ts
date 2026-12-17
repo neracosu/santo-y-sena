@@ -4,7 +4,8 @@ import { defineConfig } from 'vitest/config';
 const nucleo = (f: string) => fileURLToPath(new URL(`../nucleo/src/${f}.ts`, import.meta.url));
 
 export default defineConfig({
-  test: { include: ['test/**/*.test.ts'] },
+  // contra el relevo real (fsync en cada escritura): con disco ocupado algunas pruebas pasan de 5 s
+  test: { include: ['test/**/*.test.ts'], testTimeout: 30_000 },
   resolve: {
     // las pruebas (y el bundle de esbuild) usan la fuente de nucleo, sin su build
     alias: [

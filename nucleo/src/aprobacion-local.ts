@@ -283,3 +283,16 @@ export function verificarAsercion(
   if (contador <= o.contadorPrevio) return { ok: false, motivo: "contador" };
   return { ok: true, contador };
 }
+
+// ---------- textos que ve la persona ----------
+
+/**
+ * Caracteres que en pantalla podrian dar vuelta o esconder parte de un texto: marcas de direccion (U+061C,
+ * U+200E, U+200F, U+202A-202E, U+2066-2069), invisibles de ancho cero (U+200B-200D, U+FEFF), separadores de
+ * linea y parrafo (U+2028, U+2029) y controles C0, DEL y C1. Una sola lista para el agente, la CLI y la PWA.
+ */
+export const CARACTERES_ENGANOSOS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
+
+export function tieneEnganosos(t: string): boolean {
+  return CARACTERES_ENGANOSOS.test(t);
+}

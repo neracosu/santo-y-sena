@@ -24,7 +24,7 @@ import type { Rutas } from './config.js';
 import { ErrorUso } from './usos/error.js';
 import { borrarUsuarioMysql, generarMysql, prepararNombres } from './generar.js';
 import { azar, b64u, deB64u, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nucleo/primitivas';
-import { VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
+import { tieneEnganosos, VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
 import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
 import { guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
@@ -165,7 +165,7 @@ const zNombre = z
   .string()
   .min(1)
   .max(64)
-  .refine((x) => !/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(x) && x.trim() !== '');
+  .refine((x) => !tieneEnganosos(x) && x.trim() !== '');
 
 const zPedido = z.discriminatedUnion('op', [
   z.object({ op: z.literal('estado') }),

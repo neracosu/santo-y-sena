@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import { tieneEnganosos } from '@santo-y-sena/nucleo/aprobacion-local';
 import { abrirDialogo, enviar, lineas, type Respuesta } from '../protocolo.js';
 import { ErrorCli, horaFinal, hora, linea, noConecta, rutaSocket, pedirOk, type IoCompleta } from './comun.js';
 
@@ -8,7 +9,7 @@ import { ErrorCli, horaFinal, hora, linea, noConecta, rutaSocket, pedirOk, type 
 const PREGUNTA_CODIGO = 'Escribe el código de 6 dígitos que ves en el teléfono: ';
 
 function nombreValido(n: string): boolean {
-  return n.length >= 1 && [...n].length <= 64 && n.trim() !== '' && !/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(n);
+  return n.length >= 1 && [...n].length <= 64 && n.trim() !== '' && !tieneEnganosos(n);
 }
 
 export async function emparejar(args: string[], io: IoCompleta): Promise<number> {
@@ -17,7 +18,7 @@ export async function emparejar(args: string[], io: IoCompleta): Promise<number>
   if (nombre === undefined) {
     nombre = (await io.preguntar('Nombre para este teléfono (por ejemplo «Teléfono de Neri»): ')).trim() || 'Teléfono';
   }
-  if (!nombreValido(nombre)) throw new ErrorCli('El nombre del teléfono debe tener de 1 a 64 caracteres, sin caracteres de control.', 2);
+  if (!nombreValido(nombre)) throw new ErrorCli('El nombre del teléfono debe tener de 1 a 64 caracteres, sin caracteres de control ni invisibles.', 2);
   const frase = await io.leerOculto('Frase de la bóveda: ');
 
   const socket = rutaSocket();

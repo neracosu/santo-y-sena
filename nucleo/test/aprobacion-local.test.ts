@@ -249,3 +249,14 @@ describe("verificarAsercion", () => {
     expect(r).toEqual({ ok: true, contador: 0 });
   });
 });
+
+describe("caracteres enganosos", () => {
+  it("una sola lista: direccion, ancho cero, BOM, separadores y controles", async () => {
+    const { CARACTERES_ENGANOSOS, tieneEnganosos } = await import("../src/aprobacion-local.js");
+    for (const c of ["\u061C", "\u200B", "\u200C", "\u200D", "\u200E", "\u200F", "\u2028", "\u2029", "\u202A", "\u202E", "\u2066", "\u2069", "\uFEFF", "\u0000", "\u001F", "\u007F", "\u009F"]) {
+      expect(tieneEnganosos(`a${c}b`)).toBe(true);
+    }
+    for (const t of ["Teléfono de Neri", "ñandú-1", "a b"]) expect(tieneEnganosos(t)).toBe(false);
+    expect(CARACTERES_ENGANOSOS.flags).toBe("");
+  });
+});

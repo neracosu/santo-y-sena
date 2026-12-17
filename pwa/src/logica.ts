@@ -1,7 +1,7 @@
 // Logica pura del telefono: leer el enlace, armar los mensajes al agente, leer los que llegan y los textos.
 // Sin DOM ni WebAuthn: se prueba en Node. Formatos segun protocolo/ESPECIFICACION.md seccion 11.
 import { b64u, concatenar, deB64u, sha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
-import type { Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
+import { CARACTERES_ENGANOSOS, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const ETIQUETA_RELEVO = 'SyS v1 relevo';
@@ -230,10 +230,8 @@ export const AVISO_SIN_PRF =
 
 const SIN_DATO = '(sin dato)';
 
-// marcas de direccion (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069), invisibles de ancho cero
-// (U+200B-200D, U+FEFF), separadores de linea y parrafo (U+2028, U+2029) y controles C0, DEL y C1:
-// en pantalla podrian dar vuelta o esconder parte del texto que la persona aprueba
-const ENGANOSOS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
+// en pantalla podrian dar vuelta o esconder parte del texto que la persona aprueba (lista en nucleo)
+const ENGANOSOS = new RegExp(CARACTERES_ENGANOSOS.source, 'g');
 
 /** Cambia cada caracter enganoso por U+FFFD, que se ve. */
 export function neutralizar(t: string): string {
