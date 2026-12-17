@@ -319,6 +319,45 @@ describe('reescritor: bytes fuera de ASCII', () => {
   });
 });
 
+describe('reescritor: hosts con muchas etiquetas', () => {
+  const MUCHAS = 'a.b.c.d.e.panel.cliente.com:2083';
+  const trocear = (b: Buffer, n: number) => {
+    const t: Buffer[] = [];
+    for (let i = 0; i < b.length; i += n) t.push(b.subarray(i, i + n));
+    return t;
+  };
+
+  it('hermano de 5+ etiquetas descubierto en texto, atributo y //host, en trozos de 1000 y de 7', async () => {
+    const casos: Array<[string, string, (hp: string) => string]> = [
+      ['application/json', `{"u":"https://${MUCHAS}/z","e":"https:\\/\\/${MUCHAS}\\/y"}`, (hp) => `{"u":"https://${hp}/z","e":"https:\\/\\/${hp}\\/y"}`],
+      ['text/html', `<img src="https://${MUCHAS}/z">`, (hp) => `<img src="https://${hp}/z">`],
+      ['text/html', `<script src="//${MUCHAS}/z.js"></script>`, (hp) => `<script src="//${hp}/z.js"></script>`],
+    ];
+    for (const [tipo, entrada, esperado] of casos) {
+      for (const n of [1000, 7]) {
+        const { rw, mapa } = nuevo(tipo);
+        const sal = (await correr(rw, trocear(Buffer.from(entrada), n))).toString();
+        const hp = mapa.aPuerta(`https://${MUCHAS}/`)!.replace('https://', '').replace(/\/$/, '');
+        expect(sal, `${entrada} / ${n}`).toBe(esperado(hp));
+      }
+    }
+  });
+
+  it('origen de inicio de 5 etiquetas dentro de una racha larga sin separadores', async () => {
+    const o = new Origenes('puerta.test', secreto, [sis('a', `https://${MUCHAS}/`)]);
+    const largo = 'q'.repeat(3000);
+    for (const c of [`x https://${MUCHAS}/${largo} y`, `${largo}https://${MUCHAS}/z y`]) {
+      for (const n of [700, 1]) {
+        const mapa = mapaDe(o, 'a');
+        const h = o.hostDe('a', `https://${MUCHAS}`)!;
+        const rw = reescritor({ tipo: 'text/css', codificacion: undefined, mapa })!;
+        const sal = (await correr(rw, trocear(Buffer.from(c), n))).toString();
+        expect(sal).toBe(c.replace(MUCHAS, h));
+      }
+    }
+  });
+});
+
 describe('reescritor: resto acotado', () => {
   it('https:// seguido de 2 MB sin separadores no acumula el resto ni se vuelve cuadratico', async () => {
     for (const prefijo of ['https://', '//', 'https:\\/\\/']) {

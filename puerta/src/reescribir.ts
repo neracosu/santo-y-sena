@@ -76,13 +76,15 @@ const VENTANA_MINIMA = 1024;
 const TOPE_VISTOS = 4096;
 
 // esquema://host[:puerto] en forma literal, escapada (https:\/\/) o codificada (https%3A%2F%2F)
-const DESCUBRE = /(https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)((?:[A-Za-z0-9-]{1,63}\.){0,3}[A-Za-z0-9-]{1,63})(?:(?::|%3A)(\d{1,5}))?/gi;
+// host DNS: etiquetas de 1 a 63 caracteres, hasta 253 en total (el lookahead acota el largo; es lineal)
+const HOST = String.raw`(?=[A-Za-z0-9.-]{1,253}(?![A-Za-z0-9.-]))(?:[A-Za-z0-9-]{1,63}\.){0,126}[A-Za-z0-9-]{1,63}`;
+const DESCUBRE = new RegExp(String.raw`(https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)(${HOST})(?:(?::|%3A)(\d{1,5}))?`, 'gi');
 
 // cualquier inicio posible de un origen, con o sin esquema
-const FRONTERA = /(?:(?:https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)|\/\/)(?:[A-Za-z0-9-]{1,63}\.){0,3}[A-Za-z0-9-]{1,63}(?:(?::|%3A)\d{1,5})?/gi;
+const FRONTERA = new RegExp(String.raw`(?:(?:https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)|\/\/)${HOST}(?:(?::|%3A)\d{1,5})?`, 'gi');
 
 class Sustituidor {
-  private resto = ''; // lo retenido: acotado por la ventana mas el largo de un origen
+  private resto = ''; // lo retenido: a lo sumo la ventana (>= 1024) mas ~300 caracteres de un origen (esquema + host de 253 + puerto)
   private readonly vistos = new Set<string>();
 
   constructor(private readonly mapa: Mapa) {}
@@ -229,7 +231,7 @@ class Reescritura extends Transform {
     } catch {
       // se queda en https
     }
-    const relativas = /(?:^|[\s,;=])\/\/((?:[A-Za-z0-9-]{1,63}\.){0,3}[A-Za-z0-9-]{1,63}(?::\d{1,5})?)/g;
+    const relativas = new RegExp(String.raw`(?:^|[\s,;=])\/\/(${HOST}(?::\d{1,5})?)`, 'g');
     const descubrirRelativas = (valor: string) => {
       for (const m of valor.matchAll(relativas)) this.sust.descubrirOrigen(`${esquemaBase}//${m[1]!.toLowerCase()}`);
     };
