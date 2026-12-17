@@ -38,7 +38,11 @@
 //   Todo POST con cabecera Origin que no sea el origen propio, o con Host que no sea el propio, da 403.
 //   (Sin Origin se acepta, como hace un cliente que no es navegador.)
 //
-// === appDeUnaPagina() === app de una pagina con API en un segundo origen
+// === appDeUnaPagina(opts?) === app de una pagina con API en un segundo origen
+//   opts: { conFormulario? }  Con `conFormulario: true`, `GET /entrar` sirve un formulario usuario/clave
+//   (`admin` / `secreta`, como el panel; campos `usuario` y `clave`) y `POST /entrar` con credenciales buenas pone
+//   la misma cookie y redirige a `/`; con credenciales malas vuelve a mostrar el formulario (200). Sin la opcion,
+//   `GET /entrar` pone la cookie sin pedir nada (comportamiento por defecto).
 //   url = origen de la pagina, urlApi = segundo servidor http en otro puerto (mismo host 127.0.0.1, asi que
 //   el navegador manda las mismas cookies a ambos).
 //   En `url`:
@@ -426,7 +430,7 @@ function ecoWebSocket(socket: Socket, cabeceras: IncomingHttpHeaders, conCookie:
   socket.on('error', () => socket.destroy());
 }
 
-export async function appDeUnaPagina(): Promise<AppDeUnaPagina> {
+export async function appDeUnaPagina(opts: { conFormulario?: boolean } = {}): Promise<AppDeUnaPagina> {
   const vistos: PeticionVista[] = [];
   let url = '';
   let urlApi = '';
@@ -437,10 +441,25 @@ export async function appDeUnaPagina(): Promise<AppDeUnaPagina> {
   };
   const conSesion = (req: IncomingMessage): boolean => (cookiesDe(req.headers).sesion ?? '').startsWith('ok-');
 
+  const cookieNueva = (): string[] => [`sesion=ok-${randomBytes(12).toString('hex')}; HttpOnly; Path=/; SameSite=Lax`];
+  const formularioApp = (error = ''): string => `<!doctype html><html><head><meta charset="utf-8"><title>Entrar a la app</title></head><body>
+<h1>Entrar a la app</h1>${error ? `<p class="error">${error}</p>` : ''}
+<form method="post" action="/entrar"><label>Usuario <input name="usuario" type="text"></label><label>Clave <input name="clave" type="password"></label><button type="submit">Entrar</button></form>
+</body></html>`;
+
   const principal = createServer((req, res) => {
     registrar(req);
     const ruta = new URL(req.url ?? '/', 'http://x').pathname;
-    if (ruta === '/entrar') return redirigir(res, '/', [`sesion=ok-${randomBytes(12).toString('hex')}; HttpOnly; Path=/; SameSite=Lax`]);
+    if (ruta === '/entrar' && opts.conFormulario) {
+      if (req.method !== 'POST') return html(res, 200, formularioApp());
+      void leerCuerpo(req).then((c) => {
+        const f = new URLSearchParams(c.toString('utf8'));
+        if (f.get('usuario') === USUARIO && f.get('clave') === CLAVE) redirigir(res, '/', cookieNueva());
+        else html(res, 200, formularioApp('Usuario o clave incorrectos.'));
+      }, () => res.destroy());
+      return;
+    }
+    if (ruta === '/entrar') return redirigir(res, '/', cookieNueva());
     if (ruta === '/eventos') {
       if (!conSesion(req)) {
         res.writeHead(401, { 'content-type': 'text/plain' });

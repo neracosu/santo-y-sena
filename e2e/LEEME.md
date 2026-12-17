@@ -77,11 +77,10 @@ entradas reales con Chromium (el de la puerta; se limita a una a la vez, así qu
   temporal que se borra al final) reenvía en crudo al `http` de la puerta, añade la IP del cliente al final de
   `X-Forwarded-For` como Apache y también pasa el `upgrade` (WebSocket). Chromium arranca con
   `--host-resolver-rules=MAP *.puerta.test 127.0.0.1:<puerto>` y `--ignore-certificate-errors-spki-list`.
-- **Entradas:** el panel A entra con el Chromium real de la puerta (dos personas, `ana` y `beto`). El panel B y la
-  app de una página usan cookies sintéticas (POST/GET directo al sistema de mentira, sin navegador): B solo tiene
-  que existir para el escenario de CSRF entre sistemas, y la app de mentira no tiene un formulario de entrada que
-  el Chromium de la puerta pueda llenar (su `/entrar` pone la cookie sin pedir nada), además de que cada entrada
-  real cuesta 10 s o más con el servidor cargado.
+- **Entradas:** el panel A (dos personas, `ana` y `beto`) y la app de una página (fixture con `conFormulario: true`,
+  formulario usuario/clave en `/entrar`) entran con el Chromium real de la puerta, uno a la vez. Solo el panel B usa
+  cookies sintéticas (POST directo al sistema de mentira): solo tiene que existir para el escenario de CSRF entre
+  sistemas y cada entrada real cuesta 10 s o más con el servidor cargado.
 - **Qué recorre:** panel sin la cookie de sesión en el navegador (`document.cookie` y `context.cookies()`) y con
   `csrftoken`; enlace absoluto, formulario, subida y bajada de 5 MB; aviso «quiere llevarte a …»; formulario de una
   página con `Referrer-Policy: no-referrer` (`Origin: null`); navegación por script hacia el origen real (acaba en

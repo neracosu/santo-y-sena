@@ -36,6 +36,7 @@ const erroresCsp: string[] = [];
 const lecturas: Array<Promise<void>> = [];
 const respuestasVistas: Array<{ url: string; estado: number; cabeceras: string; cuerpo: string | null }> = [];
 const fallosDeLectura: string[] = []; // lecturas que fallaron sin ser un caso «sin cuerpo» esperado
+const descartadasAPropsito: string[] = []; // cuerpos que el navegador tiro porque la pagina /navega se fue sola
 const tramasWs: string[] = [];
 const respuestasApi: Array<{ url: string; estado: number }> = [];
 let otra: Page | undefined; // pagina de beto en el contexto 2
@@ -87,6 +88,8 @@ function vigilar(ctx: BrowserContext): void {
     lecturas.push(
       (async () => {
         const estado = r.status();
+        // /navega se va de la pagina a proposito a los 100 ms: el navegador descarta lo que cargaba
+        const paginaQueSeVa = r.frame().url().endsWith('/navega') || r.url().endsWith('/navega');
         try {
           const cabeceras = (await r.headersArray()).map((h) => `${h.name}: ${h.value}`).join('\n');
           if (r.url().includes('/api/datos')) respuestasApi.push({ url: r.url(), estado });
@@ -97,6 +100,10 @@ function vigilar(ctx: BrowserContext): void {
           if (!sinCuerpo && !binario) cuerpo = (await r.body()).toString('latin1');
           respuestasVistas.push({ url: r.url(), estado, cabeceras, cuerpo });
         } catch (e) {
+          if (paginaQueSeVa) {
+            descartadasAPropsito.push(r.url());
+            return;
+          }
           fallosDeLectura.push(`${estado} ${r.url()}: ${String(e).slice(0, 120)}`);
         }
       })(),
@@ -122,7 +129,7 @@ function vigilar(ctx: BrowserContext): void {
 
 const valeDe = (persona: string, id: string, host: string): string => `https://${host}/__puerta/canjear?vale=${puerta.pases.crearVale(persona, id, host)}&volver=%2F`;
 
-// Entradas sin navegador, para ahorrar Chromiums en lo que la prueba no mira.
+// Entrada sin navegador, solo para el panel B (nadie mira su entrada; ahorra un Chromium).
 function pedirReal(url: string, metodo: 'GET' | 'POST', cuerpo?: string): Promise<{ cookies: string[]; location: string }> {
   return new Promise((ok, mal) => {
     const req = pedirHttp(url, { method: metodo, headers: cuerpo ? { 'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(cuerpo) } : {} }, (r) => {
@@ -138,13 +145,6 @@ const cookieDe = (linea: string): { name: string; value: string; domain: string;
   const [name, value] = linea.split(';')[0]!.split('=') as [string, string];
   return { name, value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: /httponly/i.test(linea), secure: false };
 };
-
-// la app de una pagina no tiene formulario: /entrar pone la cookie
-async function entrarApp(s: Sistema): Promise<ResultadoEntrada> {
-  const base = new URL(s.inicio).origin;
-  const r = await pedirReal(`${base}/entrar`, 'GET');
-  return { ok: true, cookies: r.cookies.map(cookieDe), ua: 'UA-prueba', llegada: `${base}/`, receta: null, entrada: `${base}/entrar` };
-}
 
 // el panel clasico: POST /login con las claves de prueba
 async function entrarPanel(s: Sistema): Promise<ResultadoEntrada> {
@@ -172,19 +172,18 @@ beforeAll(async () => {
   asegurarCalce();
   panelA = await panelClasico();
   panelB = await panelClasico();
-  app = await appDeUnaPagina();
+  app = await appDeUnaPagina({ conFormulario: true });
   const sistemas: Sistema[] = [
     { id: 'a', nombre: 'Panel Alfa', inicio: `${panelA.url}/`, alias: 'a', permitirInternos: true },
     { id: 'b', nombre: 'Panel Beta', inicio: `${panelB.url}/`, alias: 'b', permitirInternos: true },
-    { id: 'app', nombre: 'App Uno', inicio: `${app.url}/`, alias: 'app', permitirInternos: true },
+    { id: 'app', nombre: 'App Uno', inicio: `${app.url}/entrar`, alias: 'app', permitirInternos: true },
   ];
   // un solo Chromium de entrada a la vez (el del navegador de la prueba hace dos)
   const reales = new Entradas({ chromium: CHROME, simultaneas: 1 });
-  const sinNavegador = (s: Sistema): Promise<ResultadoEntrada> => (s.id === 'app' ? entrarApp(s) : entrarPanel(s));
-  const entradas = {
+    const entradas = {
     async entrar(s: Sistema, c: Parameters<Entradas['entrar']>[1]): Promise<ResultadoEntrada> {
-      // el panel A entra con un Chromium de verdad; la app y el panel B (solo hace falta que existan) sin navegador
-      return s.id === 'a' ? reales.entrar(s, c) : sinNavegador(s);
+      // el panel A y la app entran con el Chromium real de la puerta (uno a la vez); el panel B, con cookies sinteticas
+      return s.id === 'b' ? entrarPanel(s) : reales.entrar(s, c);
     },
     cerrar: () => reales.cerrar(),
   };
@@ -393,6 +392,7 @@ describe('la puerta con un navegador real', () => {
   it('barrido final: ninguna fuga en respuestas, cabeceras, tramas ni cookies del navegador, y sin errores', async () => {
     await Promise.all(lecturas);
     expect(fallosDeLectura).toEqual([]);
+    expect(descartadasAPropsito.length).toBeLessThanOrEqual(3); // a lo sumo el documento, el calce y algun recurso de /navega
     // valores reales de sesion de TODOS los sistemas, no triviales
     const reales = new Map<string, Set<string>>([['a', sesionesReales(panelA)], ['b', sesionesReales(panelB)], ['app', sesionesReales(app)]]);
     const todos: string[] = [];

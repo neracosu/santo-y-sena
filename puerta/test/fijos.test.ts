@@ -221,4 +221,31 @@ describe('panelClasico: el resto de rutas', () => {
     const r = await fetch(`${k.url}/lento`);
     await expect(r.arrayBuffer()).rejects.toThrow();
   });
+  it('con conFormulario: GET /entrar da el formulario, la clave mala lo repite y la buena pone la cookie y va a /', async () => {
+    const a = await appDeUnaPagina({ conFormulario: true });
+    cierres.push(a.cerrar);
+    const form = await fetch(`${a.url}/entrar`, { redirect: 'manual' });
+    expect(form.status).toBe(200);
+    expect(form.headers.getSetCookie()).toEqual([]);
+    expect(await form.text()).toContain('name="clave"');
+    const post = (clave: string) =>
+      fetch(`${a.url}/entrar`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `usuario=admin&clave=${clave}` });
+    const mala = await post('mala');
+    expect(mala.status).toBe(200);
+    expect(mala.headers.getSetCookie()).toEqual([]);
+    expect(await mala.text()).toContain('incorrectos');
+    const buena = await post('secreta');
+    expect(buena.status).toBe(302);
+    expect(buena.headers.get('location')).toBe('/');
+    const cookie = buena.headers.getSetCookie()[0]!;
+    expect(cookie).toMatch(/^sesion=ok-[0-9a-f]{24}; HttpOnly; Path=\/; SameSite=Lax$/);
+    expect((await fetch(`${a.urlApi}/api/datos`, { headers: { cookie: cookie.split(';')[0]! } })).status).toBe(200);
+  });
+  it('sin la opcion, GET /entrar sigue poniendo la cookie sin pedir nada', async () => {
+    const a = await appDeUnaPagina();
+    cierres.push(a.cerrar);
+    const r = await fetch(`${a.url}/entrar`, { redirect: 'manual' });
+    expect(r.status).toBe(302);
+    expect(r.headers.getSetCookie()[0]).toMatch(/^sesion=ok-/);
+  });
 });
