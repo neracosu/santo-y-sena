@@ -10,7 +10,7 @@ import { PassThrough, Readable, Writable } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import ssh2 from 'ssh2';
 import { Agente, type Ejecutores, type FlujoUso } from '../src/agente.js';
-import { abrirBoveda, opcionesArgon, type Entrada } from '../src/boveda.js';
+import { abrirConFrase, opcionesArgon, type Entrada, type Contenido } from '../src/boveda.js';
 import { pedir } from '../src/protocolo.js';
 import { ejecutarHttp } from '../src/usos/http.js';
 import { ejecutarMysql } from '../src/usos/mysql.js';
@@ -22,6 +22,8 @@ import { ajustarGrupoSocket } from '../src/cli/agente.js';
 import { huellaSha256 } from '../src/cli/llave.js';
 import { EditorLinea } from '../src/cli/terminal.js';
 import { retransmiteStdin } from '../src/cli/uso.js';
+
+const abrirBoveda = async (ruta: string, frase: string): Promise<Contenido> => (await abrirConFrase(ruta, frase)).contenido;
 
 const { utils } = ssh2;
 const FALSO_MYSQL = fileURLToPath(new URL('./fijos/mysql-falso.mjs', import.meta.url));

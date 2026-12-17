@@ -1,13 +1,22 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, statSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, readFileSync, existsSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import { Agente, type Ejecutores, type FlujoUso } from '../src/agente.js';
 import { anotar } from '../src/registro.js';
 import { ErrorUso } from '../src/usos/error.js';
-import { abrirBoveda, opcionesArgon, type Entrada } from '../src/boveda.js';
+import {
+  abrirConFrase,
+  abrirConTelefono,
+  agregarRanuraTel,
+  opcionesArgon,
+  type Entrada,
+  type Contenido,
+} from '../src/boveda.js';
 import { pedir, abrirUso, lineas, enviar, type Pedido, type Respuesta, type Mensaje, type UsoTipo } from '../src/protocolo.js';
+
+const abrirBoveda = async (ruta: string, frase: string): Promise<Contenido> => (await abrirConFrase(ruta, frase)).contenido;
 
 const FRASE = 'frase de prueba larga';
 const SECRETO_HTTP = 'tok-secreto-inventado-98765';
@@ -806,5 +815,76 @@ describe('registro', () => {
     anotar(ruta, { hora: 'h2', alias: 'a', uso: 'ssh', destino: 'd', codigo: 1, origen: 'mcp', resultado: 'ok' });
     expect(statSync(ruta).mode & 0o777).toBe(0o600);
     expect(readFileSync(ruta, 'utf8').trim().split('\n')).toHaveLength(2);
+  });
+});
+
+describe('boveda v2 y DK en memoria', () => {
+  const dkDe = (a: Agente) => (a as unknown as { dk: Uint8Array | null }).dk;
+
+  it('agregar con frase sigue funcionando y agregarAprobado guarda sin frase', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP]);
+    const res = await agente!.agregarAprobado(ENT_SQL);
+    respuestas.push(res);
+    expect(res.ok).toBe(true);
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP, ENT_SQL] });
+    const l = (await op({ op: 'lista' })) as { datos: { alias: string }[] };
+    expect(l.datos.map((e) => e.alias)).toEqual(['api', 'bd']);
+    // el alias repetido se rechaza
+    const otra = await agente!.agregarAprobado(ENT_SQL);
+    respuestas.push(otra);
+    expect(otra.ok).toBe(false);
+    // y la entrada se valida igual que por el socket
+    const mala = await agente!.agregarAprobado({ ...ENT_HTTP, alias: 'mal alias;rm' });
+    respuestas.push(mala);
+    expect(mala.ok).toBe(false);
+    expect((await abrirBoveda(r.boveda, FRASE)).entradas.map((e) => e.alias)).toEqual(['api', 'bd']);
+  });
+
+  it('agregarAprobado conserva las ranuras de telefono', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP]);
+    const k = new Uint8Array(32).fill(7);
+    await agregarRanuraTel(r.boveda, dkDe(agente!)!, 'tel1', k);
+    expect((await agente!.agregarAprobado(ENT_SQL)).ok).toBe(true);
+    expect((await abrirConTelefono(r.boveda, 'tel1', k)).contenido).toEqual({ entradas: [ENT_HTTP, ENT_SQL] });
+  });
+
+  it('bloquear pone DK en cero y despues agregarAprobado falla con el mensaje de bloqueada', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP]);
+    const dk = dkDe(agente!);
+    expect(dk).not.toBeNull();
+    expect(dk!.length).toBe(32);
+    expect(dk!.some((x) => x !== 0)).toBe(true);
+    // DK nunca queda en claro en disco
+    expect(readFileSync(r.boveda).includes(Buffer.from(dk!))).toBe(false);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect(dk!.every((x) => x === 0)).toBe(true);
+    expect(dkDe(agente!)).toBeNull();
+    expect(await agente!.agregarAprobado(ENT_SQL)).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP] });
+  });
+
+  it('el bloqueo por tiempo tambien pone DK en cero', async () => {
+    await arrancar();
+    await preparar([ENT_HTTP]);
+    const dk = dkDe(agente!)!;
+    avanzar(2 * HORA);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
+    expect(dk.every((x) => x === 0)).toBe(true);
+    expect(await agente!.agregarAprobado(ENT_SQL)).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+
+  it('desbloquear una boveda v1 de la 1a la migra a v2 y deja el .bak', async () => {
+    await arrancar();
+    copyFileSync(join(import.meta.dirname, 'fijos', 'boveda-v1.syb'), r.boveda);
+    expect((await op({ op: 'desbloquear', frase: 'frase de la boveda v1 fija' })).ok).toBe(true);
+    expect(readFileSync(r.boveda).subarray(0, 5).toString()).toBe('SYSB2');
+    expect(readFileSync(r.boveda + '.bak').subarray(0, 5).toString()).toBe('SYSB1');
+    const l = (await op({ op: 'lista' })) as { datos: { alias: string }[] };
+    expect(l.datos.map((e) => e.alias)).toEqual(['api']);
+    expect((await agente!.agregarAprobado(ENT_SQL)).ok).toBe(true);
+    expect((await abrirBoveda(r.boveda, 'frase de la boveda v1 fija')).entradas.map((e) => e.alias)).toEqual(['api', 'bd']);
   });
 });

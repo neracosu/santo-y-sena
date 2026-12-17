@@ -2,7 +2,16 @@ import { crearTachador } from './tachado.js';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { existsSync, lstatSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
-import { crearBoveda, abrirBoveda, guardarBoveda, ErrorFrase, type Entrada, type Contenido, type Tipo } from './boveda.js';
+import {
+  crearBoveda,
+  abrirConFrase,
+  abrirConDk,
+  guardarConDk,
+  ErrorFrase,
+  type Entrada,
+  type Contenido,
+  type Tipo,
+} from './boveda.js';
 import { lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
 import type { rutas as rutasFn } from './config.js';
@@ -221,6 +230,8 @@ export class Agente {
   private readonly tachar: CrearTachador;
 
   private entradas: EntradaMem[] | null = null; // null = bloqueada
+  // llave de datos de la boveda v2: solo en memoria mientras esta desbloqueada
+  private dk: Uint8Array | null = null;
   private desbloqueadaEn = 0;
   // freno a quien adivina frases: un contador comun a todas las operaciones con frase
   private fallosFrase = 0;
@@ -318,6 +329,8 @@ export class Agente {
     this.abortarUsos();
     if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
     this.entradas = null;
+    this.dk?.fill(0);
+    this.dk = null;
     this.permisos.clear();
   }
 
@@ -332,9 +345,10 @@ export class Agente {
     return p;
   }
 
-  // Comprueba la frase abriendo la boveda del disco. Devuelve el contenido o un mensaje.
+  // Comprueba la frase abriendo la boveda del disco (si es v1, queda migrada a v2).
+  // Devuelve DK y el contenido, o un mensaje; quien recibe DK la pone en cero si no la guarda.
   // Mientras corre la demora tras un fallo, rechaza sin hacer trabajo de Argon2.
-  private async abrirConFrase(frase: string, op: string): Promise<Contenido | string> {
+  private async comprobarFrase(frase: string, op: string): Promise<{ dk: Uint8Array; contenido: Contenido } | string> {
     const t = this.ahora();
     if (t < this.fraseEsperaHasta) {
       this.anotarSeguro({
@@ -350,10 +364,10 @@ export class Agente {
     }
     if (!existsSync(this.r.boveda)) return SIN_BOVEDA;
     try {
-      const c = await abrirBoveda(this.r.boveda, frase);
+      const { dk, contenido } = await abrirConFrase(this.r.boveda, frase);
       this.fallosFrase = 0;
       this.fraseEsperaHasta = 0;
-      return c;
+      return { dk, contenido };
     } catch (e) {
       if (!(e instanceof ErrorFrase)) return 'No se pudo leer la bóveda.';
       this.fallosFrase++;
@@ -491,24 +505,61 @@ export class Agente {
   }
 
   private async desbloquear(frase: string): Promise<Respuesta> {
-    const c = await this.abrirConFrase(frase, 'desbloquear');
-    if (typeof c === 'string') return falla(c);
-    const nuevas = c.entradas.map((e) => this.aMemoria(e));
+    const a = await this.comprobarFrase(frase, 'desbloquear');
+    if (typeof a === 'string') return falla(a);
+    const nuevas = a.contenido.entradas.map((e) => this.aMemoria(e));
     if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
+    this.dk?.fill(0);
     this.entradas = nuevas;
+    this.dk = a.dk;
     this.desbloqueadaEn = this.ultimoUso = this.ahora();
     return ok();
   }
 
   private async agregar(frase: string, entrada: Entrada): Promise<Respuesta> {
-    const c = await this.abrirConFrase(frase, 'agregar');
-    if (typeof c === 'string') return falla(c);
+    const a = await this.comprobarFrase(frase, 'agregar');
+    if (typeof a === 'string') return falla(a);
+    try {
+      return await this.guardarNueva(a.dk, a.contenido, entrada);
+    } finally {
+      a.dk.fill(0);
+    }
+  }
+
+  /**
+   * Agrega una entrada sin frase, con la DK en memoria. Solo con la boveda desbloqueada.
+   * No es una operacion del socket: la llama el agente tras una aprobacion en el telefono.
+   */
+  agregarAprobado(entrada: Entrada): Promise<Respuesta> {
+    return this.enSerie(async () => {
+      this.revisar();
+      if (!this.entradas || !this.dk) return falla(MENSAJE_BLOQUEADA);
+      const v = zEntrada.safeParse(entrada);
+      if (!v.success) return falla(PEDIDO_INVALIDO);
+      const dk = this.dk.slice();
+      try {
+        // el disco manda: se lee con DK para no perder lo que no este en memoria
+        let contenido: Contenido;
+        try {
+          contenido = await abrirConDk(this.r.boveda, dk);
+        } catch {
+          return falla('No se pudo leer la bóveda.');
+        }
+        return await this.guardarNueva(dk, contenido, v.data as Entrada);
+      } finally {
+        dk.fill(0);
+      }
+    });
+  }
+
+  // Agrega la entrada al contenido leido, guarda con DK y, si esta desbloqueada, la suma a memoria.
+  private async guardarNueva(dk: Uint8Array, c: Contenido, entrada: Entrada): Promise<Respuesta> {
     if (c.entradas.some((e) => e.alias === entrada.alias)) {
       return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
     }
     c.entradas.push(entrada);
     try {
-      await guardarBoveda(this.r.boveda, frase, c);
+      await guardarConDk(this.r.boveda, dk, c);
     } catch {
       return falla('No se pudo guardar la bóveda.');
     }
@@ -521,15 +572,20 @@ export class Agente {
   }
 
   private async quitar(frase: string, alias: string): Promise<Respuesta> {
-    const c = await this.abrirConFrase(frase, 'quitar');
-    if (typeof c === 'string') return falla(c);
-    const i = c.entradas.findIndex((e) => e.alias === alias);
-    if (i < 0) return falla(noExiste(alias));
-    c.entradas.splice(i, 1);
+    const a = await this.comprobarFrase(frase, 'quitar');
+    if (typeof a === 'string') return falla(a);
     try {
-      await guardarBoveda(this.r.boveda, frase, c);
-    } catch {
-      return falla('No se pudo guardar la bóveda.');
+      const c = a.contenido;
+      const i = c.entradas.findIndex((e) => e.alias === alias);
+      if (i < 0) return falla(noExiste(alias));
+      c.entradas.splice(i, 1);
+      try {
+        await guardarConDk(this.r.boveda, a.dk, c);
+      } catch {
+        return falla('No se pudo guardar la bóveda.');
+      }
+    } finally {
+      a.dk.fill(0);
     }
     this.permisos.delete(alias);
     this.abortarUsos(alias);
@@ -550,8 +606,9 @@ export class Agente {
     }
     this.revisar();
     if (!this.entradas) return falla(MENSAJE_BLOQUEADA);
-    const c = await this.abrirConFrase(frase, 'permitir');
+    const c = await this.comprobarFrase(frase, 'permitir');
     if (typeof c === 'string') return falla(c);
+    c.dk.fill(0);
     // la boveda pudo bloquearse mientras se comprobaba la frase
     this.revisar();
     if (!this.entradas) return falla(MENSAJE_BLOQUEADA);
