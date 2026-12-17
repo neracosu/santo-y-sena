@@ -1,0 +1,319 @@
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import { chromium as playwright, type BrowserContext, type BrowserServer, type ElementHandle, type Page } from 'playwright-core';
+import { Secret, TOTP } from 'otpauth';
+import type { CookieExportada } from '../frasco.js';
+import { canonica, direccionesPropias, verificarDestinos } from '../salida.js';
+import type { Clave, Sistema } from '../tipos.js';
+import { buscarCampos } from './campos.js';
+import type { Receta } from './receta.js';
+
+export type ResultadoEntrada =
+  | { ok: true; cookies: CookieExportada[]; ua: string; llegada: string; receta: Receta | null; entrada?: string }
+  | { ok: false; motivo: 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' };
+
+export interface OpcionesEntradas {
+  chromium: string; // ruta del ejecutable
+  simultaneas?: number; // por defecto 2
+  tiempoMs?: number; // tope por entrada, por defecto 30 000
+  // Solo para pruebas y observacion:
+  vigilar?: { lanzado(pid: number): void; cerrado(pid: number): void };
+  resolver?: (host: string) => Promise<string[]>;
+  propias?: string[];
+}
+
+interface CamposVivos {
+  usuario: ElementHandle | null;
+  clave: ElementHandle | null;
+  totp: ElementHandle | null;
+  enviar: ElementHandle | null;
+}
+
+const MAX_ENVIOS = 4;
+const ESPERA_RED_MS = 10_000;
+
+const dormir = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const sinConsulta = (url: string): string => {
+  const u = new URL(url);
+  return u.origin + u.pathname;
+};
+
+async function resolverPorDefecto(host: string): Promise<string[]> {
+  return (await lookup(host, { all: true })).map((r) => r.address);
+}
+
+// Entra a un sistema real con un Chromium nuevo por cada entrada. La clave solo se escribe
+// en los campos de la pagina: no se registra, no se guarda y no viaja en ningun error.
+export class Entradas {
+  private readonly simultaneas: number;
+  private readonly tiempoMs: number;
+  private activos = 0;
+  private readonly cola: Array<(ok: boolean) => void> = [];
+  private readonly servidores = new Set<BrowserServer>();
+  private cerrado = false;
+
+  constructor(private readonly o: OpcionesEntradas) {
+    this.simultaneas = o.simultaneas ?? 2;
+    this.tiempoMs = o.tiempoMs ?? 30_000;
+  }
+
+  private adquirir(): Promise<boolean> {
+    if (this.cerrado) return Promise.resolve(false);
+    if (this.activos < this.simultaneas) {
+      this.activos++;
+      return Promise.resolve(true);
+    }
+    return new Promise((res) => this.cola.push(res));
+  }
+
+  private liberar(): void {
+    const sig = this.cola.shift();
+    if (sig) sig(!this.cerrado); // el cupo pasa directo al siguiente
+    else this.activos--;
+  }
+
+  async entrar(s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+    if (!(await this.adquirir())) return { ok: false, motivo: 'navegador' };
+    try {
+      return await this.correr(s, c);
+    } catch {
+      return { ok: false, motivo: 'navegador' };
+    } finally {
+      this.liberar();
+    }
+  }
+
+  async cerrar(): Promise<void> {
+    this.cerrado = true;
+    for (const r of this.cola.splice(0)) r(false);
+    await Promise.all([...this.servidores].map((srv) => this.matar(srv)));
+  }
+
+  // Mata el proceso que lanzamos nosotros (por su PID, via Playwright), nunca por nombre.
+  private async matar(srv: BrowserServer): Promise<void> {
+    const pid = srv.process().pid;
+    try {
+      await srv.kill();
+    } catch {
+      /* ya murio */
+    }
+    if (pid !== undefined && this.servidores.delete(srv)) this.o.vigilar?.cerrado(pid);
+  }
+
+  private async correr(s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+    let servidor: BrowserServer | undefined;
+    let vencio = false;
+    let reloj: NodeJS.Timeout | undefined;
+    const limite = new Promise<ResultadoEntrada>((res) => {
+      reloj = setTimeout(() => {
+        vencio = true;
+        res({ ok: false, motivo: 'tiempo' });
+        if (servidor) void this.matar(servidor);
+      }, this.tiempoMs);
+    });
+    const trabajo = (async (): Promise<ResultadoEntrada> => {
+      const srv = await playwright.launchServer({
+        executablePath: this.o.chromium,
+        args: ['--no-sandbox'],
+        handleSIGINT: false,
+        handleSIGTERM: false,
+        handleSIGHUP: false,
+      });
+      servidor = srv;
+      this.servidores.add(srv);
+      const pid = srv.process().pid;
+      if (pid !== undefined) this.o.vigilar?.lanzado(pid);
+      if (vencio) {
+        await this.matar(srv);
+        return { ok: false, motivo: 'tiempo' };
+      }
+      const browser = await playwright.connect(srv.wsEndpoint());
+      const ctx = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block', permissions: [] });
+      try {
+        await this.vigilarRed(ctx, s);
+        return await this.flujo(ctx, s, c);
+      } finally {
+        await ctx.close().catch(() => undefined);
+      }
+    })();
+    try {
+      return await Promise.race([trabajo, limite]);
+    } catch {
+      return vencio ? { ok: false, motivo: 'tiempo' } : { ok: false, motivo: 'navegador' };
+    } finally {
+      clearTimeout(reloj);
+      // si el tiempo vencio mientras Chromium aun arrancaba, esperar a que `trabajo` lo vea y lo mate
+      if (vencio) await Promise.race([trabajo.catch(() => undefined), dormir(10_000)]);
+      else trabajo.catch(() => undefined);
+      if (servidor) await this.matar(servidor);
+    }
+  }
+
+  // Toda peticion del navegador pasa por aqui: nada interno, nada de esquemas raros.
+  private async vigilarRed(ctx: BrowserContext, s: Sistema): Promise<void> {
+    const resolver = this.o.resolver ?? resolverPorDefecto;
+    const propias = new Set((this.o.propias ?? direccionesPropias()).map(canonica));
+    const veredictos = new Map<string, Promise<boolean>>();
+    const permitido = (host: string): Promise<boolean> => {
+      const h = host.replace(/^\[|\]$/g, '');
+      let v = veredictos.get(h);
+      if (!v) {
+        v = (async () => {
+          try {
+            verificarDestinos(isIP(h) !== 0 ? [h] : await resolver(h), propias);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+        veredictos.set(h, v);
+      }
+      return v;
+    };
+    await ctx.route('**/*', async (route) => {
+      try {
+        const u = new URL(route.request().url());
+        if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return await route.continue();
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return await route.abort('blockedbyclient');
+        if (s.permitirInternos) return await route.continue();
+        if (!(await permitido(u.hostname))) return await route.abort('blockedbyclient');
+        // Chromium no vuelve a enrutar las redirecciones que sigue solo: aqui se piden sin seguirlas
+        // y cada destino se revisa antes de que el navegador lo toque.
+        let actual = u;
+        let resp = await route.fetch({ maxRedirects: 0 });
+        for (let saltos = 0; ; saltos++) {
+          const destino = resp.headers()['location'];
+          if (resp.status() < 300 || resp.status() >= 400 || !destino) break;
+          const d = new URL(destino, actual);
+          if (saltos >= 5 || (d.protocol !== 'http:' && d.protocol !== 'https:') || !(await permitido(d.hostname))) {
+            return await route.abort('blockedbyclient');
+          }
+          if (route.request().isNavigationRequest()) {
+            // la navegacion nueva vuelve a pasar por esta ruta; se conservan las cookies de la respuesta
+            const cookie = resp.headers()['set-cookie'];
+            return await route.fulfill({
+              status: 200,
+              headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...(cookie ? { 'set-cookie': cookie } : {}) },
+              body: `<!doctype html><meta charset="utf-8"><script>location.replace(${JSON.stringify(d.href).replace(/</g, '\\u003c')})</script>`,
+            });
+          }
+          actual = d;
+          resp = await route.fetch({ url: d.href, maxRedirects: 0 });
+        }
+        await route.fulfill({ response: resp });
+      } catch {
+        await route.abort('blockedbyclient').catch(() => undefined);
+      }
+    });
+    // el login no necesita WebSocket: cerrarlos evita un camino sin vigilar hacia direcciones internas
+    await ctx.routeWebSocket(/.*/, (ws) => {
+      void ws.close();
+    });
+    let paginas = 0;
+    ctx.on('page', (p) => {
+      if (++paginas > 1) void p.close().catch(() => undefined); // ventanas emergentes: solo vale la primera pagina
+    });
+  }
+
+  private async buscar(page: Page): Promise<CamposVivos> {
+    const doc = await page.evaluateHandle(() => document);
+    const h = await page.evaluateHandle(buscarCampos, doc);
+    const sacar = async (k: string): Promise<ElementHandle | null> => (await h.getProperty(k)).asElement();
+    const r = { usuario: await sacar('usuario'), clave: await sacar('clave'), totp: await sacar('totp'), enviar: await sacar('enviar') };
+    await h.dispose();
+    await doc.dispose();
+    return r;
+  }
+
+  private async esperarCampos(page: Page, hastaMs: number): Promise<CamposVivos> {
+    const fin = Date.now() + hastaMs;
+    for (;;) {
+      try {
+        const r = await this.buscar(page);
+        if (r.clave || r.usuario || r.totp || Date.now() >= fin) return r;
+      } catch {
+        if (Date.now() >= fin) throw new Error('pagina inestable');
+      }
+      await dormir(150);
+    }
+  }
+
+  private async flujo(ctx: BrowserContext, s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+    const page = await ctx.newPage();
+    page.on('dialog', (d) => void d.dismiss().catch(() => undefined));
+    page.on('download', (d) => void d.cancel().catch(() => undefined));
+    await page.goto(s.inicio, { waitUntil: 'domcontentloaded', timeout: this.tiempoMs });
+
+    let ultimo: 'ninguno' | 'usuario' | 'clave' | 'totp' = 'ninguno';
+    let entrada = '';
+    let candidata: Receta | null = null;
+    let envios = 0;
+    for (;;) {
+      const campos = await this.esperarCampos(page, envios === 0 ? 5000 : 800);
+      if (envios === 0) {
+        if (!campos.clave && !campos.usuario && !campos.totp) return { ok: false, motivo: 'sin-campos' };
+        entrada = sinConsulta(page.url());
+      } else if (campos.clave) {
+        if (ultimo === 'clave') return { ok: false, motivo: 'rechazada' };
+      } else if (campos.totp) {
+        if (ultimo === 'totp') return { ok: false, motivo: 'rechazada' };
+      } else if (campos.usuario && ultimo === 'usuario') {
+        return { ok: false, motivo: 'rechazada' };
+      } else {
+        return this.exito(ctx, page, entrada, envios === 1 ? candidata : null);
+      }
+      if (envios >= MAX_ENVIOS) return { ok: false, motivo: 'rechazada' };
+
+      if (campos.clave) {
+        if (envios === 0 && campos.usuario && !campos.totp) candidata = await this.aprender(page, campos);
+        if (campos.usuario) await campos.usuario.fill(c.usuario, { timeout: 5000 });
+        await campos.clave.fill(c.clave, { timeout: 5000 });
+        if (campos.totp) {
+          if (!c.totp) return { ok: false, motivo: 'rechazada' };
+          await campos.totp.fill(this.codigo(c.totp), { timeout: 5000 });
+        }
+        ultimo = 'clave';
+      } else if (campos.totp) {
+        if (!c.totp) return { ok: false, motivo: 'rechazada' };
+        await campos.totp.fill(this.codigo(c.totp), { timeout: 5000 });
+        ultimo = 'totp';
+      } else if (campos.usuario) {
+        await campos.usuario.fill(c.usuario, { timeout: 5000 });
+        ultimo = 'usuario';
+      }
+      envios++;
+      if (campos.enviar) await campos.enviar.click({ timeout: 5000 });
+      else await (campos.clave ?? campos.totp ?? campos.usuario)!.press('Enter', { timeout: 5000 });
+      await page.waitForLoadState('networkidle', { timeout: ESPERA_RED_MS }).catch(() => undefined);
+    }
+  }
+
+  private codigo(semilla: string): string {
+    return new TOTP({ secret: Secret.fromBase32(semilla) }).generate();
+  }
+
+  // Solo nombres de campos y direcciones; nunca valores.
+  private async aprender(page: Page, campos: CamposVivos): Promise<Receta | null> {
+    try {
+      const clave = await campos.clave!.evaluate((e) => {
+        const f = (e as HTMLInputElement).form;
+        return { nombre: (e as HTMLInputElement).name, accion: f && typeof f.action === 'string' ? f.action : '', metodo: f ? f.method : '' };
+      });
+      const usuario = await campos.usuario!.evaluate((e) => (e as HTMLInputElement).name);
+      if (!clave.nombre || !usuario || !clave.accion || clave.metodo.toLowerCase() !== 'post') return null;
+      return { formulario: page.url(), accion: clave.accion, campos: { usuario, clave: clave.nombre } };
+    } catch {
+      return null;
+    }
+  }
+
+  private async exito(ctx: BrowserContext, page: Page, entrada: string, receta: Receta | null): Promise<ResultadoEntrada> {
+    const cookies: CookieExportada[] = (await ctx.cookies()).map((k) => ({
+      name: k.name, value: k.value, domain: k.domain, path: k.path, expires: k.expires,
+      httpOnly: k.httpOnly, secure: k.secure, sameSite: k.sameSite,
+    }));
+    if (cookies.length === 0) return { ok: false, motivo: 'rechazada' };
+    const ua = await page.evaluate(() => navigator.userAgent);
+    return { ok: true, cookies, ua, llegada: page.url(), receta, entrada };
+  }
+}

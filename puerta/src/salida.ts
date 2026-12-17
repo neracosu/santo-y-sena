@@ -77,7 +77,7 @@ export function esInterna(ip: string): boolean {
 }
 
 // Forma canonica para comparar direcciones (v4 en mapeada pasa a v4).
-function canonica(ip: string): string {
+export function canonica(ip: string): string {
   const limpia = ip.split('%')[0]!;
   if (isIP(limpia) === 4) return limpia;
   const b = bytesV6(limpia);

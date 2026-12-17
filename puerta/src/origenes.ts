@@ -23,6 +23,20 @@ function hostDeOrigen(origen: string): { origen: string; host: string } | null {
   return { origen: u.origin, host: u.hostname };
 }
 
+// Dominios registrables que un sistema permite: el de `inicio` y los `permitidos`.
+function dominiosDe(s: Sistema): Set<string> {
+  const dominios = new Set<string>();
+  const inicio = hostDeOrigen(s.inicio);
+  if (inicio) dominios.add(dominioDe(inicio.host));
+  for (const p of s.permitidos ?? []) dominios.add(dominioDe(p));
+  return dominios;
+}
+
+// true si el host cae en un dominio registrable permitido del sistema (misma regla que `hostDe`).
+export function hostPermitido(s: Sistema, host: string): boolean {
+  return dominiosDe(s).has(dominioDe(host));
+}
+
 interface Entrada {
   sistema: Sistema;
   origenReal: string;
@@ -47,11 +61,7 @@ export class Origenes {
       if (!/^[a-z0-9-]{1,32}$/.test(s.id)) throw new Error(`Identificador de sistema inválido: «${s.id}»`);
       if (this.porId.has(s.id)) throw new Error(`Identificador de sistema repetido: «${s.id}»`);
       this.porId.set(s.id, s);
-      const dominios = new Set<string>();
-      const inicio = hostDeOrigen(s.inicio);
-      if (inicio) dominios.add(dominioDe(inicio.host));
-      for (const p of s.permitidos ?? []) dominios.add(dominioDe(p));
-      this.permitidos.set(s.id, dominios);
+      this.permitidos.set(s.id, dominiosDe(s));
     }
     // el origen de inicio queda registrado de entrada: un marcador sobrevive a un reinicio
     for (const s of this.porId.values()) {
