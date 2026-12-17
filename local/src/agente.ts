@@ -1320,7 +1320,8 @@ export class Agente {
     } catch (e) {
       return falla(e instanceof Error ? e.message : PEDIDO_INVALIDO);
     }
-    const nuevo = p.nuevo ?? n.usuario;
+    const nuevo = p.nuevo ?? p.usuario;
+    if (!zAlias.safeParse(nuevo).success) return falla(`«${nuevo}» no sirve como alias de la credencial nueva; indica otro con el segundo argumento.`);
     if (this.entradas.some((e) => e.alias === nuevo)) {
       return falla(`Ya existe una credencial con el alias «${nuevo}». Quítala primero con: santo quitar ${nuevo}`);
     }
@@ -1348,6 +1349,9 @@ export class Agente {
     this.revisar();
     const mem = this.entradas?.find((e) => e.alias === d.admin);
     if (!this.entradas || !this.dk || generacion !== this.generacion || !mem) return 'La bóveda se bloqueó antes de la aprobación.';
+    // el alias pudo ocuparse mientras esperaba la aprobacion: se mira de nuevo antes de crear nada en cPanel
+    const ocupado = await this.enSerie(async () => this.entradas?.some((e) => e.alias === d.nuevo) ?? false);
+    if (ocupado) return `Ya existe una credencial con el alias «${d.nuevo}»; no se creó nada.`;
     const admin = this.deMemoria(mem);
     if (admin.tipo !== 'http') return 'La credencial de administración no es http.';
     let g: Awaited<ReturnType<typeof generarMysql>>;
@@ -1356,12 +1360,14 @@ export class Agente {
     } catch (e) {
       return e instanceof Error ? e.message : 'cPanel falló.';
     }
-    const deshacer = () => borrarUsuarioMysql(admin, g.entrada.plantilla.usuario, this.fetchCpanel);
+    // un solo camino de deshacer: dice la verdad sobre si el usuario se pudo borrar
+    const usuarioCpanel = g.entrada.plantilla.usuario;
+    const deshacer = async (causa: string): Promise<string> => {
+      const borrado = await borrarUsuarioMysql(admin, usuarioCpanel, this.fetchCpanel);
+      return `${causa} ${borrado ? 'Se borró el usuario creado.' : `No se pudo borrar el usuario «${usuarioCpanel}» de cPanel; bórralo a mano.`}`;
+    };
     // si se bloqueo mientras cPanel respondia, no se entrega ni se guarda nada: se deshace
-    if (generacion !== this.generacion) {
-      await deshacer();
-      return `${BLOQUEADA_A_MITAD} Se borró el usuario creado.`;
-    }
+    if (generacion !== this.generacion) return deshacer(BLOQUEADA_A_MITAD);
     const clave = cod.encode(g.clave);
     try {
       // se entrega primero: si el telefono no la recibe, no queda una credencial cuya clave nadie conoce
@@ -1370,15 +1376,11 @@ export class Agente {
         const x = await hpkeSellarAuth(deB64u(tel.pkEntregaX25519), disp.parAgente, infoRelevo('generada', v.id), new Uint8Array(0), clave);
         await cliente.mandar(tel.buzonTel, { t: 'generada', id: b64u(v.id), enc: b64u(x.enc), ct: b64u(x.ct) });
       } catch {
-        await deshacer();
-        return 'No se pudo entregar la clave al teléfono; se borró el usuario creado. Vuelve a intentar.';
+        return deshacer('No se pudo entregar la clave al teléfono.');
       }
       // si la boveda se cerro en el medio, no se guarda en una boveda cerrada
       const r = await this.agregarAprobado(g.entrada, generacion);
-      if (!r.ok) {
-        const borrado = await deshacer();
-        return `${r.mensaje}${borrado ? ' Se borró el usuario creado.' : ` No se pudo borrar el usuario «${g.entrada.plantilla.usuario}» de cPanel; bórralo a mano.`}`;
-      }
+      if (!r.ok) return deshacer(r.mensaje);
       return true;
     } finally {
       clave.fill(0);

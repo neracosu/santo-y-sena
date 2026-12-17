@@ -11,7 +11,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { leerEnlace } from '../../pwa/src/logica.js';
 import type { Evento, Telefono } from '../../pwa/src/telefono.js';
 import { Agente, type Ejecutores } from '../src/agente.js';
-import { ENTRE_ALIAS_MS } from '../src/aprobaciones.js';
+import { Aprobaciones } from '../src/aprobaciones.js';
+import { b64u, hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
+import type { TelefonoGuardado } from '../src/telefonos.js';
 import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
 import { leerRegistro, type FilaRegistro } from '../src/registro.js';
@@ -452,6 +454,90 @@ describe('generar con la aprobacion del telefono', () => {
   });
 });
 
+describe('generar: deshacer con verdad, alias libre y espera', () => {
+  beforeEach(() => {
+    cpanel.llamadas = [];
+    cpanel.guion = {};
+  });
+
+  it('si la entrega falla y delete_user tambien, el mensaje dice que hay que borrarlo a mano', async () => {
+    const x = await relevoDePrueba();
+    const baseVieja = base;
+    try {
+      base = x.base;
+      await reiniciar({ relevo: x.base });
+      const t = await emparejar();
+      cpanel.guion = { create: async () => (await x.cerrar(), { status: 1, errors: null, data: null }), borrar: uapiFallo('No se pudo') };
+      const d = await conexion(generarPedido());
+      expect(await t.tel.aprobar((await solicitudNueva(t.tel)).id)).toBe('ok');
+      const f = final(await d.fin);
+      expect(f.ok).toBe(false);
+      expect(f.mensaje as string).toContain('No se pudo borrar el usuario «micuenta_tienda» de cPanel; bórralo a mano.');
+      expect(f.mensaje as string).not.toContain('Se borró el usuario creado');
+    } finally {
+      base = baseVieja;
+      await x.cerrar().catch(() => {});
+    }
+  });
+
+  it('si el bloqueo llega con delete_user fallando, tampoco dice que se borro', async () => {
+    let suelta!: () => void;
+    const espera = new Promise<void>((res) => (suelta = res));
+    let llego!: () => void;
+    const enCreate = new Promise<void>((res) => (llego = res));
+    cpanel.guion = { create: async () => (llego(), await espera, { status: 1, errors: null, data: null }), borrar: uapiFallo('No se pudo') };
+    const t = await emparejar();
+    const d = await conexion(generarPedido());
+    expect(await t.tel.aprobar((await solicitudNueva(t.tel)).id)).toBe('ok');
+    await enCreate;
+    await op({ op: 'bloquear' });
+    suelta();
+    const f = final(await d.fin);
+    expect(f.mensaje as string).toContain('bórralo a mano');
+  });
+
+  it('si el alias se ocupa mientras se espera la aprobacion, no se llama a cPanel', async () => {
+    const t = await emparejar();
+    const d = await conexion(generarPedido());
+    const p = await solicitudNueva(t.tel);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: { ...ENTRADAS[1]!, alias: 'tienda_rw' } })).ok).toBe(true);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const f = final(await d.fin);
+    expect(f.ok).toBe(false);
+    expect(f.mensaje as string).toContain('Ya existe una credencial con el alias «tienda_rw»');
+    expect(cpanel.llamadas).toEqual([]);
+  });
+
+  it('quien espera no se cansa mientras se ejecuta lo aprobado', async () => {
+    const lect = await hpkeNuevo();
+    const ag = await hpkeNuevo();
+    const a = new Aprobaciones({
+      reloj: () => Date.now(),
+      relevo: async () => ({ disp: { parAgente: ag.par } as never, cliente: { mandar: async () => {} } as never }),
+      telefonos: () => [{ id: 't1', pkLecturaX25519: b64u(lect.publica), buzonTel: 'b' } as TelefonoGuardado],
+      guardarContador: async () => {},
+      actuar: async () => true,
+      anotar: () => {},
+      alCambiar: () => {},
+    });
+    const ac = new AbortController();
+    const p = a.pedir('generar', { alias: 'x' }, 'cli@h', 150, ac.signal, { alias: 'x' });
+    await dormir(30);
+    // lo que hace aprobar() justo despues de resolver la solicitud
+    const internos = a as unknown as { vivas: Map<string, { ejecutando?: boolean; esperas: Array<(r: unknown) => void> }> };
+    const v = [...internos.vivas.values()][0]!;
+    v.ejecutando = true;
+    await dormir(350);
+    let termino = false;
+    void p.then(() => (termino = true));
+    await dormir(20);
+    expect(termino).toBe(false);
+    for (const f of [...v.esperas]) f({ ok: true, telId: 't1' });
+    expect(await p).toEqual({ ok: true, telId: 't1' });
+    a.cerrar();
+  });
+});
+
 describe('generar por la CLI y el MCP', () => {
   beforeEach(() => {
     cpanel.llamadas = [];
@@ -495,9 +581,22 @@ describe('generar por la CLI y el MCP', () => {
     expect(x.salida.texto() + x.error.texto()).not.toContain(form(llamadasA('create_user')[0]!).password!);
   });
 
+  it('santo generar mysql <alias-cpanel> --usuario ... : el alias nuevo es el usuario tal como se escribio', async () => {
+    const t = await emparejar();
+    const x = io();
+    const corre = conSocket(() => principal(['generar', 'mysql', 'cp', '--usuario', 'lector', '--base', 'tienda'], x));
+    const p = await solicitudNueva(t.tel);
+    expect(JSON.parse(p.solicitud.detalle)).toMatchObject({ alias: 'lector', usuario: 'micuenta_lector', base: 'micuenta_tienda' });
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(await corre).toBe(0);
+    expect(x.salida.texto()).toBe('Listo: credencial «lector» creada. La clave la ves una sola vez en tu teléfono.\n');
+    expect((await abrirConFrase(r.boveda, FRASE)).contenido.entradas.some((e) => e.alias === 'lector')).toBe(true);
+  });
+
   it('santo generar mal escrito da 2 y la ayuda lo lista', async () => {
     const x = io();
     expect(await principal(['generar', 'mysql', 'cp'], x)).toBe(2);
+    expect(await principal(['generar', 'mysql', 'cp', 'a', 'b', '--usuario', 'u', '--base', 'b'], io())).toBe(2);
     expect(await principal(['generar', 'ssh', 'a', 'b'], io())).toBe(2);
     const y = io();
     await principal(['ayuda'], y);

@@ -60,6 +60,8 @@ export type Viva = {
   /** todavia se esta mandando a los telefonos */
   enviando: boolean;
   esperas: Array<(r: ResultadoPedir) => void>;
+  /** aprobada y ejecutandose: quien espera no se cansa hasta que llegue el resultado */
+  ejecutando?: boolean;
   timer: NodeJS.Timeout | undefined;
 };
 
@@ -298,7 +300,9 @@ export class Aprobaciones {
         if (v.enviando) alIrseAntes?.();
         irse('cancelada');
       };
-      const t = setTimeout(() => irse('sin-respuesta'), esperaMs);
+      const t = setTimeout(() => {
+        if (!v.ejecutando) irse('sin-respuesta');
+      }, esperaMs);
       t.unref();
       if (senal.aborted) return alIrse();
       senal.addEventListener('abort', alIrse, { once: true });
@@ -490,6 +494,7 @@ export class Aprobaciones {
 
     // la primera valida resuelve antes de actuar
     if (!this.resolver(v)) return;
+    v.ejecutando = true;
     this.rechazosSeguidos = 0;
     const ikm = v.ikmEfimera;
     v.ikmEfimera = null;

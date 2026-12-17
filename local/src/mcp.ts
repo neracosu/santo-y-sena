@@ -189,7 +189,7 @@ export function crearServidorMcp(rutaSocket: string): McpServer {
         'Pide crear un usuario MySQL por cPanel con una credencial http cpanel. La persona lo aprueba en su teléfono y ahí ve la clave una sola vez; tú recibes solo el alias nuevo. Nunca da todos los permisos.',
       inputSchema: {
         admin: z.string().describe('Alias de la credencial http con la forma cpanel.'),
-        nuevo: z.string().optional().describe('Alias de la credencial nueva (por defecto, el nombre completo del usuario).'),
+        nuevo: z.string().optional().describe('Alias de la credencial nueva (por defecto, el valor de `usuario` tal como lo escribiste).'),
         usuario: z.string().describe('Nombre del usuario MySQL; el prefijo de la cuenta se agrega si falta.'),
         base: z.string().describe('Nombre de la base de datos existente; el prefijo se agrega si falta.'),
         solo_lectura: z.boolean().optional().describe('Solo SELECT (por defecto, SELECT, INSERT, UPDATE y DELETE).'),

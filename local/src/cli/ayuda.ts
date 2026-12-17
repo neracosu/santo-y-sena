@@ -15,10 +15,11 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
                                         ~/.ssh/config:<Host> (ssh con su llave), --desde <llave privada>;
                                         sin --desde pregunta «el destino» (usuario@host, URL https o mysql).
                                         Nunca ofrece borrar ~/.ssh/config ni un my.cnf con otros grupos
-  santo generar mysql <admin> <nuevo> --usuario <nombre> --base <nombre> [--solo-lectura]
+  santo generar mysql <alias-cpanel> [<alias-nuevo>] --usuario <nombre> --base <nombre> [--solo-lectura]
                                         crea un usuario MySQL por cPanel con la credencial http cpanel
-                                        <admin>; lo apruebas en el teléfono y la clave la ves ahí una sola
-                                        vez (la bóveda la guarda como <nuevo>). Permisos: SELECT con
+                                        <alias-cpanel>; lo apruebas en el teléfono y la clave la ves ahí una
+                                        sola vez. La bóveda la guarda como <alias-nuevo> o, si no lo dices,
+                                        con el --usuario tal como lo escribiste. Permisos: SELECT con
                                         --solo-lectura; si no, SELECT, INSERT, UPDATE, DELETE (nunca ALL).
                                         Los nombres llevan el prefijo de la cuenta (usuario_) si no lo traen
   santo permitir <alias> [duración]     da permiso de uso: 30m, 2h, 90m... (2 h si no dices; máximo 12 h)

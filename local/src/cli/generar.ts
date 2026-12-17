@@ -1,7 +1,7 @@
 import { ErrorCli, linea, pedirAgente, validarAlias, type IoCompleta } from './comun.js';
 import { ESPERANDO_TELEFONO } from '../protocolo.js';
 
-const USO = 'santo generar mysql <admin> <nuevo> --usuario <nombre> --base <nombre> [--solo-lectura]';
+const USO = 'santo generar mysql <alias-cpanel> [<alias-nuevo>] --usuario <nombre> --base <nombre> [--solo-lectura]';
 
 // Pide al agente un usuario MySQL nuevo (11.7). Lo aprueba el telefono; la clave solo se ve alli, una vez.
 export async function generar(args: string[], io: IoCompleta): Promise<number> {
@@ -21,14 +21,16 @@ export async function generar(args: string[], io: IoCompleta): Promise<number> {
     } else if (a.startsWith('--')) throw new ErrorCli(`Opción desconocida: ${a}. Uso: ${USO}`, 2);
     else pos.push(a);
   }
-  if (pos.length !== 2) throw new ErrorCli(`Uso: ${USO}`, 2);
+  if (pos.length < 1 || pos.length > 2) throw new ErrorCli(`Uso: ${USO}`, 2);
   if (usuario === undefined || base === undefined) throw new ErrorCli(`Faltan --usuario y --base. Uso: ${USO}`, 2);
   const admin = validarAlias(pos[0], USO);
-  const nuevo = validarAlias(pos[1], USO);
-  const r = await pedirAgente({ op: 'generar', tipo: 'mysql', admin, nuevo, usuario, base, soloLectura, origen: 'cli' }, (m) => {
+  // sin segundo argumento, el alias es el --usuario tal como se escribio (el agente lo valida)
+  const nuevo = pos[1] === undefined ? undefined : validarAlias(pos[1], USO);
+  const r = await pedirAgente({ op: 'generar', tipo: 'mysql', admin, ...(nuevo !== undefined ? { nuevo } : {}), usuario, base, soloLectura, origen: 'cli' }, (m) => {
     if (m.t === 'esperando') linea(io.error, ESPERANDO_TELEFONO);
   });
   if (!r.ok) throw new ErrorCli(r.mensaje);
-  linea(io.salida, `Listo: credencial «${nuevo}» creada. La clave la ves una sola vez en tu teléfono.`);
+  const alias = (r.datos as { alias?: string } | undefined)?.alias ?? nuevo ?? usuario;
+  linea(io.salida, `Listo: credencial «${alias}» creada. La clave la ves una sola vez en tu teléfono.`);
   return 0;
 }
