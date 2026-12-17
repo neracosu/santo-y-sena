@@ -393,6 +393,7 @@ export class Agente {
         this.soltarEscucha();
       },
       avisar: (m) => console.error('agente:', m),
+      generacion: () => this.generacion,
     });
   }
 
@@ -1216,8 +1217,9 @@ export class Agente {
   // Lo que se hace al aceptar una aprobacion (11.7). El telefono ya se verifico y la solicitud ya se resolvio.
   private async actuar(v: Viva, tel: TelefonoGuardado, ktel: Bytes | null): Promise<true | string> {
     const alias = typeof v.detalle.alias === 'string' ? v.detalle.alias : '';
-    // antes de cualquier await: un bloqueo que llegue mientras tanto no se deshace al terminar
-    const generacion = this.generacion;
+    // la generacion de cuando se creo la solicitud: un bloqueo posterior (tambien uno que llego entre
+    // resolverla y actuar, mientras se guardaba el contador o se abria K_tel) no se deshace al aprobarla
+    const generacion = v.generacion;
     switch (v.tipo) {
       case 'desbloquear':
         return this.enSerie(async () => {

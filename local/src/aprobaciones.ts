@@ -9,7 +9,7 @@ import {
   codificarSolicitud, igualesTiempoConstante, ORIGEN, PREFIJO_SPKI_P256, retoDeCanonica, RP_ID, VIGENCIA_LOCAL_MS,
   verificarAsercion, type TipoSolicitud,
 } from '@santo-y-sena/nucleo/aprobacion-local';
-import type { ClienteRelevo, Dispositivo } from './relevo-cliente.js';
+import { ErrorRelevo, type ClienteRelevo, type Dispositivo } from './relevo-cliente.js';
 import type { TelefonoGuardado } from './telefonos.js';
 import { infoRelevo } from './emparejamiento.js';
 
@@ -59,6 +59,8 @@ export type Viva = {
   alias: string;
   /** todavia se esta mandando a los telefonos */
   enviando: boolean;
+  /** generacion de la boveda al crearla: si hubo un bloqueo despues, aprobarla no actua (ver agente.ts) */
+  generacion: number;
   esperas: Array<(r: ResultadoPedir) => void>;
   /** aprobada y ejecutandose: quien espera no se cansa hasta que llegue el resultado */
   ejecutando?: boolean;
@@ -88,6 +90,8 @@ export type OpcionesAprobaciones = {
   alCambiar: () => void;
   /** aviso para la terminal del agente (la pausa) */
   avisar?: (m: string) => void;
+  /** generacion actual de la boveda (sube en cada bloqueo) */
+  generacion?: () => number;
 };
 
 export type Control = { tel: TelefonoGuardado; t: 'bloquear' } | { tel: TelefonoGuardado; t: 'revocar'; alias: string };
@@ -189,6 +193,8 @@ export class Aprobaciones {
    * Pide una aprobacion y espera hasta `esperaMs` o hasta que `senal` se aborte. Con `unir`, si ya hay una
    * pendiente igual (mismo tipo y detalle), espera esa en vez de crear otra. Con `cancelarAlIrse`, si quien
    * pide se va o se cansa de esperar, la solicitud se cancela (agregar: la entrada no queda en memoria).
+   * Que quien pide se vaya nunca corta un envio ya empezado: el relevo pudo haberlo guardado y avisado al
+   * telefono, asi que cuenta para la antifatiga (el limite de cada pedido al relevo ya acota la espera).
    */
   async pedir(
     tipo: TipoSolicitud,
@@ -230,6 +236,7 @@ export class Aprobaciones {
       datos: extra.datos,
       alias,
       enviando: true,
+      generacion: this.o.generacion?.() ?? 0,
       esperas: [],
       timer: undefined,
     };
@@ -238,49 +245,55 @@ export class Aprobaciones {
     v.timer = setTimeout(() => this.vencer(), Math.max(0, v.vence - this.ahora()) + 50);
     v.timer.unref();
     this.o.alCambiar();
-    // si quien pidio se va antes de que la solicitud salga, se corta el envio (no espera el limite del relevo)
-    const corteEnvio = new AbortController();
-    const espera = this.esperar(v, esperaMs, senal, extra.cancelarAlIrse === true, () => corteEnvio.abort());
-    void this.enviar(v, texto, ultima, tels, corteEnvio.signal).finally(() => {
+    const espera = this.esperar(v, esperaMs, senal, extra.cancelarAlIrse === true);
+    void this.enviar(v, texto, ultima, tels).finally(() => {
       v.enviando = false;
     });
     return espera;
   }
 
-  // Arma la solicitud canonica y la manda a los telefonos. Si nadie la recibio, la deshace (no cuenta
-  // para la antifatiga) y avisa a quienes esperan.
-  private async enviar(v: Viva, texto: string, ultimaPrevia: number | undefined, tels: TelefonoGuardado[], senal: AbortSignal): Promise<void> {
+  // Arma la solicitud canonica y la manda a los telefonos. Si no llego a ninguno, avisa a quienes esperan;
+  // la antifatiga se deshace solo si es seguro que no salio nada (fallo antes de despachar, la conexion no
+  // se abrio o el relevo respondio con error). Si se despacho y no hubo respuesta, pudo haber llegado: cuenta.
+  private async enviar(v: Viva, texto: string, ultimaPrevia: number | undefined, tels: TelefonoGuardado[]): Promise<void> {
     let enviadas = 0;
+    let quizaLlego = false;
     try {
       const pkEfimera = v.ikmEfimera ? (await hpkeNuevoDesde(v.ikmEfimera)).publica : vacio;
       const canonica = codificarSolicitud({ id: v.id, tipo: v.tipo, detalle: texto, quien: v.quien, pkEfimera, creada: v.creada, vence: v.vence });
       v.reto = retoDeCanonica(canonica);
-      if (this.vivas.get(v.clave) !== v) return; // se cancelo mientras se armaba
+      if (this.vivas.get(v.clave) !== v) return; // se cancelo mientras se armaba, antes de despachar nada
       const { disp, cliente } = await this.o.relevo();
       const envios = await Promise.allSettled(
         tels.map(async (t) => {
           const x = await hpkeSellarAuth(deB64u(t.pkLecturaX25519), disp.parAgente, infoRelevo('solicitud'), vacio, canonica);
-          await cliente.mandar(t.buzonTel, { t: 'solicitud', enc: b64u(x.enc), ct: b64u(x.ct) }, senal);
+          await cliente.mandar(t.buzonTel, { t: 'solicitud', enc: b64u(x.enc), ct: b64u(x.ct) });
         }),
       );
       enviadas = envios.filter((e) => e.status === 'fulfilled').length;
+      quizaLlego = envios.some((e) => e.status === 'rejected' && e.reason instanceof ErrorRelevo && e.reason.quizaLlego);
     } catch {
       enviadas = 0;
     }
     if (enviadas > 0) return;
-    // no llego a ningun telefono: no cuenta para la regla de 20 s (tampoco si se cancelo mientras se mandaba)
-    if (this.ultimaPorAlias.get(v.alias) === v.creada) {
+    if (!quizaLlego && this.ultimaPorAlias.get(v.alias) === v.creada) {
+      // seguro que no llego a ningun telefono: no cuenta para la regla de 20 s
       if (ultimaPrevia === undefined) this.ultimaPorAlias.delete(v.alias);
       else this.ultimaPorAlias.set(v.alias, ultimaPrevia);
     }
     if (this.vivas.get(v.clave) !== v) return;
-    this.descartar(v);
-    this.avisar(v, senal.aborted ? { ok: false, motivo: 'cancelada' } : { ok: false, motivo: 'relevo' });
+    if (quizaLlego) {
+      // pudo haber llegado: se resuelve (los telefonos reciben `resuelta` si el relevo vuelve) y no se reusa
+      this.resolver(v);
+      v.ikmEfimera?.fill(0);
+      v.ikmEfimera = null;
+      v.datos = undefined;
+      void this.mandarResuelta(v.clave, null);
+    } else this.descartar(v);
+    this.avisar(v, { ok: false, motivo: 'relevo' });
   }
 
-  private esperar(
-    v: Viva, esperaMs: number, senal: AbortSignal, cancelarAlIrse: boolean, alIrseAntes?: () => void,
-  ): Promise<ResultadoPedir> {
+  private esperar(v: Viva, esperaMs: number, senal: AbortSignal, cancelarAlIrse: boolean): Promise<ResultadoPedir> {
     return new Promise((res) => {
       let listo = false;
       const fin = (r: ResultadoPedir) => {
@@ -296,10 +309,7 @@ export class Aprobaciones {
         fin({ ok: false, motivo });
         if (cancelarAlIrse) this.cancelar(v);
       };
-      const alIrse = () => {
-        if (v.enviando) alIrseAntes?.();
-        irse('cancelada');
-      };
+      const alIrse = () => irse('cancelada');
       const t = setTimeout(() => {
         if (!v.ejecutando) irse('sin-respuesta');
       }, esperaMs);

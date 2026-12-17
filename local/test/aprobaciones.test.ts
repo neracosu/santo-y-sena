@@ -19,6 +19,7 @@ import { Aprobaciones, ENTRE_ALIAS_MS, MAX_PENDIENTES, PAUSA_MS, RECHAZOS_PARA_P
 import { hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
 import type { TelefonoGuardado } from '../src/telefonos.js';
 import { infoRelevo } from '../src/emparejamiento.js';
+import { ErrorRelevo } from '../src/relevo-cliente.js';
 import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
 import { leerRegistro, type FilaRegistro } from '../src/registro.js';
@@ -538,67 +539,164 @@ describe('pedidos simultaneos (reserva atomica)', () => {
     otra.a.cerrar();
   });
 
-  it('un agregar cancelado mientras se mandaba (sin llegar a nadie) no frena el reintento del mismo alias', async () => {
+  const cortado = (s?: AbortSignal) =>
+    new Promise<never>((_res, rej) => {
+      if (s?.aborted) rej(new Error('cortado'));
+      s?.addEventListener('abort', () => rej(new Error('cortado')));
+    });
+
+  /** Aprobaciones con un relevo cuyo `mandar` decide la prueba. */
+  async function conMandar(mandar: (b: string, c: { t: string }, s?: AbortSignal) => Promise<void>, relevoFalla = false) {
     const lect = await hpkeNuevo();
     const ag = await hpkeNuevo();
-    let primera = true;
     const a = new Aprobaciones({
       reloj: () => Date.now(),
-      relevo: async () => ({
-        disp: { parAgente: ag.par } as never,
-        cliente: {
-          mandar: (_b: string, _c: object, s?: AbortSignal) => {
-            if (!primera) return Promise.resolve();
-            primera = false;
-            return new Promise<void>((_res, rej) => s?.addEventListener('abort', () => rej(new Error('cortado'))));
-          },
-        } as never,
-      }),
+      relevo: async () => {
+        if (relevoFalla) throw new Error('sin identidad');
+        return { disp: { parAgente: ag.par } as never, cliente: { mandar } as never };
+      },
       telefonos: () => [{ id: 't1', pkLecturaX25519: b64u(lect.publica), buzonTel: 'b' } as TelefonoGuardado],
       guardarContador: async () => {},
       actuar: async () => true,
       anotar: () => {},
       alCambiar: () => {},
     });
+    return a;
+  }
+
+  it('irse mientras se manda no corta el envio ni deshace la antifatiga (permiso)', async () => {
+    const enviados: string[] = [];
+    let senalVista: AbortSignal | undefined;
+    let soltar!: () => void;
+    const suelto = new Promise<void>((r) => (soltar = r));
+    const a = await conMandar(async (_b, c, s) => {
+      senalVista = s;
+      await suelto;
+      enviados.push(c.t);
+    });
     const ac = new AbortController();
-    const p = a.pedir('agregar', { alias: 'n' }, 'cli@h', 60_000, ac.signal, { alias: 'n', cancelarAlIrse: true });
-    await dormir(50);
+    const p = a.pedir('permiso', { alias: 'x' }, 'mcp@h', 60_000, ac.signal, { alias: 'x', unir: true });
+    await hasta(() => a.pendientes() === 1);
+    await dormir(30);
     ac.abort();
+    // quien se fue recibe la respuesta enseguida
     expect(await p).toMatchObject({ ok: false, motivo: 'cancelada' });
-    await dormir(50);
-    const r2 = await a.pedir('agregar', { alias: 'n' }, 'cli@h', 100, new AbortController().signal, { alias: 'n', cancelarAlIrse: true });
-    expect(r2).toMatchObject({ ok: false, motivo: 'sin-respuesta' });
+    soltar();
+    await hasta(() => enviados.includes('solicitud'));
+    expect(senalVista?.aborted ?? false).toBe(false);
+    // la solicitud sigue pendiente y cuenta: el mismo alias antes de 20 s se frena
+    expect(a.pendientes()).toBe(1);
+    const r2 = await a.pedir('permiso', { alias: 'x', otra: 1 }, 'mcp@h', 100, new AbortController().signal, { alias: 'x' });
+    expect(r2).toMatchObject({ ok: false, motivo: 'freno', detalle: 'alias' });
     a.cerrar();
   });
 
-  it('si el cliente se va mientras se manda, no espera el limite del relevo', async () => {
-    const lect = await hpkeNuevo();
-    const ag = await hpkeNuevo();
-    let senalVista: AbortSignal | undefined;
-    const a = new Aprobaciones({
-      reloj: () => Date.now(),
-      relevo: async () => ({
-        disp: { parAgente: ag.par } as never,
-        cliente: {
-          mandar: (_b: string, _c: object, s?: AbortSignal) =>
-            new Promise<void>((_res, rej) => {
-              senalVista = s;
-              s?.addEventListener('abort', () => rej(new Error('cortado')));
-            }),
-        } as never,
-      }),
-      telefonos: () => [{ id: 't1', pkLecturaX25519: b64u(lect.publica), buzonTel: 'b' } as TelefonoGuardado],
-      guardarContador: async () => {},
-      actuar: async () => true,
-      anotar: () => {},
-      alCambiar: () => {},
+  it('un agregar cancelado mientras se manda: la solicitud sale, se resuelve y el reintento del alias se frena', async () => {
+    const enviados: string[] = [];
+    let soltar!: () => void;
+    const suelto = new Promise<void>((r) => (soltar = r));
+    // como fetch: si le pasan una senal y se aborta, falla
+    const a = await conMandar(async (_b, c, s) => {
+      if (c.t === 'solicitud') await Promise.race([suelto, cortado(s)]);
+      enviados.push(c.t);
     });
     const ac = new AbortController();
-    const p = a.pedir('permiso', { alias: 'x' }, 'mcp@h', 60_000, ac.signal, { alias: 'x' });
-    await hasta(() => senalVista !== undefined);
+    const p = a.pedir('agregar', { alias: 'n' }, 'cli@h', 60_000, ac.signal, { alias: 'n', cancelarAlIrse: true });
+    await dormir(30);
     ac.abort();
     expect(await p).toMatchObject({ ok: false, motivo: 'cancelada' });
-    await hasta(() => a.pendientes() === 0, 2000);
+    expect(a.pendientes()).toBe(0);
+    soltar();
+    await hasta(() => enviados.includes('solicitud') && enviados.includes('resuelta'));
+    const r2 = await a.pedir('agregar', { alias: 'n' }, 'cli@h', 100, new AbortController().signal, { alias: 'n', cancelarAlIrse: true });
+    expect(r2).toMatchObject({ ok: false, motivo: 'freno', detalle: 'alias' });
+    a.cerrar();
+  });
+
+  it('el primero que se va no cancela a los unidos a la misma solicitud', async () => {
+    let soltar!: () => void;
+    const suelto = new Promise<void>((r) => (soltar = r));
+    const a = await conMandar(async (_b, _c, s) => {
+      await Promise.race([suelto, cortado(s)]);
+    });
+    const ac1 = new AbortController();
+    const p1 = a.pedir('desbloquear', { alias: 'x' }, 'mcp@h', 400, ac1.signal, { alias: 'x', unir: true });
+    const p2 = a.pedir('desbloquear', { alias: 'x' }, 'mcp@h', 400, new AbortController().signal, { alias: 'x', unir: true });
+    await dormir(30);
+    ac1.abort();
+    soltar();
+    expect(await p1).toMatchObject({ motivo: 'cancelada' });
+    expect(await p2).toMatchObject({ ok: false, motivo: 'sin-respuesta' });
+    a.cerrar();
+  });
+
+  it('la antifatiga se deshace solo si no se despacho nada o el relevo respondio con error', async () => {
+    const intentar = async (a: Aprobaciones) => {
+      const r1 = await a.pedir('permiso', { alias: 'x' }, 'mcp@h', 2000, new AbortController().signal, { alias: 'x' });
+      const r2 = await a.pedir('permiso', { alias: 'x' }, 'mcp@h', 2000, new AbortController().signal, { alias: 'x' });
+      a.cerrar();
+      return [r1, r2].map((r) => (r as { motivo: string }).motivo);
+    };
+    // el relevo respondio 503: no llego; el reintento se pide de nuevo
+    expect(await intentar(await conMandar(async () => { throw new ErrorRelevo(503); }))).toEqual(['relevo', 'relevo']);
+    // no se pudo ni armar el envio: igual
+    expect(await intentar(await conMandar(async () => {}, true))).toEqual(['relevo', 'relevo']);
+    // conexion rechazada: no salio nada
+    expect(await intentar(await conMandar(async () => { throw new ErrorRelevo(0, false); }))).toEqual(['relevo', 'relevo']);
+    // se despacho y no hubo respuesta (limite o corte): pudo haber llegado y cuenta
+    expect(await intentar(await conMandar(async () => { throw new ErrorRelevo(0, true); }))).toEqual(['relevo', 'freno']);
+  });
+});
+
+describe('bloqueo a mitad de una aprobacion ya resuelta', () => {
+  // el bloqueo llega entre resolver la solicitud y actuar (mientras se guarda el contador)
+  async function conBloqueoEnMedio(tipo: 'desbloquear' | 'permiso' | 'agregar') {
+    let llego!: () => void;
+    const enGuardar = new Promise<void>((res) => (llego = res));
+    let soltar!: () => void;
+    const suelta = new Promise<void>((res) => (soltar = res));
+    const t = await emparejar({ contador: () => 7 });
+    (agente as unknown as { aprob: { o: { guardarContador: (id: string, n: number) => Promise<void> } } }).aprob.o.guardarContador = async () => {
+      llego();
+      await suelta;
+    };
+    if (tipo === 'desbloquear') await op({ op: 'bloquear' });
+    const c =
+      tipo === 'agregar'
+        ? await conexion({ op: 'agregar', entrada: http('nueva') })
+        : tipo === 'desbloquear'
+          ? await conexion({ op: 'desbloquear' })
+          : await usar('api');
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe(tipo);
+    const aprobando = t.tel.aprobar(p.id);
+    await enGuardar;
+    expect(await op({ op: 'bloquear' })).toMatchObject({ ok: true });
+    // tras el bloqueo, la boveda se vuelve a abrir con la frase (otra generacion)
+    if (tipo !== 'desbloquear') expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    soltar();
+    expect(await aprobando).toBe('ok');
+    return { f: final(await c.fin), t };
+  }
+
+  it('desbloquear: no abre la boveda', async () => {
+    const { f } = await conBloqueoEnMedio('desbloquear');
+    expect(f).toMatchObject({ ok: false });
+    expect((await estado()).desbloqueada).toBe(false);
+  });
+
+  it('permiso: no da el permiso en la boveda abierta despues', async () => {
+    const { f } = await conBloqueoEnMedio('permiso');
+    expect(f).toMatchObject({ ok: false });
+    expect((await estado()).permisos).toEqual([]);
+    expect(usos).toEqual([]);
+  });
+
+  it('agregar: no guarda la entrada', async () => {
+    const { f } = await conBloqueoEnMedio('agregar');
+    expect(f).toMatchObject({ ok: false });
+    const lista = (await op({ op: 'lista' })) as { datos: Array<{ alias: string }> };
+    expect(lista.datos.map((x) => x.alias)).not.toContain('nueva');
   });
 });
 
@@ -905,5 +1003,24 @@ describe('CLI y MCP mientras se espera al telefono', () => {
     } finally {
       await c.close();
     }
+  });
+});
+
+describe('cliente del relevo: si un envio sin respuesta pudo haber llegado', () => {
+  it('conexion rechazada: no; cortada tras mandar el pedido: si', async () => {
+    const { createServer } = await import('node:http');
+    const { ClienteRelevo } = await import('../src/relevo-cliente.js');
+    const disp = { buzon: 'x', firma: { publica: new Uint8Array(32), privada: new Uint8Array(32) } } as never;
+    // un servidor que lee el pedido y corta sin responder
+    const srv = createServer((req) => req.on('end', () => req.socket.destroy()).resume());
+    await new Promise<void>((res) => srv.listen(0, '127.0.0.1', () => res()));
+    const puerto = (srv.address() as { port: number }).port;
+    const cortado = await new ClienteRelevo(`http://127.0.0.1:${puerto}`, disp).mandar('b', { t: 'solicitud' }).catch((e: unknown) => e);
+    expect(cortado).toBeInstanceOf(ErrorRelevo);
+    expect((cortado as ErrorRelevo).quizaLlego).toBe(true);
+    await new Promise<void>((res) => srv.close(() => res()));
+    const rechazado = await new ClienteRelevo(`http://127.0.0.1:${puerto}`, disp).mandar('b', { t: 'solicitud' }).catch((e: unknown) => e);
+    expect(rechazado).toBeInstanceOf(ErrorRelevo);
+    expect((rechazado as ErrorRelevo).quizaLlego).toBe(false);
   });
 });

@@ -92,10 +92,32 @@ export async function cargarDispositivo(ruta: string): Promise<Dispositivo> {
 // ---------- cliente ----------
 
 export class ErrorRelevo extends Error {
-  constructor(readonly estado: number) {
+  /**
+   * @param estado codigo HTTP de la respuesta, o 0 si no hubo respuesta
+   * @param quizaLlego sin respuesta, si el pedido pudo haber llegado al relevo (se despacho y se corto o
+   *   vencio el limite); false si la conexion ni se abrio
+   */
+  constructor(
+    readonly estado: number,
+    readonly quizaLlego = false,
+  ) {
     super(estado === 0 ? 'No se pudo hablar con el relevo.' : `El relevo respondió ${estado}.`);
     this.name = 'ErrorRelevo';
   }
+}
+
+// errores de una conexion ya abierta: el pedido pudo haber llegado al relevo antes del corte
+const CORTE_TRAS_DESPACHAR = new Set([
+  'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+]);
+
+/** Si un fetch que fallo sin respuesta pudo haber llegado: vencio el limite o la conexion se corto a mitad. */
+function quizaLlego(e: unknown): boolean {
+  const nombre = (e as { name?: unknown } | null)?.name;
+  if (nombre === 'TimeoutError' || nombre === 'AbortError') return true;
+  const c = (e as { cause?: { code?: unknown; name?: unknown } } | null)?.cause;
+  if (c?.name === 'TimeoutError') return true;
+  return typeof c?.code === 'string' && CORTE_TRAS_DESPACHAR.has(c.code);
 }
 
 /** Lo que el dueno de un buzon firma ante el relevo (11.8). */
@@ -138,7 +160,8 @@ export class ClienteRelevo {
       return await fetch(this.url + ruta, { ...init, signal: s });
     } catch (e) {
       if (senal?.aborted) throw e;
-      throw new ErrorRelevo(0);
+      // conexion rechazada, nombre que no resuelve, puerto vedado...: no salio nada
+      throw new ErrorRelevo(0, quizaLlego(e));
     }
   }
 
