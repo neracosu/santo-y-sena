@@ -169,6 +169,18 @@ export function puntoDeSpki(spki: Bytes): Bytes | null {
   return punto[0] === 0x04 ? punto : null;
 }
 
+/** SPKI P-256 con el formato exacto y un punto que esta en la curva (una passkey usable). */
+export function spkiP256Valido(spki: Bytes): boolean {
+  const punto = puntoDeSpki(spki);
+  if (!punto) return false;
+  try {
+    p256.Point.fromBytes(punto).assertValidity();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type PartesEmparejar = {
   idSesion: Bytes; // 16
   pkAgente: Bytes; // 32
@@ -190,7 +202,7 @@ export function transcripcionEmparejar(p: PartesEmparejar): Bytes {
   ];
   for (const [x, n, nombre] of largos) if (x.length !== n) throw new ErrorLocal("emparejar", nombre);
   if (p.credId.length < 1 || p.credId.length > 1023) throw new ErrorLocal("emparejar", "credId");
-  if (!puntoDeSpki(p.spki)) throw new ErrorLocal("emparejar", "spki");
+  if (!spkiP256Valido(p.spki)) throw new ErrorLocal("emparejar", "spki");
   return concatenar(p.idSesion, p.pkAgente, p.spki, p.credId, p.pkLecturaX25519, p.pkLecturaP256, p.pkEntregaX25519);
 }
 

@@ -20,6 +20,8 @@ export type OpcionesAsercion = {
   contador?: number;
   /** Campos extra o reemplazos en clientDataJSON (por ejemplo crossOrigin o topOrigin). */
   extraCliente?: Record<string, unknown>;
+  /** Bytes crudos de clientDataJSON a firmar tal cual (ignora tipo, origen, reto y extraCliente). */
+  clienteCrudo?: Bytes;
   /** Fuerza una firma con S alto (como las que dan muchos autenticadores). */
   sAlto?: boolean;
 };
@@ -54,7 +56,7 @@ export function autenticadorNuevo(privada: Bytes = p256.utils.randomSecretKey())
         crossOrigin: false,
         ...o.extraCliente,
       };
-      const clientDataJSON = utf8(JSON.stringify(cliente));
+      const clientDataJSON = o.clienteCrudo ?? utf8(JSON.stringify(cliente));
       const mensaje = sha256(authenticatorData, sha256(clientDataJSON));
       let sig = p256.Signature.fromBytes(p256.sign(mensaje, privada, { prehash: false, lowS: true }), "compact");
       if (o.sAlto) sig = new p256.Signature(sig.r, p256.Point.CURVE().n - sig.s);

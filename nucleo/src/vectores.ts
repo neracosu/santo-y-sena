@@ -2,19 +2,20 @@
 // de la semilla SOLO mientras corre generarVectores, y se restaura en un finally.
 // HPKE: la clave efimera de Seal viene de WebCrypto y no se puede fijar sin tocar la biblioteca; por eso
 // enc y ct quedan fuera del JSON (ver campo "notas"). Todo lo demas es reproducible byte a byte.
-import { ETIQUETA_APROBACION, ETIQUETA_COMPROMISO, ETIQUETA_ENTREGA, VERSION } from "./constantes.js";
+import {
+  ETIQUETA_APROBACION, ETIQUETA_APROBAR_LOCAL, ETIQUETA_COMPROMISO, ETIQUETA_ENTREGA, ORIGEN, RP_ID, VERSION,
+  VIGENCIA_LOCAL_MS,
+} from "./constantes.js";
 import { calcularCodigo } from "./codigo.js";
 import { aprobar, derivarK, recibirSolicitud } from "./aprobacion.js";
 import { cabecera, crearInvitacion, formatearEnlace, huella, idCrudo } from "./invitacion.js";
-import { azar, concatenar, fijarAzar, hpkeNuevoDesde, sha256, type Bytes } from "./primitivas.js";
+import { azar, b64u, concatenar, fijarAzar, hpkeNuevoDesde, sha256, type Bytes } from "./primitivas.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { p256 } from "@noble/curves/nist.js";
-import { ETIQUETA_APROBAR_LOCAL, ORIGEN, RP_ID, VIGENCIA_LOCAL_MS } from "./constantes.js";
 import {
   codificarSolicitud, codigoEmparejar, macEmparejar, PREFIJO_SPKI_P256, retoDe, transcripcionEmparejar,
   type Solicitud,
 } from "./aprobacion-local.js";
-import { b64u } from "./primitivas.js";
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const hex = (b: Bytes): string => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");

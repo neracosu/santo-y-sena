@@ -170,6 +170,22 @@ describe("hpke modo auth", () => {
   });
 });
 
+describe("hpke modo auth: RFC 9180 A.2.3 (X25519, HKDF-SHA256, ChaCha20Poly1305)", () => {
+  it("abre la encripcion 0 del RFC", async () => {
+    const receptor = await hpkeNuevoDesde(hex("64835d5ee64aa7aad57c6f2e4f758f7696617f8829e70bc9ac7a5ef95d1c756c"));
+    expect(aHex(receptor.publica)).toBe("1a478716d63cb2e16786ee93004486dc151e988b34b475043d3e0175bdb01c44");
+    const pt = await hpkeAbrirAuth(
+      receptor.par,
+      hex("f0f4f9e96c54aeed3f323de8534fffd7e0577e4ce269896716bcb95643c8712b"),
+      hex("f7674cc8cd7baa5872d1f33dbaffe3314239f6197ddf5ded1746760bfc847e0e"),
+      hex("4f6465206f6e2061204772656369616e2055726e"),
+      hex("436f756e742d30"),
+      hex("ab1a13c9d4f01a87ec3440dbd756e2677bd2ecf9df0ce7ed73869b98e00c09be111cb9fdf077347aeb88e61bdf"),
+    );
+    expect(aHex(pt)).toBe("4265617574792069732074727574682c20747275746820626561757479");
+  });
+});
+
 describe("hmacSha256", () => {
   it("RFC 4231 caso 2", () => {
     const m = hmacSha256(enc("Jefe"), enc("what do ya want for nothing?"));

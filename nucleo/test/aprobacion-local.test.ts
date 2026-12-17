@@ -143,6 +143,10 @@ describe("codigo de emparejamiento", () => {
     const spkiMal = partes().spki.slice();
     spkiMal[5]! ^= 1;
     expect(() => transcripcionEmparejar({ ...partes(), spki: spkiMal })).toThrow(ErrorProtocolo);
+    // prefijo correcto pero punto fuera de la curva
+    const fuera = partes().spki.slice();
+    fuera[fuera.length - 1]! ^= 1;
+    expect(() => transcripcionEmparejar({ ...partes(), spki: fuera })).toThrow(ErrorProtocolo);
   });
   it("secreto de largo distinto de 32 lanza", () => {
     expect(() => codigoEmparejar(new Uint8Array(31), new Uint8Array(10))).toThrow(ErrorProtocolo);
@@ -213,7 +217,7 @@ describe("verificarAsercion", () => {
   });
   it("authenticatorData corto: rp", () => {
     const a = aut.firmar({ reto });
-    expect(verificarAsercion({ ...a, authenticatorData: a.authenticatorData.subarray(0, 36) }, op()).ok).toBe(false);
+    expect(verificarAsercion({ ...a, authenticatorData: a.authenticatorData.subarray(0, 36) }, op())).toEqual({ ok: false, motivo: "rp" });
   });
   it("contador 5 con previo 7: contador; igual: contador; 0 con previo 0 o 7: ok sin cambiar", () => {
     expect(verificarAsercion(aut.firmar({ reto, contador: 5 }), op({ contadorPrevio: 7 }))).toEqual({ ok: false, motivo: "contador" });
@@ -221,11 +225,15 @@ describe("verificarAsercion", () => {
     expect(verificarAsercion(aut.firmar({ reto, contador: 0 }), op({ contadorPrevio: 0 }))).toEqual({ ok: true, contador: 0 });
     expect(verificarAsercion(aut.firmar({ reto, contador: 0 }), op({ contadorPrevio: 7 }))).toEqual({ ok: true, contador: 7 });
   });
-  it("clientDataJSON que no es JSON objeto: tipo", () => {
-    const aut2 = autenticadorNuevo();
-    // se firma un clientDataJSON invalido a mano
-    const a = aut2.firmar({ reto });
-    expect(verificarAsercion({ ...a, clientDataJSON: utf8("no json") }, op({ spki: aut2.spki })).ok).toBe(false);
+  it("clientDataJSON firmado que no es JSON objeto o no es UTF-8: tipo", () => {
+    const crudos = [utf8("no json"), utf8("[]"), Uint8Array.of(0x7b, 0xff, 0x7d)];
+    for (const clienteCrudo of crudos) {
+      expect(verificarAsercion(aut.firmar({ reto, clienteCrudo }), op())).toEqual({ ok: false, motivo: "tipo" });
+    }
+  });
+  it("challenge que no es cadena: reto", () => {
+    const a = aut.firmar({ reto, extraCliente: { challenge: 123 } });
+    expect(verificarAsercion(a, op())).toEqual({ ok: false, motivo: "reto" });
   });
   it("la asercion del vector verifica", () => {
     const v = (vectoresGuardados as Record<string, any>)["aprobacion_local"];
