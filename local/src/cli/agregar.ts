@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { BASE_VALIDA } from '../usos/mysql.js';
 import { execFile } from 'node:child_process';
 import type { Entrada, PlantillaHttp, PlantillaMysql, PlantillaSsh } from '../boveda.js';
 import { ErrorCli, esSi, hayTelefono, linea, pedirConTelefono, pedirOk, validarAlias, type IoCompleta } from './comun.js';
@@ -108,6 +109,7 @@ async function plantillaMysql(io: IoCompleta): Promise<PlantillaMysql> {
     .map((b) => b.trim())
     .filter((b) => b !== '');
   if (p.bases.length === 0) throw new ErrorCli('Hace falta al menos una base.');
+  for (const b of p.bases) if (!BASE_VALIDA.test(b)) throw new ErrorCli(`«${b}» no es un nombre de base válido (letras, números, _ $ y -; hasta 64).`);
   p.permiteDump = esSi(await io.preguntar('¿Permitir mysqldump? (s/n): '));
   // orden estable de las claves
   return {
@@ -247,6 +249,7 @@ async function agregarGuiado(args: string[], io: IoCompleta): Promise<number> {
         .map((b) => b.trim())
         .filter((b) => b !== '');
       if (bases.length === 0) throw new ErrorCli('Hace falta al menos una base.');
+      for (const b of bases) if (!BASE_VALIDA.test(b)) throw new ErrorCli(`«${b}» no es un nombre de base válido (letras, números, _ $ y -; hasta 64).`);
       const permiteDump = esSi(await io.preguntar('¿Permitir mysqldump? (s/n): '));
       const plantilla: PlantillaMysql = {
         ...(c.host !== undefined ? { host: host(c.host) } : {}),

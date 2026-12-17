@@ -38,6 +38,8 @@ export type FlujoUso = {
   entrada: AsyncIterable<Uint8Array>;
   salida(b: Uint8Array): void;
   error(b: Uint8Array): void;
+  /** Contrapresion: promesa mientras el destino no drena; undefined si puede seguir escribiendo. */
+  drenar?: () => Promise<void> | undefined;
   senal: AbortSignal;
 };
 
@@ -96,6 +98,9 @@ export const mensajeFaltaPermiso = (alias: string) =>
 const PEDIDO_INVALIDO = 'Pedido inválido';
 const FRASE_MALA = 'La frase no abre la bóveda.';
 const FRASE_CORTA = `La frase debe tener al menos ${FRASE_MIN} caracteres.`;
+// por encima de esto se pausa la lectura del uso hasta que el cliente drene
+const TOPE_PENDIENTE_SOCKET = 1024 * 1024;
+
 const demasiados = (s: number) => `Demasiados intentos con la frase. Espera ${s} s y vuelve a intentarlo.`;
 const SIN_BOVEDA = 'Todavía no hay bóveda. Créala en tu terminal con: santo iniciar';
 const noExiste = (alias: string) =>
@@ -1519,6 +1524,18 @@ export class Agente {
       entrada: cola,
       salida: (b) => escribir('salida', tOut.pasar(b)),
       error: (b) => escribir('error', tErr.pasar(b)),
+      drenar: () => {
+        if (s.destroyed || s.writableLength < TOPE_PENDIENTE_SOCKET) return undefined;
+        return new Promise<void>((r) => {
+          const fin = () => {
+            s.off('drain', fin);
+            s.off('close', fin);
+            r();
+          };
+          s.once('drain', fin);
+          s.once('close', fin);
+        });
+      },
       senal: ac.signal,
     };
 

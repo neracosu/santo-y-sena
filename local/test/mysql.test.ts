@@ -1,7 +1,8 @@
 import { readdirSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { fileURLToPath } from 'node:url';
-import { validarArgsMysql, ejecutarMysql, ErrorUso, textoErrorMysql, configConexion, entornoMinimo } from '../src/usos/mysql.js';
+import { EventEmitter } from 'node:events';
+import { validarArgsMysql, ejecutarMysql, enlazarConsulta, ErrorUso, textoErrorMysql, configConexion, entornoMinimo } from '../src/usos/mysql.js';
 import { FormatoMysql, escaparLote, type EventoSql, type OpcionesFormato } from '../src/usos/formato-mysql.js';
 import { conexionFalsa } from './fijos/conexion-falsa.js';
 import type { Entrada, PlantillaMysql } from '../src/boveda.js';
@@ -119,9 +120,9 @@ describe('mysqldump (binario con la clave por fd 3)', () => {
     await expect(ejecutarMysql(ent(PD, 'a\0b'), ['tienda'], flujo().f, { binario: FALSO, dump: true })).rejects.toThrow(ErrorUso);
   });
   it('devuelve el codigo de salida del cliente', async () => {
-    // el falso sale con el numero de «salir:N»; aqui va como nombre de base permitida
-    const p: PlantillaMysql = { ...PD, bases: ['salir:3'] };
-    expect(await ejecutarMysql(ent(p), ['salir:3'], flujo().f, { binario: FALSO, dump: true })).toBe(3);
+    // el falso sale con el numero de «salir_N»; aqui va como nombre de base permitida
+    const p: PlantillaMysql = { ...PD, bases: ['salir_3'] };
+    expect(await ejecutarMysql(ent(p), ['salir_3'], flujo().f, { binario: FALSO, dump: true })).toBe(3);
   });
   it('al abortar la senal mata el proceso con SIGTERM', async () => {
     const ac = new AbortController();
@@ -146,7 +147,7 @@ describe('mysql con mysql2 (conexion falsa)', () => {
     const { conectar, registro } = conexionFalsa();
     const { f } = flujo();
     expect(await ejecutarMysql(ent({ host: 'db.ejemplo.test', puerto: 3307, usuario: 'lector', bases: ['tienda'], permiteDump: false }), ['-e', 'select 1', 'tienda'], f, { conectar, binario: '/no/existe' })).toBe(0);
-    expect(registro.configs).toEqual([{ usuario: 'lector', clave: CLAVE, base: 'tienda', host: 'db.ejemplo.test', puerto: 3307 }]);
+    expect(registro.configs).toEqual([{ usuario: 'lector', clave: CLAVE, base: 'tienda', host: 'db.ejemplo.test', puerto: 3307, ssl: { rejectUnauthorized: true } }]);
     expect(registro.cerrada).toBe(true);
   });
   it('sin base en los argumentos usa la primera base de la plantilla (la base por defecto)', async () => {
@@ -222,6 +223,14 @@ describe('mysql con mysql2 (conexion falsa)', () => {
     expect(await p).toBe(143);
     expect(registro.destruida).toBe(true);
   });
+  it('al abortar mientras consulta emite KILL QUERY por otra conexion antes de destruir', async () => {
+    const { conectar, registro } = conexionFalsa({ colgar: true });
+    const ac = new AbortController();
+    const p = ejecutarMysql(ent(), ['-e', 'select sleep(100)'], flujo([], ac.signal).f, { conectar });
+    setTimeout(() => ac.abort(), 50);
+    expect(await p).toBe(143);
+    expect(registro.matadas).toBe(1);
+  });
   it('al abortar mientras espera la entrada devuelve 143 sin conectar', async () => {
     const { conectar, registro } = conexionFalsa();
     const ac = new AbortController();
@@ -289,5 +298,59 @@ describe('formato de salida', () => {
   it('-t con varios conjuntos imprime una tabla por conjunto', () => {
     const t = correr({ tabla: true }, [cols(['a', true]), fila('1'), { t: 'ok', afectadas: 1 }, cols(['b', true]), fila('2')]);
     expect(t).toBe('+---+\n| a |\n+---+\n| 1 |\n+---+\n+---+\n| b |\n+---+\n| 2 |\n+---+\n');
+  });
+});
+
+describe('<base> estricta', () => {
+  const pb = (b: string): PlantillaMysql => ({ ...P, bases: [b] });
+  it.each(['usuario@host', 'a b', 'x;y', 'a/b', 'x'.repeat(65), 'tiénda'])('rechaza %j como argumento', (b) => {
+    expect(() => validarArgsMysql(pb(b), [b], false)).toThrow(ErrorUso);
+  });
+  it.each(['tienda', 'micuenta_db-1$', 'A'.repeat(64)])('acepta %j', (b) => {
+    expect(validarArgsMysql(pb(b), [b], false)).toEqual([b]);
+  });
+});
+
+describe('contrapresion en SELECT enormes', () => {
+  function falso() {
+    const q = new EventEmitter();
+    const eventos: string[] = [];
+    const pausa = { pause: () => eventos.push('pausa'), resume: () => eventos.push('sigue') };
+    return { q, eventos, pausa };
+  }
+  it('pausa la lectura mientras el destino no drena y la reanuda al drenar', async () => {
+    const { q, eventos, pausa } = falso();
+    let soltar!: () => void;
+    const lento = new Promise<void>((r) => (soltar = r));
+    let n = 0;
+    enlazarConsulta(q, pausa, () => {}, () => (++n === 1 ? lento : undefined), () => {});
+    q.emit('result', [Buffer.from('a')]);
+    expect(eventos).toEqual(['pausa']);
+    soltar();
+    await lento;
+    await Promise.resolve();
+    expect(eventos).toEqual(['pausa', 'sigue']);
+    q.emit('result', [Buffer.from('b')]);
+    expect(eventos).toEqual(['pausa', 'sigue']);
+  });
+  it('sin contrapresion no pausa', () => {
+    const { q, eventos, pausa } = falso();
+    enlazarConsulta(q, pausa, () => {}, undefined, () => {});
+    q.emit('result', [Buffer.from('a')]);
+    expect(eventos).toEqual([]);
+  });
+});
+
+describe('TLS a MySQL remoto', () => {
+  const cfg = (host: string | undefined, socket?: string) =>
+    configConexion(ent({ ...P, host, ...(socket !== undefined ? { socket } : {}) }) as Entrada & { tipo: 'mysql' }, 'tienda');
+  it.each(['db.ejemplo.com', '10.0.0.5', '192.168.1.9'])('host remoto %s exige TLS verificado', (h) => {
+    expect(cfg(h).ssl).toEqual({ rejectUnauthorized: true });
+  });
+  it.each(['localhost', '127.0.0.1', '::1'])('host local %s no pide TLS', (h) => {
+    expect(cfg(h).ssl).toBeUndefined();
+  });
+  it('socket no pide TLS', () => {
+    expect(cfg(undefined, '/run/mysqld/mysqld.sock').ssl).toBeUndefined();
   });
 });

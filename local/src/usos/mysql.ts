@@ -10,6 +10,8 @@ import { FormatoMysql, type EventoSql } from './formato-mysql.js';
 export { ErrorUso };
 
 const SOCKET_DEFECTO = '/run/mysqld/mysqld.sock';
+/** Nombre de base valido: nada de usuario@host, espacios, rutas ni opciones. */
+export const BASE_VALIDA = /^[A-Za-z0-9_$-]{1,64}$/;
 const SIN_VALOR = new Set(['-N', '-B', '-t', '-v', '--table', '--batch', '--skip-column-names']);
 
 /** Valida los argumentos del cliente contra la lista blanca. Devuelve los argumentos normalizados. */
@@ -39,6 +41,7 @@ export function validarArgsMysql(p: PlantillaMysql, args: string[], dump: boolea
     }
     if (a.startsWith('-') || a === '') throw new ErrorUso(`El argumento «${a}» no está permitido.`);
     if (base !== undefined) throw new ErrorUso('Solo se admite una base de datos.');
+    if (!BASE_VALIDA.test(a)) throw new ErrorUso(`«${a}» no es un nombre de base válido (letras, números, _ $ y -; hasta 64).`);
     if (!p.bases.includes(a)) throw new ErrorUso(`La base «${a}» no está permitida para esta credencial.`);
     base = a;
     salida.push(a);
@@ -115,11 +118,18 @@ export type ConfigConexion = {
   host?: string;
   puerto?: number;
   socket?: string;
+  /** MySQL remoto: TLS obligatorio y con el certificado verificado. */
+  ssl?: { rejectUnauthorized: true };
 };
+
+/** Contrapresion: devuelve una promesa mientras el destino no drena; undefined si puede seguir. */
+export type Drenar = () => Promise<void> | undefined;
 
 export type ConexionSql = {
   /** Corre el SQL (una o varias sentencias) y entrega cada conjunto de resultados en orden. */
-  consultar(sql: string, alEvento: (e: EventoSql) => void): Promise<void>;
+  consultar(sql: string, alEvento: (e: EventoSql) => void, drenar?: Drenar): Promise<void>;
+  /** KILL QUERY del hilo de esta conexion, por una conexion aparte. Nunca lanza. */
+  matar?(): Promise<void>;
   destruir(): void;
   cerrar(): Promise<void>;
 };
@@ -138,6 +148,81 @@ export type OpcionesMysql = {
 const NUMERICOS = new Set([0, 1, 2, 3, 4, 5, 8, 9, 13, 246]);
 export const TOPE_SQL = 64 * 1024 * 1024;
 
+/** Emisor minimo de una consulta mysql2 (lo que usa enlazarConsulta). */
+export type EmisorConsulta = {
+  on(ev: string, fn: (...a: any[]) => void): unknown;
+};
+
+/**
+ * Enlaza los eventos de una consulta mysql2 con alEvento. Tras cada fila, si el destino no drena
+ * (drenar devuelve una promesa), pausa la lectura del socket hasta que drene: un SELECT enorme
+ * no se acumula en memoria.
+ */
+export function enlazarConsulta(
+  q: EmisorConsulta,
+  pausa: { pause(): void; resume(): void },
+  alEvento: (e: EventoSql) => void,
+  drenar: Drenar | undefined,
+  alFin: (fallo: unknown) => void,
+): void {
+  let fallo: unknown;
+  q.on('fields', (campos: FieldPacket[] | undefined) => {
+    if (!Array.isArray(campos)) return;
+    alEvento({ t: 'campos', columnas: campos.map((f) => ({ nombre: f.name, numerica: NUMERICOS.has(f.columnType ?? -1) })) });
+  });
+  q.on('result', (r: unknown) => {
+    if (Array.isArray(r)) {
+      alEvento({ t: 'fila', valores: r.map((v: unknown) => (v === null || v === undefined ? null : new Uint8Array(v as Buffer))) });
+    } else {
+      alEvento({ t: 'ok', afectadas: Number((r as { affectedRows?: number }).affectedRows ?? 0) });
+    }
+    const d = drenar?.();
+    if (d !== undefined) {
+      pausa.pause();
+      void d.then(() => pausa.resume(), () => pausa.resume());
+    }
+  });
+  q.on('error', (e: unknown) => (fallo = e));
+  q.on('end', () => alFin(fallo));
+}
+
+/** KILL QUERY por una conexion aparte y corta, con la misma configuracion. Ignora todo error. */
+export function matarConsulta(c: ConfigConexion, hilo: number | null | undefined): Promise<void> {
+  if (typeof hilo !== 'number') return Promise.resolve();
+  return new Promise<void>((res) => {
+    let listo = false;
+    const fin = (con?: { destroy(): void }) => {
+      if (listo) return;
+      listo = true;
+      clearTimeout(t);
+      try {
+        con?.destroy();
+      } catch {}
+      res();
+    };
+    let con: ReturnType<typeof createConnection> | undefined;
+    const t = setTimeout(() => fin(con), 3000);
+    try {
+      con = createConnection({
+        user: c.usuario,
+        password: c.clave,
+        ...(c.socket !== undefined ? { socketPath: c.socket } : { host: c.host, port: c.puerto ?? 3306 }),
+        flags: ['-LOCAL_FILES'],
+        enableCleartextPlugin: false,
+        connectTimeout: 3000,
+        ...(c.ssl !== undefined ? { ssl: c.ssl } : {}),
+      });
+      con.on('error', () => fin(con));
+      con.connect((err) => {
+        if (err) return fin(con);
+        con!.query(`KILL QUERY ${Math.trunc(hilo)}`, () => fin(con));
+      });
+    } catch {
+      fin(con);
+    }
+  });
+}
+
 /** Conexion real con mysql2. Sin LOCAL INFILE (ni la bandera ni infileStreamFactory) y sin clave en claro. */
 export const conectarMysql2: ConectarSql = (c) =>
   new Promise<ConexionSql>((resolver, rechazar) => {
@@ -150,6 +235,7 @@ export const conectarMysql2: ConectarSql = (c) =>
       flags: ['-LOCAL_FILES'],
       enableCleartextPlugin: false,
       connectTimeout: 10_000,
+      ...(c.ssl !== undefined ? { ssl: c.ssl } : {}),
     });
     // los errores fatales llegan tambien como evento: sin oyente tumbarian el agente
     con.on('error', () => {});
@@ -160,24 +246,12 @@ export const conectarMysql2: ConectarSql = (c) =>
         return;
       }
       resolver({
-        consultar: (sql, alEvento) =>
+        consultar: (sql, alEvento, drenar) =>
           new Promise<void>((res, rej) => {
-            let fallo: unknown;
             const q = con.query({ sql, rowsAsArray: true, typeCast: false });
-            q.on('fields', (campos: FieldPacket[] | undefined) => {
-              if (!Array.isArray(campos)) return;
-              alEvento({ t: 'campos', columnas: campos.map((f) => ({ nombre: f.name, numerica: NUMERICOS.has(f.columnType ?? -1) })) });
-            });
-            q.on('result', (r: unknown) => {
-              if (Array.isArray(r)) {
-                alEvento({ t: 'fila', valores: r.map((v: unknown) => (v === null || v === undefined ? null : new Uint8Array(v as Buffer))) });
-              } else {
-                alEvento({ t: 'ok', afectadas: Number((r as { affectedRows?: number }).affectedRows ?? 0) });
-              }
-            });
-            q.on('error', (e: unknown) => (fallo = e));
-            q.on('end', () => (fallo !== undefined ? rej(fallo) : res()));
+            enlazarConsulta(q, con, alEvento, drenar, (fallo) => (fallo !== undefined ? rej(fallo) : res()));
           }),
+        matar: () => matarConsulta(c, con.threadId),
         destruir: () => con.destroy(),
         cerrar: () =>
           new Promise<void>((res) => {
@@ -204,6 +278,8 @@ function planMysql(validos: string[]): PlanMysql {
   return plan;
 }
 
+const LOCALES = new Set(['localhost', '127.0.0.1', '::1']);
+
 /** La conexion sale solo de la plantilla. host «localhost» es el socket local, como en el cliente mysql. */
 export function configConexion(e: Entrada & { tipo: 'mysql' }, base: string | undefined): ConfigConexion {
   const p = e.plantilla;
@@ -212,6 +288,8 @@ export function configConexion(e: Entrada & { tipo: 'mysql' }, base: string | un
   if (p.host !== undefined && p.host !== 'localhost') {
     c.host = p.host;
     if (p.puerto !== undefined) c.puerto = p.puerto;
+    // remoto = cualquier host que no sea de esta maquina: TLS obligatorio y verificado
+    if (!LOCALES.has(p.host)) c.ssl = { rejectUnauthorized: true };
   } else c.socket = p.socket ?? SOCKET_DEFECTO;
   return c;
 }
@@ -284,8 +362,10 @@ async function usoMysql(e: Entrada & { tipo: 'mysql' }, validos: string[], flujo
     const fmt = new FormatoMysql(plan, (b) => flujo.salida(b));
     try {
       if (sql.trim() !== '') {
-        const r = await Promise.race([con.consultar(sql, (ev) => fmt.evento(ev)), abortado]);
+        const r = await Promise.race([con.consultar(sql, (ev) => fmt.evento(ev), flujo.drenar), abortado]);
         if (r === ABORTADO) {
+          // el servidor sigue con la consulta aunque se cierre el socket: se la corta antes
+          await Promise.race([con.matar?.().catch(() => {}), new Promise((r) => setTimeout(r, 3500).unref())]);
           con.destruir();
           return 143;
         }

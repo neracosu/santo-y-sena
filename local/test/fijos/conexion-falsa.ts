@@ -11,7 +11,7 @@ export type OpcionesFalsa = {
   colgar?: boolean;
 };
 
-export type RegistroFalsa = { configs: ConfigConexion[]; sqls: string[]; destruida: boolean; cerrada: boolean };
+export type RegistroFalsa = { configs: ConfigConexion[]; sqls: string[]; destruida: boolean; cerrada: boolean; matadas: number };
 
 const cod = new TextEncoder();
 
@@ -24,7 +24,7 @@ export function eco(sql: string, c: ConfigConexion): EventoSql[] {
 }
 
 export function conexionFalsa(o: OpcionesFalsa = {}): { conectar: ConectarSql; registro: RegistroFalsa } {
-  const registro: RegistroFalsa = { configs: [], sqls: [], destruida: false, cerrada: false };
+  const registro: RegistroFalsa = { configs: [], sqls: [], destruida: false, cerrada: false, matadas: 0 };
   const conectar: ConectarSql = async (c) => {
     registro.configs.push({ ...c });
     if (o.errorConectar !== undefined) throw o.errorConectar;
@@ -35,6 +35,9 @@ export function conexionFalsa(o: OpcionesFalsa = {}): { conectar: ConectarSql; r
         const evs = typeof o.eventos === 'function' ? o.eventos(sql, c) : (o.eventos ?? eco(sql, c));
         for (const e of evs) alEvento(e);
         if (o.errorConsulta !== undefined) throw o.errorConsulta;
+      },
+      matar: async () => {
+        registro.matadas++;
       },
       destruir: () => {
         registro.destruida = true;

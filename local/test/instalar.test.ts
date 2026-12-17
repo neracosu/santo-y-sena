@@ -22,12 +22,17 @@ describe('archivos fijos de instalar.sh', () => {
     expect(heredoc(leer('instalar.sh'), 'LANZADOR')).toBe(leer('lanzador-santo.sh'));
   });
 
+  it('el lanzador fija LANG=C.UTF-8 sin heredarlo del perfil', () => {
+    expect(leer('lanzador-santo.sh')).toContain('LANG=C.UTF-8 ');
+    expect(leer('lanzador-santo.sh')).not.toContain('${LANG');
+  });
+
   it('el lanzador limpia el entorno y usa rutas absolutas', () => {
     const l = leer('lanzador-santo.sh');
     expect(l.startsWith('#!/bin/sh\n')).toBe(true);
     const exec = l.split('\n').filter((x) => x.startsWith('exec '));
     expect(exec).toEqual([
-      'exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}" /usr/bin/node /opt/santo/local/bin/santo.mjs "$@"',
+      'exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 TERM="${TERM:-dumb}" /usr/bin/node /opt/santo/local/bin/santo.mjs "$@"',
     ]);
   });
 
