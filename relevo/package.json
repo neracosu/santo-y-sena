@@ -1,0 +1,23 @@
+{
+  "name": "@santo-y-sena/relevo",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "tipos": "tsc --noEmit",
+    "construir": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@santo-y-sena/nucleo": "file:../nucleo",
+    "web-push": "4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/web-push": "3.6.4",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  }
+}

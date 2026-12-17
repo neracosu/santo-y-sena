@@ -1,0 +1,22 @@
+#!/usr/bin/node
+// Lanzador del relevo: carga el servidor compilado (npm run construir lo deja en dist/).
+import { crearRelevo, PUERTO_DEFECTO } from '../dist/servidor.js';
+import { leerVapid, pushWeb } from '../dist/push.js';
+
+const datos = process.env.RELEVO_DATOS || '/var/lib/santo-relevo/buzones.json';
+const dirPwa = process.env.RELEVO_PWA || new URL('../../pwa/dist', import.meta.url).pathname;
+const puerto = Number(process.env.PORT || PUERTO_DEFECTO);
+
+let push;
+let vapidPublica;
+if (process.env.RELEVO_VAPID) {
+  const v = leerVapid(process.env.RELEVO_VAPID);
+  push = pushWeb(v);
+  vapidPublica = v.publicKey;
+}
+
+const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica });
+await r.escuchar();
+for (const s of ['SIGTERM', 'SIGINT']) {
+  process.on(s, () => r.cerrar().then(() => process.exit(0)));
+}
