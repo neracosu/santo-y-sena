@@ -57,6 +57,8 @@ export type Viva = {
   datos: unknown;
   /** alias para la regla de 20 s (vacio en un desbloquear sin alias) */
   alias: string;
+  /** todavia se esta mandando a los telefonos */
+  enviando: boolean;
   esperas: Array<(r: ResultadoPedir) => void>;
   timer: NodeJS.Timeout | undefined;
 };
@@ -209,21 +211,10 @@ export class Aprobaciones {
     const ultima = this.ultimaPorAlias.get(alias);
     if (ultima !== undefined && this.ahora() - ultima < ENTRE_ALIAS_MS) return { ok: false, motivo: 'freno', detalle: 'alias' };
 
+    // reserva sin esperar nada: las comprobaciones de arriba y el registro van juntos, asi dos pedidos a la
+    // vez no se saltan el tope, la regla de 20 s ni la union con una pendiente igual
     const id = azar(16);
     const creada = this.ahora();
-    let ikmEfimera: Bytes | null = null;
-    let pkEfimera: Bytes = vacio;
-    if (tipo === 'desbloquear') {
-      ikmEfimera = azar(32);
-      pkEfimera = (await hpkeNuevoDesde(ikmEfimera)).publica;
-    }
-    let canonica: Bytes;
-    try {
-      canonica = codificarSolicitud({ id, tipo, detalle: texto, quien, pkEfimera, creada, vence: creada + VIGENCIA_LOCAL_MS });
-    } catch {
-      ikmEfimera?.fill(0);
-      return { ok: false, motivo: 'fallo', detalle: 'La solicitud no tiene la forma esperada.' };
-    }
     const v: Viva = {
       id,
       clave: b64u(id),
@@ -232,42 +223,60 @@ export class Aprobaciones {
       quien,
       creada,
       vence: creada + VIGENCIA_LOCAL_MS,
-      reto: retoDeCanonica(canonica),
-      ikmEfimera,
+      reto: new Uint8Array(0), // se fija antes de mandarla; vacio no coincide con ningun challenge
+      ikmEfimera: tipo === 'desbloquear' ? azar(32) : null,
       datos: extra.datos,
       alias,
+      enviando: true,
       esperas: [],
       timer: undefined,
     };
-    // se registra antes de mandar: una respuesta rapida ya la encuentra
     this.vivas.set(v.clave, v);
+    this.ultimaPorAlias.set(alias, creada);
     v.timer = setTimeout(() => this.vencer(), Math.max(0, v.vence - this.ahora()) + 50);
     v.timer.unref();
     this.o.alCambiar();
+    // si quien pidio se va antes de que la solicitud salga, se corta el envio (no espera el limite del relevo)
+    const corteEnvio = new AbortController();
+    const espera = this.esperar(v, esperaMs, senal, extra.cancelarAlIrse === true, () => corteEnvio.abort());
+    void this.enviar(v, texto, ultima, tels, corteEnvio.signal).finally(() => {
+      v.enviando = false;
+    });
+    return espera;
+  }
 
+  // Arma la solicitud canonica y la manda a los telefonos. Si nadie la recibio, la deshace (no cuenta
+  // para la antifatiga) y avisa a quienes esperan.
+  private async enviar(v: Viva, texto: string, ultimaPrevia: number | undefined, tels: TelefonoGuardado[], senal: AbortSignal): Promise<void> {
     let enviadas = 0;
     try {
+      const pkEfimera = v.ikmEfimera ? (await hpkeNuevoDesde(v.ikmEfimera)).publica : vacio;
+      const canonica = codificarSolicitud({ id: v.id, tipo: v.tipo, detalle: texto, quien: v.quien, pkEfimera, creada: v.creada, vence: v.vence });
+      v.reto = retoDeCanonica(canonica);
+      if (this.vivas.get(v.clave) !== v) return; // se cancelo mientras se armaba
       const { disp, cliente } = await this.o.relevo();
       const envios = await Promise.allSettled(
         tels.map(async (t) => {
-          const s = await hpkeSellarAuth(deB64u(t.pkLecturaX25519), disp.parAgente, infoRelevo('solicitud'), vacio, canonica);
-          await cliente.mandar(t.buzonTel, { t: 'solicitud', enc: b64u(s.enc), ct: b64u(s.ct) });
+          const x = await hpkeSellarAuth(deB64u(t.pkLecturaX25519), disp.parAgente, infoRelevo('solicitud'), vacio, canonica);
+          await cliente.mandar(t.buzonTel, { t: 'solicitud', enc: b64u(x.enc), ct: b64u(x.ct) }, senal);
         }),
       );
       enviadas = envios.filter((e) => e.status === 'fulfilled').length;
     } catch {
       enviadas = 0;
     }
-    if (enviadas === 0) {
-      // nadie la recibio: no cuenta para la antifatiga
-      this.descartar(v);
-      return { ok: false, motivo: 'relevo' };
+    if (enviadas > 0 || this.vivas.get(v.clave) !== v) return;
+    this.descartar(v);
+    if (this.ultimaPorAlias.get(v.alias) === v.creada) {
+      if (ultimaPrevia === undefined) this.ultimaPorAlias.delete(v.alias);
+      else this.ultimaPorAlias.set(v.alias, ultimaPrevia);
     }
-    this.ultimaPorAlias.set(alias, creada);
-    return this.esperar(v, esperaMs, senal, extra.cancelarAlIrse === true);
+    this.avisar(v, senal.aborted ? { ok: false, motivo: 'cancelada' } : { ok: false, motivo: 'relevo' });
   }
 
-  private esperar(v: Viva, esperaMs: number, senal: AbortSignal, cancelarAlIrse: boolean): Promise<ResultadoPedir> {
+  private esperar(
+    v: Viva, esperaMs: number, senal: AbortSignal, cancelarAlIrse: boolean, alIrseAntes?: () => void,
+  ): Promise<ResultadoPedir> {
     return new Promise((res) => {
       let listo = false;
       const fin = (r: ResultadoPedir) => {
@@ -282,7 +291,10 @@ export class Aprobaciones {
         if (cancelarAlIrse) this.cancelar(v);
         fin({ ok: false, motivo });
       };
-      const alIrse = () => irse('cancelada');
+      const alIrse = () => {
+        if (v.enviando) alIrseAntes?.();
+        irse('cancelada');
+      };
       const t = setTimeout(() => irse('sin-respuesta'), esperaMs);
       t.unref();
       if (senal.aborted) return alIrse();
@@ -341,6 +353,22 @@ export class Aprobaciones {
       }
     }
     for (const [k, r] of this.resueltas) if (t > r.hasta) this.resueltas.delete(k);
+  }
+
+  /**
+   * Cancela todas las pendientes (al bloquear la boveda): aprobar despues un desbloquear viejo no debe
+   * deshacer el bloqueo. Los telefonos reciben `resuelta`.
+   */
+  cancelarTodas(): void {
+    for (const v of [...this.vivas.values()]) {
+      if (!this.resolver(v)) continue;
+      v.ikmEfimera?.fill(0);
+      v.ikmEfimera = null;
+      v.datos = undefined;
+      this.anotar(v, 'rechazado', '-', `${v.tipo}-cancelada`);
+      this.avisar(v, { ok: false, motivo: 'cancelada', detalle: 'bloqueo' });
+      void this.mandarResuelta(v.clave, null);
+    }
   }
 
   /** Corta todo (al apagar el agente). */
@@ -524,7 +552,9 @@ export class Aprobaciones {
     void this.mandarResuelta(clave, null, tel.id);
     this.anotar(v, 'rechazada', `tel:${tel.id}`);
     this.rechazosSeguidos++;
+    let pausa = false;
     if (this.rechazosSeguidos >= RECHAZOS_PARA_PAUSA) {
+      pausa = true;
       this.rechazosSeguidos = 0;
       this.pausaHasta = this.ahora() + PAUSA_MS;
       this.o.anotar({ uso: 'antifatiga', alias: '-', destino: '-', origen: 'tel', resultado: 'pausa' });
@@ -532,7 +562,8 @@ export class Aprobaciones {
         `Se rechazaron ${RECHAZOS_PARA_PAUSA} solicitudes seguidas en el teléfono: no se piden más aprobaciones hasta ${new Date(this.pausaHasta).toISOString()}.`,
       );
     }
-    this.avisar(v, { ok: false, motivo: 'rechazada' });
+    // el rechazo que dispara la pausa lo dice tambien a quien pidio (aviso en su terminal)
+    this.avisar(v, pausa ? { ok: false, motivo: 'rechazada', detalle: 'pausa' } : { ok: false, motivo: 'rechazada' });
   }
 
   // ---- control desde el telefono (11.8) ----

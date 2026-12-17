@@ -230,9 +230,10 @@ export const AVISO_SIN_PRF =
 
 const SIN_DATO = '(sin dato)';
 
-// marcas de direccion (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069) y controles C0, DEL y C1:
+// marcas de direccion (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069), invisibles de ancho cero
+// (U+200B-200D, U+FEFF), separadores de linea y parrafo (U+2028, U+2029) y controles C0, DEL y C1:
 // en pantalla podrian dar vuelta o esconder parte del texto que la persona aprueba
-const ENGANOSOS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const ENGANOSOS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
 
 /** Cambia cada caracter enganoso por U+FFFD, que se ve. */
 export function neutralizar(t: string): string {

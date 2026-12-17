@@ -450,6 +450,8 @@ export class Agente {
 
   private bloquear(): void {
     const cambia = this.entradas !== null || this.permisos.size > 0;
+    // un bloqueo no se deshace aprobando una solicitud vieja
+    this.aprob.cancelarTodas();
     this.abortarUsos();
     if (this.entradas) for (const e of this.entradas) e.secreto.fill(0);
     this.entradas = null;
@@ -1261,7 +1263,7 @@ export class Agente {
   private mensajeTelefono(r: Extract<ResultadoPedir, { ok: false }>, rechazada: string, respaldo: string, alias: string): string {
     switch (r.motivo) {
       case 'rechazada':
-        return rechazada;
+        return r.detalle === 'pausa' ? `${rechazada} ${PAUSA_TEXTO}` : rechazada;
       case 'sin-respuesta':
       case 'vencida':
         return PEDI_APROBACION;
@@ -1274,7 +1276,7 @@ export class Agente {
       case 'fallo':
         return r.detalle ?? 'El teléfono aprobó, pero no se pudo completar.';
       case 'cancelada':
-        return 'Cancelado.';
+        return r.detalle === 'bloqueo' ? 'La bóveda se bloqueó mientras esperaba la aprobación; vuelve a intentar.' : 'Cancelado.';
       case 'sin-telefono':
         return respaldo;
     }

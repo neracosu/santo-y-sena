@@ -15,7 +15,9 @@ import type { Evento, Telefono } from '../../pwa/src/telefono.js';
 import {
   Agente, ESPERA_APROBACION_MS, ESPERANDO_TELEFONO, PEDI_APROBACION, mensajeRechazada, type Ejecutores,
 } from '../src/agente.js';
-import { ENTRE_ALIAS_MS, MAX_PENDIENTES, PAUSA_MS, RECHAZOS_PARA_PAUSA, bytesControl } from '../src/aprobaciones.js';
+import { Aprobaciones, ENTRE_ALIAS_MS, MAX_PENDIENTES, PAUSA_MS, RECHAZOS_PARA_PAUSA, bytesControl } from '../src/aprobaciones.js';
+import { hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
+import type { TelefonoGuardado } from '../src/telefonos.js';
 import { infoRelevo } from '../src/emparejamiento.js';
 import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
@@ -386,7 +388,10 @@ describe('desbloquear y permisos con el telefono', () => {
     // la siguiente si se pide (la cuenta va en 2) y su rechazo es el tercero
     const u4 = await usar('api');
     expect(await t.tel.rechazar((await solicitudNueva(t.tel)).id)).toBe('ok');
-    expect(final(await u4.fin)).toMatchObject({ mensaje: mensajeRechazada('api') });
+    // el rechazo que dispara la pausa lo avisa a quien pidio
+    const f4 = final(await u4.fin);
+    expect(f4.mensaje).toContain(mensajeRechazada('api'));
+    expect(f4.mensaje).toContain('no se piden más por 10 minutos');
     await hasta(() => registro().some((x) => x.resultado === 'pausa'));
     expect(registro().filter((x) => x.resultado === 'pausa')).toHaveLength(1);
     ahora += ENTRE_ALIAS_MS;
@@ -429,6 +434,106 @@ describe('desbloquear y permisos con el telefono', () => {
     const u6 = await usar('api');
     expect(JSON.parse((await solicitudNueva(t.tel)).solicitud.detalle).alias).toBe('api');
     u6.s.destroy();
+  });
+});
+
+describe('bloquear cancela las pendientes', () => {
+  it('un desbloquear pendiente aprobado despues de bloquear no deshace el bloqueo', async () => {
+    const t = await emparejar();
+    await op({ op: 'bloquear' });
+    const u = await usar('api');
+    const p = await solicitudNueva(t.tel);
+    expect(await op({ op: 'bloquear' })).toMatchObject({ ok: true });
+    const f = final(await u.fin);
+    expect(f).toMatchObject({ ok: false, motivo: 'cancelada' });
+    expect(f.mensaje).toContain('se bloqueó');
+    await esperarEvento(t.tel, (e) => e.t === 'resuelta' && e.id === p.id);
+    // si el telefono la aprobo antes de enterarse, el agente la descarta
+    const lista = await t.tel.solicitudes();
+    expect(lista).toEqual([]);
+    await hasta(() => registro().some((x) => x.uso === 'desbloquear-cancelada'));
+    expect((await estado()).desbloqueada).toBe(false);
+  });
+});
+
+describe('pedidos simultaneos (reserva atomica)', () => {
+  async function aprobacionesFalsas() {
+    const lect = await hpkeNuevo();
+    const ag = await hpkeNuevo();
+    const enviados: string[] = [];
+    const tel = { id: 't1', pkLecturaX25519: b64u(lect.publica), buzonTel: 'buzon1' } as TelefonoGuardado;
+    const a = new Aprobaciones({
+      reloj: () => Date.now(),
+      relevo: async () => ({
+        disp: { parAgente: ag.par } as never,
+        cliente: { mandar: async (_b: string, c: { t: string }) => void enviados.push(c.t) } as never,
+      }),
+      telefonos: () => [tel],
+      guardarContador: async () => {},
+      actuar: async () => true,
+      anotar: () => {},
+      alCambiar: () => {},
+    });
+    return { a, enviados };
+  }
+
+  it('N desbloquear iguales a la vez: una sola solicitud, los demas la esperan', async () => {
+    const { a, enviados } = await aprobacionesFalsas();
+    const ac = new AbortController();
+    const ps = Array.from({ length: 6 }, () => a.pedir('desbloquear', { alias: 'x' }, 'mcp@h', 200, ac.signal, { alias: 'x', unir: true }));
+    expect(a.pendientes()).toBe(1);
+    const rs = await Promise.all(ps);
+    expect(rs.map((x) => (x as { motivo: string }).motivo)).toEqual(Array(6).fill('sin-respuesta'));
+    expect(enviados).toEqual(['solicitud']);
+    a.cerrar();
+  });
+
+  it('N alias distintos a la vez: como mucho 3 pendientes, el resto frena', async () => {
+    const { a, enviados } = await aprobacionesFalsas();
+    const ac = new AbortController();
+    const ps = ['a', 'b', 'c', 'd', 'e', 'f'].map((x) => a.pedir('permiso', { alias: x }, 'mcp@h', 200, ac.signal, { alias: x, unir: true }));
+    expect(a.pendientes()).toBe(3);
+    const rs = await Promise.all(ps);
+    expect(rs.map((x) => (x as { motivo: string }).motivo)).toEqual([
+      'sin-respuesta', 'sin-respuesta', 'sin-respuesta', 'freno', 'freno', 'freno',
+    ]);
+    expect(enviados).toHaveLength(3);
+    // el mismo alias a la vez: la regla de 20 s tambien se reserva al instante
+    const otra = await aprobacionesFalsas();
+    const qs = [otra.a.pedir('permiso', { alias: 'z', n: 1 }, 'mcp@h', 100, ac.signal, { alias: 'z' }), otra.a.pedir('permiso', { alias: 'z', n: 2 }, 'mcp@h', 100, ac.signal, { alias: 'z' })];
+    expect((await Promise.all(qs)).map((x) => (x as { motivo: string }).motivo)).toEqual(['sin-respuesta', 'freno']);
+    a.cerrar();
+    otra.a.cerrar();
+  });
+
+  it('si el cliente se va mientras se manda, no espera el limite del relevo', async () => {
+    const lect = await hpkeNuevo();
+    const ag = await hpkeNuevo();
+    let senalVista: AbortSignal | undefined;
+    const a = new Aprobaciones({
+      reloj: () => Date.now(),
+      relevo: async () => ({
+        disp: { parAgente: ag.par } as never,
+        cliente: {
+          mandar: (_b: string, _c: object, s?: AbortSignal) =>
+            new Promise<void>((_res, rej) => {
+              senalVista = s;
+              s?.addEventListener('abort', () => rej(new Error('cortado')));
+            }),
+        } as never,
+      }),
+      telefonos: () => [{ id: 't1', pkLecturaX25519: b64u(lect.publica), buzonTel: 'b' } as TelefonoGuardado],
+      guardarContador: async () => {},
+      actuar: async () => true,
+      anotar: () => {},
+      alCambiar: () => {},
+    });
+    const ac = new AbortController();
+    const p = a.pedir('permiso', { alias: 'x' }, 'mcp@h', 60_000, ac.signal, { alias: 'x' });
+    await hasta(() => senalVista !== undefined);
+    ac.abort();
+    expect(await p).toMatchObject({ ok: false, motivo: 'cancelada' });
+    await hasta(() => a.pendientes() === 0, 2000);
   });
 });
 

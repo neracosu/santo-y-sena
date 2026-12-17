@@ -111,6 +111,10 @@ describe('textos de las solicitudes', () => {
     ]);
     expect(textoQuien('mcp@vps\u202E1')).toBe('La IA (MCP) en vps\uFFFD1');
     expect(textoQuien('otro\u2067')).toBe('otro\uFFFD');
+    // invisibles de ancho cero, BOM y separadores de linea y parrafo
+    expect(textoSolicitud(sol('desbloquear', { alias: 'a\u200Bb\u200Cc\u200Dd\uFEFFe\u2028f\u2029g' })).titulo).toBe(
+      'Abrir la bóveda y permitir usar «a\uFFFDb\uFFFDc\uFFFDd\uFFFDe\uFFFDf\uFFFDg»',
+    );
     // lo normal no cambia
     expect(textoSolicitud(sol('permiso', { alias: 'ñandú-1', tipo: 'http', destino: 'https://x.test/v1' })).titulo).toBe(
       'Usar «ñandú-1» (http · https://x.test/v1)',

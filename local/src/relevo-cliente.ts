@@ -158,12 +158,13 @@ export class ClienteRelevo {
   }
 
   /** Deja un mensaje en el buzon de otro (no lleva firma). */
-  async mandar(buzon: string, cuerpo: object): Promise<void> {
+  async mandar(buzon: string, cuerpo: object, senal?: AbortSignal): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(buzon)) throw new ErrorRelevo(400);
     const r = await this.pedido(
       `/api/buzon/${buzon}/mensajes`,
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cuerpo }) },
       LIMITE_PEDIDO_MS,
+      senal,
     );
     await r.body?.cancel();
     if (r.status !== 202) throw new ErrorRelevo(r.status);
