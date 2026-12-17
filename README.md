@@ -1,5 +1,450 @@
 # Santo y Seña
 
-Credenciales que viajan sin viajar: por ningun medio viaja el valor, solo una referencia.
+> **Credenciales que viajan sin viajar.** Por ningún medio viaja el valor de una clave: solo una referencia.
+> La persona, o la inteligencia artificial que trabaja para ella, **usa** la credencial sin llegar a **verla**.
 
-Estado: etapa 0 (protocolo «apertura aprobada» v1). Repositorio privado.
+| | |
+|---|---|
+| **Sitio** | [santoysena.app](https://santoysena.app) |
+| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: diseño aprobado, en plan de construcción |
+| **Para quién** | Hoy: una persona técnica que trabaja con una IA en su servidor. Mañana: equipos de pymes que se pasan claves por WhatsApp |
+| **Idioma** | Español de Venezuela en todo lo visible |
+| **Repositorio** | Privado |
+
+---
+
+## Índice
+
+1. [Qué es y para qué](#qué-es-y-para-qué)
+2. [La idea en una imagen](#la-idea-en-una-imagen)
+3. [Qué se puede hacer hoy](#qué-se-puede-hacer-hoy)
+4. [Cómo funciona un uso, paso a paso](#cómo-funciona-un-uso-paso-a-paso)
+5. [Las piezas del repositorio](#las-piezas-del-repositorio)
+6. [Uso diario](#uso-diario)
+7. [El teléfono aprobador](#el-teléfono-aprobador)
+8. [Conectar la IA](#conectar-la-ia)
+9. [Seguridad: qué protege y qué no](#seguridad-qué-protege-y-qué-no)
+10. [Hoja de ruta](#hoja-de-ruta)
+11. [La puerta (lo que viene)](#la-puerta-lo-que-viene)
+12. [Desarrollo](#desarrollo)
+13. [Instalación](#instalación)
+14. [Documentos](#documentos)
+15. [Licencia](#licencia)
+
+---
+
+## Qué es y para qué
+
+### El problema
+
+En la mayoría de los equipos, las claves viajan por donde viaja todo lo demás:
+
+- **Por WhatsApp.** Alguien pega en un grupo la clave del hosting, la del banco o la de la API de producción. Después
+  nadie sabe quién la tiene. Cuando una persona se va del equipo, nadie cambia las claves.
+- **Por el chat de una IA.** Se le pega la clave al asistente «para que se conecte y lo arregle». Esa clave queda en
+  el historial de la conversación y en los servidores del proveedor.
+
+El proyecto nació el 16/12/2026 de un caso real: las claves de producción de diez empresas se publicaron por error
+en un grupo de WhatsApp y hubo que regenerarlas todas.
+
+### La respuesta
+
+Un enlace que «se ve una sola vez» no resuelve el caso de la IA: si la IA abre el enlace y lee la clave, la clave ya
+quedó en la conversación. Lo que sí funciona es que **quien usa la clave nunca la vea**:
+
+| En vez de… | Santo y Seña hace… |
+|---|---|
+| Pegar la clave en el chat de la IA | La IA pide «usa `ssh-prod`» y un programa aparte pone la clave en la conexión |
+| Guardar claves en archivos del proyecto | Una bóveda cifrada, en manos de un servicio con su propio usuario de sistema |
+| Dar acceso para siempre | Permisos cortos, por credencial, que se aprueban con la huella en el teléfono |
+| Confiar en que nadie abusó | Un registro de cada uso: qué credencial, cuándo y desde dónde |
+
+El nombre viene del **santo y seña** militar: la contraseña que se da de palabra para dejar pasar a alguien, sin
+entregarle la llave del cuartel.
+
+---
+
+## La idea en una imagen
+
+```mermaid
+flowchart LR
+    subgraph T["Tu usuario en el servidor"]
+        IA["🤖 La IA<br/>(Claude Code)"]
+        CLI["⌨️ Tú en la terminal<br/>(comando santo)"]
+    end
+
+    subgraph A["Servicio aparte (usuario santo)"]
+        AG["🛡️ El agente"]
+        BOV[("🔐 Bóveda cifrada")]
+    end
+
+    subgraph N["santoysena.app"]
+        REL["📮 El relevo<br/>(solo transporta<br/>mensajes cifrados)"]
+    end
+
+    TEL["📱 Tu teléfono<br/>(huella · passkey)"]
+
+    subgraph S["Sistemas reales"]
+        SSH["SSH"]
+        SQL["MySQL"]
+        HTTP["API / cPanel"]
+    end
+
+    IA -- "usa ssh-prod<br/>(solo el alias)" --> AG
+    CLI -- "alias y órdenes" --> AG
+    AG <--> BOV
+    AG -- "¿apruebas?" --> REL --> TEL
+    TEL -- "sí, con huella" --> REL --> AG
+    AG -- "conecta con la clave" --> SSH & SQL & HTTP
+    AG -. "solo el resultado" .-> IA
+```
+
+**Lo que hay que mirar:** la clave sale de la bóveda hacia el sistema real y nunca cruza hacia la izquierda. A la IA
+y a tu propia terminal solo les llega el resultado.
+
+---
+
+## Qué se puede hacer hoy
+
+| Capacidad | Cómo | Desde |
+|---|---|---|
+| Guardar credenciales SSH, MySQL y HTTP sin que queden en archivos | `santo agregar` | 1a |
+| Que la IA las use sin verlas | Servidor MCP `santo mcp` | 1a |
+| Dar permisos cortos por credencial y cortarlos al instante | `santo permitir` · `santo revocar` · `santo bloquear` | 1a |
+| Ver quién usó qué | `santo registro` | 1a |
+| Abrir la bóveda y aprobar usos con la huella, sin escribir la frase | Teléfono emparejado | 1b |
+| Importar lo que ya existe (`~/.my.cnf`, `~/.ssh/config`, una llave privada) | `santo agregar --desde` | 1b |
+| Que la IA cree un usuario MySQL sin conocer su clave | `santo generar mysql` | 1b |
+| Revocar un permiso o bloquear la bóveda desde el teléfono | App en `santoysena.app/app/` | 1b |
+
+---
+
+## Cómo funciona un uso, paso a paso
+
+Ejemplo: la IA necesita correr un comando en producción y `ssh-prod` todavía no tiene permiso.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant IA as 🤖 IA
+    participant AG as 🛡️ Agente
+    participant REL as 📮 Relevo
+    participant TEL as 📱 Teléfono
+    participant SRV as Servidor de producción
+
+    IA->>AG: usa «ssh-prod» para correr «df -h»
+    AG->>AG: ¿tiene permiso vigente? No
+    AG->>REL: solicitud cifrada para el teléfono
+    REL-->>TEL: aviso: «Hay algo que aprobar»
+    TEL->>TEL: muestra qué se pide y de dónde dice venir
+    Note over TEL: Tú apruebas con la huella (passkey)
+    TEL->>REL: aprobación firmada y cifrada
+    REL->>AG: la entrega sin poder leerla
+    AG->>AG: verifica la firma de la passkey
+    AG->>SRV: abre SSH con la clave de la bóveda
+    SRV->>AG: salida del comando
+    AG->>IA: solo la salida (con las claves tachadas, si aparecieran)
+```
+
+Detalles que importan:
+
+- **El relevo no puede aprobar nada.** Solo lleva sobres cifrados. La firma la verifica el agente.
+- **Si la aprobación no llega en 60 segundos**, el uso falla con un mensaje claro y se puede reintentar.
+- **El permiso aprobado dura hasta que la bóveda se bloquee**: 8 horas desde que se abrió, o 2 horas sin uso.
+- **Contra el cansancio de aprobar:** máximo 3 solicitudes pendientes, 20 segundos entre dos del mismo alias y, tras 3
+  rechazos seguidos, 10 minutos sin pedir nada.
+
+---
+
+## Las piezas del repositorio
+
+```
+santo-y-sena/
+├── nucleo/        Criptografía y reglas compartidas (sin red, sin disco)
+├── protocolo/     La especificación escrita, los vectores de prueba y el modelo formal
+├── local/         El agente, la bóveda, el comando «santo» y el servidor MCP para la IA
+├── relevo/        El transportista de mensajes cifrados y de avisos al teléfono
+├── pwa/           La app del teléfono (una página web instalable)
+├── e2e/           Prueba de punta a punta con un teléfono simulado
+└── docs/          Diseños aprobados y planes de construcción
+```
+
+| Carpeta | Qué es | Dónde corre | Paquete |
+|---|---|---|---|
+| [`nucleo/`](nucleo) | Primitivas (HPKE, X25519, ChaCha20-Poly1305, P-256), el protocolo de apertura aprobada y la verificación de WebAuthn | Dentro de las demás piezas | `@santo-y-sena/nucleo` |
+| [`protocolo/`](protocolo) | [`ESPECIFICACION.md`](protocolo/ESPECIFICACION.md), `vectores-v1.json` y los modelos de [ProVerif](protocolo/proverif/LEEME.md) | No corre: es la referencia | — |
+| [`local/`](local) | Agente (servicio `santo-agente`), bóveda, CLI `santo`, usos (SSH, MySQL, HTTP) y servidor MCP | En el servidor, con el usuario `santo` | `@santo-y-sena/local` |
+| [`relevo/`](relevo) | Buzones de mensajes opacos, Web Push y servidor de la PWA (servicio `santo-relevo`, `127.0.0.1:3050`) | Detrás de Apache, en `santoysena.app/api/` | `@santo-y-sena/relevo` |
+| [`pwa/`](pwa) | Emparejar, ver solicitudes, aprobar con la huella, revocar y bloquear | En el teléfono, desde `santoysena.app/app/` | `@santo-y-sena/pwa` |
+| [`e2e/`](e2e) | Agente, relevo y PWA reales, con un Chromium que hace de teléfono | Solo en desarrollo | `@santo-y-sena/e2e` |
+
+Cada carpeta es un paquete de Node independiente, con su propio `package.json` y `package-lock.json`. No hay un
+`package.json` en la raíz.
+
+### Quién confía en quién
+
+| Pieza | Ve las claves | Puede aprobar | Si la comprometen… |
+|---|:---:|:---:|---|
+| La IA y tu usuario | No | No | Puede **usar** las credenciales con permiso vigente, no leerlas. Queda en el registro |
+| El agente | Sí, al usarlas | Verifica | Es la pieza que hay que cuidar: por eso corre con su propio usuario y endurecida |
+| El relevo | No | No | Ve cuándo hay mensajes y de qué tamaño. No puede leerlos ni fabricar aprobaciones |
+| El teléfono | No | **Sí** | Hace falta el teléfono desbloqueado con tu huella |
+
+---
+
+## Uso diario
+
+> **La frase de la bóveda se escribe solo en tu propia terminal SSH, con la ruta completa `/usr/local/bin/santo`,
+> desde una sesión nueva.** Nunca dentro de la IA: lo que escribes ahí lo ve la IA.
+
+```bash
+santo iniciar                         # una sola vez: crea la bóveda (frase de 12 caracteres o más)
+santo desbloquear                     # con teléfono emparejado: se aprueba con la huella
+santo desbloquear --frase             # el respaldo de siempre
+santo agregar ssh ssh-prod            # guarda una credencial (el secreto se escribe sin eco)
+santo agregar --desde ~/.my.cnf       # o la importa de lo que ya tienes
+santo permitir ssh-prod 2h            # permiso de uso: 2 h si no dices, 12 h como máximo
+santo revocar ssh-prod                # lo quita y corta los usos en curso
+santo bloquear                        # cierra la bóveda y corta todo
+santo lista                           # alias, tipo, destino y permiso (nunca valores)
+santo estado                          # cómo está la bóveda
+santo registro                        # los últimos usos
+```
+
+No existe un comando para **revelar** una clave. Es a propósito.
+
+La ayuda completa sale con `santo ayuda`. La guía larga está en
+[`local/instalar/LEEME.md`](local/instalar/LEEME.md).
+
+---
+
+## El teléfono aprobador
+
+Con un teléfono emparejado, la frase deja de hacer falta en el día a día: se aprueba con la huella.
+
+```mermaid
+flowchart LR
+    A["1 · En tu terminal SSH<br/>santo emparejar<br/>y escribes la frase"] --> B["2 · Aparece un código QR"]
+    B --> C["3 · Lo escaneas<br/>con el teléfono"]
+    C --> D["4 · Pones la huella<br/>(se crea la passkey)"]
+    D --> E["5 · El teléfono muestra<br/>6 dígitos"]
+    E --> F["6 · Los escribes<br/>en la terminal"]
+    F --> G["✅ Emparejado"]
+```
+
+| Dato | Valor |
+|---|---|
+| Navegadores | Chrome en Android · Safari en iOS 18 o superior |
+| Avisos en iPhone | Solo con la app agregada a la pantalla de inicio |
+| Tiempo para terminar | 10 minutos desde que sale el QR |
+| Varios teléfonos | Sí, cada uno con su propia ranura en la bóveda |
+| Quitar uno | `santo dispositivos` y `santo olvidar <id>` (piden la frase) |
+
+**Por qué emparejar pide la frase y un código escrito a mano:** es la única prueba de que lo pide la persona. Si
+bastara un «sí», una IA que maneja tu terminal podría emparejar un teléfono falso y aprobarse sola.
+
+> Pendiente conocido: para alguien sin conocimiento técnico, emparejar desde la terminal no es intuitivo. La
+> propuesta es que la terminal se use solo para el primer teléfono de una instalación y que todo lo demás (segundo
+> teléfono, personas del equipo, sistemas) se haga desde la app del teléfono.
+
+---
+
+## Conectar la IA
+
+Una sola vez, con tu usuario:
+
+```bash
+claude mcp add santo -- /usr/local/bin/santo mcp
+```
+
+Desde ahí la IA ve las herramientas de Santo y puede usar las credenciales que tengan permiso vigente. Si no lo
+tienen, la solicitud llega a tu teléfono.
+
+Cada solicitud muestra de dónde **dice** venir («de la terminal» o «de la IA»). Eso lo declara quien pide: si no
+esperabas una solicitud, recházala.
+
+---
+
+## Seguridad: qué protege y qué no
+
+| ✅ Protege | ⚠️ No protege |
+|---|---|
+| El **valor** de las claves: ni la IA ni un sitio comprometido de tu usuario pueden leer la bóveda ni la memoria del agente | El **uso** durante un permiso vigente: cualquier programa de tu usuario puede usar esa credencial mientras dure |
+| Que el relevo comprometido lea solicitudes, claves o fabrique aprobaciones | Que te roben la frase si tu usuario ya está comprometido (un `santo` falso en el `PATH`) |
+| Que una passkey restaurada en otro aparato abra la bóveda sin emparejar ese aparato | La cuenta de Google tomada **junto con** un teléfono emparejado |
+| Que una aprobación vieja se repita | Una app del teléfono alterada en el servidor que la sirve (se acota con CSP y un HASH publicado) |
+
+La lista completa, sin rodeos, está en
+[Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan).
+
+### Cómo está cuidado
+
+- **Bóveda cifrada con varias ranuras.** El contenido se cifra con una llave de datos que abren, cada una por su
+  lado, la frase y cada teléfono emparejado.
+- **Servicios aparte y endurecidos.** `santo-agente` y `santo-relevo` corren con su propio usuario de sistema,
+  bajo systemd.
+- **Protocolo escrito antes que el código.** Todo lo criptográfico está en
+  [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md), con vectores de prueba fijos.
+- **Verificado formalmente.** Los protocolos están modelados en ProVerif, tratando al relevo **y a la IA** como
+  atacantes. Los «mutantes» (versiones a las que se les quita una defensa) comprueban que el modelo sí detecta el
+  fallo. Se corre con `protocolo/proverif/verificar.sh`.
+- **Nunca un secreto** por argumentos de la línea de comandos, en claro en disco, en el registro ni hacia el cliente.
+
+---
+
+## Hoja de ruta
+
+```mermaid
+flowchart LR
+    F0["Fase 0<br/>Protocolo"]:::hecho --> F1a["Fase 1a<br/>Programa local"]:::hecho
+    F1a --> F1b["Fase 1b<br/>Teléfono aprobador"]:::hecho
+    F1b --> P["La puerta<br/>entrar sin conocer la clave"]:::curso
+    P --> F2["Fase 2<br/>Enlaces persona a persona"]:::pend
+    F2 --> F3["Fase 3<br/>Equipos y plan de pago"]:::pend
+    F3 --> F4["Fase 4<br/>Librería para código"]:::pend
+    classDef hecho fill:#1f7a3a,color:#fff,stroke:#145226
+    classDef curso fill:#b7791f,color:#fff,stroke:#7a5114
+    classDef pend fill:#4a5568,color:#fff,stroke:#2d3748
+```
+
+| Fase | Qué entrega | Estado |
+|---|---|---|
+| **0 · Protocolo** | «Apertura aprobada» v1: especificación, vectores y modelo formal | ✅ Hecha |
+| **1a · Programa local** | Agente, bóveda, CLI `santo` y servidor MCP (nivel *Blindado*) | ✅ Instalada |
+| **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Falta probarla en los teléfonos reales |
+| **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Diseño aprobado; plan de la primera entrega escrito |
+| **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | ⏳ Pendiente |
+| **3 · Equipos y pago** | Varias personas, aprobadores de respaldo, plan de pago | ⏳ Pendiente |
+| **4 · Librería** | Usar Santo y Seña desde el código de una aplicación | ⏳ Pendiente |
+
+Regla del proyecto: **nada nuevo se construye sin un diseño aprobado.**
+
+---
+
+## La puerta (lo que viene)
+
+**El caso:** en casi todas las empresas el personal se pasa por WhatsApp las contraseñas de los sistemas de trabajo,
+y muchos de esos sistemas solo aceptan usuario y contraseña.
+
+**La idea:** un intermediario por el que pasa la persona. La puerta inicia sesión con la clave guardada y se queda
+con la sesión real. Al navegador de la persona solo le llega un pase propio, corto y revocable.
+
+```mermaid
+flowchart LR
+    P["👤 Persona del equipo<br/>(su navegador)"] -- "pase de 15 minutos" --> PU["🚪 La puerta"]
+    PU -- "sesión real<br/>(cookies guardadas en la puerta)" --> SIS["cPanel · WHM · WordPress · …"]
+    PU -. "pide la clave<br/>solo para entrar" .-> BOV[("🔐 Bóveda")]
+    D["📱 Dueño"] -. "da y quita accesos" .-> PU
+```
+
+| | Lo barato (4 a 9 USD por persona) | **La puerta** | Lo caro (unos 85 USD por persona) |
+|---|---|---|---|
+| ¿La clave llega al navegador? | Sí, solo se esconde | **No** | No |
+| ¿Memoria por persona? | — | **1 a 5 MB (estimado, sin medir)** | 1 a 2 GB (navegador remoto) |
+| ¿Para quién? | Cualquiera | **Pymes, en español** | Grandes empresas |
+
+Se construye en **dos entregas**, con un punto de «seguir o parar» en medio:
+
+1. **Proxy y entrada**, medidos con cPanel, WHM y WordPress de un servidor de pruebas.
+2. Solo si eso funciona: personas, panel del dueño, reglas y la prueba diaria.
+
+- Diseño: [`docs/superpowers/specs/2026-12-17-puerta-intermediaria-design.md`](docs/superpowers/specs/2026-12-17-puerta-intermediaria-design.md)
+- Plan de la primera entrega: [`docs/superpowers/plans/2026-12-17-puerta-entrega-1.md`](docs/superpowers/plans/2026-12-17-puerta-entrega-1.md)
+
+**No se promete «funciona con todo».** Quedan fuera Google Workspace, Microsoft 365, Shopify, QuickBooks y los
+bancos, que bloquean los navegadores automatizados o atan la sesión al equipo.
+
+---
+
+## Desarrollo
+
+### Requisitos
+
+| Qué | Versión |
+|---|---|
+| Node | 20 |
+| TypeScript | 6.0.3 |
+| vitest | 4.1.12 |
+| ProVerif (solo para el modelo formal) | 2.05 |
+| Chromium de Playwright (solo para `e2e/`) | `~/.cache/ms-playwright/chromium-1243` |
+
+### Probar un paquete
+
+```bash
+cd nucleo            # o local, relevo, pwa
+npm ci
+npx tsc --noEmit     # tipos
+npx vitest run       # pruebas
+```
+
+### La prueba de punta a punta
+
+```bash
+cd pwa && node construir.mjs          # la prueba usa pwa/dist tal cual
+cd ../e2e && npm ci && npx vitest run
+```
+
+Recorre emparejar, desbloquear y aprobar un permiso con un teléfono simulado. Detalle en
+[`e2e/LEEME.md`](e2e/LEEME.md).
+
+### El modelo formal
+
+```bash
+protocolo/proverif/verificar.sh       # imprime OK o FALLA por archivo
+```
+
+### Reglas de la casa
+
+- **Versiones exactas** en `package.json`, sin `^`.
+- **Comentarios del código sin acentos**; todo lo visible, en español de Venezuela.
+- **Un build a la vez** en el servidor.
+- **La especificación manda:** si cambia algo criptográfico, primero cambia `protocolo/ESPECIFICACION.md`, sus
+  vectores y su modelo.
+- **`pwa/HASH`** es el hash publicado del build de la app del teléfono. Si cambia la PWA, cambia el HASH.
+- Diseños en `docs/superpowers/specs/`, planes en `docs/superpowers/plans/`.
+
+---
+
+## Instalación
+
+La guía completa, con cada paso y su porqué, está en [`local/instalar/LEEME.md`](local/instalar/LEEME.md). En corto:
+
+```mermaid
+flowchart LR
+    A["preparar.sh<br/>como tu usuario<br/>compila y arma la carpeta"] --> B["Copiar los scripts<br/>a una carpeta de root<br/>y leerlos"]
+    B --> C["instalar.sh<br/>como root<br/>usuarios, /opt/santo, servicios"]
+    C --> D[".htaccess<br/>/api y /app<br/>hacia el relevo"]
+    D --> E["santo iniciar<br/>santo emparejar"]
+```
+
+| Queda instalado | Dónde |
+|---|---|
+| El programa | `/opt/santo` |
+| El comando | `/usr/local/bin/santo` |
+| El agente | servicio `santo-agente`, usuario `santo` |
+| El relevo | servicio `santo-relevo`, usuario `santo-relevo`, `127.0.0.1:3050` |
+| La app del teléfono | `https://santoysena.app/app/` |
+
+Los scripts de root se niegan a correr si no están en una carpeta de root: así un usuario comprometido no puede
+cambiarlos justo antes de que root los use.
+
+---
+
+## Documentos
+
+| Documento | Para qué |
+|---|---|
+| [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md) | El protocolo, byte por byte |
+| [`protocolo/proverif/LEEME.md`](protocolo/proverif/LEEME.md) | Qué demuestra el modelo formal y qué no |
+| [`local/instalar/LEEME.md`](local/instalar/LEEME.md) | Instalar, usar a diario y los riesgos que quedan |
+| [`e2e/LEEME.md`](e2e/LEEME.md) | La prueba de punta a punta |
+| [`docs/superpowers/specs/`](docs/superpowers/specs) | Diseños aprobados de cada fase |
+| [`docs/superpowers/plans/`](docs/superpowers/plans) | Planes de construcción de cada fase |
+
+---
+
+## Licencia
+
+`relevo/` y `pwa/` declaran **AGPL-3.0-only** en su `package.json`, y la puerta seguirá la misma licencia.
+`nucleo/` y `local/` todavía no declaran licencia, y el repositorio no tiene un archivo `LICENSE`: está pendiente
+de decidir antes de publicar el código.
