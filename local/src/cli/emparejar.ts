@@ -88,7 +88,7 @@ export async function olvidar(args: string[], io: IoCompleta): Promise<number> {
   linea(io.salida, `Teléfono ${d.nombre ? `«${d.nombre}» ` : ''}olvidado: ya no abre la bóveda.`);
   linea(
     io.salida,
-    'Las copias anteriores de la bóveda (boveda.syb.bak y tus respaldos) todavía tienen su ranura: si perdiste el teléfono, bórralas.',
+    'Tus respaldos de la bóveda anteriores a hoy todavía tienen su ranura: si perdiste el teléfono, bórralos.',
   );
   return 0;
 }

@@ -35,8 +35,8 @@ Teléfono aprobador (también piden la frase en tu terminal):
   santo emparejar [nombre]              empareja un teléfono: muestra un código QR, lo escaneas con el
                                         teléfono y escribes aquí el código de 6 dígitos que te muestra
   santo dispositivos                    los teléfonos emparejados y su identificador
-  santo olvidar <id>                    quita un teléfono: ya no abre la bóveda (las copias anteriores
-                                        de la bóveda, como boveda.syb.bak, todavía lo tienen)
+  santo olvidar <id>                    quita un teléfono: ya no abre la bóveda (tus respaldos
+                                        anteriores todavía lo tienen)
 
 Usos (los puede pedir la IA mientras haya permiso; sin permiso y con un teléfono emparejado, se pide
 la aprobación en el teléfono y se espera hasta 60 s; aprobado, vale hasta que la bóveda se bloquee):

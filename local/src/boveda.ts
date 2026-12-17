@@ -389,12 +389,18 @@ export async function agregarRanuraTel(ruta: string, dk: Bytes, idTel: string, k
   }
 }
 
+/**
+ * Quita la ranura tel:<idTel>. El .bak tampoco la conserva: queda igual a la version nueva (con la
+ * anterior, la K_tel del telefono olvidado seguiria abriendo esa copia, 11.10).
+ */
 export async function quitarRanuraTel(ruta: string, dk: Bytes, idTel: string): Promise<void> {
   const { a, plano } = await abrirParaEscribir(ruta, dk);
   try {
     const quedan = a.ranuras.filter((r) => !(r.ranura.tipo === 'tel' && r.ranura.id === idTel));
     if (quedan.length === a.ranuras.length) throw new Error(`No hay ningún teléfono con el identificador «${idTel}».`);
-    await reescribir(ruta, armar(quedan, dk, plano));
+    const nueva = armar(quedan, dk, plano);
+    await reescribir(ruta, nueva);
+    await escribirAtomico(ruta + '.bak', nueva);
   } finally {
     plano.fill(0);
   }

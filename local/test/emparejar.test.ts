@@ -388,6 +388,9 @@ describe('dispositivos y olvidar', () => {
 
     expect(await op({ op: 'olvidar', frase: FRASE, id: a.id })).toEqual({ t: 'respuesta', ok: true, datos: { id: a.id, nombre: 'Teléfono A' } });
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: b.id }]);
+    // el .bak tampoco conserva la ranura del olvidado
+    expect(await ranuras(r.boveda + '.bak')).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: b.id }]);
+    expect(statSync(r.boveda + '.bak').mode & 0o777).toBe(0o600);
     expect((leerJson(r.telefonos) as Array<{ id: string }>).map((x) => x.id)).toEqual([b.id]);
     expect(await op({ op: 'olvidar', frase: FRASE, id: a.id })).toMatchObject({ ok: false });
   });
@@ -478,6 +481,8 @@ describe('santo emparejar (CLI)', () => {
       const s3 = new Recolector();
       expect(await principal(['olvidar', id], { ...io, salida: s3 })).toBe(0);
       expect(s3.texto()).toContain('olvidado');
+      expect(s3.texto()).not.toContain('boveda.syb.bak');
+      expect(s3.texto()).toContain('respaldos');
       expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }]);
     } finally {
       if (previo === undefined) delete process.env.SANTO_SOCKET;

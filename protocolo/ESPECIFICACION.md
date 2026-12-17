@@ -696,10 +696,11 @@ No cubre:
   teléfono emparejado.
 - **Adivinar el código**: con el enlace filtrado, 1 en 10⁶ por sesión (un intento por sesión).
 - **Disponibilidad**: el relevo puede retrasar, borrar o fabricar `resuelta`.
-- **Olvidar no rota `DK`**: `santo olvidar` quita la ranura `tel:<idTel>`, pero `DK` sigue siendo la misma. La
-  `K_tel` de un teléfono olvidado todavía abre las copias anteriores de la bóveda que tengan su ranura (el `.bak`,
-  respaldos). Rotar `DK` exigiría volver a cifrar las ranuras de los demás teléfonos, cuya `K_tel` el agente no tiene:
-  habría que emparejarlos de nuevo. Quien pierde un teléfono debe borrar esas copias.
+- **Olvidar no rota `DK`**: `santo olvidar` quita la ranura `tel:<idTel>` (también del `.bak`, que queda igual a la
+  versión nueva), pero `DK` sigue siendo la misma. La `K_tel` de un teléfono olvidado todavía abre las copias
+  anteriores de la bóveda que tengan su ranura (respaldos). Rotar `DK` exigiría volver a cifrar las ranuras de los
+  demás teléfonos, cuya `K_tel` el agente no tiene: habría que emparejarlos de nuevo. Quien pierde un teléfono debe
+  borrar esas copias.
 
 ### 11.11 Fase 2: aprobaciones ES256
 
