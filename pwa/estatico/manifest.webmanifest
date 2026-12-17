@@ -1,0 +1,17 @@
+{
+  "name": "Santo y Seña · Teléfono aprobador",
+  "short_name": "Santo y Seña",
+  "description": "Aprueba con tu huella lo que pide tu servidor.",
+  "lang": "es-VE",
+  "id": "/app/",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#0f1f1a",
+  "theme_color": "#0f1f1a",
+  "icons": [
+    { "src": "icono-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,260 @@
+import { describe, expect, it } from 'vitest';
+import { b64u, deB64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
+import { codificarSolicitud, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
+import { bytesFirmados } from '../../relevo/src/auth.js';
+import {
+  armarControl,
+  armarEmparejar,
+  armarRespuestaAprobar,
+  armarRespuestaRechazar,
+  AVISO_VENCIDA,
+  buzonDelAgente,
+  bytesControl,
+  bytesFirmaRelevo,
+  cabeceraFirma,
+  infoRelevo,
+  leerEnlace,
+  leerEstado,
+  leerMensajeEntrante,
+  textoQuien,
+  textoSolicitud,
+  vigencia,
+} from '../src/logica.js';
+
+const llenar = (n: number, v: number) => new Uint8Array(n).fill(v);
+const idS = llenar(16, 1);
+const pkA = llenar(32, 2);
+const sec = llenar(32, 3);
+const frag = `p=${b64u(idS)}.${b64u(pkA)}.${b64u(sec)}`;
+
+describe('leerEnlace', () => {
+  it('lee el enlace completo y solo el fragmento', () => {
+    for (const e of [`https://santoysena.app/app/#${frag}`, `#${frag}`]) {
+      const r = leerEnlace(e);
+      expect(r.idSesion).toEqual(idS);
+      expect(r.pkAgente).toEqual(pkA);
+      expect(r.secreto).toEqual(sec);
+    }
+  });
+
+  it('rechaza toda desviacion con «Enlace inválido»', () => {
+    const [a, b, c] = frag.slice(2).split('.') as [string, string, string];
+    const malos = [
+      frag, // sin #
+      `#${frag}#`,
+      `##${frag}`,
+      `#q=${a}.${b}.${c}`,
+      `#P=${a}.${b}.${c}`,
+      `#p=${a}.${b}`,
+      `#p=${a}.${b}.${c}.`,
+      `#p=${a}.${b}.${c}.x`,
+      `#p=${a}A.${b}.${c}`,
+      `#p=${a.slice(1)}.${b}.${c}`,
+      `#p=${a}.${b.slice(1)}.${c}`,
+      `#p=${a}.${b}.${c}A`,
+      `#p=${a.slice(0, 21)}R.${b}.${c}`, // bits sobrantes: no canonico
+      `#p=${a.slice(0, 21)}=.${b}.${c}`,
+      `#p=${a.slice(0, 21)}+.${b}.${c}`,
+      `#p=${a}.${b}.${c} `,
+      `# p=${a}.${b}.${c}`,
+      '',
+      '#',
+      '#p=',
+    ];
+    for (const m of malos) expect(() => leerEnlace(m), m).toThrow('Enlace inválido');
+  });
+});
+
+const sol = (tipo: Solicitud['tipo'], detalle: object, quien = 'mcp@vps1'): Solicitud => ({
+  id: llenar(16, 9),
+  tipo,
+  detalle: JSON.stringify(detalle),
+  quien,
+  pkEfimera: tipo === 'desbloquear' ? llenar(32, 7) : new Uint8Array(0),
+  creada: 1_800_000_000_000,
+  vence: 1_800_000_300_000,
+});
+
+describe('textos de las solicitudes', () => {
+  it('cada tipo tiene su frase', () => {
+    expect(textoSolicitud(sol('desbloquear', {})).titulo).toBe('Abrir la bóveda');
+    expect(textoSolicitud(sol('desbloquear', { alias: 'prod-db' })).titulo).toBe('Abrir la bóveda y permitir usar «prod-db»');
+    expect(textoSolicitud(sol('permiso', { alias: 'prod-db', tipo: 'mysql', destino: 'micuenta_x@localhost' })).titulo).toBe(
+      'Usar «prod-db» (mysql · micuenta_x@localhost)',
+    );
+    expect(textoSolicitud(sol('agregar', { alias: 'x', tipo: 'mysql', destino: 'micuenta_x@localhost' })).titulo).toBe('Guardar «x»');
+    expect(
+      textoSolicitud(sol('generar', { admin: 'cpanel', usuario: 'micuenta_y', base: 'micuenta_z', permisos: 'SELECT' })).titulo,
+    ).toBe('Crear el usuario MySQL «micuenta_y» con SELECT en «micuenta_z»');
+    expect(
+      textoSolicitud(
+        sol('generar', { admin: 'cpanel', usuario: 'micuenta_y', base: 'micuenta_z', permisos: 'SELECT, INSERT, UPDATE, DELETE' }),
+      ).titulo,
+    ).toBe('Crear el usuario MySQL «micuenta_y» con SELECT, INSERT, UPDATE, DELETE en «micuenta_z»');
+  });
+
+  it('un detalle con campos raros no rompe la frase', () => {
+    expect(textoSolicitud(sol('permiso', { alias: 5 })).titulo).toBe('Usar «(sin dato)» ((sin dato) · (sin dato))');
+  });
+
+  it('quien lo pide', () => {
+    expect(textoQuien('mcp@vps1')).toBe('La IA (MCP) en vps1');
+    expect(textoQuien('cli@vps1')).toBe('La terminal en vps1');
+    expect(textoQuien('otro')).toBe('otro');
+  });
+
+  it('una solicitud vencida no se deja aprobar', () => {
+    const s = sol('permiso', { alias: 'a', tipo: 'mysql', destino: 'd' });
+    expect(vigencia(s, s.vence)).toEqual({ viva: true, restanteMs: 0 });
+    expect(vigencia(s, s.creada + 1000)).toEqual({ viva: true, restanteMs: 299_000 });
+    expect(vigencia(s, s.vence + 1)).toEqual({ viva: false, aviso: 'Venció; vuelve a pedirla' });
+    expect(AVISO_VENCIDA).toBe('Venció; vuelve a pedirla');
+  });
+});
+
+describe('mensajes al agente: JSON exacto (spec 11.4, 11.6, 11.8)', () => {
+  const id = llenar(16, 9);
+  const asercion = { credId: llenar(3, 1), authenticatorData: llenar(37, 2), clientDataJSON: llenar(5, 3), firma: llenar(70, 4) };
+
+  it('aprobar sin ktel', () => {
+    expect(armarRespuestaAprobar({ id, asercion })).toBe(
+      `{"t":"respuesta","id":"${b64u(id)}","decision":"aprobar","asercion":{"credId":"${b64u(asercion.credId)}","authenticatorData":"${b64u(asercion.authenticatorData)}","clientDataJSON":"${b64u(asercion.clientDataJSON)}","firma":"${b64u(asercion.firma)}"}}`,
+    );
+  });
+
+  it('aprobar con ktel', () => {
+    const ktel = { enc: llenar(32, 5), ct: llenar(48, 6) };
+    expect(armarRespuestaAprobar({ id, asercion, ktel })).toBe(
+      `{"t":"respuesta","id":"${b64u(id)}","decision":"aprobar","asercion":{"credId":"${b64u(asercion.credId)}","authenticatorData":"${b64u(asercion.authenticatorData)}","clientDataJSON":"${b64u(asercion.clientDataJSON)}","firma":"${b64u(asercion.firma)}"},"ktel":{"enc":"${b64u(ktel.enc)}","ct":"${b64u(ktel.ct)}"}}`,
+    );
+  });
+
+  it('rechazar', () => {
+    const f = llenar(64, 8);
+    expect(armarRespuestaRechazar({ id, firmaLectura: f })).toBe(
+      `{"t":"respuesta","id":"${b64u(id)}","decision":"rechazar","firmaLectura":"${b64u(f)}"}`,
+    );
+    expect(() => armarRespuestaRechazar({ id, firmaLectura: llenar(63, 8) })).toThrow();
+  });
+
+  it('emparejar', () => {
+    const p = {
+      idSesion: idS,
+      spki: llenar(91, 1),
+      credId: llenar(20, 2),
+      pkLecturaX25519: llenar(32, 3),
+      pkLecturaP256: llenar(65, 4),
+      pkEntregaX25519: llenar(32, 5),
+      buzonTel: 'buzonTel1',
+      mac: llenar(32, 6),
+    };
+    expect(armarEmparejar(p)).toBe(
+      `{"t":"emparejar","sesion":"${b64u(idS)}","spki":"${b64u(p.spki)}","credId":"${b64u(p.credId)}","pkLecturaX25519":"${b64u(p.pkLecturaX25519)}","pkLecturaP256":"${b64u(p.pkLecturaP256)}","pkEntregaX25519":"${b64u(p.pkEntregaX25519)}","buzonTel":"buzonTel1","mac":"${b64u(p.mac)}"}`,
+    );
+  });
+
+  it('bloquear y revocar: bytes firmados y JSON', () => {
+    const ts = 1_800_000_000_123;
+    const et = new TextEncoder().encode('SyS v1 relevo');
+    const tsB = Uint8Array.of(0, 0, 0x01, 0xa3, 0x18, 0x5c, 0x50, 0x7b);
+    expect(new DataView(tsB.buffer).getBigUint64(0)).toBe(BigInt(ts));
+    expect(bytesControl('bloquear', '', ts)).toEqual(
+      Uint8Array.from([...et, ...tsB, 0, 8, ...new TextEncoder().encode('bloquear'), 0, 0]),
+    );
+    expect(bytesControl('revocar', 'prod-db', ts)).toEqual(
+      Uint8Array.from([...et, ...tsB, 0, 7, ...new TextEncoder().encode('revocar'), 0, 7, ...new TextEncoder().encode('prod-db')]),
+    );
+    const f = llenar(64, 1);
+    expect(armarControl('bloquear', '', ts, f)).toBe(`{"t":"bloquear","ts":${ts},"firmaLectura":"${b64u(f)}"}`);
+    expect(armarControl('revocar', 'prod-db', ts, f)).toBe(`{"t":"revocar","alias":"prod-db","ts":${ts},"firmaLectura":"${b64u(f)}"}`);
+  });
+});
+
+describe('relevo', () => {
+  it('los bytes que se firman son los del relevo', () => {
+    const cuerpo = new TextEncoder().encode('{"a":1}');
+    expect(bytesFirmaRelevo('PUT', '/api/buzon/x/push', 1_800_000_000_000, cuerpo)).toEqual(
+      bytesFirmados('PUT', '/api/buzon/x/push', 1_800_000_000_000, cuerpo),
+    );
+    expect(bytesFirmaRelevo('GET', '/api/buzon/x/mensajes', 5, new Uint8Array(0))).toEqual(
+      bytesFirmados('GET', '/api/buzon/x/mensajes', 5, new Uint8Array(0)),
+    );
+  });
+
+  it('cabecera x-santo-firma', () => {
+    expect(cabeceraFirma(1_800_000_000_000, llenar(64, 0))).toBe(`1800000000000.${'A'.repeat(86)}`);
+  });
+
+  it('info de HPKE por tipo', () => {
+    const t = (s: string) => new TextEncoder().encode(s);
+    expect(infoRelevo('solicitud')).toEqual(t('SyS v1 relevosolicitud'));
+    expect(infoRelevo('ktel', idS)).toEqual(Uint8Array.from([...t('SyS v1 relevoktel'), ...idS]));
+  });
+
+  it('el buzon del agente sale de pkAgente', () => {
+    expect(buzonDelAgente(pkA)).toBe(b64u(pkA));
+  });
+});
+
+describe('mensajes que llegan al telefono', () => {
+  const e = b64u(llenar(32, 1));
+  const c = b64u(llenar(40, 2));
+  it('acepta las formas de 11.8', () => {
+    expect(leerMensajeEntrante({ t: 'solicitud', enc: e, ct: c })).toEqual({ t: 'solicitud', enc: deB64u(e), ct: deB64u(c) });
+    expect(leerMensajeEntrante({ t: 'estado', enc: e, ct: c })).toEqual({ t: 'estado', enc: deB64u(e), ct: deB64u(c) });
+    expect(leerMensajeEntrante({ t: 'ktel', sesion: b64u(idS), idTel: 'abcdefghijk', enc: e, ct: c })).toEqual({
+      t: 'ktel',
+      sesion: idS,
+      idTel: 'abcdefghijk',
+      enc: deB64u(e),
+      ct: deB64u(c),
+    });
+    expect(leerMensajeEntrante({ t: 'generada', id: b64u(idS), enc: e, ct: c })).toEqual({
+      t: 'generada',
+      id: idS,
+      enc: deB64u(e),
+      ct: deB64u(c),
+    });
+    expect(leerMensajeEntrante({ t: 'resuelta', id: b64u(idS) })).toEqual({ t: 'resuelta', id: idS });
+  });
+
+  it('descarta lo que no tiene forma', () => {
+    for (const m of [
+      null,
+      'texto',
+      {},
+      { t: 'solicitud', enc: e },
+      { t: 'solicitud', enc: e, ct: 'no b64u!' },
+      { t: 'solicitud', enc: b64u(llenar(31, 1)), ct: c },
+      { t: 'resuelta', id: b64u(llenar(15, 1)) },
+      { t: 'ktel', sesion: b64u(llenar(15, 1)), idTel: 'abcdefghijk', enc: e, ct: c },
+      { t: 'ktel', sesion: b64u(idS), idTel: 'a b', enc: e, ct: c },
+      { t: 'bloquear', enc: e, ct: c },
+      { t: 'otro', enc: e, ct: c },
+    ]) {
+      expect(leerMensajeEntrante(m)).toBeNull();
+    }
+  });
+
+  it('estado: texto plano exacto de 11.8', () => {
+    expect(leerEstado('{"t":"estado","desbloqueada":true,"permisos":[{"alias":"a","vence":"2026-12-17T08:00:00.000Z"},{"alias":"b","vence":null}]}')).toEqual({
+      desbloqueada: true,
+      permisos: [
+        { alias: 'a', vence: '2026-12-17T08:00:00.000Z' },
+        { alias: 'b', vence: null },
+      ],
+    });
+    expect(leerEstado('{"t":"solicitud","desbloqueada":true,"permisos":[]}')).toBeNull();
+    expect(leerEstado('{"t":"estado","desbloqueada":"si","permisos":[]}')).toBeNull();
+    expect(leerEstado('{"t":"estado","desbloqueada":false,"permisos":[{"alias":1,"vence":null}]}')).toBeNull();
+    expect(leerEstado('no json')).toBeNull();
+  });
+});
+
+describe('ida y vuelta con la solicitud canonica de nucleo', () => {
+  it('el challenge es el de nucleo', async () => {
+    const { retoDeCanonica } = await import('@santo-y-sena/nucleo/aprobacion-local');
+    const c = codificarSolicitud(sol('permiso', { alias: 'a', tipo: 'mysql', destino: 'd' }));
+    expect(retoDeCanonica(c)).toEqual(sha256(new TextEncoder().encode('SyS v1 aprobar-local'), c));
+  });
+});

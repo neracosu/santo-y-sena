@@ -1,0 +1,366 @@
+// Pantallas del telefono (spec 4.1). Solo DOM con textContent: nada del agente se interpreta como HTML.
+// Sin estilos en linea (la CSP no los permite): todo por clases de estilo.css.
+import type { Estado } from './logica.js';
+import { hora, textoQuien, textoSolicitud, vigencia, AVISO_VENCIDA } from './logica.js';
+import type { Pendiente } from './telefono.js';
+
+type Hijo = Node | string | null | undefined | false;
+
+export function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string> = {},
+  ...hijos: Hijo[]
+): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  for (const h of hijos) if (h) e.append(typeof h === 'string' ? document.createTextNode(h) : h);
+  return e;
+}
+
+/** Boton que se deshabilita mientras corre su accion y muestra el error, si lo hay, debajo. */
+export function boton(texto: string, clase: string, accion: () => Promise<void> | void, errores?: HTMLElement): HTMLButtonElement {
+  const b = el('button', { type: 'button', class: clase }, texto);
+  b.addEventListener('click', async () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    if (errores) {
+      errores.hidden = true;
+      errores.textContent = '';
+    }
+    try {
+      await accion();
+    } catch (e) {
+      if (errores) {
+        errores.textContent = e instanceof Error ? e.message : 'Algo salió mal. Vuelve a intentar.';
+        errores.hidden = false;
+      }
+    } finally {
+      b.disabled = false;
+    }
+  });
+  return b;
+}
+
+function cajaError(): HTMLElement {
+  const e = el('p', { class: 'alerta', role: 'alert' });
+  e.hidden = true;
+  return e;
+}
+
+function minutos(ms: number): string {
+  const m = Math.ceil(ms / 60_000);
+  return m <= 1 ? 'menos de 1 minuto' : `${m} minutos`;
+}
+
+// ---------- emparejar ----------
+
+export function pantallaSinEnlace(): HTMLElement {
+  return el(
+    'section',
+    {},
+    el('p', { class: 'eti' }, 'Teléfono aprobador'),
+    el('h1', {}, 'Este teléfono todavía no está emparejado'),
+    el(
+      'ol',
+      { class: 'pasos' },
+      el('li', {}, 'En la terminal del servidor corre ', el('span', { class: 'ruta' }, 'santo emparejar'), ' y escribe tu frase.'),
+      el('li', {}, 'Escanea con este teléfono el código QR que aparece, o abre aquí el enlace que muestra.'),
+      el('li', {}, 'Sigue los pasos: crearás una llave con tu huella y verás un código de 6 dígitos.'),
+    ),
+  );
+}
+
+export function pantallaEnlaceInvalido(): HTMLElement {
+  return el(
+    'section',
+    {},
+    el('h1', {}, 'Este enlace no es válido'),
+    el('p', { class: 'lede' }, 'Vuelve a correr santo emparejar en la terminal y abre el enlace nuevo, completo, en este teléfono.'),
+  );
+}
+
+export function pantallaEmparejar(o: { yaEmparejado: boolean; iphone: boolean; alCrear: () => Promise<void> }): HTMLElement {
+  const err = cajaError();
+  return el(
+    'section',
+    { class: 'botones' },
+    el('p', { class: 'eti' }, 'Emparejar'),
+    el('h1', {}, 'Este teléfono va a aprobar lo que pida tu servidor'),
+    el(
+      'p',
+      { class: 'lede' },
+      'Vas a crear una llave de acceso (passkey) para Santo y Seña. La protege tu huella o el bloqueo de pantalla, y se guarda en el Gestor de contraseñas de Google.',
+    ),
+    o.iphone
+      ? el(
+          'div',
+          { class: 'caja' },
+          el('h2', {}, 'En iPhone, primero activa Google'),
+          el(
+            'ol',
+            { class: 'pasos' },
+            el('li', {}, 'Abre ', el('span', { class: 'ruta' }, 'Ajustes › Contraseñas › Opciones de contraseñas'), '.'),
+            el('li', {}, 'Enciende Google (Chrome) como proveedor de contraseñas.'),
+            el('li', {}, 'Vuelve aquí y toca «Crear la llave».'),
+          ),
+        )
+      : el('div', { class: 'aviso' }, 'En Android, el Gestor de contraseñas de Google ya es el de siempre: no tienes que cambiar nada.'),
+    el(
+      'div',
+      { class: 'caja' },
+      el('h2', {}, 'Qué va a pasar'),
+      el(
+        'ol',
+        { class: 'pasos' },
+        el('li', {}, 'El teléfono te pide la huella para crear la llave.'),
+        el('li', {}, 'Aparece un código de 6 dígitos: lo escribes en la terminal.'),
+        el('li', {}, 'Listo. Desde entonces, cada aprobación cuesta una huella.'),
+      ),
+    ),
+    o.yaEmparejado ? el('p', { class: 'alerta' }, 'Este teléfono ya estaba emparejado. Emparejar de nuevo borra lo de antes.') : null,
+    err,
+    boton('Crear la llave', 'btn', o.alCrear, err),
+  );
+}
+
+export function pantallaCodigo(codigo: string): HTMLElement {
+  return el(
+    'section',
+    { class: 'botones' },
+    el('p', { class: 'eti' }, 'Emparejar'),
+    el('h1', {}, 'Escribe este código en la terminal donde corriste santo emparejar'),
+    el('p', { class: 'codigo', 'aria-label': `Código ${codigo.split('').join(' ')}` }, codigo),
+    el('p', { class: 'espera' }, 'Esperando la confirmación de la terminal…'),
+    el('p', { class: 'nota' }, 'Si el código no coincide con el de la terminal, no se empareja nada: vuelve a empezar.'),
+  );
+}
+
+export function pantallaFaltaHuella(alTerminar: () => Promise<void>): HTMLElement {
+  const err = cajaError();
+  return el(
+    'section',
+    { class: 'botones' },
+    el('p', { class: 'eti' }, 'Emparejar'),
+    el('h1', {}, 'Falta un paso'),
+    el('p', { class: 'lede' }, 'La terminal confirmó el código. Pon tu huella una vez más para guardar la pieza de este teléfono.'),
+    err,
+    boton('Terminar con mi huella', 'btn', alTerminar, err),
+  );
+}
+
+export function pantallaEmparejado(o: { avisos: boolean; alAvisos: () => Promise<void>; alSeguir: () => void }): HTMLElement {
+  const err = cajaError();
+  return el(
+    'section',
+    { class: 'botones' },
+    el('p', { class: 'eti' }, 'Emparejado'),
+    el('h1', {}, 'Listo: este teléfono ya aprueba'),
+    el('p', { class: 'lede' }, 'Cuando tu servidor pida algo, lo verás aquí con el detalle. Aprobar cuesta una huella; rechazar, no.'),
+    o.avisos ? el('p', { class: 'aviso' }, 'Activa los avisos para enterarte sin abrir la app. En iPhone, los avisos funcionan solo si agregaste esta página a la pantalla de inicio.') : null,
+    err,
+    o.avisos ? boton('Activar avisos', 'btn', o.alAvisos, err) : null,
+    boton('Ir a las solicitudes', o.avisos ? 'btn btn-b' : 'btn', o.alSeguir),
+  );
+}
+
+// ---------- inicio ----------
+
+export type VistaInicio = {
+  pendientes: Pendiente[];
+  estado: (Estado & { recibido: number }) | null;
+  generadas: Array<{ id: string; recibida: number }>;
+  ahora: number;
+  avisos: boolean;
+  alAbrir: (id: string) => void;
+  alRevocar: (alias: string) => Promise<void>;
+  alBloquear: () => Promise<void>;
+  alAvisos: () => Promise<void>;
+  alVerGenerada: (id: string) => void;
+  alOlvidar: () => Promise<void>;
+};
+
+function tarjeta(p: Pendiente, ahora: number, alAbrir: (id: string) => void): HTMLElement {
+  const s = p.solicitud;
+  const v = vigencia(s, ahora);
+  const b = el(
+    'button',
+    { type: 'button', class: v.viva ? 'tarjeta' : 'tarjeta vencida' },
+    el('p', { class: 't' }, textoSolicitud(s).titulo),
+    el('p', { class: 's' }, `${textoQuien(s.quien)} · ${hora(s.creada)} · ${v.viva ? `vence en ${minutos(v.restanteMs)}` : 'venció'}`),
+  );
+  b.addEventListener('click', () => alAbrir(p.id));
+  return el('li', {}, b);
+}
+
+export function pantallaInicio(v: VistaInicio): HTMLElement {
+  const err = cajaError();
+  const e = v.estado;
+  const permisos = el('div', { class: 'caja' });
+  if (!e) {
+    permisos.append(el('p', { class: 'mut' }, 'Todavía no hay noticias del servidor sobre la bóveda.'));
+  } else {
+    permisos.append(
+      el('p', {}, 'La bóveda está ', el('span', { class: e.desbloqueada ? 'est ok' : 'est' }, e.desbloqueada ? 'abierta' : 'bloqueada')),
+    );
+    if (e.permisos.length === 0) permisos.append(el('p', { class: 'mut' }, 'No hay permisos vigentes.'));
+    for (const p of e.permisos) {
+      permisos.append(
+        el(
+          'div',
+          { class: 'permiso' },
+          el(
+            'div',
+            {},
+            el('p', { class: 'a' }, p.alias),
+            el('p', { class: 'v' }, p.vence ? `Hasta las ${hora(Date.parse(p.vence))}` : 'Hasta que la bóveda se bloquee'),
+          ),
+          boton('Revocar', 'btn btn-r btn-chico', () => v.alRevocar(p.alias), err),
+        ),
+      );
+    }
+    permisos.append(el('p', { class: 'nota' }, `Actualizado a las ${hora(e.recibido)}.`));
+  }
+
+  const generadas =
+    v.generadas.length === 0
+      ? null
+      : el(
+          'section',
+          { class: 'botones' },
+          el('h2', {}, 'Claves nuevas para ti'),
+          el(
+            'ul',
+            { class: 'lista' },
+            ...v.generadas.map((g) => {
+              const b = el(
+                'button',
+                { type: 'button', class: 'tarjeta' },
+                el('p', { class: 't' }, 'Clave generada'),
+                el('p', { class: 's' }, `Llegó a las ${hora(g.recibida)} · mostrarla pide tu huella`),
+              );
+              b.addEventListener('click', () => v.alVerGenerada(g.id));
+              return el('li', {}, b);
+            }),
+          ),
+        );
+
+  return el(
+    'div',
+    { class: 'botones' },
+    el(
+      'section',
+      { class: 'botones' },
+      el('h1', {}, 'Solicitudes'),
+      v.pendientes.length === 0
+        ? el('p', { class: 'vacio' }, 'No hay nada que aprobar ahora.')
+        : el('ul', { class: 'lista' }, ...v.pendientes.map((p) => tarjeta(p, v.ahora, v.alAbrir))),
+    ),
+    generadas,
+    el('section', { class: 'botones' }, el('h2', {}, 'Permisos vigentes'), permisos),
+    err,
+    boton('Bloquear bóveda', 'btn btn-b', v.alBloquear, err),
+    v.avisos ? boton('Activar avisos', 'btn btn-b', v.alAvisos, err) : null,
+    el(
+      'footer',
+      { class: 'pie' },
+      el('p', {}, 'Bloquear y revocar no piden huella: solo quitan permisos, nunca los dan.'),
+      boton('Olvidar este teléfono', 'volver', v.alOlvidar, err),
+    ),
+  );
+}
+
+// ---------- detalle ----------
+
+export function pantallaDetalle(o: {
+  p: Pendiente;
+  ahora: number;
+  alAprobar: () => Promise<void>;
+  alRechazar: () => Promise<void>;
+  alVolver: () => void;
+}): HTMLElement {
+  const s = o.p.solicitud;
+  const t = textoSolicitud(s);
+  const v = vigencia(s, o.ahora);
+  const err = cajaError();
+  const volver = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
+  volver.addEventListener('click', o.alVolver);
+  const filas: Array<[string, string]> = [
+    ['Lo pide', textoQuien(s.quien)],
+    ['Pedida a las', hora(s.creada)],
+    ['La solicitud vence', `${hora(s.vence)}${v.viva ? ` (${minutos(v.restanteMs)})` : ''}`],
+    ...t.lineas,
+  ];
+  return el(
+    'section',
+    { class: 'botones' },
+    volver,
+    el('p', { class: 'eti' }, s.tipo === 'desbloquear' ? 'Abrir' : s.tipo === 'generar' ? 'Crear' : s.tipo === 'agregar' ? 'Guardar' : 'Permiso'),
+    el('h1', {}, t.titulo),
+    el('dl', { class: 'filas caja' }, ...filas.map(([k, val]) => el('div', {}, el('dt', {}, k), el('dd', {}, val)))),
+    s.quien.startsWith('mcp@') ? el('p', { class: 'aviso' }, 'Lo pide la IA. Si no lo esperabas, recházalo.') : null,
+    v.viva ? null : el('p', { class: 'alerta' }, AVISO_VENCIDA),
+    err,
+    v.viva ? boton('Aprobar con mi huella', 'btn', o.alAprobar, err) : null,
+    boton('Rechazar', 'btn btn-r', o.alRechazar, err),
+  );
+}
+
+// ---------- clave generada ----------
+
+export function pantallaGenerada(o: {
+  alMostrar: () => Promise<string>;
+  alOlvidar: () => Promise<void>;
+  alVolver: () => void;
+}): HTMLElement {
+  const err = cajaError();
+  const volver = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
+  volver.addEventListener('click', o.alVolver);
+  const lugar = el('div', { class: 'botones' });
+  const mostrar = boton(
+    'Mostrar con mi huella',
+    'btn',
+    async () => {
+      const clave = await o.alMostrar();
+      const copiar = boton(
+        'Copiar',
+        'btn btn-b',
+        async () => {
+          try {
+            await navigator.clipboard.writeText(clave);
+          } catch {
+            throw new Error('No se pudo copiar. Mantén pulsada la clave para copiarla a mano.');
+          }
+          copiar.textContent = 'Copiada';
+        },
+        err,
+      );
+      lugar.replaceChildren(el('p', { class: 'secreto' }, clave), copiar);
+      mostrar.hidden = true;
+    },
+    err,
+  );
+  return el(
+    'section',
+    { class: 'botones' },
+    volver,
+    el('p', { class: 'eti' }, 'Clave generada'),
+    el('h1', {}, 'Una clave nueva solo para ti'),
+    el('p', { class: 'lede' }, 'Llegó cifrada para este teléfono. A la IA solo le llegó el nombre, nunca la clave.'),
+    err,
+    lugar,
+    mostrar,
+    boton('Borrarla de este teléfono', 'btn btn-r', o.alOlvidar, err),
+  );
+}
+
+// ---------- avisos breves ----------
+
+let temporizador: ReturnType<typeof setTimeout> | undefined;
+
+export function avisar(texto: string): void {
+  document.querySelector('.toast')?.remove();
+  const t = el('div', { class: 'toast', role: 'status' }, texto);
+  document.body.append(t);
+  clearTimeout(temporizador);
+  temporizador = setTimeout(() => t.remove(), 4000);
+}

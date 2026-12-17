@@ -1,0 +1,476 @@
+// El telefono aprobador: emparejar, leer el buzon, aprobar, rechazar, bloquear y revocar.
+// Sin DOM: lo usan app.ts y pantallas.ts, y las pruebas lo manejan en Node con un autenticador de software.
+import {
+  decodificarSolicitud, codigoEmparejar, macEmparejar, retoDeCanonica, transcripcionEmparejar, type Solicitud,
+} from '@santo-y-sena/nucleo/aprobacion-local';
+import {
+  azar, b64u, concatenar, hpkeAbrirAuth, hpkeSellar, type Bytes,
+} from '@santo-y-sena/nucleo/primitivas';
+import type { Almacen } from './almacen.js';
+import {
+  aesNueva, cifrarAes, descifrarAes, firmarP256, llavePrfDe, p256Nueva, parX25519, publicaP256, x25519Nueva, type Cifrado,
+} from './cripto.js';
+import {
+  armarControl, armarEmparejar, armarRespuestaAprobar, armarRespuestaRechazar, AVISO_SIN_PRF, buzonDelAgente, bytesControl,
+  infoRelevo, leerEstado, leerMensajeEntrante, vigencia, type Enlace, type Estado, type MensajeEntrante, type TipoControl,
+} from './logica.js';
+import { afirmar, crearPasskey, ErrorPasskey, type Credenciales } from './passkey.js';
+import { ClienteRelevo } from './relevo.js';
+
+const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
+
+/** Lo que queda en el almacen bajo 'tel'. Las llaves privadas nunca en claro. */
+export type DatosTel = {
+  version: 1;
+  credId: Bytes;
+  buzonTel: string;
+  pkAgente: Bytes;
+  idSesion: Bytes;
+  idTel: string | null;
+  /** ECDSA P-256 no exportable de WebCrypto. */
+  lecturaP256: CryptoKeyPair;
+  pkLecturaP256: Bytes;
+  /** ikm de la X25519 de lectura, bajo la llave del aparato (sin huella). */
+  lecturaX25519: Cifrado;
+  pkLecturaX25519: Bytes;
+  /** ikm de la X25519 de entrega, solo bajo llavePrf (tras una huella). */
+  entrega: Cifrado;
+  pkEntregaX25519: Bytes;
+  /** K_tel, solo bajo llavePrf. null hasta que llega del agente. */
+  ktel: Cifrado | null;
+  creado: number;
+};
+
+export type Pendiente = { id: string; canonica: Bytes; solicitud: Solicitud; recibida: number };
+type KtelGuardado = { sesion: Bytes; idTel: string; enc: Bytes; ct: Bytes };
+type GeneradaGuardada = { id: Bytes; enc: Bytes; ct: Bytes; recibida: number };
+
+export type Fase = 'nuevo' | 'esperando-ktel' | 'falta-huella' | 'listo';
+
+export type Evento =
+  | { t: 'solicitud'; id: string }
+  | { t: 'resuelta'; id: string }
+  | { t: 'estado' }
+  | { t: 'emparejado' }
+  | { t: 'falta-huella' }
+  | { t: 'generada'; id: string };
+
+export type ResultadoAprobar = 'ok' | 'vencida' | 'no-esta';
+
+export type Dependencias = {
+  almacen: Almacen;
+  credenciales: Credenciales;
+  base?: string;
+  reloj?: () => number;
+  fetch?: typeof fetch;
+};
+
+const TOPE_PENDIENTES = 20;
+const TOPE_GENERADAS = 10;
+const GRACIA_VENCIDA_MS = 10 * 60_000;
+const VIDA_EMPAREJO_MS = 10 * 60_000;
+
+export class ErrorTelefono extends Error {
+  constructor(mensaje: string) {
+    super(mensaje);
+    this.name = 'ErrorTelefono';
+  }
+}
+
+export class Telefono {
+  private readonly reloj: () => number;
+  /** llavePrf en memoria solo durante el emparejamiento (para abrir K_tel sin otra huella). */
+  private prfEmparejo: { llave: CryptoKey; hasta: number } | null = null;
+  private cliente: ClienteRelevo | null = null;
+
+  constructor(private readonly d: Dependencias) {
+    this.reloj = d.reloj ?? (() => Date.now());
+  }
+
+  private async datos(): Promise<DatosTel | undefined> {
+    return this.d.almacen.leer<DatosTel>('tel');
+  }
+
+  private async datosSeguro(): Promise<DatosTel> {
+    const t = await this.datos();
+    if (!t) throw new ErrorTelefono('Este teléfono todavía no está emparejado.');
+    return t;
+  }
+
+  private relevo(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): ClienteRelevo {
+    if (!this.cliente || this.cliente.buzon !== t.buzonTel) {
+      this.cliente = new ClienteRelevo({
+        base: this.d.base ?? '',
+        buzon: t.buzonTel,
+        firmar: (m) => firmarP256(t.lecturaP256.privateKey, m),
+        reloj: this.reloj,
+        fetch: this.d.fetch,
+      });
+    }
+    return this.cliente;
+  }
+
+  private async llaveAparato(): Promise<CryptoKey> {
+    let k = await this.d.almacen.leer<CryptoKey>('aparato');
+    if (!k) {
+      k = await aesNueva();
+      await this.d.almacen.guardar('aparato', k);
+    }
+    return k;
+  }
+
+  async fase(): Promise<Fase> {
+    const t = await this.datos();
+    if (!t) return 'nuevo';
+    if (t.ktel) return 'listo';
+    if (await this.d.almacen.leer<KtelGuardado>('ktelPendiente')) return 'falta-huella';
+    return 'esperando-ktel';
+  }
+
+  async datosPublicos(): Promise<{ idTel: string | null; buzonTel: string } | null> {
+    const t = await this.datos();
+    return t ? { idTel: t.idTel, buzonTel: t.buzonTel } : null;
+  }
+
+  /** Borra todo lo de este telefono (y su buzon en el relevo, si se puede). */
+  async olvidar(): Promise<void> {
+    const t = await this.datos();
+    if (t) {
+      try {
+        await this.relevo(t).borrar();
+      } catch {
+        // sin relevo igual se borra lo local
+      }
+    }
+    this.prfEmparejo = null;
+    this.cliente = null;
+    await this.d.almacen.vaciar();
+  }
+
+  /**
+   * Emparejar (11.4 paso 2): passkey con PRF (una huella), llaves, buzon y mensaje al agente.
+   * Devuelve el codigo de 6 digitos que la persona escribe en la terminal.
+   */
+  async emparejar(e: Enlace, nombre: string): Promise<{ codigo: string }> {
+    const pk = await crearPasskey(this.d.credenciales, { userId: azar(16), nombre, challenge: azar(32) });
+    const llavePrf = await llavePrfDe(pk.prf);
+    pk.prf.fill(0);
+    // lo de un emparejamiento anterior se borra solo si la passkey nueva salio bien
+    await this.olvidar();
+
+    const lecturaP256 = await p256Nueva();
+    const pkLecturaP256 = await publicaP256(lecturaP256.publicKey);
+    const lx = await x25519Nueva();
+    const en = await x25519Nueva();
+    const aparato = await this.llaveAparato();
+    const datos: DatosTel = {
+      version: 1,
+      credId: pk.credId,
+      buzonTel: b64u(azar(16)),
+      pkAgente: e.pkAgente,
+      idSesion: e.idSesion,
+      idTel: null,
+      lecturaP256,
+      pkLecturaP256,
+      lecturaX25519: await cifrarAes(aparato, lx.ikm),
+      pkLecturaX25519: lx.publica,
+      entrega: await cifrarAes(llavePrf, en.ikm),
+      pkEntregaX25519: en.publica,
+      ktel: null,
+      creado: this.reloj(),
+    };
+    lx.ikm.fill(0);
+    en.ikm.fill(0);
+
+    const transcripcion = transcripcionEmparejar({
+      idSesion: e.idSesion,
+      pkAgente: e.pkAgente,
+      spki: pk.spki,
+      credId: pk.credId,
+      pkLecturaX25519: datos.pkLecturaX25519,
+      pkLecturaP256,
+      pkEntregaX25519: datos.pkEntregaX25519,
+    });
+    const mac = macEmparejar(e.secreto, transcripcion);
+    const codigo = codigoEmparejar(e.secreto, transcripcion);
+
+    const relevo = this.relevo(datos);
+    await relevo.crear(pkLecturaP256);
+    await this.d.almacen.guardar('tel', datos);
+    this.prfEmparejo = { llave: llavePrf, hasta: this.reloj() + VIDA_EMPAREJO_MS };
+    await this.mandarAlAgente(datos, 'emparejar', armarEmparejar({
+      idSesion: e.idSesion,
+      spki: pk.spki,
+      credId: pk.credId,
+      pkLecturaX25519: datos.pkLecturaX25519,
+      pkLecturaP256,
+      pkEntregaX25519: datos.pkEntregaX25519,
+      buzonTel: datos.buzonTel,
+      mac,
+    }));
+    return { codigo };
+  }
+
+  /** Sella el JSON para el agente (modo base, info por tipo) y lo deja en su buzon: {"t","enc","ct"} (11.8). */
+  private async mandarAlAgente(t: DatosTel, tipo: string, json: string): Promise<void> {
+    const { enc, ct } = await hpkeSellar(t.pkAgente, infoRelevo(tipo), new Uint8Array(0), utf8(json));
+    await this.relevo(t).dejar(buzonDelAgente(t.pkAgente), { t: tipo, enc: b64u(enc), ct: b64u(ct) });
+  }
+
+  private async parLectura(t: DatosTel): Promise<CryptoKeyPair> {
+    const ikm = await descifrarAes(await this.llaveAparato(), t.lecturaX25519);
+    try {
+      return await parX25519(ikm);
+    } finally {
+      ikm.fill(0);
+    }
+  }
+
+  private async parEntrega(t: DatosTel, llavePrf: CryptoKey): Promise<CryptoKeyPair> {
+    const ikm = await descifrarAes(llavePrf, t.entrega);
+    try {
+      return await parX25519(ikm);
+    } finally {
+      ikm.fill(0);
+    }
+  }
+
+  // ---------- buzon ----------
+
+  /** Lee el buzon (sondeo largo de `espera` s) y procesa lo que llegue. */
+  async recibir(espera: number, senal?: AbortSignal): Promise<Evento[]> {
+    const t = await this.datosSeguro();
+    const cuerpos = await this.relevo(t).recibir(espera, senal);
+    const eventos: Evento[] = [];
+    for (const c of cuerpos) {
+      const m = leerMensajeEntrante(c);
+      if (!m) continue;
+      try {
+        const ev = await this.procesar(m);
+        if (ev) eventos.push(ev);
+      } catch {
+        // un mensaje que no abre se descarta sin mostrarlo (11.5)
+      }
+    }
+    return eventos;
+  }
+
+  private async procesar(m: MensajeEntrante): Promise<Evento | null> {
+    const t = await this.datosSeguro();
+    const vacio = new Uint8Array(0);
+    switch (m.t) {
+      case 'solicitud': {
+        const canonica = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('solicitud'), vacio, m.ct);
+        const solicitud = decodificarSolicitud(canonica);
+        const id = b64u(solicitud.id);
+        const lista = await this.listaCruda();
+        if (lista.some((p) => p.id === id)) return null;
+        lista.push({ id, canonica, recibida: this.reloj() });
+        await this.d.almacen.guardar('solicitudes', lista.slice(-TOPE_PENDIENTES));
+        return { t: 'solicitud', id };
+      }
+      case 'resuelta': {
+        const id = b64u(m.id);
+        await this.quitar(id);
+        return { t: 'resuelta', id };
+      }
+      case 'estado': {
+        const texto = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('estado'), vacio, m.ct);
+        const e = leerEstado(new TextDecoder('utf-8', { fatal: true }).decode(texto));
+        if (!e) return null;
+        await this.d.almacen.guardar('estado', { ...e, recibido: this.reloj() });
+        return { t: 'estado' };
+      }
+      case 'ktel': {
+        if (t.ktel || b64u(m.sesion) !== b64u(t.idSesion)) return null;
+        const g: KtelGuardado = { sesion: m.sesion, idTel: m.idTel, enc: m.enc, ct: m.ct };
+        const p = this.prfEmparejo;
+        if (p && this.reloj() <= p.hasta) {
+          await this.guardarKtel(t, g, p.llave);
+          this.prfEmparejo = null;
+          return { t: 'emparejado' };
+        }
+        await this.d.almacen.guardar('ktelPendiente', g);
+        return { t: 'falta-huella' };
+      }
+      case 'generada': {
+        const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
+        const id = b64u(m.id);
+        if (lista.some((g) => b64u(g.id) === id)) return null;
+        lista.push({ id: m.id, enc: m.enc, ct: m.ct, recibida: this.reloj() });
+        await this.d.almacen.guardar('generadas', lista.slice(-TOPE_GENERADAS));
+        return { t: 'generada', id };
+      }
+    }
+  }
+
+  /** Abre K_tel con la llave de entrega (11.4 paso 4) y la guarda solo bajo llavePrf. */
+  private async guardarKtel(t: DatosTel, g: KtelGuardado, llavePrf: CryptoKey): Promise<void> {
+    const par = await this.parEntrega(t, llavePrf);
+    const ktel = await hpkeAbrirAuth(par, t.pkAgente, g.enc, infoRelevo('ktel', t.idSesion), new Uint8Array(0), g.ct);
+    try {
+      if (ktel.length !== 32) throw new ErrorTelefono('La pieza del teléfono no tiene el largo esperado.');
+      const nuevo: DatosTel = { ...t, idTel: g.idTel, ktel: await cifrarAes(llavePrf, ktel) };
+      await this.d.almacen.guardar('tel', nuevo);
+      await this.d.almacen.borrar('ktelPendiente');
+    } finally {
+      ktel.fill(0);
+    }
+  }
+
+  /** Si K_tel llego cuando ya no habia llavePrf en memoria: una huella para terminar de emparejar. */
+  async terminarEmparejo(): Promise<void> {
+    const t = await this.datosSeguro();
+    const g = await this.d.almacen.leer<KtelGuardado>('ktelPendiente');
+    if (!g) return;
+    const { prf } = await afirmar(this.d.credenciales, t.credId, azar(32));
+    if (!prf) throw new ErrorPasskey('sin-prf', AVISO_SIN_PRF);
+    const llave = await llavePrfDe(prf);
+    prf.fill(0);
+    await this.guardarKtel(t, g, llave);
+  }
+
+  // ---------- solicitudes ----------
+
+  private async listaCruda(): Promise<Array<{ id: string; canonica: Bytes; recibida: number }>> {
+    return (await this.d.almacen.leer<Array<{ id: string; canonica: Bytes; recibida: number }>>('solicitudes')) ?? [];
+  }
+
+  private async quitar(id: string): Promise<void> {
+    const lista = await this.listaCruda();
+    const resto = lista.filter((p) => p.id !== id);
+    if (resto.length !== lista.length) await this.d.almacen.guardar('solicitudes', resto);
+  }
+
+  /** Pendientes, de la mas nueva a la mas vieja. Las vencidas hace mucho se olvidan. */
+  async solicitudes(): Promise<Pendiente[]> {
+    const ahora = this.reloj();
+    const lista = await this.listaCruda();
+    const salida: Pendiente[] = [];
+    const vivas: typeof lista = [];
+    for (const p of lista) {
+      try {
+        const s = decodificarSolicitud(p.canonica);
+        if (ahora > s.vence + GRACIA_VENCIDA_MS) continue;
+        vivas.push(p);
+        salida.push({ ...p, solicitud: s });
+      } catch {
+        // no deberia pasar: se valido al llegar
+      }
+    }
+    if (vivas.length !== lista.length) await this.d.almacen.guardar('solicitudes', vivas);
+    return salida.reverse();
+  }
+
+  async solicitud(id: string): Promise<Pendiente | null> {
+    return (await this.solicitudes()).find((p) => p.id === id) ?? null;
+  }
+
+  /** Aprobar (11.6): una huella con PRF; en desbloquear, K_tel sellada para pk_efimera. */
+  async aprobar(id: string): Promise<ResultadoAprobar> {
+    const t = await this.datosSeguro();
+    if (!t.ktel) throw new ErrorTelefono('Este teléfono todavía no terminó de emparejarse.');
+    const p = await this.solicitud(id);
+    if (!p) return 'no-esta';
+    const s = p.solicitud;
+    if (!vigencia(s, this.reloj()).viva) return 'vencida';
+    const reto = retoDeCanonica(p.canonica);
+    const { asercion, prf } = await afirmar(this.d.credenciales, t.credId, reto);
+
+    let ktel: { enc: Bytes; ct: Bytes } | undefined;
+    if (s.tipo === 'desbloquear') {
+      if (!prf) throw new ErrorPasskey('sin-prf', AVISO_SIN_PRF);
+      const llave = await llavePrfDe(prf);
+      prf.fill(0);
+      const k = await descifrarAes(llave, t.ktel);
+      try {
+        ktel = await hpkeSellar(s.pkEfimera, concatenar(utf8('SyS v1 desbloqueo'), s.id), new Uint8Array(0), k);
+      } finally {
+        k.fill(0);
+      }
+    } else {
+      prf?.fill(0);
+    }
+    // la huella pudo tardar: si vencio en el medio, no se manda
+    if (!vigencia(s, this.reloj()).viva) return 'vencida';
+    await this.mandarAlAgente(t, 'respuesta', armarRespuestaAprobar({ id: s.id, asercion, ktel }));
+    await this.quitar(id);
+    return 'ok';
+  }
+
+  /** Rechazar no cuesta huella: firma de la llave de lectura sobre el challenge. */
+  async rechazar(id: string): Promise<'ok' | 'no-esta'> {
+    const t = await this.datosSeguro();
+    const p = await this.solicitud(id);
+    if (!p) return 'no-esta';
+    const firmaLectura = await firmarP256(t.lecturaP256.privateKey, retoDeCanonica(p.canonica));
+    await this.mandarAlAgente(t, 'respuesta', armarRespuestaRechazar({ id: p.solicitud.id, firmaLectura }));
+    await this.quitar(id);
+    return 'ok';
+  }
+
+  // ---------- control y estado ----------
+
+  private async control(tipo: TipoControl, alias: string): Promise<void> {
+    const t = await this.datosSeguro();
+    const ultimo = (await this.d.almacen.leer<number>('ultimoTs')) ?? 0;
+    const ts = Math.max(this.reloj(), ultimo + 1);
+    await this.d.almacen.guardar('ultimoTs', ts);
+    const firma = await firmarP256(t.lecturaP256.privateKey, bytesControl(tipo, alias, ts));
+    await this.mandarAlAgente(t, tipo, armarControl(tipo, alias, ts, firma));
+  }
+
+  bloquear(): Promise<void> {
+    return this.control('bloquear', '');
+  }
+
+  revocar(alias: string): Promise<void> {
+    return this.control('revocar', alias);
+  }
+
+  async estado(): Promise<(Estado & { recibido: number }) | null> {
+    return (await this.d.almacen.leer<Estado & { recibido: number }>('estado')) ?? null;
+  }
+
+  // ---------- claves generadas (11.7) ----------
+
+  async generadas(): Promise<Array<{ id: string; recibida: number }>> {
+    const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
+    return lista.map((g) => ({ id: b64u(g.id), recibida: g.recibida })).reverse();
+  }
+
+  /** Abre una clave generada tras una huella (la llave de entrega vive bajo llavePrf). */
+  async verGenerada(id: string): Promise<string> {
+    const t = await this.datosSeguro();
+    const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
+    const g = lista.find((x) => b64u(x.id) === id);
+    if (!g) throw new ErrorTelefono('Esa clave ya no está en este teléfono.');
+    const { prf } = await afirmar(this.d.credenciales, t.credId, azar(32));
+    if (!prf) throw new ErrorPasskey('sin-prf', AVISO_SIN_PRF);
+    const llave = await llavePrfDe(prf);
+    prf.fill(0);
+    const par = await this.parEntrega(t, llave);
+    const clave = await hpkeAbrirAuth(par, t.pkAgente, g.enc, infoRelevo('generada', g.id), new Uint8Array(0), g.ct);
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(clave);
+    } finally {
+      clave.fill(0);
+    }
+  }
+
+  async olvidarGenerada(id: string): Promise<void> {
+    const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
+    await this.d.almacen.guardar('generadas', lista.filter((g) => b64u(g.id) !== id));
+  }
+
+  // ---------- avisos ----------
+
+  async vapid(): Promise<string | null> {
+    return this.relevo(await this.datosSeguro()).vapid();
+  }
+
+  async activarAvisos(suscripcion: unknown): Promise<void> {
+    await this.relevo(await this.datosSeguro()).fijarPush(suscripcion);
+  }
+}
+

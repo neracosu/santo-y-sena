@@ -1,0 +1,22 @@
+{
+  "name": "@santo-y-sena/pwa",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "tipos": "tsc --noEmit",
+    "construir": "node construir.mjs"
+  },
+  "dependencies": {
+    "@santo-y-sena/nucleo": "file:../nucleo"
+  },
+  "devDependencies": {
+    "@noble/curves": "2.4.0",
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  }
+}

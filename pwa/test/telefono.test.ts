@@ -1,0 +1,372 @@
+// El telefono contra el relevo real de la Task 5 y un agente simulado con nucleo.
+// La passkey es el autenticador de software de nucleo envuelto como navigator.credentials (con PRF).
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { p256 } from '@noble/curves/nist.js';
+import {
+  azar, b64u, concatenar, deB64u, firmaNueva, firmar, hmacSha256, hpkeAbrir, hpkeNuevo, hpkeSellarAuth, type Bytes,
+} from '@santo-y-sena/nucleo/primitivas';
+import {
+  codificarSolicitud, codigoEmparejar, macEmparejar, ORIGEN, retoDe, RP_ID, transcripcionEmparejar, verificarAsercion,
+  type Solicitud, type TipoSolicitud,
+} from '@santo-y-sena/nucleo/aprobacion-local';
+import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
+import { crearRelevo } from '../../relevo/src/servidor.js';
+import { bytesFirmados } from '../../relevo/src/auth.js';
+import { AlmacenMemoria } from '../src/almacen.js';
+import { buzonDelAgente, bytesControl, infoRelevo, leerEnlace, AVISO_SIN_PRF } from '../src/logica.js';
+import { ENTRADA_PRF, type Credenciales } from '../src/passkey.js';
+import { Telefono } from '../src/telefono.js';
+
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const vacio = new Uint8Array(0);
+const ab = (b: Bytes) => b.slice().buffer as ArrayBuffer;
+const bytes = (x: BufferSource): Bytes =>
+  x instanceof ArrayBuffer ? new Uint8Array(x) : new Uint8Array(x.buffer, x.byteOffset, x.byteLength).slice();
+
+// ---------- passkey de software ----------
+
+type OpcionesFalsas = { prfAlCrear?: 'resultados' | 'solo-enabled' | 'nada'; prfAlAfirmar?: boolean };
+
+function credencialesFalsas(o: OpcionesFalsas = {}) {
+  const aut = autenticadorNuevo();
+  const secretoPrf = azar(32);
+  const registro = { creates: [] as CredentialCreationOptions[], gets: [] as CredentialRequestOptions[] };
+  const prf = (entrada: BufferSource | undefined) => (entrada ? hmacSha256(secretoPrf, bytes(entrada)) : null);
+  const c: Credenciales = {
+    async create(op) {
+      registro.creates.push(op);
+      const pk = op.publicKey!;
+      const ext = (pk.extensions as { prf?: { eval?: { first?: BufferSource } } }).prf;
+      const modo = o.prfAlCrear ?? 'resultados';
+      const resultados =
+        modo === 'nada' ? {} : modo === 'solo-enabled' ? { prf: { enabled: true } } : { prf: { enabled: true, results: { first: ab(prf(ext?.eval?.first)!) } } };
+      return {
+        rawId: ab(aut.credId),
+        response: { getPublicKey: () => ab(aut.spki), getPublicKeyAlgorithm: () => -7 },
+        getClientExtensionResults: () => resultados,
+      } as unknown as Credential;
+    },
+    async get(op) {
+      registro.gets.push(op);
+      const pk = op.publicKey!;
+      expect(pk.rpId).toBe(RP_ID);
+      expect(pk.userVerification).toBe('required');
+      expect(bytes(pk.allowCredentials![0]!.id)).toEqual(aut.credId);
+      const a = aut.firmar({ reto: bytes(pk.challenge) });
+      const ext = (pk.extensions as { prf?: { eval?: { first?: BufferSource } } }).prf;
+      const first = o.prfAlAfirmar === false ? null : prf(ext?.eval?.first);
+      return {
+        rawId: ab(a.credId),
+        response: { authenticatorData: ab(a.authenticatorData), clientDataJSON: ab(a.clientDataJSON), signature: ab(a.firma) },
+        getClientExtensionResults: () => (first ? { prf: { results: { first: ab(first) } } } : {}),
+      } as unknown as Credential;
+    },
+  };
+  return { c, aut, registro };
+}
+
+// ---------- relevo real ----------
+
+let base = '';
+let cerrar: () => Promise<void>;
+let dir = '';
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'pwa-prueba-'));
+  for (let intento = 0; ; intento++) {
+    const puerto = 20000 + Math.floor(Math.random() * 20000);
+    const r = crearRelevo({ datos: join(dir, 'buzones.json'), puerto, dirPwa: dir, vapidPublica: 'VAPIDPUB' });
+    try {
+      await r.escuchar();
+      base = `http://127.0.0.1:${puerto}`;
+      cerrar = r.cerrar;
+      break;
+    } catch (e) {
+      if (intento > 5) throw e;
+    }
+  }
+});
+
+afterAll(async () => {
+  await cerrar();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------- agente simulado ----------
+
+async function agenteNuevo() {
+  const hpke = await hpkeNuevo();
+  const ident = firmaNueva();
+  const buzon = buzonDelAgente(hpke.publica);
+  const r = await fetch(`${base}/api/buzon`, {
+    method: 'POST',
+    body: JSON.stringify({ id: buzon, tipo: 'ed25519', publica: b64u(ident.publica) }),
+  });
+  expect(r.status).toBe(201);
+  let ts = Date.now();
+  return {
+    pk: hpke.publica,
+    par: hpke.par,
+    async leer(): Promise<Array<{ t: string; enc: string; ct: string }>> {
+      const ruta = `/api/buzon/${buzon}/mensajes`;
+      ts = Math.max(Date.now(), ts + 1);
+      const f = firmar(ident.privada, bytesFirmados('GET', ruta, ts, vacio));
+      const res = await fetch(base + ruta, { headers: { 'x-santo-firma': `${ts}.${b64u(f)}` } });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { mensajes: Array<{ cuerpo: { t: string; enc: string; ct: string } }> }).mensajes.map((m) => m.cuerpo);
+    },
+    async abrir(m: { t: string; enc: string; ct: string }): Promise<Record<string, unknown>> {
+      const pt = await hpkeAbrir(hpke.par, deB64u(m.enc), infoRelevo(m.t), vacio, deB64u(m.ct));
+      const j = JSON.parse(new TextDecoder().decode(pt)) as Record<string, unknown>;
+      expect(j.t).toBe(m.t);
+      return j;
+    },
+    async dejar(buzonTel: string, cuerpo: object) {
+      const res = await fetch(`${base}/api/buzon/${buzonTel}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo }) });
+      expect(res.status).toBe(202);
+    },
+  };
+}
+
+type Agente = Awaited<ReturnType<typeof agenteNuevo>>;
+
+/** Empareja de punta a punta y devuelve lo que el agente guardaria. */
+async function emparejados(o: OpcionesFalsas = {}) {
+  const agente = await agenteNuevo();
+  const idSesion = azar(16);
+  const secreto = azar(32);
+  const enlace = `https://santoysena.app/app/#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(secreto)}`;
+  const cred = credencialesFalsas(o);
+  const almacen = new AlmacenMemoria();
+  const tel = new Telefono({ almacen, credenciales: cred.c, base });
+  expect(await tel.fase()).toBe('nuevo');
+  const { codigo } = await tel.emparejar(leerEnlace(enlace), 'Santo y Seña de prueba');
+  expect(await tel.fase()).toBe('esperando-ktel');
+
+  const [m] = await agente.leer();
+  expect(m!.t).toBe('emparejar');
+  expect(Object.keys(m!)).toEqual(['t', 'enc', 'ct']);
+  const j = await agente.abrir(m!);
+  expect(Object.keys(j)).toEqual(['t', 'sesion', 'spki', 'credId', 'pkLecturaX25519', 'pkLecturaP256', 'pkEntregaX25519', 'buzonTel', 'mac']);
+  const transcripcion = transcripcionEmparejar({
+    idSesion: deB64u(j.sesion as string),
+    pkAgente: agente.pk,
+    spki: deB64u(j.spki as string),
+    credId: deB64u(j.credId as string),
+    pkLecturaX25519: deB64u(j.pkLecturaX25519 as string),
+    pkLecturaP256: deB64u(j.pkLecturaP256 as string),
+    pkEntregaX25519: deB64u(j.pkEntregaX25519 as string),
+  });
+  expect(deB64u(j.mac as string)).toEqual(macEmparejar(secreto, transcripcion));
+  expect(codigoEmparejar(secreto, transcripcion)).toBe(codigo);
+  expect(deB64u(j.spki as string)).toEqual(cred.aut.spki);
+
+  const ktel = azar(32);
+  const s = await hpkeSellarAuth(deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('ktel', idSesion), vacio, ktel);
+  const idTel = 'abcdefghijk';
+  await agente.dejar(j.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel, enc: b64u(s.enc), ct: b64u(s.ct) });
+  return { agente, tel, cred, almacen, j, ktel, idTel, idSesion, codigo };
+}
+
+async function mandarSolicitud(agente: Agente, j: Record<string, unknown>, tipo: TipoSolicitud, detalle: object, creada = Date.now()) {
+  const efimera = await hpkeNuevo();
+  const s: Solicitud = {
+    id: azar(16),
+    tipo,
+    detalle: JSON.stringify(detalle),
+    quien: 'mcp@vps1',
+    pkEfimera: tipo === 'desbloquear' ? efimera.publica : new Uint8Array(0),
+    creada,
+    vence: creada + 300_000,
+  };
+  const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo('solicitud'), vacio, codificarSolicitud(s));
+  await agente.dejar(j.buzonTel as string, { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) });
+  return { s, efimera };
+}
+
+describe('telefono de punta a punta (relevo real, agente simulado)', () => {
+  it('empareja: la pieza llega cifrada, el codigo coincide y la passkey pide PRF', async () => {
+    const { tel, cred, almacen, ktel } = await emparejados();
+    const ev = await tel.recibir(0);
+    expect(ev).toEqual([{ t: 'emparejado' }]);
+    expect(await tel.fase()).toBe('listo');
+    // ninguna pieza en claro en el almacen
+    const t = (await almacen.leer<Record<string, unknown>>('tel'))!;
+    expect(JSON.stringify(t, (_k, v) => (v instanceof Uint8Array ? b64u(v) : v))).not.toContain(b64u(ktel));
+    const op = cred.registro.creates[0]!.publicKey!;
+    expect(op.rp.id).toBe('santoysena.app');
+    expect(op.pubKeyCredParams).toEqual([{ type: 'public-key', alg: -7 }]);
+    expect(op.authenticatorSelection).toEqual({ residentKey: 'required', userVerification: 'required' });
+    expect((op as unknown as { hints: string[] }).hints).toEqual(['client-device']);
+    const first = (op.extensions as { prf: { eval: { first: ArrayBuffer } } }).prf.eval.first;
+    expect(new Uint8Array(first)).toEqual(ENTRADA_PRF);
+    expect(cred.registro.gets).toHaveLength(0);
+  });
+
+  it('sin PRF se detiene con el mensaje claro', async () => {
+    const agente = await agenteNuevo();
+    const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas({ prfAlCrear: 'nada' }).c, base });
+    const e = leerEnlace(`#p=${b64u(azar(16))}.${b64u(agente.pk)}.${b64u(azar(32))}`);
+    await expect(tel.emparejar(e, 'x')).rejects.toThrow(AVISO_SIN_PRF);
+    expect(await agente.leer()).toEqual([]);
+  });
+
+  it('si create no trae el resultado de la PRF, hace un get inmediato', async () => {
+    const { tel, cred } = await emparejados({ prfAlCrear: 'solo-enabled' });
+    expect(cred.registro.gets).toHaveLength(1);
+    await tel.recibir(0);
+    expect(await tel.fase()).toBe('listo');
+  });
+
+  it('si K_tel llega sin la llave PRF en memoria, pide una huella para terminar', async () => {
+    const { almacen, cred } = await emparejados();
+    // otro Telefono sobre el mismo almacen: como si la app se hubiera cerrado antes de que llegara K_tel
+    const otro = new Telefono({ almacen, credenciales: cred.c, base });
+    expect(await otro.recibir(0)).toEqual([{ t: 'falta-huella' }]);
+    expect(await otro.fase()).toBe('falta-huella');
+    await otro.terminarEmparejo();
+    expect(await otro.fase()).toBe('listo');
+    expect((await otro.datosPublicos())?.idTel).toBe('abcdefghijk');
+  });
+
+  it('desbloquear: una huella, K_tel sellada para pk_efimera y una asercion que el agente acepta', async () => {
+    const { agente, tel, j, ktel, cred } = await emparejados();
+    await tel.recibir(0);
+    const { s, efimera } = await mandarSolicitud(agente, j, 'desbloquear', {});
+    const ev = await tel.recibir(0);
+    expect(ev).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    const lista = await tel.solicitudes();
+    expect(lista.map((p) => p.solicitud.tipo)).toEqual(['desbloquear']);
+
+    expect(await tel.aprobar(b64u(s.id))).toBe('ok');
+    expect(cred.registro.gets).toHaveLength(1);
+    const [m] = await agente.leer();
+    const r = await agente.abrir(m!);
+    expect(Object.keys(r)).toEqual(['t', 'id', 'decision', 'asercion', 'ktel']);
+    expect(r.decision).toBe('aprobar');
+    const a = r.asercion as Record<string, string>;
+    const v = verificarAsercion(
+      { credId: deB64u(a.credId!), authenticatorData: deB64u(a.authenticatorData!), clientDataJSON: deB64u(a.clientDataJSON!), firma: deB64u(a.firma!) },
+      { spki: deB64u(j.spki as string), reto: retoDe(s), rpId: RP_ID, origen: ORIGEN, contadorPrevio: 0 },
+    );
+    expect(v.ok).toBe(true);
+    const k = r.ktel as { enc: string; ct: string };
+    expect(deB64u(k.enc)).toHaveLength(32);
+    expect(deB64u(k.ct)).toHaveLength(48);
+    const abierta = await hpkeAbrir(efimera.par, deB64u(k.enc), concatenar(utf8('SyS v1 desbloqueo'), s.id), vacio, deB64u(k.ct));
+    expect(abierta).toEqual(ktel);
+    expect(await tel.solicitudes()).toEqual([]);
+  });
+
+  it('permiso aprobado no lleva ktel; rechazar firma el challenge con la llave de lectura', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const a = await mandarSolicitud(agente, j, 'permiso', { alias: 'prod-db', tipo: 'mysql', destino: 'micuenta_x@localhost' });
+    const b = await mandarSolicitud(agente, j, 'agregar', { alias: 'x', tipo: 'mysql', destino: 'micuenta_x@localhost' });
+    await tel.recibir(0);
+    expect((await tel.solicitudes()).map((p) => p.solicitud.tipo)).toEqual(['agregar', 'permiso']);
+
+    expect(await tel.aprobar(b64u(a.s.id))).toBe('ok');
+    const r1 = await agente.abrir((await agente.leer())[0]!);
+    expect(Object.keys(r1)).toEqual(['t', 'id', 'decision', 'asercion']);
+
+    expect(await tel.rechazar(b64u(b.s.id))).toBe('ok');
+    const r2 = await agente.abrir((await agente.leer())[0]!);
+    expect(Object.keys(r2)).toEqual(['t', 'id', 'decision', 'firmaLectura']);
+    expect(r2.decision).toBe('rechazar');
+    const firma = deB64u(r2.firmaLectura as string);
+    expect(firma).toHaveLength(64);
+    expect(p256.verify(firma, retoDe(b.s), deB64u(j.pkLecturaP256 as string), { prehash: true, format: 'compact', lowS: false })).toBe(true);
+  });
+
+  it('vencida: no deja aprobar ni pide huella', async () => {
+    const { agente, tel, j, cred } = await emparejados();
+    await tel.recibir(0);
+    const { s } = await mandarSolicitud(agente, j, 'permiso', { alias: 'a', tipo: 'mysql', destino: 'd' }, Date.now() - 300_001);
+    await tel.recibir(0);
+    expect(await tel.aprobar(b64u(s.id))).toBe('vencida');
+    expect(cred.registro.gets).toHaveLength(0);
+    expect(await agente.leer()).toEqual([]);
+  });
+
+  it('descarta una solicitud que no viene del agente del enlace (modo auth)', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const otro = await hpkeNuevo();
+    const s: Solicitud = {
+      id: azar(16), tipo: 'desbloquear', detalle: '{}', quien: 'cli@x', pkEfimera: otro.publica, creada: Date.now(), vence: Date.now() + 300_000,
+    };
+    const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), otro.par, infoRelevo('solicitud'), vacio, codificarSolicitud(s));
+    await agente.dejar(j.buzonTel as string, { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) });
+    // y una sellada como "estado" no abre como solicitud
+    const d = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo('estado'), vacio, codificarSolicitud(s));
+    await agente.dejar(j.buzonTel as string, { t: 'solicitud', enc: b64u(d.enc), ct: b64u(d.ct) });
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(await tel.solicitudes()).toEqual([]);
+  });
+
+  it('resuelta quita la solicitud de la lista', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const { s } = await mandarSolicitud(agente, j, 'permiso', { alias: 'a', tipo: 'mysql', destino: 'd' });
+    await tel.recibir(0);
+    await agente.dejar(j.buzonTel as string, { t: 'resuelta', id: b64u(s.id) });
+    expect(await tel.recibir(0)).toEqual([{ t: 'resuelta', id: b64u(s.id) }]);
+    expect(await tel.solicitudes()).toEqual([]);
+    expect(await tel.aprobar(b64u(s.id))).toBe('no-esta');
+  });
+
+  it('bloquear y revocar van firmados por la llave de lectura, con ts creciente', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    await tel.bloquear();
+    await tel.revocar('prod-db');
+    const ms = await agente.leer();
+    expect(ms.map((m) => m.t)).toEqual(['bloquear', 'revocar']);
+    const b = await agente.abrir(ms[0]!);
+    const r = await agente.abrir(ms[1]!);
+    expect(Object.keys(b)).toEqual(['t', 'ts', 'firmaLectura']);
+    expect(Object.keys(r)).toEqual(['t', 'alias', 'ts', 'firmaLectura']);
+    expect(r.ts as number).toBeGreaterThan(b.ts as number);
+    const pk = deB64u(j.pkLecturaP256 as string);
+    const ok = (m: Record<string, unknown>, t: 'bloquear' | 'revocar', alias: string) =>
+      p256.verify(deB64u(m.firmaLectura as string), bytesControl(t, alias, m.ts as number), pk, { prehash: true, format: 'compact', lowS: false });
+    expect(ok(b, 'bloquear', '')).toBe(true);
+    expect(ok(r, 'revocar', 'prod-db')).toBe(true);
+    expect(ok(r, 'revocar', 'otro')).toBe(false);
+  });
+
+  it('estado: lo guarda tal cual lo manda el agente', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const texto = '{"t":"estado","desbloqueada":true,"permisos":[{"alias":"prod-db","vence":"2026-12-17T08:00:00.000Z"}]}';
+    const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo('estado'), vacio, utf8(texto));
+    await agente.dejar(j.buzonTel as string, { t: 'estado', enc: b64u(c.enc), ct: b64u(c.ct) });
+    expect(await tel.recibir(0)).toEqual([{ t: 'estado' }]);
+    const e = await tel.estado();
+    expect(e?.desbloqueada).toBe(true);
+    expect(e?.permisos).toEqual([{ alias: 'prod-db', vence: '2026-12-17T08:00:00.000Z' }]);
+  });
+
+  it('generada: se guarda cifrada y se lee solo tras una huella', async () => {
+    const { agente, tel, j, cred } = await emparejados();
+    await tel.recibir(0);
+    const id = azar(16);
+    const c = await hpkeSellarAuth(deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('generada', id), vacio, utf8('Clave-De-24-Caracteres!!'));
+    await agente.dejar(j.buzonTel as string, { t: 'generada', id: b64u(id), enc: b64u(c.enc), ct: b64u(c.ct) });
+    expect(await tel.recibir(0)).toEqual([{ t: 'generada', id: b64u(id) }]);
+    expect((await tel.generadas()).map((g) => g.id)).toEqual([b64u(id)]);
+    const antes = cred.registro.gets.length;
+    expect(await tel.verGenerada(b64u(id))).toBe('Clave-De-24-Caracteres!!');
+    expect(cred.registro.gets.length).toBe(antes + 1);
+  });
+
+  it('activa los avisos con la suscripcion firmada', async () => {
+    const { tel } = await emparejados();
+    expect(await tel.vapid()).toBe('VAPIDPUB');
+    await tel.activarAvisos({ endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' } });
+  });
+});
