@@ -13,7 +13,7 @@ import {
   type Solicitud, type TipoSolicitud,
 } from '@santo-y-sena/nucleo/aprobacion-local';
 import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
-import { crearRelevo } from '../../relevo/src/servidor.js';
+import { crearRelevo, type TopesRelevo } from '../../relevo/src/servidor.js';
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import { AlmacenMemoria } from '../src/almacen.js';
 import { buzonDelAgente, bytesControl, infoRelevo, leerEnlace, AVISO_SIN_PRF } from '../src/logica.js';
@@ -75,6 +75,9 @@ function credencialesFalsas(o: OpcionesFalsas = {}) {
 
 // ---------- relevo real ----------
 
+// las pruebas crean muchos buzones desde 127.0.0.1: sin los topes del relevo publico
+const TOPES_PRUEBA: Partial<TopesRelevo> = { buzones: 100_000, creacionesPorIpHora: 1e9, depositosPorIpMin: 1e9 };
+
 let base = '';
 let cerrar: () => Promise<void>;
 let dir = '';
@@ -83,7 +86,7 @@ beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'pwa-prueba-'));
   for (let intento = 0; ; intento++) {
     const puerto = 20000 + Math.floor(Math.random() * 20000);
-    const r = crearRelevo({ datos: join(dir, 'buzones.json'), puerto, dirPwa: dir, vapidPublica: 'VAPIDPUB' });
+    const r = crearRelevo({ datos: join(dir, 'buzones.json'), puerto, dirPwa: dir, vapidPublica: 'VAPIDPUB', topes: TOPES_PRUEBA });
     try {
       await r.escuchar();
       base = `http://127.0.0.1:${puerto}`;
@@ -106,12 +109,11 @@ async function agenteNuevo() {
   const hpke = await hpkeNuevo();
   const ident = firmaNueva();
   const buzon = buzonDelAgente(hpke.publica);
-  const r = await fetch(`${base}/api/buzon`, {
-    method: 'POST',
-    body: JSON.stringify({ id: buzon, tipo: 'ed25519', publica: b64u(ident.publica) }),
-  });
-  expect(r.status).toBe(201);
   let ts = Date.now();
+  const alta = utf8(JSON.stringify({ id: buzon, tipo: 'ed25519', publica: b64u(ident.publica) }));
+  const fAlta = firmar(ident.privada, bytesFirmados('POST', '/api/buzon', ts, alta));
+  const r = await fetch(`${base}/api/buzon`, { method: 'POST', body: ab(alta), headers: { 'x-santo-firma': `${ts}.${b64u(fAlta)}` } });
+  expect(r.status).toBe(201);
   return {
     pk: hpke.publica,
     par: hpke.par,
@@ -397,6 +399,23 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     const antes = cred.registro.gets.length;
     expect(await tel.verGenerada(b64u(id))).toBe('Clave-De-24-Caracteres!!');
     expect(cred.registro.gets.length).toBe(antes + 1);
+  });
+
+  it('registra su buzon (firmado) la primera vez que lee: el relevo borra los que no se leen en 30 dias', async () => {
+    const { almacen, cred, j } = await emparejados();
+    const altas: Array<{ firma: string | null }> = [];
+    const espia: typeof fetch = (url, init) => {
+      if (String(url).endsWith('/api/buzon') && init?.method === 'POST') altas.push({ firma: new Headers(init.headers).get('x-santo-firma') });
+      return fetch(url, init);
+    };
+    // otro Telefono sobre el mismo almacen: como la app al abrirse
+    const otro = new Telefono({ almacen, credenciales: cred.c, base, fetch: espia });
+    await otro.recibir(0);
+    await otro.recibir(0);
+    expect(altas).toHaveLength(1);
+    expect(altas[0]!.firma).toMatch(/^[0-9]+\.[A-Za-z0-9_-]{86}$/);
+    // el buzon sigue siendo el mismo
+    expect((await otro.datosPublicos())?.buzonTel).toBe(j.buzonTel);
   });
 
   it('activa los avisos con la suscripcion firmada', async () => {

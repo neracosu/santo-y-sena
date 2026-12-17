@@ -12,6 +12,7 @@ import {
 import { codificarSolicitud, macEmparejar, transcripcionEmparejar, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
+import { TOPES_PRUEBA } from './fijos/telefono.js';
 import { AlmacenMemoria } from '../../pwa/src/almacen.js';
 import { buzonDelAgente, infoRelevo, leerEnlace } from '../../pwa/src/logica.js';
 import type { Credenciales } from '../../pwa/src/passkey.js';
@@ -69,7 +70,7 @@ beforeAll(async () => {
   dirRelevo = mkdtempSync(join(tmpdir(), 'santo-relevo-'));
   for (let intento = 0; ; intento++) {
     const puerto = 20000 + Math.floor(Math.random() * 20000);
-    const r = crearRelevo({ datos: join(dirRelevo, 'buzones.json'), puerto, dirPwa: dirRelevo });
+    const r = crearRelevo({ datos: join(dirRelevo, 'buzones.json'), puerto, dirPwa: dirRelevo, topes: TOPES_PRUEBA });
     try {
       await r.escuchar();
       base = `http://127.0.0.1:${puerto}`;

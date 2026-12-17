@@ -15,7 +15,7 @@ import {
   infoRelevo, leerEstado, leerMensajeEntrante, vigencia, type Enlace, type Estado, type MensajeEntrante, type TipoControl,
 } from './logica.js';
 import { afirmar, crearPasskey, ErrorPasskey, type Credenciales } from './passkey.js';
-import { ClienteRelevo } from './relevo.js';
+import { ClienteRelevo, ErrorRelevo } from './relevo.js';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 
@@ -83,6 +83,8 @@ export class Telefono {
   /** llavePrf en memoria solo durante el emparejamiento (para abrir K_tel sin otra huella). */
   private prfEmparejo: { llave: CryptoKey; hasta: number } | null = null;
   private cliente: ClienteRelevo | null = null;
+  /** el buzon ya se registro en esta apertura de la app */
+  private registrado = false;
 
   constructor(private readonly d: Dependencias) {
     this.reloj = d.reloj ?? (() => Date.now());
@@ -145,6 +147,7 @@ export class Telefono {
     }
     this.prfEmparejo = null;
     this.cliente = null;
+    this.registrado = false;
     await this.d.almacen.vaciar();
   }
 
@@ -197,6 +200,7 @@ export class Telefono {
 
     const relevo = this.relevo(datos);
     await relevo.crear(pkLecturaP256);
+    this.registrado = true;
     await this.d.almacen.guardar('tel', datos);
     this.prfEmparejo = { llave: llavePrf, hasta: this.reloj() + VIDA_EMPAREJO_MS };
     await this.mandarAlAgente(datos, 'emparejar', armarEmparejar({
@@ -241,7 +245,20 @@ export class Telefono {
   /** Lee el buzon (sondeo largo de `espera` s) y procesa lo que llegue. */
   async recibir(espera: number, senal?: AbortSignal): Promise<Evento[]> {
     const t = await this.datosSeguro();
-    const cuerpos = await this.relevo(t).recibir(espera, senal);
+    // la primera lectura de cada apertura vuelve a registrar el buzon (idempotente): el relevo borra los
+    // que su dueno no lee en 30 dias
+    if (!this.registrado) {
+      await this.relevo(t).crear(t.pkLecturaP256);
+      this.registrado = true;
+    }
+    let cuerpos: unknown[];
+    try {
+      cuerpos = await this.relevo(t).recibir(espera, senal);
+    } catch (e) {
+      // 401: el relevo no conoce el buzon (vencio o perdio sus datos); se registra en la proxima vuelta
+      if (e instanceof ErrorRelevo && e.estado === 401) this.registrado = false;
+      throw e;
+    }
     const eventos: Evento[] = [];
     for (const c of cuerpos) {
       const m = leerMensajeEntrante(c);

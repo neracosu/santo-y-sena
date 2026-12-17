@@ -2,16 +2,24 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
-import { Buzones, type Suscripcion, type Tipo } from './buzones.js';
+import { Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { servirEstatico } from './estaticos.js';
-import { CARGA_PUSH, suscripcionValida, type EnviarPush } from './push.js';
+import { CARGA_PUSH, CARGA_PUSH_GENERADA, suscripcionValida, type EnviarPush } from './push.js';
 
 export const PUERTO_DEFECTO = 3050;
 export const TOPE_MENSAJE = 65536;
 export const MENSAJES_POR_MIN = 60;
 export { VENCE_MAX_MS } from './buzones.js';
 
+/** Topes del relevo publico (ademas de los del almacen): por IP de origen. */
+export interface TopesRelevo extends TopesBuzones {
+  depositosPorIpMin: number;
+  creacionesPorIpHora: number;
+}
+export const TOPES_RELEVO: TopesRelevo = { ...TOPES_BUZONES, depositosPorIpMin: 30, creacionesPorIpHora: 10 };
+
 const ESPERA_MAX_S = 25;
+const PURGA_MS = 60_000;
 const TOPE_CUERPO_PETICION = TOPE_MENSAJE + 1024;
 const TOPE_CUERPO_PUSH = 8192;
 const ID_RE = '[A-Za-z0-9_-]{1,64}';
@@ -24,6 +32,55 @@ export interface OpcionesRelevo {
   push?: EnviarPush;
   /** Clave publica VAPID, para que la PWA se suscriba (GET /api/vapid). */
   vapidPublica?: string;
+  /** Para las pruebas: otros topes. */
+  topes?: Partial<TopesRelevo>;
+}
+
+/**
+ * IP de quien pide. Detras de Apache el par del socket es 127.0.0.1 y la IP real es la ultima de
+ * X-Forwarded-For (la que agrego Apache; las anteriores las pudo poner el cliente). Si el par no es
+ * 127.0.0.1, la cabecera no se cree.
+ */
+export function ipDe(req: IncomingMessage): string {
+  const par = req.socket.remoteAddress ?? '';
+  const local = par === '127.0.0.1' || par === '::ffff:127.0.0.1';
+  const xff = req.headers['x-forwarded-for'];
+  if (local && typeof xff === 'string' && xff.trim() !== '') {
+    const ultima = xff.split(',').at(-1)!.trim();
+    if (ultima !== '' && ultima.length <= 64) return ultima;
+  }
+  return par;
+}
+
+/** Cuenta eventos por clave en una ventana movil. */
+class Ritmo {
+  private readonly m = new Map<string, number[]>();
+  constructor(
+    private readonly tope: number,
+    private readonly ventanaMs: number,
+  ) {}
+
+  /** true si la clave todavia puede (sin contarlo). */
+  puede(k: string, ahora: number): boolean {
+    const marcas = (this.m.get(k) ?? []).filter((t) => t > ahora - this.ventanaMs);
+    if (marcas.length === 0) this.m.delete(k);
+    else this.m.set(k, marcas);
+    return marcas.length < this.tope;
+  }
+
+  contar(k: string, ahora: number): void {
+    const marcas = this.m.get(k) ?? [];
+    marcas.push(ahora);
+    this.m.set(k, marcas);
+  }
+
+  olvidar(k: string): void {
+    this.m.delete(k);
+  }
+
+  limpiar(ahora: number): void {
+    for (const [k, marcas] of this.m) if (!marcas.some((t) => t > ahora - this.ventanaMs)) this.m.delete(k);
+  }
 }
 
 class Excede extends Error {}
@@ -71,20 +128,45 @@ function tamano(cuerpo: unknown): number {
 
 export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cerrar(): Promise<void> } {
   const reloj = o.reloj ?? (() => Date.now());
-  const buzones = new Buzones(o.datos, reloj);
+  const topes: TopesRelevo = { ...TOPES_RELEVO, ...o.topes };
+  const buzones = new Buzones(o.datos, reloj, topes);
   const usadas = new Usadas();
-  const ritmo = new Map<string, number[]>();
+  const ritmo = new Ritmo(MENSAJES_POR_MIN, 60_000);
+  const porIp = new Ritmo(topes.depositosPorIpMin, 60_000);
+  const creacionesPorIp = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
   const esperas = new Map<string, Set<() => void>>();
+  let ultimaPurga = reloj();
 
-  const despertar = (id: string) => {
-    for (const f of [...(esperas.get(id) ?? [])]) f();
+  // borra lo vencido y los buzones abandonados (30 dias sin lectura del dueno)
+  const purgar = () => {
+    const ahora = reloj();
+    ultimaPurga = ahora;
+    ritmo.limpiar(ahora);
+    porIp.limpiar(ahora);
+    creacionesPorIp.limpiar(ahora);
+    let borrados: string[];
+    try {
+      borrados = buzones.purgar();
+    } catch {
+      // disco lleno o similar: se reintenta en la siguiente vuelta
+      return;
+    }
+    for (const id of borrados) {
+      usadas.olvidar(id);
+      ritmo.olvidar(id);
+      despertar(id);
+    }
   };
 
-  const avisarPush = (id: string, sub: Suscripcion) => {
+  function despertar(id: string): void {
+    for (const f of [...(esperas.get(id) ?? [])]) f();
+  }
+
+  const avisarPush = (id: string, sub: Suscripcion, carga: string) => {
     if (!o.push) return;
     let p: Promise<void>;
     try {
-      p = Promise.resolve(o.push(sub, CARGA_PUSH));
+      p = Promise.resolve(o.push(sub, carga));
     } catch {
       return;
     }
@@ -102,9 +184,10 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
     const ahora = reloj();
     if (!b || !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(b.tipo as Tipo, b.publica, f, metodo, ruta, cuerpo) || !usadas.usar(id, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora)) {
-      json(res, 401, { error: 'Firma no valida.' });
+      json(res, 401, { error: 'Firma no válida.' });
       return false;
     }
+    buzones.leido(id);
     return true;
   };
 
@@ -116,7 +199,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     const query = q < 0 ? '' : cruda.slice(q + 1);
 
     if (ruta === '/app' || ruta.startsWith('/app/')) {
-      if (metodo !== 'GET' && metodo !== 'HEAD') return json(res, 405, { error: 'Metodo no permitido.' });
+      if (metodo !== 'GET' && metodo !== 'HEAD') return json(res, 405, { error: 'Método no permitido.' });
       return servirEstatico(o.dirPwa, ruta, res, metodo === 'HEAD');
     }
 
@@ -125,57 +208,74 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       return o.vapidPublica ? json(res, 200, { publica: o.vapidPublica }) : json(res, 404, { error: 'No encontrado.' });
     }
 
+    if (reloj() - ultimaPurga >= PURGA_MS) purgar();
+
     if (ruta === '/api/buzon' && metodo === 'POST') {
       const cuerpo = await leerCuerpo(req, 1024);
       let j: { id?: unknown; tipo?: unknown; publica?: unknown };
       try {
         j = JSON.parse(cuerpo.toString('utf8'));
       } catch {
-        return json(res, 400, { error: 'Cuerpo no valido.' });
+        return json(res, 400, { error: 'Cuerpo no válido.' });
       }
       if (
         typeof j.id !== 'string' || !new RegExp(`^${ID_RE}$`).test(j.id) ||
         (j.tipo !== 'ed25519' && j.tipo !== 'p256') ||
         typeof j.publica !== 'string' || !llaveValida(j.tipo, j.publica)
-      ) return json(res, 400, { error: 'Datos del buzon no validos.' });
+      ) return json(res, 400, { error: 'Datos del buzón no válidos.' });
+      // solo quien tiene la privada registra un buzon: firma de la llave que se registra (11.8)
+      const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
+      const ahora = reloj();
+      if (
+        !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(j.tipo, j.publica, f, 'POST', ruta, cuerpo) ||
+        !usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)
+      ) return json(res, 401, { error: 'Firma no válida.' });
+      const existe = buzones.obtener(j.id) !== undefined;
+      const ip = ipDe(req);
+      if (!existe && !creacionesPorIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.' });
       const r = buzones.crear(j.id, j.tipo, j.publica);
-      if (r === 'conflicto') return json(res, 409, { error: 'El buzon ya existe con otra llave.' });
+      if (r === 'conflicto') return json(res, 409, { error: 'El buzón ya existe con otra llave.' });
       if (r === 'tope') return json(res, 429, { error: 'Hay demasiados buzones.' });
+      if (!existe) creacionesPorIp.contar(ip, ahora);
       return json(res, 201, { ok: true });
     }
 
     const m = new RegExp(`^/api/buzon/(${ID_RE})(?:/(mensajes|push))?$`).exec(ruta);
     if (!m) return json(res, 404, { error: 'No encontrado.' });
     const id = m[1]!;
+    const ruido = { error: 'No existe ese buzón.' };
     const sub = m[2];
 
     if (sub === 'mensajes' && metodo === 'POST') {
       const cuerpo = await leerCuerpo(req, TOPE_CUERPO_PETICION);
-      if (!buzones.obtener(id)) return json(res, 404, { error: 'No existe ese buzon.' });
+      // sin firma: solo a un buzon que su dueno registro
+      if (!buzones.obtener(id)) return json(res, 404, ruido);
       let j: { cuerpo?: unknown };
       try {
         j = JSON.parse(cuerpo.toString('utf8'));
       } catch {
-        return json(res, 400, { error: 'Cuerpo no valido.' });
+        return json(res, 400, { error: 'Cuerpo no válido.' });
       }
       const c = j.cuerpo;
-      if (typeof c !== 'string' && (typeof c !== 'object' || c === null)) return json(res, 400, { error: 'Cuerpo no valido.' });
+      if (typeof c !== 'string' && (typeof c !== 'object' || c === null)) return json(res, 400, { error: 'Cuerpo no válido.' });
       if (tamano(c) > TOPE_MENSAJE) return json(res, 413, { error: 'El mensaje es demasiado grande.' });
       const ahora = reloj();
-      const marcas = (ritmo.get(id) ?? []).filter((t) => t > ahora - 60_000);
-      if (marcas.length >= MENSAJES_POR_MIN) {
-        ritmo.set(id, marcas);
-        return json(res, 429, { error: 'Demasiados mensajes por minuto.' });
-      }
+      const ip = ipDe(req);
+      if (!porIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados mensajes desde tu conexión; espera un minuto.' });
+      if (!ritmo.puede(id, ahora)) return json(res, 429, { error: 'Demasiados mensajes por minuto.' });
       const r = buzones.dejar(id, c);
-      if (r === 'lleno') return json(res, 429, { error: 'El buzon esta lleno.' });
-      if (r === 'nada') return json(res, 404, { error: 'No existe ese buzon.' });
-      marcas.push(ahora);
-      ritmo.set(id, marcas);
+      if (r === 'lleno') return json(res, 429, { error: 'El buzón está lleno.' });
+      if (r === 'lleno-total') return json(res, 503, { error: 'El relevo está lleno; vuelve a intentar más tarde.' });
+      if (r === 'nada') return json(res, 404, ruido);
+      porIp.contar(ip, ahora);
+      ritmo.contar(id, ahora);
       json(res, 202, { ok: true });
       despertar(id);
+      // el aviso push sale solo por lo que pide atencion: una solicitud o una clave generada (el `t` va en claro)
+      const t = typeof c === 'object' ? (c as { t?: unknown }).t : undefined;
+      const carga = t === 'solicitud' ? CARGA_PUSH : t === 'generada' ? CARGA_PUSH_GENERADA : null;
       const sus = buzones.obtener(id)?.push;
-      if (sus) avisarPush(id, sus);
+      if (sus && carga) avisarPush(id, sus, carga);
       return;
     }
 
@@ -225,9 +325,9 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       try {
         j = JSON.parse(cuerpo.toString('utf8'));
       } catch {
-        return json(res, 400, { error: 'Cuerpo no valido.' });
+        return json(res, 400, { error: 'Cuerpo no válido.' });
       }
-      if (!suscripcionValida(j.suscripcion)) return json(res, 400, { error: 'Suscripcion no valida.' });
+      if (!suscripcionValida(j.suscripcion)) return json(res, 400, { error: 'Suscripción no válida.' });
       const s = j.suscripcion;
       buzones.fijarPush(id, { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } });
       return json(res, 204);
@@ -237,13 +337,13 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!autenticar(req, res, id, 'DELETE', ruta, Buffer.alloc(0))) return;
       buzones.borrar(id);
       usadas.olvidar(id);
-      ritmo.delete(id);
+      ritmo.olvidar(id);
       json(res, 204);
       despertar(id);
       return;
     }
 
-    return json(res, 405, { error: 'Metodo no permitido.' });
+    return json(res, 405, { error: 'Método no permitido.' });
   };
 
   const servidor: Server = createServer((req, res) => {
@@ -271,13 +371,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         servidor.once('error', mal);
         servidor.listen(o.puerto, '127.0.0.1', () => {
           servidor.off('error', mal);
-          purga = setInterval(() => {
-            try {
-              buzones.purgar();
-            } catch {
-              // disco lleno o similar: se reintenta en la siguiente vuelta
-            }
-          }, 60_000);
+          purga = setInterval(purgar, PURGA_MS);
           purga.unref();
           ok();
         });

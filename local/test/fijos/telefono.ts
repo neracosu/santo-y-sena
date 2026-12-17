@@ -5,10 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { azar, hmacSha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { autenticadorNuevo } from '../../../nucleo/test/fijos/autenticador.js';
-import { crearRelevo } from '../../../relevo/src/servidor.js';
+import { crearRelevo, type TopesRelevo } from '../../../relevo/src/servidor.js';
 import { AlmacenMemoria } from '../../../pwa/src/almacen.js';
 import type { Credenciales } from '../../../pwa/src/passkey.js';
 import { Telefono } from '../../../pwa/src/telefono.js';
+
+/** Las pruebas crean muchos buzones y mensajes desde 127.0.0.1: sin los topes del relevo publico. */
+export const TOPES_PRUEBA: Partial<TopesRelevo> = { buzones: 100_000, mensajes: 1000, creacionesPorIpHora: 1e9, depositosPorIpMin: 1e9 };
 
 const ab = (b: Bytes) => b.slice().buffer as ArrayBuffer;
 const bytes = (x: BufferSource): Bytes =>
@@ -64,7 +67,7 @@ export async function relevoDePrueba(): Promise<{ base: string; cerrar: () => Pr
   const dir = mkdtempSync(join(tmpdir(), 'santo-relevo-'));
   for (let intento = 0; ; intento++) {
     const puerto = 20000 + Math.floor(Math.random() * 20000);
-    const r = crearRelevo({ datos: join(dir, 'buzones.json'), puerto, dirPwa: dir });
+    const r = crearRelevo({ datos: join(dir, 'buzones.json'), puerto, dirPwa: dir, topes: TOPES_PRUEBA });
     try {
       await r.escuchar();
       return {

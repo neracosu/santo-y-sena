@@ -5,8 +5,27 @@ import { suscripcionValida } from './push.js';
 import { dirname, basename, join } from 'node:path';
 
 export const VENCE_MAX_MS = 86_400_000;
-export const TOPE_BUZONES = 10_000;
-export const TOPE_PENDIENTES = 200;
+
+/**
+ * Topes del almacen: el relevo es publico y corre en un VPS compartido, asi que el disco que puede ocupar
+ * queda acotado (64 x 256 KiB = 16 MiB). Un buzon que su dueno no lee en 30 dias se borra.
+ */
+export interface TopesBuzones {
+  buzones: number;
+  mensajes: number;
+  bytesBuzon: number;
+  bytesTotal: number;
+  inactivoMs: number;
+}
+export const TOPES_BUZONES: TopesBuzones = {
+  buzones: 64,
+  mensajes: 50,
+  bytesBuzon: 262_144,
+  bytesTotal: 16_777_216,
+  inactivoMs: 30 * 86_400_000,
+};
+// la hora de lectura se guarda en disco solo si avanzo al menos esto (no se reescribe el archivo en cada sondeo)
+const LEIDO_GUARDAR_MS = 3_600_000;
 
 export type Tipo = 'ed25519' | 'p256';
 
@@ -18,6 +37,8 @@ export interface Mensaje {
   n: number;
   cuerpo: unknown;
   creado: number;
+  /** bytes del cuerpo en JSON */
+  bytes: number;
 }
 export interface Buzon {
   tipo: Tipo;
@@ -25,23 +46,47 @@ export interface Buzon {
   push: Suscripcion | null;
   siguiente: number;
   mensajes: Mensaje[];
+  /** ultima vez que el dueno lo creo o lo leyo (ms) */
+  leido: number;
+}
+
+function bytesDe(cuerpo: unknown): number {
+  return Buffer.byteLength(typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo));
 }
 
 export class Buzones {
   private mapa = new Map<string, Buzon>();
+  private total = 0;
+  private readonly topes: TopesBuzones;
 
   constructor(
     private ruta: string,
     private reloj: () => number,
+    topes: Partial<TopesBuzones> = {},
   ) {
+    this.topes = { ...TOPES_BUZONES, ...topes };
     if (existsSync(ruta)) {
       const j = JSON.parse(readFileSync(ruta, 'utf8')) as { buzones?: Record<string, Buzon> };
+      const ahora = this.reloj();
       for (const [id, b] of Object.entries(j.buzones ?? {})) {
         if (b.push && !suscripcionValida(b.push)) b.push = null;
+        // archivos de antes de los topes: sin hora de lectura cuenta desde ahora
+        if (typeof b.leido !== 'number') b.leido = ahora;
+        for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
         this.mapa.set(id, b);
       }
+      this.recontar();
       this.purgar();
     }
+  }
+
+  private recontar(): void {
+    this.total = 0;
+    for (const b of this.mapa.values()) for (const m of b.mensajes) this.total += m.bytes;
+  }
+
+  private static bytesBuzon(b: Buzon): number {
+    return b.mensajes.reduce((a, m) => a + m.bytes, 0);
   }
 
   obtener(id: string): Buzon | undefined {
@@ -50,9 +95,14 @@ export class Buzones {
 
   crear(id: string, tipo: Tipo, publica: string, persistir = true): 'creado' | 'conflicto' | 'tope' {
     const b = this.mapa.get(id);
-    if (b) return b.tipo === tipo && b.publica === publica ? 'creado' : 'conflicto';
-    if (this.mapa.size >= TOPE_BUZONES) return 'tope';
-    this.mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [] });
+    if (b) {
+      if (b.tipo !== tipo || b.publica !== publica) return 'conflicto';
+      // volver a registrarlo con su llave cuenta como lectura del dueno
+      this.leido(id);
+      return 'creado';
+    }
+    if (this.mapa.size >= this.topes.buzones) return 'tope';
+    this.mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [], leido: this.reloj() });
     if (persistir) {
       try {
         this.guardar();
@@ -64,22 +114,44 @@ export class Buzones {
     return 'creado';
   }
 
-  dejar(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'nada' {
+  dejar(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'lleno-total' | 'nada' {
     const b = this.mapa.get(id);
     if (!b) return 'nada';
     this.vencidos(b);
-    if (b.mensajes.length >= TOPE_PENDIENTES) return 'lleno';
+    const bytes = bytesDe(cuerpo);
+    if (b.mensajes.length >= this.topes.mensajes || Buzones.bytesBuzon(b) + bytes > this.topes.bytesBuzon) return 'lleno';
+    if (this.total + bytes > this.topes.bytesTotal) {
+      // puede que lo ocupado sea de mensajes vencidos de otros buzones
+      this.purgarMensajes();
+      if (this.total + bytes > this.topes.bytesTotal) return 'lleno-total';
+    }
     const antes = b.mensajes;
     const sig = b.siguiente;
-    b.mensajes = [...antes, { n: b.siguiente++, cuerpo, creado: this.reloj() }];
+    b.mensajes = [...antes, { n: b.siguiente++, cuerpo, creado: this.reloj(), bytes }];
+    this.total += bytes;
     try {
       this.guardar();
     } catch (e) {
       b.mensajes = antes;
       b.siguiente = sig;
+      this.total -= bytes;
       throw e;
     }
     return 'ok';
+  }
+
+  /** El dueno se presento (lectura firmada o registro): el buzon no vence por inactividad. */
+  leido(id: string): void {
+    const b = this.mapa.get(id);
+    if (!b) return;
+    const antes = b.leido;
+    b.leido = this.reloj();
+    if (b.leido - antes < LEIDO_GUARDAR_MS) return;
+    try {
+      this.guardar();
+    } catch {
+      // queda en memoria; se guarda con el proximo cambio
+    }
   }
 
   /** Entrega y borra lo vigente. */
@@ -90,11 +162,14 @@ export class Buzones {
     const salida = b.mensajes.map((m) => ({ n: m.n, cuerpo: m.cuerpo }));
     if (b.mensajes.length > 0) {
       const antes = b.mensajes;
+      const liberados = Buzones.bytesBuzon(b);
       b.mensajes = [];
+      this.total -= liberados;
       try {
         this.guardar();
       } catch (e) {
         b.mensajes = antes;
+        this.total += liberados;
         throw e;
       }
     }
@@ -125,28 +200,56 @@ export class Buzones {
     const b = this.mapa.get(id);
     if (!b) return;
     this.mapa.delete(id);
+    this.recontar();
     try {
       this.guardar();
     } catch (e) {
       this.mapa.set(id, b);
+      this.recontar();
       throw e;
     }
   }
 
-  purgar(): void {
-    // si guardar falla, lo vencido queda filtrado en memoria (nunca se entrega) y se reintenta luego
+  // quita los mensajes vencidos de todos los buzones; true si quito alguno
+  private purgarMensajes(): boolean {
     let cambio = false;
     for (const b of this.mapa.values()) {
       const antes = b.mensajes.length;
       this.vencidos(b);
       if (b.mensajes.length !== antes) cambio = true;
     }
+    return cambio;
+  }
+
+  /**
+   * Quita los mensajes vencidos y los buzones que su dueno no lee hace mas de 30 dias. Devuelve los ids de
+   * los buzones borrados.
+   */
+  purgar(): string[] {
+    // si guardar falla, lo vencido queda filtrado en memoria (nunca se entrega) y se reintenta luego
+    let cambio = this.purgarMensajes();
+    const ahora = this.reloj();
+    const borrados: string[] = [];
+    for (const [id, b] of this.mapa) {
+      if (ahora - b.leido > this.topes.inactivoMs) {
+        this.mapa.delete(id);
+        borrados.push(id);
+      }
+    }
+    if (borrados.length > 0) {
+      cambio = true;
+      this.recontar();
+    }
     if (cambio) this.guardar();
+    return borrados;
   }
 
   private vencidos(b: Buzon): void {
     const ahora = this.reloj();
-    b.mensajes = b.mensajes.filter((m) => ahora - m.creado <= VENCE_MAX_MS);
+    const quedan = b.mensajes.filter((m) => ahora - m.creado <= VENCE_MAX_MS);
+    if (quedan.length === b.mensajes.length) return;
+    for (const m of b.mensajes) if (ahora - m.creado > VENCE_MAX_MS) this.total -= m.bytes;
+    b.mensajes = quedan;
   }
 
   /** Temporal + fsync + rename, modo 600. */

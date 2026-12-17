@@ -58,12 +58,17 @@ export class ClienteRelevo {
     return r;
   }
 
-  /** Crea el buzon con su duena (SEC1 sin comprimir, 65 bytes). */
+  /**
+   * Registra el buzon con su duena (SEC1 sin comprimir, 65 bytes), firmado con ella. Idempotente: volver a
+   * registrarlo cuenta como lectura y evita que venza por inactividad.
+   */
   async crear(publicaP256: Bytes): Promise<void> {
+    const cuerpo = enc.encode(JSON.stringify({ id: this.o.buzon, tipo: 'p256', publica: b64u(publicaP256) }));
+    const firma = await this.firmado('POST', '/api/buzon', cuerpo);
     const r = await this.pedir('/api/buzon', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: this.o.buzon, tipo: 'p256', publica: b64u(publicaP256) }),
+      headers: { 'content-type': 'application/json', 'x-santo-firma': firma },
+      body: cuerpo.slice().buffer as ArrayBuffer,
     });
     if (r.status !== 201) throw new ErrorRelevo(r.status);
   }

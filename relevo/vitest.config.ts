@@ -2,7 +2,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  test: { include: ['test/**/*.test.ts'] },
+  // cada escritura del almacen hace fsync: con disco ocupado algunas pruebas tardan mas de 5 s
+  test: { include: ['test/**/*.test.ts'], testTimeout: 30_000 },
   resolve: {
     // en produccion el export "default" de nucleo apunta a dist/ (compilado);
     // las pruebas corren desde la fuente sin necesitar ese build

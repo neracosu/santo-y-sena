@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { Buzones } from '../src/buzones.js';
-import { VENCE_MAX_MS } from '../src/buzones.js';
+import { TOPES_BUZONES, VENCE_MAX_MS } from '../src/buzones.js';
 
 function nuevo(reloj: { t: number }, ruta?: string) {
   const r = ruta ?? join(mkdtempSync(join(tmpdir(), 'bz-')), 'b.json');
@@ -44,16 +44,59 @@ describe('buzones', () => {
     expect(readFileSync(ruta, 'utf8')).toContain('"K"');
   });
 
-  it('tope de 200 pendientes y de 10000 buzones', () => {
+  it('topes: 64 buzones, 50 mensajes y 256 KiB por buzon, 16 MiB en total', () => {
+    expect(TOPES_BUZONES).toEqual({ buzones: 64, mensajes: 50, bytesBuzon: 262_144, bytesTotal: 16_777_216, inactivoMs: 30 * 86_400_000 });
     const rel = { t: 1000 };
     const { b } = nuevo(rel);
     b.crear('a', 'ed25519', 'K');
-    for (let i = 0; i < 200; i++) rel.t += 1, expect(b.dejar('a', { t: 'x' })).toBe('ok');
+    for (let i = 0; i < 50; i++) expect(b.dejar('a', { t: 'x' })).toBe('ok');
     expect(b.dejar('a', { t: 'x' })).toBe('lleno');
+    // por bytes: 4 de 60 KiB caben (240 KiB), el quinto no
+    b.crear('g', 'ed25519', 'K');
+    const grande = 'a'.repeat(60 * 1024);
+    for (let i = 0; i < 4; i++) expect(b.dejar('g', grande)).toBe('ok');
+    expect(b.dejar('g', grande)).toBe('lleno');
+    expect(b.dejar('g', 'chico')).toBe('ok');
+    // al tomar se liberan los bytes
+    b.tomar('g');
+    expect(b.dejar('g', grande)).toBe('ok');
     const c = nuevo(rel).b;
-    for (let i = 0; i < 10000; i++) c.crear('m' + i, 'ed25519', 'K', false);
+    for (let i = 0; i < 64; i++) expect(c.crear('m' + i, 'ed25519', 'K', false)).toBe('creado');
     expect(c.crear('otro', 'ed25519', 'K')).toBe('tope');
-  }, 60_000);
+    // el que ya existe con la misma llave se confirma aunque este el tope
+    expect(c.crear('m0', 'ed25519', 'K')).toBe('creado');
+  });
+
+  it('tope global de bytes', () => {
+    const rel = { t: 1000 };
+    const { b } = nuevo(rel);
+    const b2 = new Buzones(join(mkdtempSync(join(tmpdir(), 'bz-')), 'b.json'), () => rel.t, { bytesTotal: 100_000 });
+    void b;
+    b2.crear('a', 'ed25519', 'K');
+    b2.crear('c', 'ed25519', 'K');
+    expect(b2.dejar('a', 'x'.repeat(60_000))).toBe('ok');
+    expect(b2.dejar('c', 'x'.repeat(60_000))).toBe('lleno-total');
+    b2.tomar('a');
+    expect(b2.dejar('c', 'x'.repeat(60_000))).toBe('ok');
+  });
+
+  it('un buzon sin lectura de su dueno en 30 dias vence; leer lo mantiene', () => {
+    const rel = { t: 1000 };
+    const { b, ruta } = nuevo(rel);
+    b.crear('viejo', 'ed25519', 'K');
+    b.crear('vivo', 'ed25519', 'K');
+    rel.t += 20 * 86_400_000;
+    b.leido('vivo');
+    rel.t += 10 * 86_400_000 + 1;
+    expect(b.purgar()).toEqual(['viejo']);
+    expect(b.obtener('viejo')).toBeUndefined();
+    expect(b.obtener('vivo')).toBeDefined();
+    // persiste la hora de lectura: tras recargar, vivo sigue y vence a los 30 dias de su ultima lectura
+    const b2 = new Buzones(ruta, () => rel.t);
+    expect(b2.obtener('vivo')).toBeDefined();
+    rel.t += 20 * 86_400_000;
+    expect(b2.purgar()).toEqual(['vivo']);
+  });
 
   it('si guardar falla, la memoria queda como estaba (dejar, tomar, crear)', () => {
     const rel = { t: 1000 };

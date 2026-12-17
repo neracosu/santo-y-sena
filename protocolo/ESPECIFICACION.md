@@ -640,6 +640,19 @@ mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`,
   reloj y cada firma **una sola vez** por buzón. El método
   empieza por una letra ASCII y `uint64_be(ts)` de un tiempo actual empieza por `0x00`: las dos firmas de la llave de
   lectura que llevan esta etiqueta no se confunden, y la de un rechazo (32 bytes sin etiqueta) tampoco.
+- **Registro del buzón.** Un buzón existe solo si su dueño lo registró: `POST /api/buzon` con el cuerpo
+  `{"id", "tipo": "ed25519" | "p256", "publica"}` y la cabecera `x-santo-firma` de **esa misma llave** sobre
+  `"SyS v1 relevo" ‖ "POST" ‖ "/api/buzon" ‖ uint64_be(ts) ‖ SHA-256(cuerpo)` (las mismas reglas de `ts` y de un
+  solo uso). Registrar otra vez con la misma llave responde `201`; con otra, `409`. Dejar un mensaje (sin firma)
+  en un buzón que no existe responde `404`. El agente registra el suyo antes de mostrar el enlace y cada vez que
+  empieza a escuchar; el teléfono, al emparejar y en la primera lectura de cada apertura de la app.
+- **Topes del relevo** (es público y comparte el VPS): 64 buzones; por buzón, 50 mensajes, 256 KiB y 60 mensajes
+  por minuto; 16 MiB entre todos; por IP de origen, 30 mensajes por minuto y 10 buzones nuevos por hora (detrás
+  de Apache la IP es la última de `X-Forwarded-For`, que solo se cree si el par del socket es `127.0.0.1`). Un buzón
+  que su dueño no lee (ni registra) en **30 días** se borra.
+- **Aviso push.** El relevo manda el aviso solo cuando llega una `solicitud` (carga `{"t":"hay-algo"}`, «Hay algo
+  que aprobar») o una `generada` (carga `{"t":"generada"}`, «Llegó una clave generada»); lo distingue por el `t`
+  en claro. `estado`, `resuelta` y `ktel` no avisan.
 
 ### 11.9 Bóveda v2
 
@@ -669,8 +682,9 @@ llave_tel        = K_tel                                       (32 bytes, direct
 ### 11.10 Lo que ve el relevo y lo que no cubre
 
 El relevo ve los ids de los buzones, tamaños y horas de los mensajes, `pkLecturaP256`, la clave Ed25519 del agente,
-las suscripciones de Web Push y los `id` de `resuelta`. No ve el detalle de las solicitudes, `K_tel`, `DK`, las
-credenciales, la clave generada ni el código de emparejamiento. El aviso push solo dice «Hay algo que aprobar».
+las suscripciones de Web Push, los `id` de `resuelta`, el tipo `t` de cada mensaje, la IP de quien deja o lee y
+cuándo lee cada dueño. No ve el detalle de las solicitudes, `K_tel`, `DK`, las credenciales, la clave generada ni
+el código de emparejamiento. El aviso push solo dice «Hay algo que aprobar» (o «Llegó una clave generada»).
 
 No cubre:
 

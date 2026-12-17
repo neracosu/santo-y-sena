@@ -142,14 +142,18 @@ export class ClienteRelevo {
     }
   }
 
-  /** Crea el buzon del agente (idempotente: con la misma llave el relevo responde 201). */
+  /**
+   * Registra el buzon del agente, firmado con su llave (idempotente: con la misma llave el relevo responde
+   * 201 y cuenta como lectura del dueno).
+   */
   async asegurarBuzon(): Promise<void> {
+    const cuerpo = utf8(JSON.stringify({ id: this.ident.buzon, tipo: 'ed25519', publica: b64u(this.ident.firma.publica) }));
     const r = await this.pedido(
       '/api/buzon',
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: this.ident.buzon, tipo: 'ed25519', publica: b64u(this.ident.firma.publica) }),
+        headers: { 'content-type': 'application/json', 'x-santo-firma': this.firmado('POST', '/api/buzon', cuerpo) },
+        body: Buffer.from(cuerpo),
       },
       LIMITE_PEDIDO_MS,
     );

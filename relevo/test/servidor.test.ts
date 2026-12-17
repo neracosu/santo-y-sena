@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { crearRelevo } from '../src/servidor.js';
+import { crearRelevo, TOPES_RELEVO, type TopesRelevo } from '../src/servidor.js';
 import { p256 } from '@noble/curves/nist.js';
 import { b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { symlinkSync } from 'node:fs';
@@ -16,7 +16,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function levantar(extra: { reloj?: { t: number }; datos?: string; pushes?: unknown[]; fallo?: number } = {}) {
+async function levantar(extra: { reloj?: { t: number }; datos?: string; pushes?: unknown[]; fallo?: number; topes?: Partial<TopesRelevo> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rl-'));
   const dirPwa = join(dir, 'dist');
   mkdirSync(dirPwa);
@@ -31,6 +31,7 @@ async function levantar(extra: { reloj?: { t: number }; datos?: string; pushes?:
     puerto,
     dirPwa,
     reloj: () => reloj.t,
+    ...(extra.topes ? { topes: extra.topes } : {}),
     push: async (sub, carga) => {
       pushes.push({ sub, carga });
       if (extra.fallo) throw Object.assign(new Error('x'), { statusCode: extra.fallo });
@@ -39,17 +40,21 @@ async function levantar(extra: { reloj?: { t: number }; datos?: string; pushes?:
   await r.escuchar();
   cierres.push(() => r.cerrar());
   const base = `http://127.0.0.1:${puerto}`;
+  baseReloj = { base, reloj };
   return { base, reloj, datos, dir, puerto, pushes, r };
 }
 
-async function crear(base: string, id: string, d: Dueno) {
-  return fetch(`${base}/api/buzon`, {
-    method: 'POST',
-    body: JSON.stringify({ id, tipo: d.tipo, publica: d.publica }),
-  });
+let tsCrear = 0;
+async function crear(base: string, id: string, d: Dueno, ts = 0, cabeceras: Record<string, string> = {}) {
+  const cuerpo = JSON.stringify({ id, tipo: d.tipo, publica: d.publica });
+  // el reloj del relevo de las pruebas es fijo o Date.now(): se firma con el que corresponda
+  const t = ts || (base === baseReloj?.base ? baseReloj.reloj.t + ++tsCrear : Date.now() + ++tsCrear);
+  const f = await d.firmar('POST', '/api/buzon', t, cuerpo);
+  return fetch(`${base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f, ...cabeceras } });
 }
-async function dejar(base: string, id: string, cuerpo: unknown) {
-  return fetch(`${base}/api/buzon/${id}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo }) });
+let baseReloj: { base: string; reloj: { t: number } } | undefined;
+async function dejar(base: string, id: string, cuerpo: unknown, cabeceras: Record<string, string> = {}) {
+  return fetch(`${base}/api/buzon/${id}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo }), headers: cabeceras });
 }
 async function leer(s: { base: string; reloj: { t: number } }, id: string, d: Dueno, espera = 0, ts = s.reloj.t) {
   const ruta = `/api/buzon/${id}/mensajes`;
@@ -91,7 +96,7 @@ describe('relevo', () => {
   });
 
   it('mensaje de 65537 bytes da 413 y el 61 en un minuto da 429', async () => {
-    const s = await levantar();
+    const s = await levantar({ topes: { depositosPorIpMin: 1000, mensajes: 1000 } });
     const d = duenoEd();
     await crear(s.base, 'm1', d);
     expect((await dejar(s.base, 'm1', 'a'.repeat(65537))).status).toBe(413);
@@ -163,11 +168,29 @@ describe('relevo', () => {
     const r = await fetch(`${s.base}${ruta}`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
     expect(r.status).toBe(204);
     s.reloj.t += 1;
-    await dejar(s.base, 'p1', { t: 'x', enc: 'secreto', ct: 'secreto' });
+    await dejar(s.base, 'p1', { t: 'solicitud', enc: 'secreto', ct: 'secreto' });
     await new Promise((r) => setTimeout(r, 50));
     expect(pushes.length).toBe(1);
     expect(pushes[0]!.carga).toBe('{"t":"hay-algo"}');
     expect(pushes[0]!.sub).toEqual(sub);
+  });
+
+  it('el push sale solo por una solicitud (y por una clave generada, con su propia carga)', async () => {
+    const pushes: Array<{ sub: unknown; carga: string }> = [];
+    const s = await levantar({ pushes });
+    const d = duenoEd();
+    await crear(s.base, 'p3', d);
+    const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } } });
+    const f = await d.firmar('PUT', '/api/buzon/p3/push', s.reloj.t, cuerpo);
+    expect((await fetch(`${s.base}/api/buzon/p3/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } })).status).toBe(204);
+    for (const t of ['estado', 'resuelta', 'ktel', 'otro']) expect((await dejar(s.base, 'p3', { t, id: 'x' })).status).toBe(202);
+    expect((await dejar(s.base, 'p3', 'texto')).status).toBe(202);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(pushes).toEqual([]);
+    expect((await dejar(s.base, 'p3', { t: 'generada', id: 'x', enc: 'e', ct: 'c' })).status).toBe(202);
+    expect((await dejar(s.base, 'p3', { t: 'solicitud', enc: 'e', ct: 'c' })).status).toBe(202);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(pushes.map((p) => p.carga)).toEqual(['{"t":"generada"}', '{"t":"hay-algo"}']);
   });
 
   it('push que da 410 elimina la suscripcion', async () => {
@@ -178,10 +201,10 @@ describe('relevo', () => {
     const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } } });
     const f = await d.firmar('PUT', '/api/buzon/p2/push', s.reloj.t, cuerpo);
     await fetch(`${s.base}/api/buzon/p2/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
-    await dejar(s.base, 'p2', { t: 'x' });
+    await dejar(s.base, 'p2', { t: 'solicitud' });
     await new Promise((r) => setTimeout(r, 50));
     s.reloj.t += 10;
-    await dejar(s.base, 'p2', { t: 'x' });
+    await dejar(s.base, 'p2', { t: 'solicitud' });
     await new Promise((r) => setTimeout(r, 50));
     expect(pushes.length).toBe(1);
   });
@@ -195,6 +218,94 @@ describe('relevo', () => {
     expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE' })).status).toBe(401);
     expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
     expect((await dejar(s.base, 'd1', { t: 'x' })).status).toBe(404);
+  });
+
+  it('crear exige la firma de la llave que se registra', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    const cuerpo = JSON.stringify({ id: 'c1', tipo: d.tipo, publica: d.publica });
+    // sin firma
+    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo })).status).toBe(401);
+    // firmada por otra llave
+    const otra = await duenoP256();
+    const f1 = await otra.firmar('POST', '/api/buzon', s.reloj.t, cuerpo);
+    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f1 } })).status).toBe(401);
+    // firmada sobre otro cuerpo
+    const f2 = await d.firmar('POST', '/api/buzon', s.reloj.t, cuerpo + ' ');
+    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f2 } })).status).toBe(401);
+    // fuera de ventana
+    const f3 = await d.firmar('POST', '/api/buzon', s.reloj.t - 121_000, cuerpo);
+    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f3 } })).status).toBe(401);
+    expect((await dejar(s.base, 'c1', { t: 'x' })).status).toBe(404);
+    // bien firmada: se crea; repetir la misma firma no vale
+    const f4 = await d.firmar('POST', '/api/buzon', s.reloj.t, cuerpo);
+    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f4 } })).status).toBe(201);
+    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f4 } })).status).toBe(401);
+    expect((await dejar(s.base, 'c1', { t: 'x' })).status).toBe(202);
+  });
+
+  it('topes por defecto del relevo', () => {
+    expect(TOPES_RELEVO).toMatchObject({ buzones: 64, mensajes: 50, bytesBuzon: 262_144, bytesTotal: 16_777_216, depositosPorIpMin: 30 });
+  });
+
+  it('64 buzones como mucho y el buzon lleno da 429 con acentos', async () => {
+    const s = await levantar({ topes: { creacionesPorIpHora: 1000, depositosPorIpMin: 1000 } });
+    for (let i = 0; i < 64; i++) expect((await crear(s.base, 'n' + i, duenoEd())).status).toBe(201);
+    const r = await crear(s.base, 'n64', duenoEd());
+    expect(r.status).toBe(429);
+    for (let i = 0; i < 50; i++) expect((await dejar(s.base, 'n0', { t: 'x' })).status).toBe(202);
+    const l = await dejar(s.base, 'n0', { t: 'x' });
+    expect(l.status).toBe(429);
+    expect(await l.json()).toEqual({ error: 'El buzón está lleno.' });
+  });
+
+  it('limite por IP de depositos: X-Forwarded-For solo si el par es 127.0.0.1 (Apache)', async () => {
+    const s = await levantar({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
+    const d = duenoEd();
+    await crear(s.base, 'i1', d);
+    const desde = (ip: string) => ({ 'x-forwarded-for': `1.1.1.1, ${ip}` });
+    for (let i = 0; i < 3; i++) expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
+    const r = await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'));
+    expect(r.status).toBe(429);
+    expect(await r.json()).toEqual({ error: 'Demasiados mensajes desde tu conexión; espera un minuto.' });
+    // otra IP (la ultima de la cadena, la que agrego Apache) tiene su propia cuenta
+    expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.8'))).status).toBe(202);
+    // al minuto se libera
+    s.reloj.t += 60_001;
+    expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
+  });
+
+  it('limite por IP de creaciones de buzones', async () => {
+    const s = await levantar({ topes: { creacionesPorIpHora: 2 } });
+    const desde = { 'x-forwarded-for': '198.51.100.4' };
+    expect((await crear(s.base, 'k1', duenoEd(), 0, desde)).status).toBe(201);
+    expect((await crear(s.base, 'k2', duenoEd(), 0, desde)).status).toBe(201);
+    expect((await crear(s.base, 'k3', duenoEd(), 0, desde)).status).toBe(429);
+    expect((await crear(s.base, 'k3', duenoEd(), 0, { 'x-forwarded-for': '198.51.100.5' })).status).toBe(201);
+  });
+
+  it('un buzon que su dueno no lee en 30 dias desaparece; leerlo lo mantiene', async () => {
+    const s = await levantar();
+    const a = duenoEd();
+    const b = duenoEd();
+    await crear(s.base, 'v1', a);
+    await crear(s.base, 'v2', b);
+    s.reloj.t += 20 * 86_400_000;
+    expect((await leer(s, 'v2', b)).status).toBe(200);
+    s.reloj.t += 10 * 86_400_000 + 1;
+    // la purga corre en cada vuelta; aqui se fuerza con la del deposito
+    expect((await dejar(s.base, 'v1', { t: 'x' })).status).toBe(404);
+    expect((await dejar(s.base, 'v2', { t: 'x' })).status).toBe(202);
+  });
+
+  it('textos de error con acentos', async () => {
+    const s = await levantar();
+    const r = await fetch(`${s.base}/api/buzon/x/mensajes`, { method: 'PUT' });
+    expect(await r.json()).toEqual({ error: 'Método no permitido.' });
+    const r2 = await fetch(`${s.base}/api/buzon/x/mensajes`);
+    expect(await r2.json()).toEqual({ error: 'Firma no válida.' });
+    const r3 = await dejar(s.base, 'nada', { t: 'x' });
+    expect(await r3.json()).toEqual({ error: 'No existe ese buzón.' });
   });
 
   it('reiniciar con el mismo archivo conserva lo no entregado; archivo 600', async () => {
@@ -294,7 +405,7 @@ describe('relevo', () => {
     const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/x', keys: { p256dh: 'k', auth: 'a' } } });
     const f = await d.firmar('PUT', '/api/buzon/z1/push', ts, cuerpo);
     await fetch(`${base}/api/buzon/z1/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
-    expect((await dejar(base, 'z1', { t: 'x' })).status).toBe(202);
+    expect((await dejar(base, 'z1', { t: 'solicitud' })).status).toBe(202);
     expect((await fetch(`${base}/api/salud`)).status).toBe(200);
   });
 
@@ -328,7 +439,7 @@ describe('relevo', () => {
     const f = await d.firmar('PUT', '/api/buzon/w1/push', Date.now(), cuerpo);
     await fetch(`${base}/api/buzon/w1/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
     // el mensaje se guarda antes de que el push falle; despues guardar lanza
-    expect((await dejar(base, 'w1', { t: 'x' })).status).toBe(202);
+    expect((await dejar(base, 'w1', { t: 'solicitud' })).status).toBe(202);
     await new Promise((r) => setTimeout(r, 100));
     expect((await fetch(`${base}/api/salud`)).status).toBe(200);
     chmodSync(datosDir, 0o700);

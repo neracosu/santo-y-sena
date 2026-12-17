@@ -906,11 +906,12 @@ export class Agente {
     }
   }
 
-  // Sondeo largo del buzon del agente. Si el relevo falla, espera (1 s, 2 s... hasta 30 s), vuelve a
-  // crear el buzon (el relevo pudo perder sus datos) y sigue.
+  // Sondeo largo del buzon del agente. Al empezar lo registra (el relevo borra los buzones que su dueno no lee
+  // en 30 dias). Si el relevo falla, espera (1 s, 2 s... hasta 30 s), vuelve a registrarlo (el relevo pudo
+  // perder sus datos) y sigue.
   private async bucleBuzon(senal: AbortSignal): Promise<void> {
     let pausa = 1000;
-    let recrear = false;
+    let recrear = true;
     while (!senal.aborted) {
       try {
         const { cliente } = await this.relevo();

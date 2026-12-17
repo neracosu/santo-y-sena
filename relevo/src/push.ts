@@ -1,9 +1,10 @@
-// Web Push: el aviso lleva solo {"t":"hay-algo"}.
+// Web Push: el aviso lleva solo {"t":"hay-algo"} (una solicitud) o {"t":"generada"} (llego una clave generada).
 import { readFileSync, statSync } from 'node:fs';
 import webpush from 'web-push';
 import type { Suscripcion } from './buzones.js';
 
 export const CARGA_PUSH = '{"t":"hay-algo"}';
+export const CARGA_PUSH_GENERADA = '{"t":"generada"}';
 export type EnviarPush = (sub: Suscripcion, carga: string) => Promise<void>;
 
 export interface Vapid {
@@ -16,7 +17,7 @@ export interface Vapid {
 export function leerVapid(ruta: string): Vapid {
   if ((statSync(ruta).mode & 0o077) !== 0) throw new Error('El archivo VAPID debe tener modo 600.');
   const j = JSON.parse(readFileSync(ruta, 'utf8')) as Partial<Vapid>;
-  if (!j.subject || !j.publicKey || !j.privateKey) throw new Error('El archivo VAPID esta incompleto.');
+  if (!j.subject || !j.publicKey || !j.privateKey) throw new Error('El archivo VAPID está incompleto.');
   return { subject: j.subject, publicKey: j.publicKey, privateKey: j.privateKey };
 }
 

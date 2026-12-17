@@ -282,3 +282,13 @@ describe('ida y vuelta con la solicitud canonica de nucleo', () => {
     expect(retoDeCanonica(c)).toEqual(sha256(new TextEncoder().encode('SyS v1 aprobar-local'), c));
   });
 });
+
+describe('texto del aviso push (sw)', () => {
+  it('una solicitud dice «Hay algo que aprobar»; una clave generada, su propio texto', async () => {
+    const { textoAviso } = await import('../src/aviso.js');
+    expect(textoAviso('{"t":"hay-algo"}')).toBe('Hay algo que aprobar');
+    expect(textoAviso('{"t":"generada"}')).toBe('Llegó una clave generada');
+    // cualquier otra cosa (o nada) se toma como solicitud
+    for (const x of [null, '', 'roto', '{"t":"otro"}', '[]', 'null']) expect(textoAviso(x)).toBe('Hay algo que aprobar');
+  });
+});
