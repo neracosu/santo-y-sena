@@ -1,6 +1,6 @@
 import QRCode from 'qrcode';
 import { abrirDialogo, enviar, lineas, type Respuesta } from '../protocolo.js';
-import { ErrorCli, hora, linea, noConecta, rutaSocket, pedirOk, type IoCompleta } from './comun.js';
+import { ErrorCli, horaFinal, hora, linea, noConecta, rutaSocket, pedirOk, type IoCompleta } from './comun.js';
 
 // santo emparejar, santo dispositivos y santo olvidar (11.4). Los tres piden la frase en la terminal
 // de la persona; emparejar ademas pide el codigo que muestra el telefono, por la misma conexion.
@@ -35,7 +35,7 @@ export async function emparejar(args: string[], io: IoCompleta): Promise<number>
         linea(io.salida, 'Escanea este código con la cámara del teléfono (o abre el enlace en él):');
         io.salida.write(qr);
         linea(io.salida, msg.enlace);
-        const vence = typeof msg.vence === 'string' ? ` El enlace vence a las ${hora(msg.vence)}.` : '';
+        const vence = typeof msg.vence === 'string' ? ` El enlace vence a las ${horaFinal(msg.vence)}` : '';
         linea(io.salida, `Esperando al teléfono…${vence}`);
       } else if (msg.t === 'aviso' && typeof msg.d === 'string') {
         linea(io.error, `Aviso: ${msg.d}`);

@@ -422,15 +422,22 @@ fi
 
 echo
 echo "'santo estado' falló como $USUARIO_IA."
-echo "Si el servicio está activo (systemctl status $UNIDAD) y el socket existe, lo más probable es que"
-echo "$USUARIO_IA esté dentro de CageFS y no vea /run/santo. Pasos (NO se ejecutan; hazlos a mano con root):"
-echo
-echo "  1. Agregar la línea  /run/santo  a /etc/cagefs/cagefs.mp"
-echo "       echo '/run/santo' >> /etc/cagefs/cagefs.mp"
-echo "  2. Volver a montar las jaulas:"
-echo "       cagefsctl --remount-all"
-echo "  3. Repetir la comprobación:"
-echo "       runuser -u $USUARIO_IA -- $LANZADOR estado"
+echo "Dueño, grupo y modo de lo que debería ver $USUARIO_IA (primero esto):"
+stat -c '  %U:%G %a  %n' /run/santo "$SOCKET" 2> /dev/null || echo "  /run/santo o el socket no existen: revisa systemctl status $UNIDAD"
+echo "Si el servicio está activo (systemctl status $UNIDAD) y el socket existe, revisa que el grupo y el"
+echo "modo dejen entrar a $USUARIO_IA."
+CAGEFS=/usr/sbin/cagefsctl
+if [ -x "$CAGEFS" ] && "$CAGEFS" --user-status "$USUARIO_IA" 2> /dev/null | grep -qi 'enabled'; then
+  echo
+  echo "$USUARIO_IA está dentro de CageFS y quizá no vea /run/santo. Pasos (NO se ejecutan; hazlos a mano con root):"
+  echo
+  echo "  1. Agregar la línea  /run/santo  a /etc/cagefs/cagefs.mp"
+  echo "       echo '/run/santo' >> /etc/cagefs/cagefs.mp"
+  echo "  2. Volver a montar las jaulas:"
+  echo "       cagefsctl --remount-all"
+  echo "  3. Repetir la comprobación:"
+  echo "       runuser -u $USUARIO_IA -- $LANZADOR estado"
+fi
 echo
 echo "Diagnóstico: journalctl -u $UNIDAD -n 50 --no-pager"
 exit 1

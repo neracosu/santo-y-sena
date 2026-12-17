@@ -136,6 +136,12 @@ export function hora(iso: string): string {
   return new Date(iso).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' });
 }
 
+/** La hora lista para cerrar una frase: «p. m.» ya trae su punto, no se duplica. */
+export function horaFinal(iso: string): string {
+  const h = hora(iso);
+  return h.endsWith('.') ? h : h + '.';
+}
+
 export function esSi(r: string): boolean {
   return /^(s|si|sí)$/i.test(r.trim());
 }

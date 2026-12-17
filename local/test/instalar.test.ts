@@ -22,6 +22,17 @@ describe('archivos fijos de instalar.sh', () => {
     expect(heredoc(leer('instalar.sh'), 'LANZADOR')).toBe(leer('lanzador-santo.sh'));
   });
 
+  it('si falla la comprobacion muestra dueno, grupo y modo antes y CageFS solo si existe y el usuario esta dentro', () => {
+    const i = leer('instalar.sh');
+    const falla = i.slice(i.indexOf("falló como $USUARIO_IA"));
+    expect(falla.indexOf("stat -c '  %U:%G %a  %n' /run/santo \"$SOCKET\"")).toBeGreaterThan(-1);
+    expect(falla.indexOf('stat -c')).toBeLessThan(falla.indexOf('CageFS'));
+    expect(falla).toContain('[ -x "$CAGEFS" ] && "$CAGEFS" --user-status "$USUARIO_IA"');
+    expect(falla.indexOf('CAGEFS=/usr/sbin/cagefsctl')).toBeLessThan(falla.indexOf('CageFS'));
+    // el texto de CageFS esta dentro del if, no suelto
+    expect(falla.slice(0, falla.indexOf('CageFS'))).toContain('if [ -x');
+  });
+
   it('el lanzador fija LANG=C.UTF-8 sin heredarlo del perfil', () => {
     expect(leer('lanzador-santo.sh')).toContain('LANG=C.UTF-8 ');
     expect(leer('lanzador-santo.sh')).not.toContain('${LANG');
