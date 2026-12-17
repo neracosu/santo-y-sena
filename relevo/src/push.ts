@@ -1,6 +1,6 @@
 // Web Push: el aviso lleva solo {"t":"hay-algo"} (una solicitud) o {"t":"generada"} (llego una clave generada).
 import { readFileSync, statSync } from 'node:fs';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import type { Suscripcion } from './buzones.js';
 
 export const CARGA_PUSH = '{"t":"hay-algo"}';
