@@ -1,0 +1,317 @@
+import { pipeline, Transform, Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import { HTMLRewriter } from 'html-rewriter-wasm';
+import { traducirTexto, type Mapa } from './traducir.js';
+
+// Reescritura en flujo de los cuerpos de texto que vienen del sistema real.
+//
+// Todo el trabajo sobre texto se hace en `latin1` (un caracter por byte): los bytes fuera de ASCII
+// pasan idénticos sea cual sea la codificación de la pagina; los origenes que se cambian son ASCII.
+// Para el HTML, el analizador (lol-html) solo habla UTF-8, asi que cada byte se envuelve como el
+// caracter latin1 equivalente (UTF-8 de U+0000..U+00FF) y al salir se desenvuelve: sin perdida.
+
+export interface Hallazgos {
+  campoDeClave: boolean; // se llena al terminar el flujo
+}
+
+export interface OpcionesReescritor {
+  tipo: string | undefined; // Content-Type
+  codificacion: string | undefined; // Content-Encoding del sistema real
+  mapa: Mapa;
+  calce?: { src: string; nonce: string; config: string }; // solo para HTML
+  hallazgos?: Hallazgos;
+}
+
+const TIPOS_TEXTO = new Set([
+  'text/html',
+  'text/css',
+  'application/javascript',
+  'text/javascript',
+  'application/json',
+  'application/xml',
+  'text/xml',
+]);
+
+function esTextoReescribible(base: string): boolean {
+  return TIPOS_TEXTO.has(base) || base.endsWith('+json') || base.endsWith('+xml');
+}
+
+function descompresor(codificacion: string | undefined): Transform | null | undefined {
+  // undefined: sin compresion; null: codificacion que no sabemos deshacer
+  const c = (codificacion ?? '').trim().toLowerCase();
+  if (c === '' || c === 'identity') return undefined;
+  if (c === 'gzip' || c === 'x-gzip') return createGunzip();
+  if (c === 'br') return createBrotliDecompress();
+  if (c === 'deflate') return createInflate();
+  return null;
+}
+
+// ---- sustitucion de texto con ventana de arrastre ----
+
+// Caracteres que pueden formar parte de un origen en cualquiera de sus formas (literal, escapada con
+// \/, codificada con %XX o sin esquema). Un origen nunca contiene otro caracter, asi que cortar el
+// flujo justo despues de uno que no esta en este conjunto nunca parte un origen.
+function esDeOrigen(c: number): boolean {
+  return (
+    (c >= 48 && c <= 58) || // 0-9 y :
+    (c >= 65 && c <= 90) || // A-Z
+    (c >= 97 && c <= 122) || // a-z
+    c === 46 || c === 45 || c === 95 || // . - _
+    c === 47 || c === 92 || c === 37 || // / \ %
+    c === 91 || c === 93 // [ ]
+  );
+}
+
+const VENTANA_MINIMA = 1024;
+const TOPE_VISTOS = 4096;
+
+// esquema://host[:puerto] en forma literal, escapada (https:\/\/) o codificada (https%3A%2F%2F)
+const DESCUBRE = /(https?|wss?)(?::\\?\/\\?\/|%3A%2F%2F)((?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+)(?:(?::|%3A)(\d{1,5}))?/gi;
+
+class Sustituidor {
+  private resto = '';
+  private readonly vistos = new Set<string>();
+
+  constructor(private readonly mapa: Mapa) {}
+
+  // Devuelve el texto ya traducido que se puede emitir; lo que podria ser un origen a medias se guarda.
+  empujar(texto: string, fin: boolean): string {
+    const s = this.resto + texto;
+    let corte = s.length;
+    if (!fin) {
+      corte = 0;
+      for (let i = s.length - 1; i >= 0; i--) {
+        if (!esDeOrigen(s.charCodeAt(i))) {
+          corte = i + 1;
+          break;
+        }
+      }
+      // una racha sin separadores mas larga que la ventana (no es texto normal): se corta por ventana
+      const ventana = this.ventana();
+      if (s.length - corte > ventana) corte = s.length - ventana;
+    }
+    this.resto = s.slice(corte);
+    const listo = s.slice(0, corte);
+    if (listo === '') return '';
+    this.descubrir(listo);
+    return traducirTexto(listo, this.mapa);
+  }
+
+  // El largo de la forma mas larga de un origen asignado (la codificada triplica los separadores)
+  private ventana(): number {
+    let mayor = 0;
+    for (const p of this.mapa.pares()) mayor = Math.max(mayor, p.real.length);
+    return Math.max(VENTANA_MINIMA, mayor * 3 + 32);
+  }
+
+  // Asigna host de la puerta a los origenes permitidos que aun no estaban en el mapa
+  private descubrir(texto: string): void {
+    for (const m of texto.matchAll(DESCUBRE)) {
+      const esquema = m[1]!.toLowerCase();
+      const secure = esquema === 'https' || esquema === 'wss';
+      this.descubrirOrigen(`${secure ? 'https' : 'http'}://${m[2]!.toLowerCase()}${m[3] ? ':' + m[3] : ''}`);
+    }
+  }
+
+  descubrirOrigen(origen: string): boolean {
+    if (this.vistos.has(origen)) return this.mapa.aPuerta(origen + '/') !== null;
+    if (this.vistos.size >= TOPE_VISTOS) this.vistos.clear();
+    this.vistos.add(origen);
+    return this.mapa.aPuerta(origen + '/') !== null;
+  }
+}
+
+// ---- HTML ----
+
+function escaparAtributo(s: string): string {
+  let r = '';
+  for (const ch of s) {
+    if (ch === '&') r += '&amp;';
+    else if (ch === '<') r += '&lt;';
+    else if (ch === '>') r += '&gt;';
+    else if (ch === '"') r += '&quot;';
+    else if (ch === "'") r += '&#39;';
+    else if (ch < ' ' || ch > '~') r += `&#${ch.codePointAt(0)};`;
+    else r += ch;
+  }
+  return r;
+}
+
+function etiquetaCalce(c: { src: string; nonce: string; config: string }): string {
+  const nonce = c.nonce === '' ? '' : ` nonce="${escaparAtributo(c.nonce)}"`;
+  return `<script${nonce} src="${escaparAtributo(c.src)}" data-config="${escaparAtributo(c.config)}"></script>`;
+}
+
+const ATRIBUTOS_URL = ['href', 'src', 'action', 'formaction', 'srcset', 'data'];
+
+class Reescritura extends Transform {
+  private readonly sust: Sustituidor;
+  private readonly html: boolean;
+  private rw: HTMLRewriter | undefined;
+  private readonly decodificador = new StringDecoder('utf8');
+  private salidaHtml = '';
+  private liberado = false;
+  private descompresor: Transform | undefined;
+  private listo: Promise<void> | undefined;
+
+  constructor(base: string, descomp: Transform | undefined, private readonly o: OpcionesReescritor) {
+    super();
+    this.sust = new Sustituidor(o.mapa);
+    this.html = base === 'text/html';
+    if (this.html) this.armarHtml();
+    if (descomp) {
+      this.descompresor = descomp;
+      const sumidero = new Writable({
+        write: (trozo: Buffer, _enc, cb) => {
+          this.alimentar(trozo).then(() => cb(), cb);
+        },
+      });
+      this.listo = new Promise<void>((resolver, rechazar) => {
+        pipeline(descomp, sumidero, (err) => {
+          if (err) {
+            rechazar(err);
+            this.destroy(err);
+          } else resolver();
+        });
+      });
+      this.listo.catch(() => {}); // el rechazo se atiende en _flush o con destroy
+    }
+  }
+
+  private armarHtml(): void {
+    const { mapa, calce, hallazgos } = this.o;
+    const rw = new HTMLRewriter((trozo) => {
+      this.salidaHtml += this.decodificador.write(Buffer.from(trozo));
+    });
+    this.rw = rw;
+
+    if (hallazgos) {
+      rw.on('input[type="password" i]', {
+        element: () => {
+          hallazgos.campoDeClave = true;
+        },
+      });
+    }
+
+    // urls sin esquema (//host/...) en atributos: asigna el host hermano para que la sustitucion lo cambie
+    const relativas = /(?:^|[\s,;=])\/\/((?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(?::\d{1,5})?)/g;
+    const descubrirRelativas = (valor: string) => {
+      for (const m of valor.matchAll(relativas)) this.sust.descubrirOrigen(`https://${m[1]!.toLowerCase()}`);
+    };
+    for (const a of ATRIBUTOS_URL) {
+      rw.on(`[${a}]`, {
+        element: (el) => {
+          const v = el.getAttribute(a);
+          if (v) descubrirRelativas(v);
+        },
+      });
+    }
+    rw.on('meta[content]', {
+      element: (el) => {
+        const v = el.getAttribute('content');
+        if (v) descubrirRelativas(v);
+      },
+    });
+
+    // SRI: la puerta modifica el contenido de lo que sirve, asi que el hash dejaria de coincidir
+    const sirveLaPuerta = (url: string): boolean => {
+      const v = url.trim();
+      if (v.startsWith('//')) return mapa.aPuerta('https:' + v) !== null;
+      if (/^[a-z][a-z0-9+.-]*:/i.test(v)) return /^(https?|wss?):/i.test(v) && mapa.aPuerta(v) !== null;
+      return true; // relativa: mismo origen
+    };
+    for (const [etiqueta, atributo] of [['script', 'src'], ['link', 'href']] as const) {
+      rw.on(`${etiqueta}[integrity]`, {
+        element: (el) => {
+          const url = el.getAttribute(atributo);
+          if (url !== null && sirveLaPuerta(url)) el.removeAttribute('integrity');
+        },
+      });
+    }
+
+    if (calce) {
+      const etiqueta = etiquetaCalce(calce);
+      let puesto = false;
+      rw.on('*', {
+        element: (el) => {
+          if (puesto) return;
+          const t = el.tagName.toLowerCase();
+          if (t === 'html') return;
+          puesto = true;
+          if (t === 'head') el.prepend(etiqueta, { html: true });
+          else el.before(etiqueta, { html: true });
+        },
+      });
+    }
+  }
+
+  // bytes ya descomprimidos -> bytes de salida
+  private async alimentar(trozo: Buffer): Promise<void> {
+    if (this.destroyed) return;
+    let texto: string;
+    if (this.rw) {
+      await this.rw.write(Buffer.from(trozo.toString('latin1'), 'utf8'));
+      if (this.destroyed) return;
+      texto = this.salidaHtml;
+      this.salidaHtml = '';
+    } else {
+      texto = trozo.toString('latin1');
+    }
+    this.emitir(this.sust.empujar(texto, false));
+  }
+
+  private async terminar(): Promise<void> {
+    if (this.destroyed) return;
+    let texto = '';
+    if (this.rw) {
+      await this.rw.end();
+      this.liberar();
+      if (this.destroyed) return;
+      texto = this.salidaHtml + this.decodificador.end();
+      this.salidaHtml = '';
+    }
+    this.emitir(this.sust.empujar(texto, true));
+  }
+
+  private emitir(texto: string): void {
+    if (texto !== '' && !this.destroyed) this.push(Buffer.from(texto, 'latin1'));
+  }
+
+  private liberar(): void {
+    if (this.liberado || !this.rw) return;
+    this.liberado = true;
+    this.rw.free();
+  }
+
+  override _transform(trozo: Buffer, _enc: BufferEncoding, cb: (e?: Error | null) => void): void {
+    if (this.descompresor) this.descompresor.write(trozo, (err) => cb(err));
+    else this.alimentar(trozo).then(() => cb(), cb);
+  }
+
+  override _flush(cb: (e?: Error | null) => void): void {
+    const fin = async () => {
+      if (this.descompresor) {
+        this.descompresor.end();
+        await this.listo;
+      }
+      await this.terminar();
+    };
+    fin().then(() => cb(), cb);
+  }
+
+  override _destroy(err: Error | null, cb: (e?: Error | null) => void): void {
+    this.liberar();
+    this.descompresor?.destroy();
+    cb(err);
+  }
+}
+
+/** Devuelve null si el cuerpo pasa intacto (binario, tipo desconocido o compresion desconocida). */
+export function reescritor(o: OpcionesReescritor): Transform | null {
+  const base = (o.tipo ?? '').split(';')[0]!.trim().toLowerCase();
+  if (!esTextoReescribible(base)) return null;
+  const descomp = descompresor(o.codificacion);
+  if (descomp === null) return null;
+  return new Reescritura(base, descomp, o);
+}

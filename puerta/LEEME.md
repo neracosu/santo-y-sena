@@ -10,3 +10,17 @@ Estado: entrega 1 en construcción. Reglas y valores del pase, el vale y los sub
 - `test/fijos/sistemas.ts` trae los «sistemas de mentira» contra los que se prueba todo. Las pruebas nunca
   apuntan a servicios reales.
 - Las claves de prueba viven fuera del repo, con modo 600 (`src/claves.ts`). Solo cuentas desechables.
+
+## Reescritura de cuerpos (`src/reescribir.ts`)
+
+- Los cuerpos de texto (HTML, CSS, JS, JSON, XML y `*+json`/`*+xml`) se reescriben en flujo, sin acumular
+  el cuerpo entero: se cambian los orígenes reales por los hosts opacos de la puerta y se descubren, al
+  verlos, los orígenes hermanos permitidos del mismo sistema. La salida va sin comprimir.
+- La sustitución trabaja en `latin1` (un caracter por byte), así que los bytes fuera de ASCII pasan
+  idénticos sea cual sea la codificación de la página.
+- **SRI:** el atributo `integrity` se quita (no se recalcula) de los `<script>` y `<link>` cuya URL es de
+  un origen que la puerta sirve, incluidas las URL relativas, porque su contenido puede ser reescrito.
+  Recalcularlo obligaría a acumular el recurso completo. Se conserva en los de orígenes que la puerta no
+  sirve (por ejemplo, un CDN no permitido).
+- Límite conocido: una racha de más de ~1 KB de caracteres de URL sin ningún separador no es texto
+  normal; ahí se corta por ventana y un origen que justo la cruce podría quedar sin traducir.
