@@ -23,6 +23,12 @@
 //     GET  /estatico/app.js        el script que la pagina carga con <script integrity=...>
 //     GET  /lento                  solo con opts.lento: 'cuelga' no responde nunca; 'corta' manda cabeceras
 //                                  y un trozo y destruye el socket
+//     GET  /noref                  pagina con `Referrer-Policy: no-referrer` y un formulario POST a /eco de su
+//                                  propio origen (el navegador manda `Origin: null`)
+//     POST /eco                    200 HTML con el texto `eco-recibido`; es la unica ruta que acepta `Origin: null`
+//                                  (un sitio real con no-referrer tambien lo recibe de su propio navegador)
+//     GET  /navega                 pagina cuyo script navega (`location.href`) a /latin1 del origen REAL, con la URL
+//                                  armada por partes para que nadie la traduzca antes de tiempo
 //   Rutas privadas (cookie `sesion` HttpOnly valida y token del path igual al de la sesion; si no, 302 a /):
 //     GET|POST /sess<10 digitos>/<lo que sea>   pagina de inicio con enlaces absolutos a su propio origen
 //                                  (tambien escapados `http:\/\/...` dentro de un <script type=application/json>),
@@ -45,6 +51,7 @@
 //   En `urlApi`:
 //     GET /api/datos               JSON { ok: true }; sin cookie 401. CORS: Allow-Origin = `url`,
 //                                  Allow-Credentials true (responde tambien el OPTIONS de preflight).
+//     GET /ws  (upgrade)           el mismo WebSocket de eco, en el origen hermano
 
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -213,7 +220,7 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
 
     if (metodo === 'POST') {
       const o = cabeceras.origin;
-      if ((o !== undefined && o !== origen) || cabeceras.host !== host) {
+      if ((o !== undefined && o !== origen && !(o === 'null' && ruta === '/eco')) || cabeceras.host !== host) {
         vistos.push({ metodo, ruta: req.url ?? '/', cabeceras, cuerpo: Buffer.alloc(0) });
         req.resume();
         html(res, 403, '<h1>403</h1><p>Origen no permitido</p>');
@@ -305,6 +312,18 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
       res.writeHead(200, { 'content-type': 'text/html; charset=ISO-8859-1' });
       res.end(Buffer.from(texto, 'latin1'));
       return;
+    }
+    if (metodo === 'GET' && ruta === '/noref') {
+      return html(res, 200, `<!doctype html><html><head><meta charset="utf-8"><title>Sin referrer</title></head><body>
+<form method="post" action="${origen}/eco"><input name="dato" value="y"><button id="enviar">Enviar sin referrer</button></form>
+</body></html>`, { 'referrer-policy': 'no-referrer' });
+    }
+    if (metodo === 'POST' && ruta === '/eco') return html(res, 200, '<!doctype html><p>eco-recibido</p>');
+    if (metodo === 'GET' && ruta === '/navega') {
+      const [, ip, pto] = /^http:\/\/([^:]+):(\d+)$/.exec(origen)!;
+      return html(res, 200, `<!doctype html><html><body><p>navegando</p>
+<script>setTimeout(function () { location.href = 'http:' + '//' + '${ip}' + ':' + '${pto}' + '/latin1'; }, 100);</script>
+</body></html>`);
     }
     if (metodo === 'GET' && ruta === '/fuera') return redirigir(res, 'https://fuera.ejemplo/');
     if (metodo === 'GET' && ruta === '/estatico/app.js') {
@@ -485,6 +504,18 @@ export async function appDeUnaPagina(): Promise<AppDeUnaPagina> {
     }
     res.writeHead(404, cors);
     res.end();
+  });
+
+  api.on('upgrade', (req, socket) => {
+    registrar(req);
+    const ruta = new URL(req.url ?? '/', 'http://x').pathname;
+    if (ruta !== '/ws' || String(req.headers.upgrade).toLowerCase() !== 'websocket') {
+      socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    sockets.add(socket as Socket);
+    socket.on('close', () => sockets.delete(socket as Socket));
+    ecoWebSocket(socket as Socket, req.headers, conSesion(req));
   });
 
   const [puerto, puertoApi] = await Promise.all([escuchar(principal), escuchar(api)]);

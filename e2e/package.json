@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:puerta": "vitest run test/puerta.test.ts",
     "tipos": "tsc --noEmit"
   },
   "devDependencies": {
