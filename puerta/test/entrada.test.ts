@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { buscarCampos } from '../src/entrada/campos.js';
-import { Entradas } from '../src/entrada/navegador.js';
+import { Entradas, esquemaPermitido } from '../src/entrada/navegador.js';
 import type { Sistema } from '../src/tipos.js';
 import { CLAVE, USUARIO, panelClasico, type SistemaDeMentira } from './fijos/sistemas.js';
 
@@ -117,8 +117,9 @@ describe('Entradas', () => {
     cerrado: () => { abiertos--; },
   };
   let entradas: Entradas;
-  const nueva = (o: { simultaneas?: number; tiempoMs?: number; resolver?: (h: string) => Promise<string[]> } = {}): Entradas =>
-    (entradas = new Entradas({ chromium: CHROME, vigilar, ...o }));
+  // los sistemas de mentira no tienen TLS: las pruebas dejan http aun con permitirInternos falso, salvo que lo apaguen
+  const nueva = (o: { simultaneas?: number; tiempoMs?: number; resolver?: (h: string) => Promise<string[]>; httpSinInternos?: boolean } = {}): Entradas =>
+    (entradas = new Entradas({ chromium: CHROME, vigilar, httpSinInternos: true, ...o }));
   const arrancar = async (o: Parameters<typeof panelClasico>[0] = {}): Promise<SistemaDeMentira> => (panel = await panelClasico(o));
 
   afterEach(async () => {
@@ -498,10 +499,33 @@ describe('Entradas', () => {
       }
     });
 
+    it('sin permitirInternos, http no se pide: ni la pagina inicial ni nada (la clave no viaja en claro)', async () => {
+      b.vistos.length = 0;
+      const r = await nueva({ resolver: publico, httpSinInternos: false }).entrar(sistema(`${b.url}/`, { permitirInternos: false }), buena);
+      expect(r).toEqual({ ok: false, motivo: 'navegador' });
+      expect(b.vistos).toHaveLength(0);
+      expect(pids).toHaveLength(0); // ni siquiera se lanza Chromium
+    });
+
     it('control: con permitirInternos si lo pide', async () => {
       b.vistos.length = 0;
       await nueva().entrar(sistema(`http://127.0.0.1:${puertoA}/`, { permitirInternos: true }), buena);
       expect(b.vistos.length).toBeGreaterThan(0);
     });
+  });
+});
+
+describe('esquemaPermitido (la ruta vigilada de Chromium)', () => {
+  const s = (permitirInternos: boolean): Sistema => ({ id: 's', nombre: 's', inicio: 'https://p.ejemplo.com/', alias: 's', permitirInternos });
+  it('sin permitirInternos solo https (y data:, blob:, about:)', () => {
+    expect(esquemaPermitido(s(false), new URL('https://p.ejemplo.com/x'))).toBe(true);
+    expect(esquemaPermitido(s(false), new URL('http://p.ejemplo.com/x'))).toBe(false);
+    expect(esquemaPermitido(s(false), new URL('ftp://p.ejemplo.com/x'))).toBe(false);
+    expect(esquemaPermitido(s(false), new URL('data:text/plain,x'))).toBe(true);
+  });
+  it('con permitirInternos, o con la opcion de pruebas, tambien http', () => {
+    expect(esquemaPermitido(s(true), new URL('http://p.ejemplo.com/x'))).toBe(true);
+    expect(esquemaPermitido(s(false), new URL('http://p.ejemplo.com/x'), true)).toBe(true);
+    expect(esquemaPermitido(s(true), new URL('ws://p.ejemplo.com/x'))).toBe(false);
   });
 });

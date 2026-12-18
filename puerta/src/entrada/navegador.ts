@@ -21,6 +21,14 @@ export interface OpcionesEntradas {
   vigilar?: { lanzado(pid: number): void; cerrado(pid: number): void };
   resolver?: (host: string) => Promise<string[]>;
   propias?: string[];
+  httpSinInternos?: boolean; // deja http aun sin permitirInternos (los sistemas de mentira no tienen TLS)
+}
+
+// Esquemas que el Chromium de la entrada puede pedir. Sin permitirInternos, http nunca: la clave no viaja
+// en claro por internet (ni en la pagina inicial, ni en un salto, ni en la `action` de un formulario).
+export function esquemaPermitido(s: Sistema, u: URL, httpSinInternos = false): boolean {
+  if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:' || u.protocol === 'https:') return true;
+  return u.protocol === 'http:' && (!!s.permitirInternos || httpSinInternos);
 }
 
 interface CamposVivos {
@@ -74,6 +82,15 @@ export class Entradas {
   }
 
   async entrar(s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+    let inicio: URL;
+    try {
+      inicio = new URL(s.inicio);
+    } catch {
+      return { ok: false, motivo: 'navegador' };
+    }
+    if (!esquemaPermitido(s, inicio, this.o.httpSinInternos) || inicio.protocol === 'data:' || inicio.protocol === 'blob:' || inicio.protocol === 'about:') {
+      return { ok: false, motivo: 'navegador' };
+    }
     if (!(await this.adquirir())) return { ok: false, motivo: 'navegador' };
     try {
       return await this.correr(s, c);
@@ -174,8 +191,8 @@ export class Entradas {
     await ctx.route('**/*', async (route) => {
       try {
         const u = new URL(route.request().url());
+        if (!esquemaPermitido(s, u, this.o.httpSinInternos)) return await route.abort('blockedbyclient');
         if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return await route.continue();
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') return await route.abort('blockedbyclient');
         if (s.permitirInternos) return await route.continue();
         // solo el dominio del sistema y los `permitidos`: un tercero no se resuelve ni se pide
         // (cierra la revinculacion de DNS hacia direcciones internas desde dominios ajenos)
@@ -195,7 +212,7 @@ export class Entradas {
           const st = resp.status();
           if (st < 300 || st >= 400 || !destino) break;
           const d = new URL(destino, actual);
-          if (saltos >= 5 || (d.protocol !== 'http:' && d.protocol !== 'https:') || !(await ok(d))) {
+          if (saltos >= 5 || (d.protocol !== 'http:' && d.protocol !== 'https:') || !esquemaPermitido(s, d, this.o.httpSinInternos) || !(await ok(d))) {
             return await route.abort('blockedbyclient');
           }
           if (peticion.isNavigationRequest()) {

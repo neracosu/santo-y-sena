@@ -160,6 +160,10 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   const esquema = o.esquema ?? 'https';
   const reloj = o.reloj ?? Date.now;
   const dominio = o.dominio.toLowerCase();
+  // sin permitirInternos la entrada solo va por https (la clave nunca viaja en claro, ESPECIFICACION 12.7.2)
+  for (const s of o.sistemas) {
+    if (!s.permitirInternos && !/^https:/i.test(s.inicio)) throw new Error(`El sistema «${s.id}» debe empezar en https`);
+  }
   const calce = leerCalce(o.dirCalce);
   const origenes = new Origenes(dominio, o.secreto, o.sistemas);
   const pases = new Pases({ reloj });

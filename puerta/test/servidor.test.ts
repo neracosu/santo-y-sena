@@ -430,6 +430,16 @@ describe('servidor: arranque', () => {
     await real.cerrar();
   });
 
+  it('se niega a arrancar con un sistema cuyo inicio no es https sin permitirInternos', async () => {
+    const { crearPuerta } = await import('../src/servidor.js');
+    const { mkdtempSync, existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const registro = join(mkdtempSync(join(tmpdir(), 'puerta-')), 'registro.jsonl');
+    const base = { dominio: 'puerta.test', puerto: 0, secreto: new Uint8Array(32), fuente: { obtener: async () => ({ usuario: 'u', clave: 'c' }) }, chromium: '/no', dirCalce: DIR_CALCE, registro };
+    await expect(crearPuerta({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'http://panel.ejemplo.com/', alias: 'x' }] })).rejects.toThrow(/https/);
+    expect(existsSync(registro)).toBe(false); // se nego antes de abrir nada
+  });
+
   it('enlaceDeEntrada: un vale de 60 s para el origen de inicio, que se canjea una vez', async () => {
     const real = await panelClasico();
     const m = await montar([{ id: 'panel', real }]);
