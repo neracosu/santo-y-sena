@@ -228,6 +228,33 @@ describe('Entradas', () => {
     expect(buena2.ok).toBe(true);
   });
 
+  it('formulario GET: la llegada no lleva la clave y una cookie legible con ella queda HttpOnly', async () => {
+    const srv = createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://x');
+      if (u.pathname === '/entrar' && u.searchParams.get('c') === CLAVE) {
+        const basic = Buffer.from(`${USUARIO}:${CLAVE}`).toString('base64');
+        res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': ['sid=s1; HttpOnly; Path=/', `auth=Basic%20${basic}; Path=/`] });
+        return res.end('<h1>Dentro</h1>');
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<form method="get" action="/entrar"><input name="u" type="text"><input name="c" type="password"><button>ir</button></form>');
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    try {
+      const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+      const r = await nueva().entrar(sistema(`${url}/`), buena);
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.llegada).toBe(`${url}/entrar`);
+      expect(r.receta).toBeNull();
+      expect(r.cookies.find((k) => k.name === 'auth')?.httpOnly).toBe(true);
+      expect(JSON.stringify(r.cookies.filter((k) => !k.httpOnly))).not.toContain(Buffer.from(`${USUARIO}:${CLAVE}`).toString('base64'));
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
   it('la clave se envia una sola vez aunque el sistema vuelva a pedir solo el usuario', async () => {
     let posts = 0;
     const servidor = createServer((req, res) => {

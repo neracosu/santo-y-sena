@@ -77,6 +77,29 @@ describe('repetir (receta)', () => {
     expect(cuerpos).toHaveLength(1);
   });
 
+  it('la llegada no lleva la clave y una cookie legible con ella queda HttpOnly', async () => {
+    extra = createServer((req, res) => {
+      if (req.url?.startsWith('/dentro')) return void res.writeHead(200).end('<h1>Dentro</h1>');
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        return res.end(`<form method="post" action="/p"><input name="u"><input type="password" name="c"></form>`);
+      }
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(302, { location: `/dentro?c=${encodeURIComponent(CLAVE)}`, 'set-cookie': ['sid=1; HttpOnly; Path=/', `recuerdo=${CLAVE}; Path=/`] });
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => extra!.listen(0, '127.0.0.1', () => r()));
+    const url = `http://127.0.0.1:${(extra.address() as AddressInfo).port}`;
+    panel = await panelClasico(); // solo para tener que cerrar
+    const r = await repetir({ formulario: `${url}/f`, accion: `${url}/p`, campos: { usuario: 'u', clave: 'c' } }, buena, sistema(url));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.llegada).toBe(`${url}/dentro`);
+    expect(r.cookies.find((k) => k.name === 'recuerdo')?.httpOnly).toBe(true);
+  });
+
   it('no sigue una redireccion fuera de los origenes permitidos', async () => {
     panel = await panelClasico();
     const r = await repetir({ ...recetaDe(panel.url), formulario: `${panel.url}/fuera` }, buena, sistema(panel.url));

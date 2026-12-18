@@ -7,6 +7,7 @@ import { hostPermitido } from '../origenes.js';
 import { canonica, direccionesPropias, verificarDestinos } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
 import { buscarCampos } from './campos.js';
+import { contieneClave, cookiesSinClave, llegadaSinClave } from './fuga.js';
 import type { Receta } from './receta.js';
 
 export type ResultadoEntrada =
@@ -303,14 +304,14 @@ export class Entradas {
       } else if (campos.usuario && ultimo === 'usuario') {
         return { ok: false, motivo: 'rechazada' };
       } else {
-        return this.exito(ctx, page, entrada, envios === 1 ? candidata : null, firma);
+        return this.exito(ctx, page, entrada, envios === 1 ? candidata : null, firma, c);
       }
       if (envios >= MAX_ENVIOS) return { ok: false, motivo: 'rechazada' };
 
       if (campos.clave) {
         if (claveEnviada) return { ok: false, motivo: 'rechazada' }; // la clave se envia una sola vez
         claveEnviada = true;
-        if (envios === 0 && campos.usuario && !campos.totp) candidata = await this.aprender(page, campos);
+        if (envios === 0 && campos.usuario && !campos.totp) candidata = await this.aprender(page, campos, c);
         if (campos.usuario) await campos.usuario.fill(c.usuario, { timeout: 5000 });
         await campos.clave.fill(c.clave, { timeout: 5000 });
         if (campos.totp) {
@@ -339,8 +340,9 @@ export class Entradas {
   }
 
   // Solo nombres de campos y direcciones; nunca valores.
-  private async aprender(page: Page, campos: CamposVivos): Promise<Receta | null> {
+  private async aprender(page: Page, campos: CamposVivos, c: Clave): Promise<Receta | null> {
     try {
+      if (contieneClave(page.url(), c)) return null; // la receta nunca guarda una direccion con la clave
       const clave = await campos.clave!.evaluate((e) => {
         const f = (e as HTMLInputElement).form;
         return { nombre: (e as HTMLInputElement).name, accion: f && typeof f.action === 'string' ? f.action : '', metodo: f ? f.method : '' };
@@ -357,14 +359,17 @@ export class Entradas {
     return new Set((await ctx.cookies()).filter((k) => k.httpOnly).map((k) => `${k.domain}|${k.path}|${k.name}=${k.value}`));
   }
 
-  private async exito(ctx: BrowserContext, page: Page, entrada: string, receta: Receta | null, antes: Set<string>): Promise<ResultadoEntrada> {
+  private async exito(ctx: BrowserContext, page: Page, entrada: string, receta: Receta | null, antes: Set<string>, c: Clave): Promise<ResultadoEntrada> {
     // sin una cookie HttpOnly nueva o cambiada por el ultimo envio no hay prueba de sesion (p. ej. una pagina de error)
     if (![...(await this.firmas(ctx))].some((f) => !antes.has(f))) return { ok: false, motivo: 'rechazada' };
-    const cookies: CookieExportada[] = (await ctx.cookies()).map((k) => ({
+    // la llegada y las cookies legibles terminan en el navegador: nunca con la clave
+    const llegada = llegadaSinClave(page.url(), c);
+    if (llegada === null) return { ok: false, motivo: 'rechazada' };
+    const cookies: CookieExportada[] = cookiesSinClave((await ctx.cookies()).map((k) => ({
       name: k.name, value: k.value, domain: k.domain, path: k.path, expires: k.expires,
       httpOnly: k.httpOnly, secure: k.secure, sameSite: k.sameSite,
-    }));
+    })), c);
     const ua = await page.evaluate(() => navigator.userAgent);
-    return { ok: true, cookies, ua, llegada: page.url(), receta, entrada };
+    return { ok: true, cookies, ua, llegada, receta, entrada };
   }
 }

@@ -45,6 +45,11 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 - Sin `permitirInternos`, la entrada solo usa `https`: la puerta no arranca con un `inicio` que no lo sea, y
   el Chromium aborta toda petición `http` (página inicial, salto o `action` de un formulario), así que la
   clave nunca viaja en claro. Las pruebas usan `httpSinInternos` (los sistemas de mentira no tienen TLS).
+- La clave no sale por la llegada ni por una cookie legible (`src/entrada/fuga.ts`): si la dirección de
+  llegada la lleva (literal, codificada o en base64, sola o como `usuario:clave`) en la consulta o el
+  fragmento, se quitan; si la lleva la ruta, la entrada es `rechazada`. Una cookie legible que la lleve queda
+  en el frasco como `HttpOnly` (el sistema la recibe, el navegador no). La receta no guarda un formulario
+  cuya dirección la lleve.
 - Las redirecciones del navegador se siguen a mano: 301/302/303 pasan a GET sin cuerpo; 307/308 solo
   conservan el cuerpo dentro del mismo origen.
 - Tras una entrada `rechazada`, `Sesiones` no vuelve a intentar por 60 s (se duplica con cada rechazo

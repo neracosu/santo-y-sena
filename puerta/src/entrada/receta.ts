@@ -4,6 +4,7 @@ import type { CookieExportada } from '../frasco.js';
 import { hostPermitido } from '../origenes.js';
 import { salidaPara } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
+import { cookiesSinClave, llegadaSinClave } from './fuga.js';
 import type { ResultadoEntrada } from './navegador.js';
 
 // Lo aprendido de un login en navegador. Nunca guarda valores: solo direcciones y nombres de campos.
@@ -140,7 +141,10 @@ export async function repetir(r: Receta, c: Clave, s: Sistema, ua: string = UA_P
     const final = await pedir(r.accion, 'POST', form.toString());
     const nueva = [...firmaHttpOnly(jar)].some((f) => !antes.has(f));
     if (!nueva || /type\s*=\s*["']?password/i.test(final.cuerpo)) return { ok: false, motivo: 'rechazada' };
-    return { ok: true, cookies: exportar(jar), ua, llegada: final.url, receta: r };
+    // la llegada y las cookies legibles terminan en el navegador: nunca con la clave
+    const llegada = llegadaSinClave(final.url, c);
+    if (llegada === null) return { ok: false, motivo: 'rechazada' };
+    return { ok: true, cookies: cookiesSinClave(exportar(jar), c), ua, llegada, receta: r };
   } catch (e) {
     // sin detalle del error: podria arrastrar la direccion o el cuerpo de la peticion
     return { ok: false, motivo: signal.aborted || (e instanceof Error && e.name === 'TimeoutError') ? 'tiempo' : 'rechazada' };
