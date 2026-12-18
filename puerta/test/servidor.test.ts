@@ -1197,3 +1197,88 @@ describe('servidor: revision final con un sistema propio (tachado, entre sitios,
     expect(r.estado).toBe(403);
   });
 });
+
+describe('servidor: entrada y aplicacion en la misma ruta (I6) y reentradas por señal', () => {
+  // sistema tipo Roundcube: entrada en `/` y la aplicacion en `/?_task=...`
+  let entradasHechas = 0;
+  let srv: Server;
+  let url = '';
+  let ahora = 1_000_000;
+  const montarCon = async (llegada: (u: string) => string): Promise<{ m: Montaje; H: string; c: Cliente }> => {
+    entradasHechas = 0;
+    srv = createServer((req, res) => {
+      req.resume();
+      const u = new URL(req.url ?? '/', 'http://x');
+      const html = (cuerpo: string): void => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(cuerpo);
+      };
+      if (u.pathname === '/redir') {
+        res.writeHead(302, { location: '/?_task=addressbook' });
+        return res.end();
+      }
+      if (u.pathname === '/' && u.searchParams.get('_task') === 'settings') return html('<form><input type="password" name="nueva"></form>');
+      if (u.pathname === '/' && req.method === 'POST') return html('<form method="post"><input type="password" name="clave"></form>');
+      if (u.pathname === '/') return html(`<h1>Correo ${u.searchParams.get('_task') ?? ''}</h1>`);
+      html('<p>ok</p>');
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const entradas = {
+      entrar: async (): Promise<ResultadoEntrada> => {
+        entradasHechas++;
+        return {
+          ok: true,
+          cookies: [{ name: 'sesion', value: `s${entradasHechas}`, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false }],
+          ua: 'UA',
+          llegada: llegada(url),
+          receta: null,
+          entrada: `${url}/`,
+        };
+      },
+      cerrar: async () => undefined,
+    };
+    const m = await montar([{ id: 'correo', nombre: 'Correo', real: { url, vistos: [], cerrar: () => new Promise<void>((r) => { srv.close(() => r()); srv.closeAllConnections(); }) } }], { entradas, reloj: () => ahora });
+    const H = m.host('correo');
+    const c = m.cliente();
+    await m.entrar(c, 'correo');
+    return { m, H, c };
+  };
+
+  it('con la llegada en la ruta de entrada: una redireccion a /?_task=… no es caida y la aplicacion no da 503', async () => {
+    const { m, H, c } = await montarCon((u) => `${u}/?_task=mail`);
+    try {
+      const r = await c.pedir(`https://${H}/redir`);
+      expect(r.estado).toBe(302);
+      expect(r.cabeceras.location).toBe('/?_task=addressbook');
+      expect(entradasHechas).toBe(1);
+      const app = await c.pedir(`https://${H}/?_task=mail`);
+      expect(app.estado).toBe(200);
+      expect(app.texto).toContain('Correo mail');
+      // una pagina de la aplicacion con un campo de clave (cambiar contraseña) no marca la sesion caida
+      expect((await c.pedir(`https://${H}/?_task=settings`)).estado).toBe(200);
+      expect((await c.pedir(`https://${H}/?_task=mail`)).estado).toBe(200);
+      expect(entradasHechas).toBe(1);
+    } finally {
+      await m.cerrar();
+    }
+  });
+
+  it('una reentrada por el campo de clave en la pagina de entrada pasa por el techo de 3 por minuto', async () => {
+    const { m, H, c } = await montarCon((u) => `${u}/dentro`);
+    try {
+      const post = (): Promise<Respuesta> => c.pedir(`https://${H}/`, { metodo: 'POST', cuerpo: 'a=1', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', origin: `https://${H}` } });
+      for (let i = 0; i < 4; i++) {
+        expect((await post()).estado).toBe(200); // muestra el formulario: la sesion queda marcada caida
+        const r = await c.pedir(`https://${H}/x`);
+        expect(r.estado, `vuelta ${i}`).toBe(i < 3 ? 200 : 502);
+      }
+      expect(entradasHechas).toBe(4); // la primera mas 3 reentradas; la cuarta no entro
+      ahora += 61_000;
+      expect((await c.pedir(`https://${H}/x`)).estado).toBe(200);
+      expect(entradasHechas).toBe(5);
+    } finally {
+      await m.cerrar();
+    }
+  });
+});

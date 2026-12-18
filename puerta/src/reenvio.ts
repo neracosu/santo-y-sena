@@ -225,6 +225,9 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     if (!res.writableFinished) corte.abort();
   });
 
+  // una sesion marcada caida por una señal (campo de clave, pulso) vuelve a entrar aqui: pasa por el techo
+  if (r.sesiones.porReentrar(persona, sistema.id) && !r.puedeReentrar(persona, sistema.id)) return pagina(paginas.entradaFallida(sistema.nombre));
+
   let sesion: Sesion;
   try {
     sesion = await r.sesiones.de(persona, sistema);
@@ -253,10 +256,11 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // durante una espera, la pagina de entrada no se ataja hacia la llegada (seria un bucle de
   // redirecciones si la sesion se cayo de verdad) ni se reenvia: pagina 503 propia (Ruling 26)
   const espera = r.restanteEspera(persona, sistema.id);
-  if (espera > 0 && repetible && sinConsulta(urlReal) === sesion.entrada) return vencida(espera);
+  // (si la llegada comparte ruta con la entrada, esa ruta es toda la aplicacion: ni 503 ni atajo)
+  if (espera > 0 && repetible && !sesion.compartida && sinConsulta(urlReal) === sesion.entrada) return vencida(espera);
 
   // la pagina de entrada con una sesion viva no se muestra: se va directo a la pagina de llegada
-  if (repetible && sinConsulta(urlReal) === sesion.entrada && sinConsulta(sesion.llegada) !== sesion.entrada) {
+  if (repetible && !sesion.compartida && sinConsulta(urlReal) === sesion.entrada) {
     const destino = mapa.aPuerta(sesion.llegada);
     if (destino) return redirigir(destino);
   }
@@ -419,7 +423,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       descartar(resp.body);
       return;
     }
-    if (hallazgos.campoDeClave && sinConsulta(urlReal) === sesion.entrada) r.sesiones.marcarCaida(persona, sistema.id);
+    if (hallazgos.campoDeClave && !sesion.compartida && sinConsulta(urlReal) === sesion.entrada) r.sesiones.marcarCaida(persona, sistema.id, sesion);
   };
   if (rw) pipeline(resp.body, rw, contador, res, alTerminar);
   else pipeline(resp.body, contador, res, alTerminar);

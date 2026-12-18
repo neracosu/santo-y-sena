@@ -29,6 +29,9 @@ export interface Sesion {
   ua: string;
   llegada: string; // pagina a la que se llego al entrar; el pulso la pide
   entrada: string; // pagina donde estaba el formulario de entrada (origen + ruta, sin query)
+  // la llegada comparte ruta con la entrada (Roundcube, phpMyAdmin, paneles index.php): las señales de caida
+  // por ruta (Location a la entrada, atajo, campo de clave) no sirven; quedan el 401, el borrado de la cookie y el pulso
+  compartida: boolean;
 }
 
 const sinConsulta = (url: string): string => {
@@ -39,7 +42,7 @@ const sinConsulta = (url: string): string => {
 // true si la respuesta indica que el sistema ya no reconoce la sesion.
 export function pareceCaida(r: { estado: number; location: string | null; perdioSesion: boolean }, s: Sesion): boolean {
   if (r.estado === 401 || r.perdioSesion) return true;
-  if (r.location === null) return false;
+  if (r.location === null || s.compartida) return false;
   try {
     return sinConsulta(new URL(r.location, s.llegada).href) === sinConsulta(s.entrada);
   } catch {
@@ -156,7 +159,8 @@ export class Sesiones {
     const frasco = new Frasco();
     frasco.importar(r.cookies, r.llegada);
     if (r.receta) c.receta = r.receta;
-    const sesion: Sesion = { frasco, ua: r.ua, llegada: r.llegada, entrada: r.entrada ?? c.sesion?.entrada ?? sinConsulta(s.inicio) };
+    const entrada = r.entrada ?? c.sesion?.entrada ?? sinConsulta(s.inicio);
+    const sesion: Sesion = { frasco, ua: r.ua, llegada: r.llegada, entrada, compartida: sinConsulta(r.llegada) === sinConsulta(entrada) };
     c.sesion = sesion;
     c.caida = false;
     return sesion;
@@ -167,6 +171,13 @@ export class Sesiones {
   marcarCaida(persona: string, idSistema: string, vista?: Sesion): void {
     const c = this.casillas.get(this.llave(persona, idSistema));
     if (c?.sesion && (vista === undefined || c.sesion === vista)) c.caida = true;
+  }
+
+  // true si hay una sesion instalada marcada como caida (por una señal o por el pulso) y nadie esta entrando:
+  // la proxima `de` volvera a entrar. Quien la llame decide antes si esa reentrada cabe en el techo.
+  porReentrar(persona: string, idSistema: string): boolean {
+    const c = this.casillas.get(this.llave(persona, idSistema));
+    return !!c && !!c.sesion && c.caida && !c.entrando;
   }
 
   // true si `s` es la sesion instalada y no esta marcada como caida.

@@ -161,7 +161,7 @@ describe('Sesiones', () => {
     const ses = crear({ entradas, fuente: f });
     const s = await ses.de('ana', sis());
     expect(llamadas[0]!.c).toBe(clave);
-    expect(Object.keys(s).sort()).toEqual(['entrada', 'frasco', 'llegada', 'ua']);
+    expect(Object.keys(s).sort()).toEqual(['compartida', 'entrada', 'frasco', 'llegada', 'ua']);
     expect(JSON.stringify(s)).not.toMatch(/usuario-secreto|clave-secreta/);
     ses.marcarCaida('ana', 'panel');
     await ses.de('ana', sis());
@@ -368,6 +368,22 @@ describe('pareceCaida', () => {
     expect(pareceCaida({ ...base, estado: 403 }, sesion)).toBe(false);
     expect(pareceCaida(base, sesion)).toBe(false);
     expect(pareceCaida({ ...base, estado: 302, location: '/otra' }, sesion)).toBe(false);
+  });
+  it('con la llegada en la ruta de la entrada (compartida), la Location ya no cuenta; 401 y perdioSesion si', () => {
+    const misma = { entrada: 'http://127.0.0.1:9/', llegada: 'http://127.0.0.1:9/?_task=mail', compartida: true } as Sesion;
+    expect(pareceCaida({ ...base, estado: 302, location: '/?_task=addressbook' }, misma)).toBe(false);
+    expect(pareceCaida({ ...base, estado: 401 }, misma)).toBe(true);
+    expect(pareceCaida({ ...base, perdioSesion: true }, misma)).toBe(true);
+  });
+  it('Sesiones marca compartida cuando la llegada comparte ruta con la entrada', async () => {
+    const entradas = { entrar: async (): Promise<ResultadoEntrada> => ({ ok: true, cookies: [cookie('v')], ua: 'UA', llegada: 'http://127.0.0.1:1/?_task=mail', receta: null, entrada: 'http://127.0.0.1:1/' }) };
+    const ses = new Sesiones({ entradas, fuente: { obtener: async () => ({ usuario: 'u', clave: 'c' }) } });
+    try {
+      const sis: Sistema = { id: 's', nombre: 's', inicio: 'http://127.0.0.1:1/', alias: 's', permitirInternos: true };
+      expect((await ses.de('ana', sis)).compartida).toBe(true);
+    } finally {
+      ses.detener();
+    }
   });
 });
 

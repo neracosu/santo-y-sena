@@ -85,6 +85,11 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   un segmento que cambió entre la llegada vieja y la nueva (un token de sesión, como el `cpsess` de cPanel),
   se redirige a la misma ruta con el segmento nuevo en vez de repetirla. Lo que no es GET/HEAD sin cuerpo no
   se repite: 409. Solo la primera petición que ve caer una sesión lanza la entrada; las demás esperan esa.
+- Si la página de llegada comparte ruta con la de entrada (Roundcube, phpMyAdmin, paneles `index.php`), esa
+  ruta es toda la aplicación: se apagan las señales de caída por ruta (`Location` hacia la entrada, el atajo
+  entrada→llegada, el campo de clave y la página 503 de la espera); quedan el 401, el borrado de la cookie
+  de sesión y el pulso. Toda reentrada provocada por una señal (también la del pulso o la del campo de clave)
+  pasa por el techo de 3 por minuto.
 - Si tras volver a entrar la repetición sigue pareciendo caída (un 401 legítimo), no era pérdida de sesión: se
   entrega tal cual y se abre una espera de 60 s (se duplica hasta 15 min) en la que las señales de caída no
   provocan otra entrada. Techo: 3 entradas por minuto por persona y sistema. Durante la espera, un GET a la
