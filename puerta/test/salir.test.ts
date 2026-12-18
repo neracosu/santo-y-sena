@@ -81,6 +81,19 @@ describe('Sesiones: salir del sistema real, vencer y avisar', () => {
     expect(await sigueAdentro(s.llegada, cookie.split('=')[1]!)).toBe(false);
   });
 
+  it('si algo lanza al preparar la salida, cerrar() igual vacia el frasco y deja fuera a la persona', async () => {
+    panel = await panelClasico();
+    const ses = crear({ entradas: entradasReales(panel.url), fuente: fuente() });
+    const s = await ses.de('ana', sistemaDe(panel.url, '/salir'));
+    vi.spyOn(s.frasco, 'cabecera').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const vaciar = vi.spyOn(s.frasco, 'vaciar');
+    expect(() => ses.cerrar('ana', 'panel')).not.toThrow();
+    expect(vaciar).toHaveBeenCalledTimes(1);
+    expect(ses.activas()).toBe(0);
+  });
+
   it('sin reglas.salir ni plantilla no pide nada; con la plantilla usa su ruta de salida', async () => {
     panel = await panelClasico();
     const ses = crear({ entradas: entradasReales(panel.url), fuente: fuente() });

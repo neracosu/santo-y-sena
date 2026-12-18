@@ -280,14 +280,19 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
   la plantilla, si la página ya no es como se esperaba, sigue con la genérica.
 - **Los selectores se usan solo como CSS** (`document.querySelector` dentro de la página): ni XPath ni los otros
   motores de Playwright ni nada que se evalúe como código; largo de 1 a 200. Solo la página principal.
-- **La clave nunca se escribe** en una página cuyo host no sea del sistema, ni en un formulario cuya `action` vaya a
-  otro origen que el de la página (`sin-campos`). Una receta enseñada no aprende ni devuelve receta HTTP.
+- **La clave nunca se escribe** (receta enseñada o de plantilla) en una página que no sea del ORIGEN EXACTO de `inicio`
+  (o del origen https, puerto por defecto, de un host listado en `permitidos`), ni en un formulario cuyo destino
+  (`getAttribute('action')`, el `formaction` del botón, con la base del documento) caiga fuera de eso: un subdominio
+  cualquiera u otro puerto da `sin-campos`. Un código de un solo uso exigido sin semilla también da `sin-campos`
+  (comprobado antes de escribir; no activa la espera por rechazos ni el aviso de clave cambiada). Una receta enseñada no aprende ni devuelve receta HTTP.
 - **`campos`:** el evento `{t:'campos', n, inicio}` abre `inicio` con `Entradas.sondear` y contesta con
   `puerta.resultado(n, …)`: `{ok:true, campos:[{selector, clase, etiqueta}]}` (hasta 24, etiqueta de hasta 64
   caracteres en texto plano, el conjunto bajo 16 KiB) o `{ok:false, mensaje}` con un texto fijo. Nunca un valor, el HTML
   ni el texto de un error. El `inicio` pasa por la misma guarda que el de un sistema (`inicioInadmisible` y la red
   vigilada del navegador): nunca este servidor, en ningún puerto; plazo total de 30 s contando la espera en la cola de
-  Chromium; hasta 4 revisiones a la vez (la quinta contesta «ocupada»).
+  Chromium, y el plazo es estricto (se contesta al cumplirse; la limpieza del navegador sigue aparte); hasta 4 revisiones
+  a la vez (la quinta contesta «ocupada»), pero solo la mitad de los cupos de Chromium (mínimo 1) trabaja en revisiones:
+  las entradas de personas no esperan por ellas.
 - **Ajustes (`Ajustes`):** dos respuestas seguidas que no se pudieron descomprimir dejan al sistema 1 h con
   `accept-encoding: identity`; una buena corta la racha. Solo en memoria; `resumen(idSistema)` da líneas de texto fijo
   para el panel. La clase `csp` se anota y se muestra, sin efecto: la puerta nunca relaja la CSP de un sistema.

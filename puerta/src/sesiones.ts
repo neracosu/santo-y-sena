@@ -364,6 +364,15 @@ export class Sesiones {
    * llama: el trabajo corre aparte y su fallo solo deja una linea fija en el registro del servidor.
    */
   private salirDelReal(s: Sistema, frasco: Frasco, ua: string): void {
+    // nada de aqui puede lanzar hacia `cerrar()`: la persona cortada tiene que quedar fuera pase lo que pase
+    try {
+      this.salirDelRealSinGuarda(s, frasco, ua);
+    } catch {
+      /* la salida es de mejor esfuerzo */
+    }
+  }
+
+  private salirDelRealSinGuarda(s: Sistema, frasco: Frasco, ua: string): void {
     const ruta = this.rutaDeSalida(s);
     if (ruta === null || this.apagado.signal.aborted) return;
     let url: URL;

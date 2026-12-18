@@ -98,6 +98,22 @@ function vigilarCookies(ctx: BrowserContext): CookiesVistas {
   };
 }
 
+// Donde puede escribirse la clave con una receta ensenada o de plantilla: el ORIGEN EXACTO de `inicio`, o el origen
+// https (puerto por defecto) de un host listado tal cual en `permitidos`. Un subdominio cualquiera u otro puerto no.
+export function origenConClave(s: Sistema, u: URL): boolean {
+  if (u.origin === 'null') return false;
+  let inicio: URL;
+  try {
+    inicio = new URL(s.inicio);
+  } catch {
+    return false;
+  }
+  if (u.origin === inicio.origin) return true;
+  if (u.protocol !== 'https:' || u.port !== '') return false;
+  const host = u.hostname.toLowerCase();
+  return (s.permitidos ?? []).some((p) => p.toLowerCase() === host);
+}
+
 // Entra a un sistema real con un Chromium nuevo por cada entrada. La clave solo se escribe
 // en los campos de la pagina: no se registra, no se guarda y no viaja en ningun error.
 export class Entradas {
@@ -107,9 +123,15 @@ export class Entradas {
   private readonly cola: Array<(ok: boolean) => void> = [];
   private readonly servidores = new Set<BrowserServer>();
   private cerrado = false;
+  // `sondear` (campos del panel) nunca ocupa mas de la mitad de los cupos de Chromium (al menos 1): las entradas de
+  // personas no esperan por revisiones de campos
+  private readonly maxSondeos: number;
+  private sondeos = 0;
+  private readonly colaSondeos: Array<(ok: boolean) => void> = [];
 
   constructor(private readonly o: OpcionesEntradas) {
     this.simultaneas = o.simultaneas ?? 2;
+    this.maxSondeos = Math.max(1, Math.floor(this.simultaneas / 2));
     this.tiempoMs = o.tiempoMs ?? 30_000;
   }
 
@@ -148,9 +170,25 @@ export class Entradas {
     }
   }
 
+  private adquirirSondeo(): Promise<boolean> {
+    if (this.cerrado) return Promise.resolve(false);
+    if (this.sondeos < this.maxSondeos) {
+      this.sondeos++;
+      return Promise.resolve(true);
+    }
+    return new Promise((res) => this.colaSondeos.push(res));
+  }
+
+  private liberarSondeo(): void {
+    const sig = this.colaSondeos.shift();
+    if (sig) sig(!this.cerrado);
+    else this.sondeos--;
+  }
+
   async cerrar(): Promise<void> {
     this.cerrado = true;
     for (const r of this.cola.splice(0)) r(false);
+    for (const r of this.colaSondeos.splice(0)) r(false);
     await Promise.all([...this.servidores].map((srv) => this.matar(srv)));
   }
 
@@ -175,7 +213,7 @@ export class Entradas {
   }
 
   // Un Chromium nuevo con la red vigilada para `s`: corre `hacer` dentro del tope y lo mata siempre.
-  private async lanzar<R>(s: Sistema, tiempoMs: number, hacer: (ctx: BrowserContext) => Promise<R>, fallo: (motivo: 'tiempo' | 'navegador') => R): Promise<R> {
+  private async lanzar<R>(s: Sistema, tiempoMs: number, hacer: (ctx: BrowserContext) => Promise<R>, fallo: (motivo: 'tiempo' | 'navegador') => R, estricto?: { alTerminar: () => void }): Promise<R> {
     let servidor: BrowserServer | undefined;
     let vencio = false;
     let reloj: NodeJS.Timeout | undefined;
@@ -217,10 +255,22 @@ export class Entradas {
       return vencio ? fallo('tiempo') : fallo('navegador');
     } finally {
       clearTimeout(reloj);
-      // si el tiempo vencio mientras Chromium aun arrancaba, esperar a que `trabajo` lo vea y lo mate
-      if (vencio) await Promise.race([trabajo.catch(() => undefined), dormir(10_000)]);
-      else trabajo.catch(() => undefined);
-      if (servidor) await this.matar(servidor);
+      const limpiar = async (): Promise<void> => {
+        // si el tiempo vencio mientras Chromium aun arrancaba, esperar a que `trabajo` lo vea y lo mate
+        if (vencio) await Promise.race([trabajo.catch(() => undefined), dormir(10_000)]);
+        else trabajo.catch(() => undefined);
+        if (servidor) await this.matar(servidor);
+      };
+      if (estricto && vencio) {
+        // plazo estricto: se contesta ya y la limpieza sigue aparte (el cupo se suelta al terminarla)
+        void limpiar().catch(() => undefined).finally(estricto.alTerminar);
+      } else {
+        try {
+          await limpiar();
+        } finally {
+          estricto?.alTerminar();
+        }
+      }
     }
   }
 
@@ -248,10 +298,29 @@ export class Entradas {
     const plazo = new Promise<'tiempo'>((res) => {
       reloj = setTimeout(() => res('tiempo'), tiempoMs);
     });
-    const cupo = this.adquirir().then((ok) => {
-      if (abandonado && ok) this.liberar(); // llego tarde: el cupo no se queda perdido
-      return ok;
-    });
+    // primero el cupo propio de los sondeos y despues uno de Chromium; si se abandono, ninguno se queda perdido
+    const cupo = (async (): Promise<boolean> => {
+      if (!(await this.adquirirSondeo())) return false;
+      if (abandonado) {
+        this.liberarSondeo();
+        return false;
+      }
+      const ok = await this.adquirir();
+      if (!ok) {
+        this.liberarSondeo();
+        return false;
+      }
+      if (abandonado) {
+        this.liberar();
+        this.liberarSondeo();
+        return false;
+      }
+      return true;
+    })();
+    const soltar = (): void => {
+      this.liberar();
+      this.liberarSondeo();
+    };
     try {
       const turno = await Promise.race([cupo, plazo]);
       if (turno === 'tiempo') {
@@ -259,23 +328,26 @@ export class Entradas {
         return { ok: false, motivo: 'tiempo' };
       }
       if (!turno) return { ok: false, motivo: 'navegador' };
-      try {
-        type Salida = { ok: true; valor: R } | { ok: false; motivo: 'tiempo' | 'navegador' };
-        return await this.lanzar<Salida>(
-          sistema,
-          Math.max(1000, fin - Date.now()),
-          async (ctx) => {
-            const page = await ctx.newPage();
-            page.on('dialog', (d) => void d.dismiss().catch(() => undefined));
-            page.on('download', (d) => void d.cancel().catch(() => undefined));
-            await page.goto(inicio, { waitUntil: 'domcontentloaded', timeout: Math.max(1000, fin - Date.now()) });
-            return { ok: true, valor: await leer(page) };
-          },
-          (motivo) => ({ ok: false, motivo }),
-        );
-      } finally {
-        this.liberar();
+      const resto = fin - Date.now();
+      if (resto <= 0) {
+        soltar();
+        return { ok: false, motivo: 'tiempo' };
       }
+      type Salida = { ok: true; valor: R } | { ok: false; motivo: 'tiempo' | 'navegador' };
+      // `lanzar` suelta los cupos al terminar su limpieza (despues de contestar, si el plazo vencio)
+      return await this.lanzar<Salida>(
+        sistema,
+        resto,
+        async (ctx) => {
+          const page = await ctx.newPage();
+          page.on('dialog', (d) => void d.dismiss().catch(() => undefined));
+          page.on('download', (d) => void d.cancel().catch(() => undefined));
+          await page.goto(inicio, { waitUntil: 'domcontentloaded', timeout: Math.max(1, fin - Date.now()) });
+          return { ok: true, valor: await leer(page) };
+        },
+        (motivo) => ({ ok: false, motivo }),
+        { alTerminar: soltar },
+      );
     } catch {
       return { ok: false, motivo: 'navegador' };
     } finally {
@@ -513,28 +585,41 @@ export class Entradas {
     } catch {
       return { ok: false, motivo: 'sin-campos' };
     }
-    if (!hostPermitido(s, aqui.hostname) || (aqui.protocol !== 'https:' && !esquemaPermitido(s, aqui, this.o.httpSinInternos))) return { ok: false, motivo: 'sin-campos' };
-    const accion = await clave.evaluate((e) => {
-      const f = (e as HTMLInputElement).form;
-      return f && typeof f.action === 'string' ? f.action : '';
-    }).catch(() => null);
-    if (accion === null) return { ok: false, motivo: 'sin-campos' };
-    try {
-      if (accion !== '' && new URL(accion, aqui).origin !== aqui.origin) return { ok: false, motivo: 'sin-campos' };
-    } catch {
-      return { ok: false, motivo: 'sin-campos' };
+    // la clave solo se escribe en una pagina del origen exacto de `inicio` (o de un `permitidos` https) ...
+    if (!origenConClave(s, aqui)) return { ok: false, motivo: 'sin-campos' };
+    // ... y en un formulario cuyo destino cae igual: `getAttribute` (un <input name="action"> no lo sombrea), el
+    // `formaction` del boton y la base del documento
+    const destinos = await page.evaluate(
+      ([c, b]) => {
+        const resolver = (v: string | null): string | null => (v === null ? null : new URL(v, document.baseURI).href);
+        const f = (c as HTMLInputElement).form;
+        const g = (b as HTMLElement).closest('form');
+        return [resolver(f ? f.getAttribute('action') : null), resolver(g ? g.getAttribute('action') : null), resolver((b as HTMLElement).getAttribute('formaction'))];
+      },
+      [clave, boton] as const,
+    ).catch(() => null);
+    if (destinos === null) return { ok: false, motivo: 'sin-campos' };
+    for (const d of destinos) {
+      if (d === null) continue; // sin destino propio: la pagina misma
+      try {
+        if (!origenConClave(s, new URL(d))) return { ok: false, motivo: 'sin-campos' };
+      } catch {
+        return { ok: false, motivo: 'sin-campos' };
+      }
     }
     const entrada = sinConsulta(page.url());
 
     const totpSelector = typeof r.totp === 'string' && r.totp.length >= 1 && r.totp.length <= 200 ? r.totp : null;
     let envios = 0;
     let firma = new Set<string>();
+    // el codigo de un solo uso se exige pero no hay semilla: se avisa antes de escribir nada (no es una clave rechazada)
+    if (totpSelector && !c.totp && (await this.elemento(page, totpSelector))) return { ok: false, motivo: 'sin-campos' };
     try {
       await usuario.fill(c.usuario, { timeout: 5000 });
       await clave.fill(c.clave, { timeout: 5000 });
       const totpAhora = totpSelector ? await this.elemento(page, totpSelector) : null;
       if (totpAhora) {
-        if (!c.totp) return { ok: false, motivo: 'rechazada' };
+        if (!c.totp) return { ok: false, motivo: 'sin-campos' };
         await totpAhora.fill(this.codigo(c.totp), { timeout: 5000 });
       }
       firma = await this.firmas(ctx);
@@ -545,7 +630,8 @@ export class Entradas {
       if (totpSelector && !totpAhora) {
         const t = await this.esperarElemento(page, totpSelector, 2000);
         if (t) {
-          if (!c.totp) return { ok: false, motivo: 'rechazada' };
+          // la clave ya fue aceptada y falta el codigo: no es una clave rechazada
+          if (!c.totp) return { ok: false, motivo: 'sin-campos' };
           await t.fill(this.codigo(c.totp), { timeout: 5000 });
           const b2 = (await this.elemento(page, r.boton)) ?? null;
           firma = await this.firmas(ctx);

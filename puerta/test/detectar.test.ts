@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { detectarCampos, ErrorDetectar, limpiarCampos, MAX_CAMPOS, MAX_ETIQUETA, MAX_RESULTADO, MENSAJES_CAMPOS, resultadoDeCampos } from '../src/entrada/detectar.js';
 import { Entradas } from '../src/entrada/navegador.js';
-import { panelClasico, type SistemaDeMentira } from './fijos/sistemas.js';
+import { sistemaGuardado } from './fijos/agente-falso.js';
+import { CLAVE, USUARIO, panelClasico, type SistemaDeMentira } from './fijos/sistemas.js';
 
 const CHROME = join(homedir(), '.cache/ms-playwright/chromium-1243/chrome-linux64/chrome');
 
@@ -138,6 +139,7 @@ describe('detectarCampos', () => {
     const t0 = Date.now();
     await expect(detectarCampos(entradas, `${panel.url}/lento`, 1500)).rejects.toMatchObject({ motivo: 'tiempo' });
     expect(Date.now() - t0).toBeLessThan(8000);
+    await entradas.cerrar(); // la limpieza del plazo vencido sigue aparte
     for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
   });
 
@@ -153,6 +155,41 @@ describe('detectarCampos', () => {
     // el cupo que quedo abandonado en la cola no se pierde
     expect(await detectarCampos(e, `${panel.url}/`)).toHaveLength(3);
   });
+
+  it('el plazo es estricto: se contesta en el plazo aunque Chromium aun este arrancando y no se estira a 1 s', async () => {
+    panel = await panelClasico({ lento: 'cuelga' });
+    const pids: number[] = [];
+    entradas = new Entradas({ chromium: CHROME, httpSinInternos: true, internosDePrueba: true, vigilar: { lanzado: (p) => pids.push(p), cerrado: () => undefined } });
+    const t0 = Date.now();
+    const corto = await entradas.sondear(`${panel.url}/lento`, async () => 'x', 300);
+    expect(corto).toEqual({ ok: false, motivo: 'tiempo' });
+    expect(Date.now() - t0).toBeLessThan(700); // antes: Math.max(1000, ...) y la espera del arranque
+    const t1 = Date.now();
+    expect(await entradas.sondear(`${panel.url}/lento`, async () => 'x', 1500)).toEqual({ ok: false, motivo: 'tiempo' });
+    expect(Date.now() - t1).toBeLessThan(1900);
+    await entradas.cerrar();
+    for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  it('campos no ocupa mas de uno de los dos cupos: una entrada de una persona no espera por revisiones', async () => {
+    panel = await panelClasico({ lento: 'cuelga' });
+    const e = nueva({ simultaneas: 2 });
+    let terminaron = false;
+    const a = e.sondear(`${panel.url}/lento`, async () => 'x', 20_000);
+    const b = e.sondear(`${panel.url}/lento`, async () => 'x', 20_000); // espera su turno de sondeo, sin tocar el segundo cupo
+    void Promise.all([a, b]).then(() => { terminaron = true; });
+    await new Promise((r) => setTimeout(r, 300));
+    const inicio = `${panel.url}/`;
+    const sistema = { id: 'panel', nombre: 'Panel', inicio, alias: 'panel', permitirInternos: true, guardado: sistemaGuardado('panel', inicio, { receta: null, plantilla: null }) };
+    const t0 = Date.now();
+    const r = await e.entrar(sistema, { usuario: USUARIO, clave: CLAVE });
+    expect(r.ok).toBe(true);
+    // los sondeos cuelgan hasta su plazo: si tomaran los dos cupos, la entrada esperaria a que terminaran
+    expect(terminaron).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(18_000);
+    await e.cerrar();
+    await Promise.all([a, b]);
+  }, 40_000);
 
   it('resultadoDeCampos: forma fija en exito y en fallo, nunca un texto de error', async () => {
     panel = await panelClasico();
