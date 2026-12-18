@@ -11,6 +11,10 @@
     "./aprobacion-local": {
       "types": "./src/aprobacion-local.ts",
       "default": "./dist/aprobacion-local.js"
+    },
+    "./puerta": {
+      "types": "./src/puerta.ts",
+      "default": "./dist/puerta.js"
     }
   },
   "scripts": {

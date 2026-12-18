@@ -4,7 +4,7 @@
 // enc y ct quedan fuera del JSON (ver campo "notas"). Todo lo demas es reproducible byte a byte.
 import {
   ETIQUETA_APROBACION, ETIQUETA_APROBAR_LOCAL, ETIQUETA_COMPROMISO, ETIQUETA_ENTREGA, ORIGEN, RP_ID, VERSION,
-  VIGENCIA_LOCAL_MS,
+  ETIQUETA_MIEMBRO, VIGENCIA_ENTRADA_MS, VIGENCIA_LOCAL_MS, VIGENCIA_VALE_MS,
 } from "../../src/constantes.js";
 import { calcularCodigo } from "../../src/codigo.js";
 import { aprobar, derivarK, recibirSolicitud } from "../../src/aprobacion.js";
@@ -13,6 +13,9 @@ import { azar, b64u, cifrar, concatenar, hpkeNuevoDesde, sha256, type Bytes } fr
 import { argon2id } from "@noble/hashes/argon2.js";
 import { fijarAzar } from "../../src/azar-interno.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import {
+  bytesPanel, codificarEntrada, codigoAlta, enlaceMiembro, firmarVale, macAlta, retoEntrada, type EntradaPuerta, type Vale,
+} from "../../src/puerta.js";
 import { p256 } from "@noble/curves/nist.js";
 import {
   codificarSolicitud, codigoEmparejar, macEmparejar, PREFIJO_SPKI_P256, retoDe, transcripcionEmparejar,
@@ -51,7 +54,11 @@ export const AHORA_VECTORES = 1_800_000_000_000; // ms
 // No admite llamadas solapadas: fijarAzar es global; esperar (await) cada llamada antes de otra.
 export async function generarVectores(semilla: Bytes): Promise<Record<string, unknown>> {
   const v1a = await generarVectoresApertura(semilla);
-  return { ...v1a, aprobacion_local: await generarVectoresLocales(semilla) };
+  return {
+    ...v1a,
+    aprobacion_local: await generarVectoresLocales(semilla),
+    puerta_entrega_2: await generarVectoresPuerta(semilla),
+  };
 }
 
 async function generarVectoresApertura(semilla: Bytes): Promise<Record<string, unknown>> {
@@ -222,6 +229,66 @@ async function generarVectoresLocales(semilla: Bytes): Promise<Record<string, un
         firma: hex(firma),
       },
       boveda_v2: bovedaV2,
+    };
+  } finally {
+    fijarAzar(null);
+  }
+}
+
+// Vectores de la puerta, entrega 2 (spec seccion 13). Flujo de azar propio: semilla_puerta = SHA-256("SyS v1 miembro" || semilla).
+// El sello HPKE del alta (enc, ct) no es reproducible (efimera de WebCrypto): queda fuera, como en los demas.
+async function generarVectoresPuerta(semilla: Bytes): Promise<Record<string, unknown>> {
+  const semillaPuerta = sha256(utf8(ETIQUETA_MIEMBRO), semilla);
+  fijarAzar(generadorDesdeSemilla(semillaPuerta));
+  try {
+    const idEntrada = azar(16);
+    const credId = azar(16);
+    const skPasskey = azar(32);
+    const idInv = azar(16);
+    const secreto = azar(32);
+    const skVales = azar(32);
+    const idVale = azar(16);
+    const ikmAgente = azar(32);
+    if (!p256.utils.isValidSecretKey(skPasskey)) throw new Error("semilla de vectores da una privada P-256 invalida");
+    const spki = concatenar(PREFIJO_SPKI_P256, p256.getPublicKey(skPasskey, false));
+    const agente = await hpkeNuevoDesde(ikmAgente);
+    const dominio = "puerta.ejemplo.com";
+
+    const entrada: EntradaPuerta = {
+      id: idEntrada, credId, idSistema: "cpanel-1", desde: "Chrome en Windows \u00b7 203.0.113.5", elegido: 42,
+      creada: AHORA_VECTORES, vence: AHORA_VECTORES + VIGENCIA_ENTRADA_MS,
+    };
+    const vale: Vale = {
+      id: idVale, host: "p-0123456789.puerta.ejemplo.com", idPersona: "AbCdEfGhIjK", idSistema: "cpanel-1",
+      ip: "203.0.113.5", vence: AHORA_VECTORES + VIGENCIA_VALE_MS, tope: AHORA_VECTORES + 8 * 3600e3,
+    };
+    const panel = { ts: AHORA_VECTORES, cuerpo: '{"op":"resumen"}' };
+    return {
+      notas:
+        "La puerta, entrega 2 (spec seccion 13). Hex salvo donde se indica. Azar: flujo propio con semilla_puerta = " +
+        "SHA-256('SyS v1 miembro' || semilla), mismo generador, en este orden: idEntrada (16), credId (16), sk_passkey (32), " +
+        "idInv (16), secreto (32), sk_vales (32), idVale (16), ikm_agente (32). El vale se firma con Ed25519 (determinista). " +
+        "El sello HPKE del alta no es reproducible y queda fuera. Datos de prueba: ninguna clave es real.",
+      semilla_puerta: hex(semillaPuerta),
+      entrada: { ...entrada, id: hex(idEntrada), credId: hex(credId) },
+      entrada_canonica: hex(codificarEntrada(entrada)),
+      reto_entrada: hex(retoEntrada(entrada)),
+      sk_vales: hex(skVales),
+      pk_vales: hex(ed25519.getPublicKey(skVales)),
+      vale: { ...vale, id: hex(idVale) },
+      vf: firmarVale(skVales, vale),
+      idInv: hex(idInv),
+      secreto: hex(secreto),
+      spki: hex(spki),
+      credId: hex(credId),
+      ikm_agente: hex(ikmAgente),
+      pk_agente: hex(agente.publica),
+      dominio,
+      mac_alta: hex(macAlta(secreto, idInv, spki, credId)),
+      codigo_alta: codigoAlta(secreto, idInv, spki, credId),
+      enlace_miembro: enlaceMiembro(idInv, secreto, agente.publica, dominio),
+      panel,
+      bytes_panel: hex(bytesPanel(panel.ts, panel.cuerpo)),
     };
   } finally {
     fijarAzar(null);

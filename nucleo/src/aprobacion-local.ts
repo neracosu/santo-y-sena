@@ -24,8 +24,11 @@ export function igualesTiempoConstante(a: Bytes, b: Bytes): boolean {
 
 // ---------- Solicitud (spec 11.5) ----------
 
-export type TipoSolicitud = "desbloquear" | "permiso" | "agregar" | "generar";
-const TIPOS: readonly TipoSolicitud[] = ["desbloquear", "permiso", "agregar", "generar"];
+export type TipoSolicitud =
+  | "desbloquear" | "permiso" | "agregar" | "generar" | "persona" | "sistema" | "jornada" | "ruta-web";
+const TIPOS: readonly TipoSolicitud[] = [
+  "desbloquear", "permiso", "agregar", "generar", "persona", "sistema", "jornada", "ruta-web",
+];
 
 export type Solicitud = {
   id: Bytes; // 16

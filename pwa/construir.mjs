@@ -27,6 +27,7 @@ const comun = {
   alias: {
     '@santo-y-sena/nucleo/primitivas': nucleo('primitivas'),
     '@santo-y-sena/nucleo/aprobacion-local': nucleo('aprobacion-local'),
+    '@santo-y-sena/nucleo/puerta': nucleo('puerta'),
   },
 };
 

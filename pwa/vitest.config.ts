@@ -11,6 +11,7 @@ export default defineConfig({
     alias: [
       { find: /^@santo-y-sena\/nucleo\/primitivas$/, replacement: nucleo('primitivas') },
       { find: /^@santo-y-sena\/nucleo\/aprobacion-local$/, replacement: nucleo('aprobacion-local') },
+      { find: /^@santo-y-sena\/nucleo\/puerta$/, replacement: nucleo('puerta') },
     ],
   },
 });

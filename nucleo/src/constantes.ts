@@ -25,3 +25,10 @@ export const ETIQUETA_RELEVO = "SyS v1 relevo";
 export const RP_ID = "santoysena.app";
 export const ORIGEN = "https://santoysena.app";
 export const VIGENCIA_LOCAL_MS = 300_000;
+
+// ---------- La puerta, entrega 2 (spec seccion 13) ----------
+export const ETIQUETA_ENTRAR = "SyS v1 entrar";
+export const ETIQUETA_VALE = "SyS v1 vale";
+export const ETIQUETA_MIEMBRO = "SyS v1 miembro";
+export const VIGENCIA_ENTRADA_MS = 120_000;
+export const VIGENCIA_VALE_MS = 60_000;

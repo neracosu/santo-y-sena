@@ -88,5 +88,47 @@
       "contenido_cifrado": "dc7a307adabadb4235709c80c0583e22f0d28640557ecc5d413e8f46fdde2dfbeffedb9b889d9dd15f99d8763c2c79e4d3f0affc41147e1cdc93fb3948728d6fd5318e248574b9c0e399c5626b815431f52df0d5b9dedab417b9fe3ef0911183cde5db2f3bc068ca8fa4001aad0f64595ea7303546e12760c026d476d2fef05e8ebbdb3ac8e1d985e7c35ff906f43a2dc75bca095f248da30d51a003efb672e01ac77d946abf2d1d38",
       "archivo": "53595342320201000004000000000101cb6bb42c9ae26247c9e8dc46eb0b27a5020b74656c566563746f7230316577c53605e489a46129a1136c2ec89ba318c8a79c5e03dcc5943aa4ae3119ac236cad39b229b5c68c6ad1deb68f50866620e4d2c6b50f8b96028a5012f00257093abec21c535f7e3d3a5db6abfd35003257572de2b0b3033010360a29d84c7ce6b7a5a5fbbec78c79c3150a7b34d52ce83e98b1f119cbdf516a5f6e34d7fcf7cc1c9d65c98391f60c589f5814c7ad80d9b447128a95f3ded2c078ba609857f9145cfe1f3ad6629fdc7a307adabadb4235709c80c0583e22f0d28640557ecc5d413e8f46fdde2dfbeffedb9b889d9dd15f99d8763c2c79e4d3f0affc41147e1cdc93fb3948728d6fd5318e248574b9c0e399c5626b815431f52df0d5b9dedab417b9fe3ef0911183cde5db2f3bc068ca8fa4001aad0f64595ea7303546e12760c026d476d2fef05e8ebbdb3ac8e1d985e7c35ff906f43a2dc75bca095f248da30d51a003efb672e01ac77d946abf2d1d38"
     }
+  },
+  "puerta_entrega_2": {
+    "notas": "La puerta, entrega 2 (spec seccion 13). Hex salvo donde se indica. Azar: flujo propio con semilla_puerta = SHA-256('SyS v1 miembro' || semilla), mismo generador, en este orden: idEntrada (16), credId (16), sk_passkey (32), idInv (16), secreto (32), sk_vales (32), idVale (16), ikm_agente (32). El vale se firma con Ed25519 (determinista). El sello HPKE del alta no es reproducible y queda fuera. Datos de prueba: ninguna clave es real.",
+    "semilla_puerta": "b4618bf060c4ef4bf087f1483e30ee9ec98627ab0c3d49035284cb9d1972c372",
+    "entrada": {
+      "id": "06a66f599f9aa2b50edd8b4f10fca175",
+      "credId": "cd36ccab166f1974b8289cad9e0562fc",
+      "idSistema": "cpanel-1",
+      "desde": "Chrome en Windows · 203.0.113.5",
+      "elegido": 42,
+      "creada": 1800000000000,
+      "vence": 1800000120000
+    },
+    "entrada_canonica": "001006a66f599f9aa2b50edd8b4f10fca1750010cd36ccab166f1974b8289cad9e0562fc00086370616e656c2d3100204368726f6d6520656e2057696e646f777320c2b7203230332e302e3131332e3500012a0008000001a3185c50000008000001a3185e24c0",
+    "reto_entrada": "0df75d73d034721181de8cf676d1543addfd3d82a9290d2da3d50f55af71667d",
+    "sk_vales": "44e0d60bb96fd5aee4a9d18774c9ed7edcd147644132e7f45ff6d5c3bd8dbb41",
+    "pk_vales": "0e33b7a36419a42c011c8176b3ad14e2c4e9a9f0c6caa4908c5d51001e75dc91",
+    "vale": {
+      "id": "2871238a3b38a4528e3425def14d0386",
+      "host": "p-0123456789.puerta.ejemplo.com",
+      "idPersona": "AbCdEfGhIjK",
+      "idSistema": "cpanel-1",
+      "ip": "203.0.113.5",
+      "vence": 1800000060000,
+      "tope": 1800028800000
+    },
+    "vf": "ABAocSOKOzikUo40Jd7xTQOGAB9wLTAxMjM0NTY3ODkucHVlcnRhLmVqZW1wbG8uY29tAAtBYkNkRWZHaElqSwAIY3BhbmVsLTEACzIwMy4wLjExMy41AAgAAAGjGF06YAAIAAABoxoTxAA.fRVN_wG7gcndYYPOCJWA7uTQWimKFckpeYAcuEgZLD32Zpq0gPUhQj9CK850oCLKcuT2yXVHwLWtuIzpnavUAA",
+    "idInv": "2197c1922b171abaabcb2d87ee46b4a3",
+    "secreto": "24a8c323747f992252d7be12d4c562b6ec6140efe85874734fb9ac99bc061dd2",
+    "spki": "3059301306072a8648ce3d020106082a8648ce3d030107034200046c70a7c1393a52d681eef9f9b05e85e931282b3184a834b944697692fff2b10120fea6c3a2d54da7358e29276e96386ab7cd81cb61e1c92eef9e680e714baa6f",
+    "credId": "cd36ccab166f1974b8289cad9e0562fc",
+    "ikm_agente": "822f197ceb3c538f6e556a104a0412b6bfd023fcf065dce04a06aa83d8f7ae96",
+    "pk_agente": "785c223f366cf8c6bd4cec1132a690bfb6e316a6176ca0f80ee5c3899514af67",
+    "dominio": "puerta.ejemplo.com",
+    "mac_alta": "e4695fb1e993c3ba5e63ccf25dbec396b8564923515639d7816ed7fc491b5563",
+    "codigo_alta": "996462",
+    "enlace_miembro": "https://santoysena.app/app/#m=IZfBkisXGrqryy2H7ka0ow.JKjDI3R_mSJS174S1MVituxhQO_oWHRzT7msmbwGHdI.eFwiPzZs-Ma9TOwRMqaQv7bjFqYXbKD4DuXDiZUUr2c.puerta.ejemplo.com",
+    "panel": {
+      "ts": 1800000000000,
+      "cuerpo": "{\"op\":\"resumen\"}"
+    },
+    "bytes_panel": "5379532076312072656c65766f000001a3185c5000000570616e656c00107b226f70223a22726573756d656e227d"
   }
 }
