@@ -210,6 +210,27 @@ describe('calce en Chromium', () => {
     expect(v[0]?.cuerpo).toBe('hola-cuerpo');
   });
 
+  it('si no se puede reconstruir la Request traducida, fetch rechaza y nada sale hacia el real', async () => {
+    const i = vistos.length;
+    const r = await page.evaluate(async (u) => {
+      const original = Request.prototype.clone;
+      Request.prototype.clone = function () {
+        throw new TypeError('sin clon');
+      };
+      try {
+        await fetch(new Request(u, { method: 'POST', body: 'cuerpo', headers: { 'content-type': 'text/plain' } }));
+        return 'resolvio';
+      } catch (e) {
+        return (e as Error).name;
+      } finally {
+        Request.prototype.clone = original;
+      }
+    }, `${REAL}/api`);
+    expect(r).toBe('TypeError');
+    expect(urlsDesde(i).filter((x) => x.startsWith(REAL))).toEqual([]);
+    expect(urlsDesde(i)).toEqual([]);
+  });
+
   it('XMLHttpRequest llega a la puerta', async () => {
     const i = vistos.length;
     await page.evaluate((u) => new Promise<void>((ok) => {

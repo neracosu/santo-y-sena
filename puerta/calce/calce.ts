@@ -276,7 +276,10 @@ function iniciar(config: Config): void {
       pendiente = null;
     }
     const llamar = (): unknown =>
-      pendiente ? pendiente.then((r) => orig.call(this, r, ...resto), () => orig.call(this, entrada, ...resto)) : orig.call(this, nueva, ...resto);
+      // si no se pudo reconstruir la Request traducida se rechaza: nunca sale sin traducir hacia el real
+      pendiente
+        ? pendiente.then((r) => orig.call(this, r, ...resto), () => Promise.reject(new TypeError('No se pudo enviar la petición por la puerta')))
+        : orig.call(this, nueva, ...resto);
     const destino = typeof Request !== 'undefined' && entrada instanceof Request ? (pendiente ? tr(entrada.url) : entrada.url) : nueva;
     const espera = esperaDe(destino);
     return espera ? espera.then(llamar) : llamar();
