@@ -34,6 +34,7 @@ interface Pase {
   ip: string;
   vence: number;
   tope: number; // creacion + jornada: la renovacion nunca lo pasa
+  entrada?: string; // pase de portal: la entrada aprobada con la que se piden vales (13.6)
 }
 
 // Las tablas se indexan por SHA-256 del valor (longitud constante, irreversible): una busqueda
@@ -125,7 +126,7 @@ export class Pases {
    * u otro sistema lo consumen igual. `idSistema` es el sistema del host donde se canjea. `admitida` dice si la
    * puerta sabe que esa persona sigue adentro en ese sistema (no cortada, existe, lo tiene).
    */
-  canjearFirmado(v: ValeFirmado, host: string, ip: string, idSistema: string, admitida: (idPersona: string, idSistema: string) => boolean = () => true): string | null {
+  canjearFirmado(v: ValeFirmado, host: string, ip: string, idSistema: string, admitida: (idPersona: string, idSistema: string) => boolean = () => true, entrada?: string): string | null {
     this.barridoPerezoso();
     const ahora = this.reloj();
     if (ahora > v.vence) return null;
@@ -146,7 +147,10 @@ export class Pases {
     }
     const valor = aleatorio();
     const ph = huella(valor);
-    this.pases.set(clave(ph), { hash: ph, persona: v.idPersona, idSistema, host, ip, vence: Math.min(ahora + this.duraMs, tope), tope });
+    this.pases.set(clave(ph), {
+      hash: ph, persona: v.idPersona, idSistema, host, ip, vence: Math.min(ahora + this.duraMs, tope), tope,
+      ...(entrada !== undefined ? { entrada } : {}),
+    });
     return valor;
   }
 
@@ -185,6 +189,16 @@ export class Pases {
     const ahora = this.reloj();
     if (ahora > p.vence || ahora > p.tope) return null;
     return timingSafeEqual(p.hash, hash) && p.host === host && p.ip === ip ? p : null;
+  }
+
+  // La entrada aprobada de un pase de portal (sin renovarlo), o null si el pase no vale.
+  entradaDe(pase: string | undefined, host: string, ip: string): string | null {
+    return this.buscar(pase, host, ip)?.entrada ?? null;
+  }
+
+  // Cierra un solo pase (el que presenta quien sale).
+  cerrar(pase: string | undefined): void {
+    if (typeof pase === 'string' && FORMA.test(pase)) this.pases.delete(clave(huella(pase)));
   }
 
   // Cierra los pases de la persona (todos, o solo los de un sistema) y sus vales pendientes.

@@ -17,11 +17,14 @@ export function escapar(s: string): string {
 const ESTILO =
   'body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#f6f5f2;color:#1d1d1b}' +
   'main{max-width:34rem;margin:12vh auto;padding:0 1.25rem}h1{font-size:1.35rem;margin:0 0 .75rem}' +
-  'a{color:#0b5cad}nav a{margin-right:1.25rem}';
+  'a{color:#0b5cad}nav a{margin-right:1.25rem}' +
+  '.qr svg{width:16rem;height:16rem;display:block;background:#fff}.numero{font-size:6rem;font-weight:700;margin:1rem 0}' +
+  'ul.sistemas{padding-left:1.25rem}ul.sistemas li{margin:.4rem 0}button{font:inherit;padding:.4rem 1rem}';
 
-function documento(titulo: string, cuerpo: string): string {
+function documento(titulo: string, cuerpo: string, cabeza = ''): string {
   return (
     '<!doctype html><html lang="es-VE"><head><meta charset="utf-8">' +
+    cabeza +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     `<title>${titulo}</title><style>${ESTILO}</style></head><body><main>${cuerpo}</main></body></html>`
   );
@@ -131,6 +134,87 @@ export const noEncontrado = (): Pagina => ({ estado: 404, html: documento('Santo
 export const peticionMala = (estado = 400): Pagina => ({
   estado,
   html: documento('Santo y Seña', '<h1>Petición no válida.</h1>'),
+});
+
+// ---- el portal del dominio raiz (13.5): sin JavaScript, la espera es una recarga cada 2 s ----
+
+const REFRESCO = '<meta http-equiv="refresh" content="2">';
+
+// `svg` es el QR generado en el servidor (solo marcas de un codigo, nunca texto del cliente)
+export const portalConQr = (svg: string): Pagina => ({
+  estado: 200,
+  html: documento(
+    'Entrar con Santo y Seña',
+    `<h1>Entrar con Santo y Seña</h1><p>Escanea este código con la cámara de tu teléfono.</p><div class="qr">${svg}</div>`,
+    REFRESCO,
+  ),
+});
+
+export const portalConNumero = (numero: number): Pagina => ({
+  estado: 200,
+  html: documento(
+    'Entrar con Santo y Seña',
+    `<h1>Toca este número en tu teléfono</h1><p class="numero">${escapar(String(numero))}</p>`,
+    REFRESCO,
+  ),
+});
+
+export const codigoVencido = (): Pagina => ({
+  estado: 410,
+  html: documento('Entrar con Santo y Seña', '<h1>Este código venció. Recarga la página para pedir otro.</h1>'),
+});
+
+export const numeroNoCoincidio = (): Pagina => ({
+  estado: 403,
+  html: documento('Entrar con Santo y Seña', '<h1>No coincidió el número. Recarga la página y vuelve a intentar.</h1>'),
+});
+
+// cualquier otro rechazo del agente: un solo texto, sin decir cual (cortada, sin acceso, fuera de horario...)
+export const noSePudoEntrar = (): Pagina => ({
+  estado: 403,
+  html: documento(
+    'Entrar con Santo y Seña',
+    '<h1>No se pudo entrar. Recarga la página y vuelve a intentar, o avisa a quien administra.</h1>',
+  ),
+});
+
+export const portalBovedaCerrada = (): Pagina => ({
+  estado: 503,
+  html: documento('Santo y Seña', '<h1>La bóveda está cerrada. Avisa a quien administra Santo y Seña.</h1>'),
+});
+
+export const demasiadasEntradas = (): Pagina => ({
+  estado: 429,
+  html: documento('Santo y Seña', '<h1>Demasiados intentos. Espera un minuto y recarga la página.</h1>'),
+});
+
+export const valeInvalido = (): Pagina => ({
+  estado: 401,
+  html: documento('Santo y Seña', '<h1>Este enlace ya no sirve.</h1><nav><a href="/">Volver a empezar</a></nav>'),
+});
+
+export const sinAccesoASistema = (): Pagina => ({
+  estado: 403,
+  html: documento('Santo y Seña', '<h1>No tienes acceso a ese sistema.</h1><nav><a href="/">Volver a tus sistemas</a></nav>'),
+});
+
+export const sistemaNoAbrio = (): Pagina => ({
+  estado: 503,
+  html: documento('Santo y Seña', '<h1>No pudimos abrir ese sistema. Intenta de nuevo en un momento.</h1><nav><a href="/">Volver</a></nav>'),
+});
+
+export const tusSistemas = (lista: Array<{ id: string; nombre: string }>): Pagina => ({
+  estado: 200,
+  html: documento(
+    'Tus sistemas',
+    '<h1>Tus sistemas</h1>' +
+      (lista.length === 0
+        ? '<p>Todavía no tienes sistemas. Pídeselos a quien administra.</p>'
+        : '<ul class="sistemas">' +
+          lista.map((x) => `<li><a href="/__puerta/ir?s=${encodeURIComponent(x.id)}">${escapar(x.nombre)}</a></li>`).join('') +
+          '</ul>') +
+      '<form method="post" action="/__puerta/salir"><button type="submit">Salir</button></form>',
+  ),
 });
 
 export function enviarPagina(res: ServerResponse, p: Pagina, extra: Record<string, string | string[]> = {}): void {

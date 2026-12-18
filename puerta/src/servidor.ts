@@ -9,9 +9,11 @@ import { join } from 'node:path';
 import type { Dispatcher } from 'undici';
 import { abrirVale, type SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
 import { ErrorAutoridad, type Autoridad, type EventoPuerta, type Vigentes } from './agente.js';
+import { atenderApi, nuevoLimitadorApi } from './api.js';
 import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
+import { atenderRaiz, Esperas, Limitador, type ContextoPortal } from './portal.js';
 import { COOKIE_PASE, Pases } from './pases.js';
 import { EnVuelo, entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro, type LineaRegistro } from './registro.js';
@@ -298,6 +300,17 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   const contexto: ContextoPuerta = {
     origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
   };
+
+  // el portal del dominio raiz y la API del telefono del miembro (13.5): solo con la autoridad del agente
+  const portal: ContextoPortal | null = autoridad
+    ? {
+        dominio, esquema, autoridad, pases, origenes, esperas: new Esperas(reloj), limite: new Limitador(20, 60_000, reloj), reloj,
+        pkVales: () => pkVales,
+        suspension: () => (reloj() - ultimaBuena <= SIN_SINCRONIZAR_MS ? null : ultimoFallo),
+        admitida, sabidaCortada, ipDe, paseDe: paseDeCookie,
+      }
+    : null;
+  const limiteApi = nuevoLimitadorApi(reloj);
 
   // Corta a una persona (en un sistema o en todos): pases, vales, sesiones reales, WebSocket y respuestas en vuelo.
   const cortar = (persona: string, idSistema?: string): void => {
@@ -617,6 +630,15 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       res.destroy();
     }
   };
+  const redirigirAlPortal = (res: ServerResponse, host: string): void => {
+    res.writeHead(302, {
+      location: `${esquema}://${dominio}/?s=${encodeURIComponent(host)}`,
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'content-length': '0',
+    });
+    res.end();
+  };
   const atenderSeguro = (req: IncomingMessage, res: ServerResponse): void => {
     try {
       atender(req, res);
@@ -656,6 +678,14 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       return;
     }
 
+    if (portal && host === dominio) {
+      if (url.pathname.startsWith('/__puerta/api/')) {
+        void atenderApi(portal, limiteApi, req, res, url).catch(() => fallo(res));
+      } else {
+        void atenderRaiz(portal, req, res, url).catch(() => fallo(res));
+      }
+      return;
+    }
     const destino = origenes.resolver(host);
     if (!destino) {
       req.resume();
@@ -673,6 +703,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     const acceso = autenticar(contexto, req);
     if (!acceso) {
       req.resume();
+      // con el portal, quien no trae pase va a pedirlo al dominio raiz y vuelve a este sistema
+      if (portal) return redirigirAlPortal(res, host);
       return enviar(res, paginas.sinPase(destino.sistema.nombre));
     }
     // sin saber hace rato quien sigue adentro, no se sirve (la sesion queda guardada)

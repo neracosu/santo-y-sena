@@ -391,12 +391,12 @@ describe('puerta con autoridad: vale firmado (13.6)', () => {
     // otra IP con la misma cookie: no
     const otra = m.cliente('198.51.100.20');
     otra.cookies.set(h, new Map([[PASE, c.cookie(h, PASE)!]]));
-    expect((await otra.pedir(`https://${h}/`)).estado).toBe(401);
+    expect((await otra.pedir(`https://${h}/`)).estado).toBe(302); // sin pase: al portal
     // el pase muere en el tope del vale, aunque se renueve con el uso
     m.reloj.t += 60_000;
     expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
     m.reloj.t += 61_000;
-    expect((await c.pedir(`https://${h}/`)).estado).toBe(401);
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(302); // sin pase: al portal
   });
 
   it('el mismo vf otra vez, otra IP, otro host, vencido, otra firma o de otro sistema: 401', async () => {
@@ -520,7 +520,7 @@ describe('puerta con autoridad: sistemas dinamicos', () => {
 });
 
 describe('puerta con autoridad: cortes y bloqueo', () => {
-  it('{t:cortar, idPersona} cierra pases, sesiones y WebSocket de esa persona; la siguiente peticion da 401 en menos de 5 s', async () => {
+  it('{t:cortar, idPersona} cierra pases, sesiones y WebSocket de esa persona; la siguiente peticion va al portal en menos de 5 s', async () => {
     const m = await montar();
     const c = m.cliente();
     const h = m.host('a');
@@ -539,7 +539,7 @@ describe('puerta con autoridad: cortes y bloqueo', () => {
     const t0 = Date.now();
     m.agente.cortar(m.persona);
     await w.cerrado;
-    await hasta(async () => (await c.pedir(`https://${h}/`)).estado === 401);
+    await hasta(async () => (await c.pedir(`https://${h}/`)).estado === 302);
     expect(Date.now() - t0).toBeLessThan(5000);
     expect(m.puerta.contexto.ws.total()).toBe(0);
     expect(m.puerta.sesiones.activas()).toBe(1);
@@ -718,7 +718,7 @@ describe('ronda 1: cortes perdidos, vigentes y falla cerrada', () => {
     m.socket = await servir(m.agente, m.ruta);
     await hasta(() => m.agente.cuenta('puerta.vigentes') > antes && m.puerta.sesiones.activas() === 0);
     expect(m.puerta.pases.tamano().pases).toBe(0);
-    expect((await c.pedir(`https://${h}/`)).estado).toBe(401);
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(302); // sin pase: al portal
     const c2 = m.cliente();
     const r = await c2.pedir(`https://${h}/__puerta/canjear?vf=${vf}&volver=%2F`);
     expect(r.estado).not.toBe(302);
@@ -739,12 +739,12 @@ describe('ronda 1: cortes perdidos, vigentes y falla cerrada', () => {
     // sin evento: la persona deja de existir (Ana) y Beto sigue
     m.agente.personas.delete(m.persona);
     await hasta(() => m.puerta.sesiones.activas() === 1);
-    expect((await c.pedir(`https://${h}/`)).estado).toBe(401);
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(302); // sin pase: al portal
     expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
     // y Beto pierde el sistema
     m.agente.personas.get(otra)!.sistemas = [];
     await hasta(() => m.puerta.sesiones.activas() === 0);
-    expect((await c2.pedir(`https://${h}/`)).estado).toBe(401);
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(302); // sin pase: al portal
   });
 
   it('sin agente mas de 90 s: toda peticion con pase da 503 sin cerrar la sesion; al volver se sirve de nuevo', async () => {
