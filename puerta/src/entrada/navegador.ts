@@ -5,7 +5,7 @@ import { chromium as playwright, type BrowserContext, type BrowserServer, type E
 import { Secret, TOTP } from 'otpauth';
 import { puertoDe, type CookieExportada } from '../frasco.js';
 import { INCLUIDAS } from '../incluidas.js';
-import { hostPermitido } from '../origenes.js';
+import { hostPermitido, origenConClave } from '../origenes.js';
 import { canonica, direccionesPropias, inicioInadmisible, puertoProhibido, verificarDestinos } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
 import { buscarCampos } from './campos.js';
@@ -98,21 +98,8 @@ function vigilarCookies(ctx: BrowserContext): CookiesVistas {
   };
 }
 
-// Donde puede escribirse la clave con una receta ensenada o de plantilla: el ORIGEN EXACTO de `inicio`, o el origen
-// https (puerto por defecto) de un host listado tal cual en `permitidos`. Un subdominio cualquiera u otro puerto no.
-export function origenConClave(s: Sistema, u: URL): boolean {
-  if (u.origin === 'null') return false;
-  let inicio: URL;
-  try {
-    inicio = new URL(s.inicio);
-  } catch {
-    return false;
-  }
-  if (u.origin === inicio.origin) return true;
-  if (u.protocol !== 'https:' || u.port !== '') return false;
-  const host = u.hostname.toLowerCase();
-  return (s.permitidos ?? []).some((p) => p.toLowerCase() === host);
-}
+// `origenConClave` vive en origenes.ts (tambien lo usa el escalon 4 al poner la clave en el envio de la persona).
+export { origenConClave };
 
 // Entra a un sistema real con un Chromium nuevo por cada entrada. La clave solo se escribe
 // en los campos de la pagina: no se registra, no se guarda y no viaja en ningun error.

@@ -6,6 +6,7 @@ import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream';
 import type { Dispatcher } from 'undici';
 import { haciaReal } from './cabeceras.js';
+import { fichasEnTexto } from './ficha.js';
 import { origenDelSistema, paginaDeFallo } from './reenvio.js';
 import { rutaParaRegistro, type ReglaRegistro } from './registro.js';
 import { aprobarRuta, CABECERAS_DE_METODO, decidirPeticion, paginaDeRuta, porRitmo } from './reglas.js';
@@ -191,6 +192,14 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
       rechazar(socket, estado);
     };
 
+    // la ficha del escalon 4 nunca va en la direccion ni en una cabecera (ficha.ts): no se abre y queda gastada
+    const fichas = fichasEnTexto(`${crudo}\n${req.rawHeaders.join('\n')}`);
+    if (fichas.length > 0) {
+      for (const f of fichas) ctx.fichas.usar(f, persona, sistema.id);
+      regla = 'ficha';
+      return negar(403);
+    }
+
     const esquema = ctx.opciones.esquema ?? 'https';
     const origin = req.headers.origin;
     if (typeof origin !== 'string' || !origenDelSistema({ origenes: ctx.origenes, esquema }, origin, sistema.id)) return negar(403);
@@ -239,7 +248,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
 
     const urlReal = origenReal + rutaReal;
     sesion.frasco.sincronizar(req.headers.cookie, urlReal);
-    const cabeceras = haciaReal(req.headers, { mapa: mapaDe(ctx.origenes, sistema.id, esquema), origenReal, ua: sesion.ua, cookie: sesion.frasco.cabecera(urlReal) });
+    const cabeceras = haciaReal(req.headers, { mapa: mapaDe(ctx.origenes, sistema.id, esquema), origenReal, ua: sesion.ua !== '' ? sesion.ua : String(req.headers['user-agent'] ?? 'Mozilla/5.0'), cookie: sesion.frasco.cabecera(urlReal) });
     delete cabeceras['accept-encoding'];
     delete cabeceras.expect;
     if (g) for (const h of CABECERAS_DE_METODO) delete cabeceras[h];

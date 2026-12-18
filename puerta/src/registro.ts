@@ -12,11 +12,12 @@ export type EventoRegistro = 'ws-abre' | 'ws-cierra' | 'canje' | 'entrada' | 'sa
 export type MotivoRegistro = 'ok' | 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' | 'claves' | 'cerrada' | 'vale-invalido';
 
 // La regla que intervino (reglas.ts): un bloqueo, o una ruta que espero o tenia la aprobacion del dueño.
-export type ReglaRegistro = 'clave' | 'sensible' | 'descarga' | 'ritmo' | 'ruta' | 'metodo';
+// `ficha`: un envio con una ficha del escalon 4 que no pasa (usada, vencida, ajena, mal puesta o hacia otro origen).
+export type ReglaRegistro = 'clave' | 'sensible' | 'descarga' | 'ritmo' | 'ruta' | 'metodo' | 'ficha';
 
 const EVENTOS = new Set<string>(['ws-abre', 'ws-cierra', 'canje', 'entrada', 'salida', 'corte']);
 const MOTIVOS = new Set<string>(['ok', 'sin-campos', 'rechazada', 'tiempo', 'navegador', 'claves', 'cerrada', 'vale-invalido']);
-const REGLAS = new Set<string>(['clave', 'sensible', 'descarga', 'ritmo', 'ruta', 'metodo']);
+const REGLAS = new Set<string>(['clave', 'sensible', 'descarga', 'ritmo', 'ruta', 'metodo', 'ficha']);
 
 export interface LineaRegistro {
   t: string;

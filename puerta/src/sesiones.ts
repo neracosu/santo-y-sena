@@ -53,6 +53,11 @@ export interface Sesion {
   // reconoce y tacha la clave del sistema (y la semilla TOTP) sin guardarla, solo su huella: una cookie legible que
   // la lleve queda HttpOnly en el frasco, y se tacha de cabeceras y cuerpos que van a la persona
   huella: HuellaClave;
+  // escalon 4 (entrada: 'persona'): la sesion nace vacia y la persona llena la pagina de entrada real a traves de la
+  // puerta; mientras `porEntrar`, sus paginas HTML traen una ficha (ficha.ts) y el usuario para el calce. `ua` vacio:
+  // se usa el del navegador de la persona hasta que entra
+  porEntrar?: boolean;
+  usuario?: string;
 }
 
 const sinConsulta = (url: string): string => {
@@ -62,6 +67,7 @@ const sinConsulta = (url: string): string => {
 
 // true si la respuesta indica que el sistema ya no reconoce la sesion.
 export function pareceCaida(r: { estado: number; location: string | null; perdioSesion: boolean }, s: Sesion): boolean {
+  if (s.porEntrar) return false; // sin entrar todavia no hay sesion que perder
   if (r.estado === 401 || r.perdioSesion) return true;
   if (r.location === null || s.compartida) return false;
   try {
@@ -195,7 +201,8 @@ export class Sesiones {
       const sesion = await this.entrar(persona, c, s);
       // la entrada puede durar mas que un pulso: la sesion recien puesta cuenta como usada ahora
       c.usadoEn = this.reloj();
-      linea('ok');
+      // con la entrada de la persona, la linea sale cuando el sistema contesta su envio (trasFicha)
+      if (!sesion.porEntrar) linea('ok');
       return sesion;
     } catch (e) {
       linea(e instanceof ErrorEntrada ? e.motivo : 'navegador');
@@ -205,6 +212,7 @@ export class Sesiones {
 
   private async entrar(persona: string, c: Casilla, s: Sistema): Promise<Sesion> {
     if (c.cerrada) throw new ErrorEntrada('cerrada'); // cerrada mientras esperaba su turno: ni clave ni login
+    if (s.guardado?.entrada === 'persona') return this.sesionVacia(c, s, await this.clave(persona, s));
     let r: ResultadoEntrada | null = null;
     let huella: HuellaClave | null = null;
     let huellaDe: string | null = null;
@@ -265,6 +273,81 @@ export class Sesiones {
     return sesion;
   }
 
+  // La clave para una persona en un sistema; un fallo de la fuente es ErrorEntrada('claves') con el motivo del agente.
+  private async clave(persona: string, s: Sistema): Promise<Clave> {
+    try {
+      return await this.fuente.obtener(s.alias, { persona, idSistema: s.id });
+    } catch (e) {
+      throw new ErrorEntrada('claves', motivoDeFuente(e));
+    }
+  }
+
+  // Escalon 4: sin Chromium. La clave se pidio solo para saber que la persona puede entrar hoy (jornada), para el
+  // usuario que el calce escribe y para la huella con que se tacha; no se guarda.
+  private sesionVacia(c: Casilla, s: Sistema, clave: Clave): Sesion {
+    if (c.cerrada) throw new ErrorEntrada('cerrada');
+    const entrada = sinConsulta(s.inicio);
+    const sesion: Sesion = {
+      frasco: new Frasco(), ua: '', llegada: s.inicio, entrada, compartida: true, huella: huellaDeClave(clave), porEntrar: true, usuario: clave.usuario,
+    };
+    c.sesion = sesion;
+    c.caida = false;
+    c.creadaEn = this.reloj();
+    return sesion;
+  }
+
+  /** Ms que faltan de la espera tras un rechazo (0: sin espera). */
+  restanteRechazo(persona: string, idSistema: string): number {
+    const c = this.casillas.get(this.llave(persona, idSistema));
+    return c ? Math.max(0, c.noAntesDe - this.reloj()) : 0;
+  }
+
+  /**
+   * La clave para poner en el lugar de una ficha: solo con la sesion `porEntrar` instalada de esa persona en ese
+   * sistema, y con el permiso del agente de ahora (sin jornada: ErrorEntrada('claves', 'jornada')). La huella de la
+   * sesion se rehace con ella (por si la clave cambio desde que la sesion nacio).
+   */
+  async claveParaFicha(persona: string, s: Sistema, sesion: Sesion): Promise<Clave> {
+    const c = this.casillas.get(this.llave(persona, s.id));
+    if (!c || c.cerrada || c.sesion !== sesion || !sesion.porEntrar) throw new ErrorEntrada('cerrada');
+    const clave = await this.clave(persona, s);
+    if (c.cerrada || c.sesion !== sesion) throw new ErrorEntrada('cerrada');
+    sesion.huella = huellaDeClave(clave);
+    return clave;
+  }
+
+  /**
+   * El sistema contesto el envio con la ficha. `ok`: la sesion queda como cualquier otra (adentro, con `llegada` y el
+   * `ua` del navegador); si no, es un rechazo como el de la entrada con Chromium: espera creciente y aviso.
+   */
+  trasFicha(persona: string, idSistema: string, sesion: Sesion, r: { ok: true; llegada: string; ua: string } | { ok: false }): void {
+    const c = this.casillas.get(this.llave(persona, idSistema));
+    if (!c || c.cerrada || c.sesion !== sesion || !sesion.porEntrar) return;
+    const t = this.reloj();
+    try {
+      this.anotar({ t: new Date(t).toISOString(), persona, sistema: idSistema, metodo: '', ruta: '', estado: 0, bytes: 0, ms: 0, evento: 'entrada', motivo: r.ok ? 'ok' : 'rechazada' });
+    } catch {
+      // sin registro antes que sin entrada
+    }
+    if (!r.ok) {
+      c.rechazos++;
+      c.noAntesDe = t + Math.min(ESPERA_BASE_MS * 2 ** (c.rechazos - 1), ESPERA_TOPE_MS);
+      // la puerta no sabe si fallo la clave o el CAPTCHA que resolvio la persona: nunca «clave cambiada»
+      this.avisar('entrada-fallida', persona, idSistema);
+      return;
+    }
+    c.rechazos = 0;
+    c.noAntesDe = 0;
+    sesion.porEntrar = false;
+    delete sesion.usuario;
+    sesion.ua = r.ua;
+    sesion.llegada = r.llegada;
+    sesion.compartida = sinConsulta(r.llegada) === sesion.entrada;
+    c.caida = false;
+    c.creadaEn = t;
+    c.usadoEn = t;
+  }
+
   // Con `vista`, solo marca si la sesion instalada es esa: una peticion en vuelo con una sesion vieja
   // no tumba la que ya la reemplazo.
   marcarCaida(persona: string, idSistema: string, vista?: Sesion): void {
@@ -291,7 +374,8 @@ export class Sesiones {
       if (p !== persona || (idSistema !== undefined && id !== idSistema)) continue;
       c.cerrada = true;
       // primero se toma lo que la salida necesita; despues el frasco se vacia (el pase ya murio: esto no frena nada)
-      if (c.sesion && !c.caida) this.salirDelReal(c.sistema, c.sesion.frasco, c.sesion.ua);
+      // (sin entrar todavia, escalon 4, no hay sesion real que cerrar)
+      if (c.sesion && !c.caida && !c.sesion.porEntrar) this.salirDelReal(c.sistema, c.sesion.frasco, c.sesion.ua);
       c.sesion?.frasco.vaciar();
       this.casillas.delete(k);
       if (c.entrando) {
@@ -423,7 +507,7 @@ export class Sesiones {
       const res = await request(url, {
         method: 'GET',
         dispatcher,
-        headers: { 'user-agent': ua, cookie, accept: '*/*' },
+        headers: { 'user-agent': ua !== '' ? ua : 'Mozilla/5.0', cookie, accept: '*/*' }, // (sin ua: la persona aun no entraba)
         signal: corte.signal,
       });
       await res.body.dump({ limit: 65_536, signal: corte.signal });
@@ -465,7 +549,7 @@ export class Sesiones {
     this.ultimoPulso = this.reloj();
     try {
       for (const c of [...this.casillas.values()]) {
-        if (!c.sesion || c.caida || c.usadoEn < desde) continue;
+        if (!c.sesion || c.caida || c.sesion.porEntrar || c.usadoEn < desde) continue;
         await this.comprobar(c, c.sesion);
       }
     } finally {

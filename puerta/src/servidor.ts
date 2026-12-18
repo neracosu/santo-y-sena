@@ -13,6 +13,7 @@ import { ErrorAutoridad, SIN_AUTORIDAD, type Autoridad, type ClaseAviso, type Ev
 import { atenderApi, falloApi, nuevoLimitadorApi } from './api.js';
 import { resultadoDeCampos, MENSAJES_CAMPOS } from './entrada/detectar.js';
 import { Entradas } from './entrada/navegador.js';
+import { Fichas } from './ficha.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { atenderRaiz, CREACIONES_POR_MINUTO, Esperas, Limitador, type ContextoPortal } from './portal.js';
@@ -75,6 +76,7 @@ export interface ContextoPuerta {
   origenes: Origenes;
   pases: Pases;
   sesiones: Sesiones;
+  fichas: Fichas; // escalon 4: fichas de un solo uso para el campo de clave (ficha.ts)
   opciones: OpcionesPuerta;
   ajustes: Ajustes; // ajustes automaticos por sistema (sin compresion tras dos fallos seguidos)
   ws: ConexionesWs; // WebSockets vivos (tope por persona y cierre al apagar)
@@ -325,7 +327,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
 
   const aprobaciones = new Aprobaciones(reloj);
   const contexto: ContextoPuerta = {
-    origenes, pases, sesiones, opciones: o, ajustes, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
+    origenes, pases, sesiones, fichas: new Fichas(reloj), opciones: o, ajustes, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
     ritmo: new Ritmo(reloj),
     aprobaciones,
     retenido: new Retenido(o.soloPruebas?.topeRetenido),

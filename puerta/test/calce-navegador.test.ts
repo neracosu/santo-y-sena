@@ -40,6 +40,20 @@ const pagina = `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <form id="f2" method="post" action="/local"><input name="a" value="2"><button id="b2" formaction="${REAL}/boton">ir</button></form>
 </body></html>`;
 
+// escalon 4: paginas de entrada con la ficha y el usuario en la configuracion del calce
+const FICHA_PRUEBA = 'sys-ficha-CCCCCCCCCCCCCCCCCCCCCC';
+const conEntrada = (e: Record<string, string>): string =>
+  `<script src="/__puerta/calce.js" data-config='${JSON.stringify({ pares: config.pares, entrada: { ficha: FICHA_PRUEBA, usuario: 'ana', ...e } })}'></script>`;
+const paginasEntrada: Record<string, string> = {
+  '/entrada': `<!doctype html><html><head><meta charset="utf-8">${conEntrada({})}</head><body>
+<form id="f" method="post" action="/login"><input name="buscar" type="search"><input name="usuario" id="u"><input name="clave" id="c" type="password">
+<input name="nueva" id="n" type="password" autocomplete="new-password"><button id="b">Entrar</button></form></body></html>`,
+  '/entrada-tarde': `<!doctype html><html><head><meta charset="utf-8">${conEntrada({})}</head><body><div id="raiz"></div>
+<script>setTimeout(function () { document.getElementById('raiz').innerHTML = '<form method="post" action="/login"><input name="correo" type="email" id="u"><input name="pwd" type="password" id="c"></form>'; }, 150);</script></body></html>`,
+  '/entrada-raro': `<!doctype html><html><head><meta charset="utf-8">${conEntrada({ selUsuario: '#xq1', selClave: '#xq2' })}</head><body>
+<textarea id="xq1"></textarea><textarea id="xq2"></textarea></body></html>`,
+};
+
 function desde(inicio: number): Visto[] {
   return vistos.slice(inicio);
 }
@@ -66,6 +80,7 @@ beforeAll(async () => {
       return route.fulfill({ status: 204, body: '' });
     }
     if (u.pathname === '/pagina') return route.fulfill({ status: 200, contentType: 'text/html', body: pagina });
+    if (paginasEntrada[u.pathname]) return route.fulfill({ status: 200, contentType: 'text/html', body: paginasEntrada[u.pathname]! });
     if (u.pathname === '/__puerta/calce.js') return route.fulfill({ status: 200, contentType: 'text/javascript', body: calce });
     if (u.pathname.startsWith('/__puerta/')) return route.fulfill({ status: 204, body: '' });
     return route.fulfill({ status: 200, contentType: 'text/html', headers: { 'access-control-allow-origin': '*' }, body: '<html><body>ok</body></html>' });
@@ -320,5 +335,39 @@ describe('calce en Chromium', () => {
     const cuerpo = rep?.cuerpo ?? '';
     expect(JSON.parse(cuerpo)).toEqual({ u: ['https://ajeno.test'] });
     expect(cuerpo).not.toContain('secreta');
+  });
+
+  it('escalon 4: el calce escribe el usuario y la ficha (solo lectura) y el formulario se envia con la ficha', async () => {
+    const p = await ctx.newPage();
+    try {
+      await p.goto(`${PUERTA}/entrada`);
+      await p.waitForTimeout(100);
+      const campos = await p.evaluate(() => {
+        const q = (s: string) => document.querySelector(s) as HTMLInputElement;
+        return { u: q('#u').value, c: q('#c').value, soloLectura: q('#c').readOnly, buscar: q('[name=buscar]').value, nueva: q('#n').value, nuevaDeshabilitada: q('#n').disabled };
+      });
+      expect(campos).toEqual({ u: 'ana', c: FICHA_PRUEBA, soloLectura: true, buscar: '', nueva: '', nuevaDeshabilitada: true });
+      // la persona no puede cambiar la ficha escribiendo
+      await p.click('#c');
+      await p.keyboard.type('otra');
+      expect(await p.evaluate(() => (document.querySelector('#c') as HTMLInputElement).value)).toBe(FICHA_PRUEBA);
+      // aunque un script la cambie, el envio sale con la ficha
+      const i = vistos.length;
+      await p.evaluate(() => { (document.querySelector('#c') as HTMLInputElement).value = 'escrita'; });
+      await p.click('#b');
+      await p.waitForTimeout(300);
+      const envio = desde(i).find((v) => v.metodo === 'POST' && v.url.endsWith('/login'));
+      expect(envio?.cuerpo).toBe(`buscar=&usuario=ana&clave=${FICHA_PRUEBA}`);
+      // un formulario que aparece despues (aplicaciones de una pagina) tambien
+      await p.goto(`${PUERTA}/entrada-tarde`);
+      await p.waitForTimeout(500);
+      expect(await p.evaluate(() => [(document.querySelector('#u') as HTMLInputElement).value, (document.querySelector('#c') as HTMLInputElement).value])).toEqual(['ana', FICHA_PRUEBA]);
+      // con selectores de la receta (aqui textareas)
+      await p.goto(`${PUERTA}/entrada-raro`);
+      await p.waitForTimeout(100);
+      expect(await p.evaluate(() => [(document.querySelector('#xq1') as HTMLTextAreaElement).value, (document.querySelector('#xq2') as HTMLTextAreaElement).value, (document.querySelector('#xq2') as HTMLTextAreaElement).readOnly])).toEqual(['ana', FICHA_PRUEBA, true]);
+    } finally {
+      await p.close();
+    }
   });
 });

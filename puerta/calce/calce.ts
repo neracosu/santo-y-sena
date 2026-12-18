@@ -7,8 +7,18 @@ export interface Par {
   puerta: string;
 }
 
+// Escalon 4 (entrada: 'persona'): la ficha que va en el campo de clave (la puerta la cambia por la clave real al
+// reenviar el envio), el usuario y, si el sistema tiene receta, sus selectores CSS. La clave real nunca llega aqui.
+export interface EntradaPersona {
+  ficha: string;
+  usuario: string;
+  selUsuario?: string;
+  selClave?: string;
+}
+
 interface Config {
   pares: Par[];
+  entrada?: EntradaPersona;
 }
 
 const ESQUEMA_O_DOBLE_BARRA = /^[\u0000-\u0020]*(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
@@ -109,9 +119,101 @@ export function leerConfig(script: { dataset?: { config?: string } } | null): Co
     const c = JSON.parse(crudo) as Partial<Config>;
     if (!c || !Array.isArray(c.pares)) return null;
     const pares = c.pares.filter((p): p is Par => !!p && typeof p.real === 'string' && typeof p.puerta === 'string');
-    return { pares };
+    const entrada = entradaValida(c.entrada);
+    return entrada ? { pares, entrada } : { pares };
   } catch {
     return null;
+  }
+}
+
+const FICHA_EXACTA = /^sys-ficha-[A-Za-z0-9_-]{22}$/;
+const selectorValido = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= 200;
+
+function entradaValida(e: unknown): EntradaPersona | null {
+  if (!e || typeof e !== 'object') return null;
+  const x = e as Record<string, unknown>;
+  if (typeof x.ficha !== 'string' || !FICHA_EXACTA.test(x.ficha) || typeof x.usuario !== 'string' || x.usuario.length > 256) return null;
+  return {
+    ficha: x.ficha, usuario: x.usuario, ...(selectorValido(x.selUsuario) ? { selUsuario: x.selUsuario } : {}), ...(selectorValido(x.selClave) ? { selClave: x.selClave } : {}),
+  };
+}
+
+type Campo = HTMLInputElement | HTMLTextAreaElement;
+
+// Escribe un valor como si lo hubiera escrito la persona: con el setter nativo (los marcos que controlan el campo lo
+// ven) y con los eventos input y change.
+function escribir(e: Campo, valor: string): void {
+  const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const set = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  if (set) set.call(e, valor);
+  else e.value = valor;
+  e.dispatchEvent(new Event('input', { bubbles: true }));
+  e.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+const tipoDe = (e: Element): string => (e.getAttribute('type') || 'text').toLowerCase();
+const esCampo = (e: Element | null): e is Campo => e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement;
+const claveNueva = (e: Element): boolean => (e.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).includes('new-password');
+
+function elegir(doc: Document, sel: string | undefined): Campo | null {
+  if (!sel) return null;
+  try {
+    const e = doc.querySelector(sel);
+    return esCampo(e) ? e : null;
+  } catch {
+    return null; // selector mal escrito
+  }
+}
+
+// El campo de clave (el de la receta, o el primer password que no es de clave nueva) y el de usuario (el de la
+// receta, o en el mismo formulario: el que dice username, el de correo, o el texto inmediatamente anterior a la clave).
+export function camposDeEntrada(doc: Document, e: EntradaPersona): { usuario: Campo | null; clave: Campo | null } {
+  const clave = elegir(doc, e.selClave) ?? (Array.from(doc.querySelectorAll('input[type="password" i]')).find((x) => !claveNueva(x)) as HTMLInputElement | undefined) ?? null;
+  let usuario = elegir(doc, e.selUsuario);
+  if (!usuario && clave) {
+    const f = clave instanceof HTMLInputElement ? clave.form : null;
+    const TEXTO = ['text', 'email', 'tel', ''];
+    const posibles = Array.from((f ?? doc).querySelectorAll('input')).filter((x) => x !== clave && TEXTO.includes(tipoDe(x)) && (f !== null || x.form === null));
+    const antes = posibles.filter((x) => !!(x.compareDocumentPosition(clave) & Node.DOCUMENT_POSITION_FOLLOWING));
+    usuario =
+      antes.find((x) => (x.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).includes('username')) ??
+      antes.find((x) => tipoDe(x) === 'email') ??
+      antes[antes.length - 1] ??
+      null;
+  }
+  return { usuario, clave };
+}
+
+// El campo de clave queda con la ficha y de solo lectura; el usuario se escribe si esta vacio. Vigila el documento:
+// un formulario que aparece despues tambien, y antes de cada envio la ficha vuelve a su lugar.
+function vigilarEntrada(e: EntradaPersona): void {
+  const puestos = new WeakSet<Element>();
+  const poner = (): void => {
+    try {
+      const { usuario, clave } = camposDeEntrada(document, e);
+      if (!clave) return;
+      if (!puestos.has(clave)) {
+        puestos.add(clave);
+        if (usuario && usuario.value === '') escribir(usuario, e.usuario);
+      }
+      if (clave.value !== e.ficha) escribir(clave, e.ficha);
+      if (!clave.readOnly) clave.readOnly = true;
+      if (clave.getAttribute('autocomplete') !== 'off') clave.setAttribute('autocomplete', 'off');
+    } catch {
+      // el calce nunca rompe la pagina
+    }
+  };
+  try {
+    poner();
+    document.addEventListener('DOMContentLoaded', poner);
+    document.addEventListener('submit', poner, true);
+    // la persona no puede escribir sobre la ficha (ni pegar): solo lectura, y si algo la cambia, vuelve
+    document.addEventListener('input', (ev) => {
+      if (ev.target instanceof Element && puestos.has(ev.target)) poner();
+    }, true);
+    if (typeof MutationObserver === 'function') new MutationObserver(poner).observe(document.documentElement, { childList: true, subtree: true });
+  } catch {
+    // el calce nunca rompe la pagina
   }
 }
 
@@ -158,6 +260,7 @@ function vigilarClavesNuevas(): void {
 function iniciar(config: Config): void {
   const { pares } = config;
   vigilarClavesNuevas();
+  if (config.entrada) vigilarEntrada(config.entrada);
   const w = window as unknown as Record<string, any>;
   const fetchOriginal: typeof fetch | undefined = typeof fetch === 'function' ? fetch.bind(window) : undefined;
   const MAX_REPORTES = 20;

@@ -174,6 +174,12 @@ export class Frasco {
     return this.todas().some((c) => c.httpOnly && c.TTL(ahora) > 0);
   }
 
+  // Las cookies HttpOnly del frasco (dominio, ruta, nombre y valor): una nueva o cambiada tras un envio de entrada es
+  // la prueba de sesion, como en la entrada con Chromium. Solo para comparar en memoria; nunca sale.
+  firmaHttpOnly(): Set<string> {
+    return new Set(this.todas().filter((c) => c.httpOnly).map((c) => `${c.domain}|${c.path}|${c.key}=${c.value}`));
+  }
+
   vaciar(): void {
     for (const j of this.jars.values()) j.removeAllCookiesSync();
     this.jars.clear();

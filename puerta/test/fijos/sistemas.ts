@@ -3,7 +3,7 @@
 // `vistos` guarda cada peticion tal como llego (metodo, ruta, cabeceras, cuerpo).
 //
 // === panelClasico(opts?) === un panel tipo cPanel
-//   opts: { dosPasos?, totp?, venceMs?, lento?, errorAlRechazar?, raro? }
+//   opts: { dosPasos?, totp?, venceMs?, lento?, errorAlRechazar?, ecoAlRechazar?, raro? }
 //   `raro` = el `panelRaro`: GET / sirve `<textarea id="xq1">` (usuario), `<textarea id="xq2">` (clave) y un
 //   `<a id="ir">` que arma y envia el POST /login por JavaScript; ningun <input>, asi que la deteccion generica
 //   no encuentra nada y solo una receta con esos selectores entra. Con `raro: 'cpanel'` los ids son los de la
@@ -12,7 +12,9 @@
 //   Usuario "admin", clave "secreta" (constantes USUARIO y CLAVE). `totp` = semilla base32 que exige un
 //   segundo factor (codigo de 6 digitos; el campo `codigo` lleva inputmode=numeric y autocomplete=one-time-code).
 //   `venceMs` = vida de la sesion (por defecto una hora). `errorAlRechazar` = GET / pone la cookie `visita`
-//   (legible) y una clave mala en /login da 302 a /error (pagina 200 sin formulario).
+//   (legible) y una clave mala en /login da 302 a /error (pagina 200 sin formulario). `ecoAlRechazar` = una clave
+//   mala en /login da 200 con el formulario y la clave recibida escrita en el mensaje de error (un sistema que hace
+//   eco de lo enviado); gana sobre `errorAlRechazar`.
 //   Rutas publicas:
 //     GET  /                       formulario usuario/clave (con dosPasos, solo usuario)
 //     POST /login                  entrada normal (usuario + clave) -> 302 /sess<10 digitos>/inicio
@@ -91,6 +93,7 @@ export interface OpcionesPanel {
   venceMs?: number;
   lento?: 'cuelga' | 'corta';
   errorAlRechazar?: boolean;
+  ecoAlRechazar?: boolean;
   raro?: boolean | 'cpanel'; // `panelRaro`: el formulario no tiene <input> ni campo de clave (textareas y un enlace con JavaScript)
 }
 
@@ -278,6 +281,7 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
     if (metodo === 'GET' && ruta === '/error') return html(res, 200, '<!doctype html><h1>Error</h1><p>No se pudo entrar.</p>');
     if (metodo === 'POST' && ruta === '/login' && !opts.dosPasos) {
       if (credencialesBuenas(form.get('usuario'), form.get('clave'))) return pasarPorCredenciales(res);
+      if (opts.ecoAlRechazar) return html(res, 200, formulario(`La clave «${form.get('clave') ?? ''}» no es correcta.`));
       if (opts.errorAlRechazar) return redirigir(res, '/error');
       return html(res, 200, formulario('Usuario o clave incorrectos.'));
     }

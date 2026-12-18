@@ -126,6 +126,16 @@ export const sinAutoridad = (): Pagina => ({
 
 // ---- reglas dentro del sistema (reglas.ts) ----
 
+// Escalon 4: un envio con una ficha que no sirve (ya usada, vencida, de otra pagina o mal puesta). La pagina no dice
+// cual de esas fue.
+export const fichaInvalida = (nombre: string): Pagina => ({
+  estado: 403,
+  html: documento(
+    'Santo y Seña',
+    `<h1>La página de entrada de ${escapar(nombre)} venció o ya se usó.</h1><p>Vuelve a abrir la página de entrada y entra de nuevo.</p>`,
+  ),
+});
+
 export const noCambiarClave = (nombre: string): Pagina => ({
   estado: 403,
   html: documento('Santo y Seña', `<h1>${escapar(nombre)}: cambiar la clave o el correo no se puede desde la puerta.</h1>`),

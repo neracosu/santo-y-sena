@@ -8,8 +8,10 @@ import { request, type Dispatcher } from 'undici';
 import type { ClaseAviso } from './agente.js';
 import type { Ajustes } from './ajustes.js';
 import { haciaPersona, haciaReal } from './cabeceras.js';
-import { seInspecciona, tipoAdmisible, TOPE_INSPECCION } from './cuerpo.js';
-import type { Origenes } from './origenes.js';
+import { hayNombreDeClave, seInspecciona, tipoAdmisible, TOPE_INSPECCION } from './cuerpo.js';
+import { campoDeFicha, fichasEnCuerpo, fichasEnTexto, ponerClave, vigiaDeFicha, type Fichas } from './ficha.js';
+import { INCLUIDAS } from './incluidas.js';
+import { origenConClave, type Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, type Pases } from './pases.js';
 import { rutaParaRegistro, type LineaRegistro, type ReglaRegistro } from './registro.js';
@@ -72,6 +74,7 @@ export interface Reenvio {
   origenes: Origenes;
   pases: Pases;
   sesiones: Sesiones;
+  fichas: Fichas; // escalon 4 (entrada: 'persona'): fichas de un solo uso en el campo de clave
   esquema: 'https' | 'http';
   salida(s: Sistema): Dispatcher;
   calce: string; // ruta del calce
@@ -323,6 +326,14 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     paginas.enviarPagina(res, p, { 'set-cookie': cookies, ...extra });
   };
 
+  // la ficha del escalon 4 nunca va en la direccion ni en una cabecera: la peticion muere aqui y la ficha queda gastada
+  const fichasFuera = fichasEnTexto(`${ruta}\n${req.rawHeaders.join('\n')}`);
+  if (fichasFuera.length > 0) {
+    for (const f of fichasFuera) r.fichas.usar(f, persona, sistema.id);
+    regla = 'ficha';
+    return pagina(paginas.fichaInvalida(sistema.nombre));
+  }
+
   if (!entreSitiosPermitido(r, req, sistema.id)) return pagina(paginas.prohibido(sistema.nombre));
 
   const salir = esSalida(ruta, req.headers);
@@ -374,6 +385,9 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     return x === null || res.destroyed || corte.signal.aborted ? null : x;
   };
   let analisis: Analisis | null = null;
+  // escalon 4: la ficha valida que vino en el cuerpo (ya gastada) y el Content-Type unico con que se leyo
+  let ficha: string | null = null;
+  let tipoFicha: string | undefined;
   if (g) {
     const rapido = porRitmo(g, persona, r.ritmo);
     if (rapido !== null && rapido.que === 'bloquea') {
@@ -402,7 +416,28 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       primeros = leido.primeros;
       cuerpo = leido.completo ? leido.primeros : req;
     }
-    const d = decidirPeticion(g, metodo, ruta, primeros !== null ? { tipo, primeros } : null);
+    // una ficha en el cuerpo: solo sirve completa, como valor entero de un solo campo de clave, en un sistema con la
+    // entrada de la persona y hacia el origen exacto de `inicio` (o un `permitidos` https); toda ficha que vino queda
+    // gastada, sirva o no
+    let exento: string | undefined;
+    if (primeros !== null) {
+      const halladas = fichasEnCuerpo(tipo, primeros);
+      if (halladas.length > 0) {
+        const f = halladas.length === 1 ? halladas[0]! : null;
+        const unico = tipo === undefined ? undefined : tipo.length === 1 ? tipo[0] : null;
+        const nombre = f !== null && unico !== null && cuerpo === primeros ? campoDeFicha(unico, primeros, f) : null;
+        let valida = f !== null && nombre !== null && g.entrada === 'persona' && inseguro && hayNombreDeClave([nombre]) && origenConClave(sistema, new URL(origenReal));
+        for (const x of halladas) {
+          const propia = r.fichas.usar(x, persona, sistema.id);
+          if (x === f) valida = valida && propia;
+        }
+        if (!valida) return bloquear(paginas.fichaInvalida(sistema.nombre), 'ficha');
+        ficha = f;
+        tipoFicha = unico ?? undefined;
+        exento = nombre!;
+      }
+    }
+    const d = decidirPeticion(g, metodo, ruta, primeros !== null ? { tipo, primeros } : null, true, exento);
     analisis = d.analisis;
     const v = d.veredicto;
     if (v.que === 'bloquea') return bloquear(v.pagina, v.regla);
@@ -458,9 +493,50 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     if (destino) return redirigir(destino);
   }
 
+  // escalon 4: hasta entrar se usa el agente de usuario del navegador de la persona (el que resolvio el CAPTCHA)
+  const uaPersona = String(req.headers['user-agent'] ?? 'Mozilla/5.0');
+  // el envio con la ficha: la clave (con el permiso del agente de ahora) en el lugar de la ficha, en el cuerpo entero
+  let antesHttpOnly: Set<string> | null = null;
+  if (ficha !== null) {
+    if (!sesion.porEntrar) return bloquear(paginas.fichaInvalida(sistema.nombre), 'ficha');
+    // tras un rechazo se espera, sin tocar el sistema real (como la entrada con Chromium)
+    const falta = r.sesiones.restanteRechazo(persona, sistema.id);
+    if (falta > 0) {
+      soltarRetenidos();
+      return vencida(falta);
+    }
+    let puesto: Buffer | null;
+    try {
+      puesto = ponerClave(tipoFicha, cuerpo as Buffer, ficha, await r.sesiones.claveParaFicha(persona, sistema, sesion));
+    } catch (e) {
+      if (res.destroyed) return;
+      soltarRetenidos();
+      return pagina(paginaDeFallo(e, sistema.nombre));
+    }
+    if (res.destroyed) return;
+    if (puesto === null) return bloquear(paginas.fichaInvalida(sistema.nombre), 'ficha');
+    cuerpo = puesto;
+    antesHttpOnly = sesion.frasco.firmaHttpOnly();
+  }
+
+  // lo que pasa en flujo hacia el sistema real (sin inspeccionar, o despues de los primeros 256 KiB) se vigila: una
+  // ficha no sale ni a medias; si aparece, la peticion se corta y la ficha queda gastada
+  let fichaEnFlujo = false;
+  if (cuerpo !== null && !Buffer.isBuffer(cuerpo)) {
+    const origen = cuerpo;
+    const vigia = vigiaDeFicha((f) => {
+      fichaEnFlujo = true;
+      r.fichas.usar(f, persona, sistema.id);
+    });
+    origen.on('error', (e) => vigia.destroy(e));
+    origen.pipe(vigia);
+    cuerpo = vigia;
+  }
+
   const pedir = (s: Sesion): Promise<Dispatcher.ResponseData> => {
     s.frasco.sincronizar(req.headers.cookie, urlReal);
-    const cabeceras = haciaReal(req.headers, { mapa, origenReal, ua: s.ua, cookie: s.frasco.cabecera(urlReal) });
+    const cabeceras = haciaReal(req.headers, { mapa, origenReal, ua: s.ua !== '' ? s.ua : uaPersona, cookie: s.frasco.cabecera(urlReal) });
+    if (antesHttpOnly !== null && Buffer.isBuffer(cuerpo)) cabeceras['content-length'] = String(cuerpo.length);
     delete cabeceras.expect; // Node ya respondio el 100-continue; undici no lo acepta
     // un 206 sale sin tachar (es un trozo): con la sesion real en el frasco, nada de rangos; el sistema da el 200 entero
     if (s.frasco.tieneHttpOnly()) {
@@ -500,11 +576,41 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     resp = await pedir(sesion);
   } catch (e) {
     soltarRetenidos();
+    if (fichaEnFlujo) {
+      aMedias = true;
+      return bloquear(paginas.fichaInvalida(sistema.nombre), 'ficha');
+    }
     return caido(e);
   }
   // con la respuesta en la mano, lo leido del cuerpo ya salio hacia el sistema real
   soltarRetenidos();
   let leido = leer(sesion, resp);
+
+  // escalon 4: el sistema contesto el envio con la ficha. Entro si hay una cookie HttpOnly nueva o cambiada (la prueba
+  // de sesion de la entrada con Chromium) y la respuesta no vuelve a pedir la clave; se decide al terminar de leerla
+  const sesionNueva = antesHttpOnly !== null && [...sesion.frasco.firmaHttpOnly()].some((f) => !antesHttpOnly!.has(f));
+  let concluida = antesHttpOnly === null;
+  const llegadaTrasFicha = (): string => {
+    let l = urlReal;
+    const loc = resp.headers.location;
+    if (resp.statusCode >= 300 && resp.statusCode < 400 && typeof loc === 'string') {
+      try {
+        const u = new URL(loc, urlReal);
+        if (u.origin === new URL(urlReal).origin) l = u.href;
+      } catch {
+        // la llegada es la pagina del envio
+      }
+    }
+    // la llegada termina en el navegador: nunca con la clave
+    if (sesion.huella.lleva(l)) l = sinConsulta(l);
+    return sesion.huella.lleva(l) ? sistema.inicio : l;
+  };
+  const concluir = (pideClave: boolean): void => {
+    if (concluida) return;
+    concluida = true;
+    const ok = sesionNueva && !pideClave;
+    r.sesiones.trasFicha(persona, sistema.id, sesion, ok ? { ok: true, llegada: llegadaTrasFicha(), ua: uaPersona } : { ok: false });
+  };
 
   // durante la espera tras una reentrada inutil no se reentra: un GET recibe la respuesta tal cual;
   // lo que no se puede repetir recibe la pagina 503, para que la persona sepa que no entro
@@ -559,10 +665,12 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     const v = alResponder(g, metodo, urlReal.slice(origenReal.length), resp.headers, analisis ?? undefined);
     if (v.que === 'bloquea') {
       descartar(resp.body);
+      concluir(false);
       return bloquear(v.pagina, v.regla);
     }
     if (v.que === 'pide') {
       regla = v.regla;
+      concluir(false);
       const x = await aprobar(v);
       if (x !== true) descartar(resp.body);
       if (x === null) return;
@@ -589,6 +697,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   const recargaFuera = resp.headers.refresh !== undefined && cabeceras.refresh === undefined;
   if (fuera !== null && (redirige || recargaFuera)) {
     descartar(resp.body);
+    concluir(false);
     return pagina(paginas.destinoDeFuera(sistema.nombre, fuera), cookies);
   }
 
@@ -596,7 +705,17 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   const hallazgos: Hallazgos = { campoDeClave: false };
   // la salida HTML pasa despues por la sustitucion de origenes: con '/' como \u002f ninguna forma de un
   // origen (literal, escapada, codificada ni //host) aparece en el config y los `real` llegan intactos al calce
-  const config = JSON.stringify({ pares: mapa.pares() }).replace(/\//g, '\\u002f');
+  // escalon 4: mientras la persona no entro, cada pagina HTML trae una ficha nueva y el usuario para el calce (que los
+  // escribe en los campos de la receta, o en los que encuentre); nunca la clave
+  const datosCalce: Record<string, unknown> = { pares: mapa.pares() };
+  const esHtml = /^\s*text\/html\s*(;|$)/i.test(str(resp.headers['content-type']) ?? '');
+  if (g?.entrada === 'persona' && sesion.porEntrar && esHtml && !sinCuerpo && resp.statusCode !== 206) {
+    const receta = g.receta ?? (g.plantilla ? INCLUIDAS[g.plantilla].receta : null);
+    datosCalce.entrada = {
+      ficha: r.fichas.nueva(persona, sistema.id), usuario: sesion.usuario ?? '', ...(receta ? { selUsuario: receta.usuario, selClave: receta.clave } : {}),
+    };
+  }
+  const config = JSON.stringify(datosCalce).replace(/\//g, '\\u002f');
   // un 206 es un trozo: reescribirlo romperia su content-range; solo se tacha
   // un flujo de eventos (SSE) nunca se reescribe: solo se tacha, y lo de antes de cada salto de linea sale en el acto
   const eventos = /^\s*text\/event-stream\s*(;|$)/i.test(str(resp.headers['content-type']) ?? '');
@@ -605,6 +724,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // con algo que tachar, un cuerpo que la puerta no sabe descomprimir no sale (no se puede revisar)
   if (hayQueTachar && !sinCuerpo && !codificacionConocida(codificacion)) {
     descartar(resp.body);
+    concluir(false);
     return pagina(paginas.sistemaCaido(sistema.nombre, 502));
   }
   const rw = reescritor({
@@ -639,11 +759,13 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   } catch {
     descartar(resp.body);
     rw?.destroy();
+    concluir(false);
     return caido(new Error('cabeceras invalidas'));
   }
 
   if (sinCuerpo) {
     descartar(resp.body);
+    concluir(false);
     res.end();
     return;
   }
@@ -657,6 +779,8 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // solo cuenta si la puerta tuvo que descomprimir (rw) y lo que fallo fue el descompresor, no la persona ni la red
   const comprimida = rw !== null && !['', 'identity'].includes((codificacion ?? '').trim().toLowerCase());
   const alTerminar = (err: NodeJS.ErrnoException | null): void => {
+    // la respuesta al envio con la ficha volvio a mostrar un campo de clave: el sistema no acepto la entrada
+    concluir(hallazgos.campoDeClave);
     if (comprimida) {
       if (!err) r.ajustes.anotarBien(sistema.id, 'descompresion');
       else if (typeof err.code === 'string' && /^(Z_|ERR_BROTLI)/.test(err.code)) r.ajustes.anotarFallo(sistema.id, 'descompresion');

@@ -328,6 +328,62 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
 - **Al apagar** (`cerrar()`): se sale de todos los sistemas esperando como máximo **6 s en total**; lo que no
   alcanzó se corta y las que seguían en cola no se piden.
 
+## Escalón 4: la persona entra y la puerta pone la clave (entrega 2, `src/ficha.ts`, `calce/calce.ts`)
+
+Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
+
+**Qué cubre:**
+
+- **Sin Chromium:** la sesión nace vacía (`porEntrar`). Para crearla se pide la clave al agente solo para saber que la
+  persona puede entrar hoy (sin jornada: `faltaJornada`, sin tocar el sistema), el usuario que escribe el calce y la
+  huella con que se tacha; la clave no se guarda. La página de entrada real pasa por la puerta como cualquier otra.
+- **La ficha:** `sys-ficha-` y 22 caracteres base64url (16 bytes al azar), de un solo uso, 10 minutos, atada a la
+  persona y al sistema. Cada página HTML que se sirve mientras la persona no entró trae una ficha nueva y el usuario en
+  la configuración del calce (hasta 16 vivas por persona y sistema, 4096 en total; se olvidan las más viejas). Nunca la
+  clave. El calce escribe el usuario (si el campo está vacío) y la ficha: en los campos de la receta (enseñada o de la
+  plantilla) o, si no hay, en el primer `password` que no es de clave nueva y el campo de usuario de su formulario. El
+  de clave queda de solo lectura, sin autocompletar, y antes de cada envío la ficha vuelve a su lugar; también en
+  formularios que aparecen después (vigila el documento).
+- **El envío:** con un cuerpo completo de hasta 256 KiB (lo inspeccionado), `Content-Type` único y de un solo formato
+  (urlencoded, multipart con una sola frontera posible o JSON que se puede leer entero), la ficha como valor completo de
+  UN solo campo, con nombre de clave (`NOMBRE_DE_CLAVE`), que no se repite (ni como lo registra PHP), en un método que no
+  es GET/HEAD/OPTIONS y hacia el ORIGEN EXACTO de `inicio` o el origen https de un host de `permitidos` (Ruling 36).
+  Entonces la puerta pide la clave al agente (con su permiso de ahora: sin jornada, `faltaJornada`), la pone en el
+  lugar de la ficha codificada como pide el formato, y comprueba que el cuerpo se lee igual (los mismos nombres y
+  valores salvo ese). `Content-Length` se rehace. Solo ese campo queda exento de la regla del campo de clave; las rutas
+  sensibles, el ritmo, las descargas y todo lo demás siguen aplicando.
+- **Falla cerrada (403, `fichaInvalida`, regla `ficha` en el registro):** una ficha usada, vencida, ajena (de otra
+  persona u otro sistema), metida dentro de un valor más largo, escrita de otra forma (%XX, `\uXXXX`), en dos campos, en
+  un campo repetido o que no es de clave, en un cuerpo de más de 256 KiB, en un sistema sin entrada de la persona, con la
+  sesión ya adentro, hacia otro origen, en la consulta o en una cabecera (también al abrir un WebSocket). Toda ficha que
+  aparece queda gastada, sirva o no. Lo que pasa en flujo (cuerpos que no se inspeccionan y lo que sigue a los primeros
+  256 KiB, en todo sistema) va por un vigía que retiene 31 bytes: si aparece una ficha, no sale ni a medias, la
+  petición al sistema real se corta y la persona recibe el 403. La ficha nunca queda en el registro.
+- **Tras el envío:** si el sistema pone una cookie HttpOnly nueva o cambiada y su respuesta no vuelve a mostrar un
+  campo de clave, la persona entró: la sesión queda como cualquier otra (cookies en el frasco, llegada = la `Location`
+  del mismo origen o la página del envío, sin la clave; el agente de usuario es el del navegador de la persona). Si no,
+  es un rechazo como en la entrada con Chromium: espera creciente (60 s, doblando hasta 15 min; durante ella el envío
+  no llega al sistema y la persona ve la página 503 de sesión vencida) y aviso `entrada-fallida`. Nunca `clave-cambiada`:
+  la puerta no sabe si falló la clave o el CAPTCHA.
+- **Tachado:** la clave se tacha en los cuerpos de texto de las respuestas de ese sistema mientras dura la sesión
+  (también la página de entrada), con el tachador en flujo de la entrega 1 y la huella de la clave; con algo que tachar,
+  un `Content-Encoding` que la puerta no sabe abrir da 502.
+
+**Qué no cubre:**
+
+- reCAPTCHA y Turnstile de sistemas ajenos (validan el dominio) y los sitios que cifran o resumen la clave en el
+  navegador antes de enviarla: son del escalón 5 o quedan fuera.
+- Un formulario cuyo campo de clave no tiene nombre de clave (`p`, `secreto`, nombres al azar), o un login que envía a
+  otro origen no declarado en `permitidos`, da 403: no se adivina.
+- Antes de entrar, la persona puede mandar la ficha a cualquier ruta del origen exacto en un campo con nombre de clave:
+  un sistema que deja cambiar la clave sin sesión (formularios de «clave vencida») o que reenvía lo recibido por correo
+  la recibiría ahí. Las rutas sensibles (`password`, `security`, ...) siguen pidiendo la aprobación del dueño.
+- El vigía en flujo busca la ficha cruda: escrita con %XX después de los primeros 256 KiB, en un cuerpo comprimido de
+  un sistema sin reglas (con reglas, un cuerpo comprimido da 415) o en un mensaje de WebSocket no se ve.
+- El éxito se decide como en la entrada con Chromium: un sistema que renueva su cookie HttpOnly en cada intento y
+  contesta un error sin campo de clave cuenta como entrada buena (la sesión se cae después y vuelve a pedir la entrada).
+- El JavaScript de la página real puede leer la ficha (no la clave): no le sirve a nadie más que a esa persona, una vez.
+
 ## Huecos conocidos de la entrega 1
 
 - **Chromium sin sandbox:** el Chromium de la entrada corre con `--no-sandbox` y con el mismo usuario del
@@ -344,4 +400,4 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
 
 ## Pendiente para la entrega 2
 
-- La ficha (escalón 4 de la entrada), la campaña de medición y la salud siguen pendientes (tareas siguientes).
+- La campaña de medición y la salud siguen pendientes (tareas siguientes).

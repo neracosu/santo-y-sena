@@ -303,17 +303,19 @@ export function porRitmo(s: SistemaGuardado, persona: string, ritmo: Ritmo): Ver
 /**
  * Todo menos el ritmo: ruta ilegible, `_method` malo, campo de clave (consulta y cuerpo), descargas por ruta y rutas
  * sensibles, cada regla con los dos metodos (la exencion de un metodo vale solo si ambos la cumplen). `efectivo`
- * false (WebSocket): no hay metodo efectivo, es GET.
+ * false (WebSocket): no hay metodo efectivo, es GET. `exento`: el nombre del campo (como lo lista leerCampos) que
+ * lleva una ficha valida del escalon 4 (ficha.ts): solo ese campo deja de contar para la regla del campo de clave.
  */
 export function decidirPeticion(
-  s: SistemaGuardado, metodo: string, ruta: string, cuerpo: Cuerpo | null, efectivo = true,
+  s: SistemaGuardado, metodo: string, ruta: string, cuerpo: Cuerpo | null, efectivo = true, exento?: string,
 ): { veredicto: Veredicto; analisis: Analisis | null } {
   const campos = cuerpo ? leerCampos(cuerpo.tipo, cuerpo.primeros) : null;
   const bloquea = (pagina: Pagina, regla: Regla): { veredicto: Veredicto; analisis: null } => ({ veredicto: { que: 'bloquea', pagina, regla }, analisis: null });
   const a = analizar(s, metodo, ruta, campos, efectivo);
   if (a === 'ruta') return bloquea(paginas.peticionMala(400), 'ruta');
   if (a === 'metodo') return bloquea(paginas.peticionMala(400), 'metodo');
-  if (consultaConClave(ruta) || (campos !== null && hayNombreDeClave(campos.nombres))) return bloquea(paginas.noCambiarClave(s.nombre), 'clave');
+  const nombres = campos === null ? [] : exento === undefined ? campos.nombres : campos.nombres.filter((n) => n !== exento);
+  if (consultaConClave(ruta) || hayNombreDeClave(nombres)) return bloquea(paginas.noCambiarClave(s.nombre), 'clave');
   const conAnalisis = (veredicto: Veredicto): { veredicto: Veredicto; analisis: Analisis } => ({ veredicto, analisis: a });
   // un OPTIONS sin `_method` (la consulta previa de CORS) no hace nada en el sistema: no se le pregunta al dueño
   if (soloCon(a, 'OPTIONS')) return conAnalisis({ que: 'pasa' });
