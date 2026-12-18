@@ -47,19 +47,35 @@ export function credencialesFalsas(o: { contador?: () => number } = {}) {
 }
 
 export type MensajeAlAgente = { ruta: string; cuerpo: { t: string; enc: string; ct: string } };
+export type MensajeDesviado = { t: string; enc: string; ct: string };
 
 /** Telefono de la PWA; anota lo que deja en el buzon del agente. */
 export function telefonoNuevo(base: string, o: { contador?: () => number } = {}) {
   const cred = credencialesFalsas(o);
   const alAgente: MensajeAlAgente[] = [];
+  // r-panel y aviso (13.3) todavia no los entiende Telefono (Task 13): se apartan de lo que lee y quedan aqui, sellados
+  const desviados: MensajeDesviado[] = [];
   const f: typeof fetch = async (u, init) => {
     if (init?.method === 'POST' && typeof init.body === 'string' && /\/mensajes$/.test(String(u))) {
       alAgente.push({ ruta: new URL(String(u)).pathname, cuerpo: JSON.parse(init.body).cuerpo });
     }
-    return fetch(u, init);
+    const r = await fetch(u, init);
+    if ((init?.method ?? 'GET') === 'GET' && /\/mensajes(\?|$)/.test(String(u)) && r.status === 200) {
+      const j = (await r.json()) as { mensajes?: Array<{ cuerpo?: MensajeDesviado }> };
+      const resto = (j.mensajes ?? []).filter((m) => {
+        const t = m.cuerpo?.t;
+        if (t === 'r-panel' || t === 'aviso') {
+          desviados.push(m.cuerpo!);
+          return false;
+        }
+        return true;
+      });
+      return new Response(JSON.stringify({ ...j, mensajes: resto }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return r;
   };
   const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: cred.c, base, fetch: f });
-  return { tel, cred, alAgente };
+  return { tel, cred, alAgente, desviados };
 }
 
 /** Relevo real en un puerto al azar. */

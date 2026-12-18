@@ -8,8 +8,8 @@ import { tieneEnganosos, VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobaci
 import type { Persona, SistemaGuardado } from '../boveda.js';
 import { lineas, type Respuesta } from '../protocolo.js';
 import type { FilaRegistro } from '../registro.js';
-import type { Autoridad } from './autoridad.js';
-import { Altas } from './altas.js';
+import type { Autoridad, Evento, FiltroRegistro } from './autoridad.js';
+import { Altas, PUERTA_APAGADA } from './altas.js';
 import { Entradas, type MotivoEntrada, type Resultado } from './entradas.js';
 import { dentroDeHorario } from './registros.js';
 import { FirmaVales } from './vales.js';
@@ -19,6 +19,21 @@ const PEDIDO_INVALIDO = 'Pedido inválido';
 const ESPERA_PEDIDO_MS = 10_000;
 // las solicitudes que nacen de la puerta y que el dueño contesta con calma esperan lo que vive la solicitud
 const ESPERA_SOLICITUD_MS = VIGENCIA_LOCAL_MS + 5_000;
+
+/** el panel espera la respuesta de la puerta a un `registro` hasta 10 s (13.3) */
+export const ESPERA_REGISTRO_MS = 10_000;
+/** `campos` y `probar` abren un navegador en la puerta: esperan mas */
+export const ESPERA_NAVEGADOR_MS = 60_000;
+/** un `n` de probar vale 5 minutos y un solo uso (13.7) */
+export const VIGENCIA_PROBAR_MS = 5 * 60_000;
+/** la entrada de cada sistema se prueba una vez cada 24 h mientras la boveda y la puerta esten encendidas */
+export const PERIODO_SALUD_MS = 24 * 3600_000;
+const MAX_PENDIENTES_EVENTO = 32;
+export const LA_PUERTA_NO_RESPONDIO = 'La puerta no respondió';
+export const CLASES_AVISO = ['ritmo', 'clave-cambiada', 'entrada-fallida', 'salud'] as const;
+export type ClaseAviso = (typeof CLASES_AVISO)[number];
+export type Salud = { ok: boolean; hora: string; nota: string };
+const TOPE_NOTA = 200;
 
 export type MotivoPuerta = MotivoEntrada | 'jornada' | 'rechazada' | 'sin-respuesta';
 
@@ -78,11 +93,17 @@ export const zPedidoPuerta = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('puerta.vale'), idEntrada: zId16, idSistema: z.union([zIdSistema, z.literal('')]).nullable(), host: zDominio, ip: zIp }),
   z.strictObject({ op: z.literal('puerta.alta'), inv: zId16, enc: zB64(43), ct: zB64(5462) }),
   z.strictObject({ op: z.literal('puerta.alta-estado'), inv: zId16 }),
-  z.strictObject({ op: z.literal('puerta.clave'), idSistema: zIdSistema, idPersona: zIdPersona }),
+  // con idPersona: la clave de un miembro (13.7); con n: la prueba de entrada que lanzo el agente. Exactamente una.
+  z.strictObject({
+    op: z.literal('puerta.clave'), idSistema: zIdSistema, idPersona: zIdPersona.optional(), n: z.number().int().min(1).max(0x7fffffff).optional(),
+  }),
   z.strictObject({
     op: z.literal('puerta.ruta'), idPersona: zIdPersona, idSistema: zIdSistema, metodo: z.string().regex(/^[A-Z]{1,16}$/),
     ruta: z.string().min(1).max(2048).refine((x) => x.startsWith('/') && !tieneEnganosos(x)), clase: z.enum(['sensible', 'descarga']),
   }),
+  z.strictObject({ op: z.literal('puerta.aviso'), clase: z.enum(CLASES_AVISO), idPersona: zIdPersona.optional(), idSistema: zIdSistema.optional() }),
+  z.strictObject({ op: z.literal('puerta.resultado'), n: z.number().int().min(1).max(0x7fffffff), datos: z.unknown() }),
+  z.strictObject({ op: z.literal('puerta.escuchar') }),
 ]);
 type PedidoValido = z.infer<typeof zPedidoPuerta>;
 
@@ -104,6 +125,26 @@ export type OpcionesPuerta = {
   anotar: (f: FilaRegistro) => void;
   /** cuenta como uso de la boveda (no se bloquea por inactividad) */
   usado: () => void;
+  /** un aviso de la puerta (puerta.aviso) o de su prueba diaria: el agente lo limita y lo manda al telefono */
+  avisar: (a: { clase: ClaseAviso; idPersona?: string; idSistema?: string }) => void;
+  /** cambio la conexion `puerta.escuchar` (el agente decide si escucha el buzon) */
+  alCambiarEscucha?: () => void;
+  /** SOLO PARA PRUEBAS: cuanto espera un `registro` la respuesta de la puerta (10 s) */
+  esperaRegistroMs?: number;
+};
+
+export type ResultadoEvento = { ok: true; datos: unknown } | { ok: false; mensaje: string };
+
+// Un evento con `n` esperando su puerta.resultado. Los de tipo probar tambien sirven de permiso de un solo uso para
+// puerta.clave {idSistema, n}: solo los emite el agente (panel o reloj propio), nunca la puerta.
+type Pendiente = {
+  tipo: 'registro' | 'campos' | 'probar';
+  idSistema: string;
+  vence: number;
+  usada: boolean;
+  origen: 'panel' | 'reloj';
+  fin: ((r: ResultadoEvento) => void) | null;
+  timer: NodeJS.Timeout | undefined;
 };
 
 export class ServicioPuerta {
@@ -113,6 +154,12 @@ export class ServicioPuerta {
   private readonly altas: Altas;
   private dominioPuerta: string | null = null;
   private jornadaPedida = false;
+  // la unica conexion puerta.escuchar viva; una nueva cierra la anterior
+  private escucha: Socket | null = null;
+  private nEvento = 0;
+  private readonly pendientes = new Map<number, Pendiente>();
+  private readonly saludes = new Map<string, Salud>();
+  private readonly ultimaSalud = new Map<string, number>();
   private servidor: Server | undefined;
   private readonly conexiones = new Set<Socket>();
 
@@ -133,6 +180,7 @@ export class ServicioPuerta {
       reloj: o.reloj,
       agente: o.agente,
       dominio: () => this.dominioPuerta,
+      encendida: () => this.hayEscucha(),
       abierta: o.abierta,
       personas: async () => (await registros()).personas,
       solicitar: (p) => o.solicitar(p, ESPERA_SOLICITUD_MS),
@@ -186,6 +234,7 @@ export class ServicioPuerta {
   }
 
   async cerrar(): Promise<void> {
+    this.soltarPendientes();
     for (const s of this.conexiones) s.destroy();
     const srv = this.servidor;
     this.servidor = undefined;
@@ -203,6 +252,7 @@ export class ServicioPuerta {
         s.setTimeout(0);
         const p = zPedidoPuerta.safeParse(m);
         if (!p.success) return await responder(s, falla(PEDIDO_INVALIDO));
+        if (p.data.op === 'puerta.escuchar') return await this.servirEscucha(s);
         let r: Respuesta;
         try {
           r = await this.operar(p.data);
@@ -247,10 +297,219 @@ export class ServicioPuerta {
       case 'puerta.alta-estado':
         return ok({ estado: this.altas.estado(p.inv) });
       case 'puerta.clave':
-        return this.clave(p.idSistema, p.idPersona);
+        if ((p.idPersona === undefined) === (p.n === undefined)) return falla(PEDIDO_INVALIDO);
+        return p.n !== undefined ? this.claveProbar(p.idSistema, p.n) : this.clave(p.idSistema, p.idPersona!);
       case 'puerta.ruta':
         return this.ruta(p);
+      case 'puerta.aviso':
+        this.o.avisar({ clase: p.clase, ...(p.idPersona !== undefined ? { idPersona: p.idPersona } : {}), ...(p.idSistema !== undefined ? { idSistema: p.idSistema } : {}) });
+        return ok({});
+      case 'puerta.resultado':
+        this.resultado(p.n, p.datos);
+        return ok({});
+      case 'puerta.escuchar':
+        // lo atiende atender() antes de llegar aqui
+        return falla(PEDIDO_INVALIDO);
     }
+  }
+
+  // ---- el flujo de eventos hacia la puerta (13.7) ----
+
+  /** ¿hay una conexion puerta.escuchar viva? */
+  hayEscucha(): boolean {
+    return this.escucha !== null && !this.escucha.destroyed;
+  }
+
+  // Esta conexion pasa a ser la unica que escucha: la anterior se cierra. Se queda aqui hasta que se cierre.
+  private async servirEscucha(s: Socket): Promise<void> {
+    const anterior = this.escucha;
+    this.escucha = s;
+    if (anterior && anterior !== s) {
+      anterior.destroy();
+      this.soltarPendientes();
+    }
+    this.o.alCambiarEscucha?.();
+    await new Promise<void>((res) => {
+      if (s.destroyed) return res();
+      s.once('close', () => res());
+    });
+    if (this.escucha === s) {
+      this.escucha = null;
+      this.soltarPendientes();
+      this.o.alCambiarEscucha?.();
+    }
+  }
+
+  /** Manda un evento a la puerta si esta escuchando; si no, se pierde (la puerta relee todo al conectarse). */
+  emitir(e: Evento): boolean {
+    const s = this.escucha;
+    if (!s || s.destroyed || !s.writable) return false;
+    // una puerta que no lee no debe acumular eventos sin fin
+    if (s.writableLength > 1024 * 1024) {
+      s.destroy();
+      return false;
+    }
+    s.write(JSON.stringify(e) + '\n');
+    return true;
+  }
+
+  // los eventos con n que seguian esperando se pierden con la conexion
+  private soltarPendientes(): void {
+    for (const [n, p] of [...this.pendientes]) {
+      this.pendientes.delete(n);
+      if (p.timer) clearTimeout(p.timer);
+      p.fin?.({ ok: false, mensaje: LA_PUERTA_NO_RESPONDIO });
+    }
+  }
+
+  private purgar(): void {
+    const t = this.o.reloj();
+    for (const [n, p] of [...this.pendientes]) {
+      if (t <= p.vence) continue;
+      this.pendientes.delete(n);
+      if (p.timer) clearTimeout(p.timer);
+      // una prueba que nunca contesto cuenta como fallida
+      if (p.tipo === 'probar') this.anotarSalud(p.idSistema, false, LA_PUERTA_NO_RESPONDIO);
+      p.fin?.({ ok: false, mensaje: LA_PUERTA_NO_RESPONDIO });
+    }
+  }
+
+  /**
+   * Emite un evento con `n` y espera su puerta.resultado hasta `esperaMs`. Sin conexion que escuche, o con
+   * demasiados en espera, falla en el acto.
+   */
+  private pedirEvento(
+    armar: (n: number) => Evento,
+    tipo: Pendiente['tipo'],
+    idSistema: string,
+    esperaMs: number,
+    origen: 'panel' | 'reloj',
+    espera: boolean,
+  ): Promise<ResultadoEvento> {
+    this.purgar();
+    if (!this.hayEscucha()) return Promise.resolve({ ok: false, mensaje: PUERTA_APAGADA });
+    if (this.pendientes.size >= MAX_PENDIENTES_EVENTO) return Promise.resolve({ ok: false, mensaje: 'La puerta está ocupada; intenta de nuevo en un momento.' });
+    const n = ++this.nEvento;
+    const t = this.o.reloj();
+    const rec: Pendiente = {
+      tipo, idSistema, vence: t + (tipo === 'probar' ? VIGENCIA_PROBAR_MS : esperaMs), usada: false, origen, fin: null, timer: undefined,
+    };
+    const resultado = espera
+      ? new Promise<ResultadoEvento>((res) => {
+          rec.fin = res;
+          rec.timer = setTimeout(() => {
+            rec.fin = null;
+            // un probar sigue valido hasta sus 5 minutos (la puerta aun puede contestar); los demas se sueltan
+            if (tipo !== 'probar') this.pendientes.delete(n);
+            res({ ok: false, mensaje: LA_PUERTA_NO_RESPONDIO });
+          }, esperaMs);
+          rec.timer.unref();
+        })
+      : Promise.resolve<ResultadoEvento>({ ok: true, datos: undefined });
+    this.pendientes.set(n, rec);
+    if (!this.emitir(armar(n))) {
+      this.pendientes.delete(n);
+      if (rec.timer) clearTimeout(rec.timer);
+      rec.fin?.({ ok: false, mensaje: PUERTA_APAGADA });
+    }
+    return resultado;
+  }
+
+  /** `registro` (13.3): filas del registro de la puerta. */
+  pedirRegistro(filtro: FiltroRegistro, esperaMs = this.o.esperaRegistroMs ?? ESPERA_REGISTRO_MS): Promise<ResultadoEvento> {
+    return this.pedirEvento((n) => ({ t: 'registro', n, filtro }), 'registro', '', esperaMs, 'panel', true);
+  }
+
+  /** `campos` (13.3): los campos de la pagina de inicio. */
+  pedirCampos(inicio: string): Promise<ResultadoEvento> {
+    return this.pedirEvento((n) => ({ t: 'campos', n, inicio }), 'campos', '', ESPERA_NAVEGADOR_MS, 'panel', true);
+  }
+
+  /** `probar` (13.3) por el panel: espera el resultado, que tambien queda como salud del sistema. */
+  probar(idSistema: string): Promise<ResultadoEvento> {
+    return this.pedirEvento((n) => ({ t: 'probar', n, idSistema }), 'probar', idSistema, ESPERA_NAVEGADOR_MS, 'panel', true);
+  }
+
+  // El resultado de la puerta a un evento con n. Un n que no esta esperando se ignora sin decir nada.
+  private resultado(n: number, datos: unknown): void {
+    this.purgar();
+    const p = this.pendientes.get(n);
+    if (!p) return;
+    this.pendientes.delete(n);
+    if (p.timer) clearTimeout(p.timer);
+    if (p.tipo === 'probar') {
+      const d = typeof datos === 'object' && datos !== null && !Array.isArray(datos) ? (datos as Record<string, unknown>) : {};
+      const bien = d.ok === true;
+      const nota = typeof d.nota === 'string' ? limpiarNota(d.nota) : bien ? '' : 'La prueba no pudo completarse.';
+      const salud = this.anotarSalud(p.idSistema, bien, nota);
+      if (p.origen === 'reloj' && !bien) this.o.avisar({ clase: 'salud', idSistema: p.idSistema });
+      p.fin?.({ ok: true, datos: salud });
+      return;
+    }
+    p.fin?.({ ok: true, datos });
+  }
+
+  private anotarSalud(idSistema: string, ok: boolean, nota: string): Salud {
+    const salud = { ok, hora: new Date(this.o.reloj()).toISOString(), nota };
+    this.saludes.set(idSistema, salud);
+    return salud;
+  }
+
+  /** Ultima prueba de entrada de un sistema, o null. */
+  salud(idSistema: string): Salud | null {
+    return this.saludes.get(idSistema) ?? null;
+  }
+
+  /**
+   * La prueba diaria (13.3): una vez cada 24 h por sistema, solo con la boveda abierta y la puerta escuchando.
+   * La llama el agente en su revision periodica; usa el reloj inyectado.
+   */
+  async revisarSalud(): Promise<void> {
+    this.purgar();
+    if (!this.hayEscucha() || !this.o.abierta()) return;
+    let sistemas: SistemaGuardado[];
+    try {
+      sistemas = (await this.registros()).sistemas;
+    } catch {
+      return;
+    }
+    // lo que paso mientras se leia
+    if (!this.hayEscucha() || !this.o.abierta()) return;
+    const ids = new Set(sistemas.map((x) => x.id));
+    for (const id of [...this.ultimaSalud.keys()]) if (!ids.has(id)) this.ultimaSalud.delete(id);
+    const t = this.o.reloj();
+    for (const sis of sistemas) {
+      const ultima = this.ultimaSalud.get(sis.id);
+      if (ultima !== undefined && t - ultima < PERIODO_SALUD_MS) continue;
+      if ([...this.pendientes.values()].some((p) => p.tipo === 'probar' && p.idSistema === sis.id)) continue;
+      this.ultimaSalud.set(sis.id, t);
+      void this.pedirEvento((n) => ({ t: 'probar', n, idSistema: sis.id }), 'probar', sis.id, ESPERA_NAVEGADOR_MS, 'reloj', false);
+    }
+  }
+
+  // La clave para una prueba de entrada que lanzo el agente (panel o reloj): sin persona ni jornada, un solo uso.
+  private async claveProbar(idSistema: string, n: number): Promise<Respuesta> {
+    if (!this.o.abierta()) return rechazo('boveda');
+    this.purgar();
+    const p = this.pendientes.get(n);
+    if (!p || p.tipo !== 'probar' || p.idSistema !== idSistema || p.usada) return rechazo('sin-acceso');
+    // se gasta antes de cualquier espera: dos pedidos a la vez no la usan dos veces
+    p.usada = true;
+    let sis: SistemaGuardado | undefined;
+    try {
+      sis = (await this.registros()).sistemas.find((x) => x.id === idSistema);
+    } catch {
+      return rechazo('boveda');
+    }
+    if (!sis) return rechazo('sin-acceso');
+    if (!this.o.abierta()) return rechazo('boveda');
+    const c = this.o.credencialWeb(sis.alias);
+    if (!c) return rechazo('sin-acceso');
+    this.o.usado();
+    this.o.anotar({
+      hora: new Date(this.o.reloj()).toISOString(), alias: sis.alias, uso: 'web', destino: `${sis.id}:probar`, codigo: null, origen: 'puerta', resultado: 'ok',
+    });
+    return ok(c.totp !== undefined ? { usuario: c.usuario, clave: c.clave, totp: c.totp } : { usuario: c.usuario, clave: c.clave });
   }
 
   // La clave de un sistema (13.7): solo para una persona con ese sistema y una entrada aprobada viva, y con jornada.
@@ -320,6 +579,12 @@ export class ServicioPuerta {
     if (res.motivo === 'bloqueada') return rechazo('boveda');
     return rechazo(res.motivo === 'rechazada' ? 'rechazada' : 'sin-respuesta');
   }
+}
+
+// la nota de una prueba va al panel: sin controles ni marcas de direccion y corta
+function limpiarNota(x: string): string {
+  const t = x.replace(/\p{C}/gu, ' ').trim();
+  return [...t].filter((c) => !tieneEnganosos(c)).slice(0, TOPE_NOTA).join('');
 }
 
 // Escribe el ultimo mensaje y cierra la escritura; espera a que salga.

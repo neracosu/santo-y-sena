@@ -266,6 +266,11 @@ export class Entradas {
       p.maxMinutos !== null ? e.creada + p.maxMinutos * 60_000 : Infinity,
       finDeHorario(p.horario, ahora),
     );
+    // la boveda pudo bloquearse durante las esperas de arriba: con ella cerrada no se firma nada nuevo
+    if (!this.o.abierta()) {
+      this.o.pedirDesbloqueo();
+      return no('boveda');
+    }
     const vf = await this.o.firmar({ host, idPersona: p.id, idSistema: e.idSistema, ip, tope });
     e.estado = 'aprobada';
     e.idPersona = p.id;
@@ -303,6 +308,11 @@ export class Entradas {
     if (tieneSistema(p, r.sistemas, idSistema) === false) return no('sin-acceso');
     // se miro la boveda: el tope pudo pasar mientras tanto
     if (this.ahora() > e.tope!) return no('vencida');
+    // y la boveda pudo bloquearse mientras se leia
+    if (!this.o.abierta()) {
+      this.o.pedirDesbloqueo();
+      return no('boveda');
+    }
     return { ok: true, datos: { vf: await this.o.firmar({ host, idPersona: p.id, idSistema, ip, tope: e.tope! }) } };
   }
 }

@@ -8,7 +8,17 @@ import type { Contenido, Persona, SistemaGuardado } from '../boveda.js';
 import { escribirAtomico600 } from '../telefonos.js';
 import { personaValida, sistemaValido } from './registros.js';
 
-export type Evento = { t: 'config' } | { t: 'cortar'; idPersona: string; idSistema?: string } | { t: 'bloqueada' };
+/** Filtro de un evento `registro` (13.3): filas del registro de la puerta. */
+export type FiltroRegistro = { persona?: string; sistema?: string; limite: number };
+
+export type Evento =
+  | { t: 'config' }
+  | { t: 'cortar'; idPersona: string; idSistema?: string }
+  | { t: 'bloqueada' }
+  // los tres siguientes traen `n`: la puerta contesta con puerta.resultado {n, datos} (13.7)
+  | { t: 'registro'; n: number; filtro: FiltroRegistro }
+  | { t: 'campos'; n: number; inicio: string }
+  | { t: 'probar'; n: number; idSistema: string };
 
 export type TipoPuerta = 'persona' | 'sistema' | 'jornada' | 'ruta-web';
 

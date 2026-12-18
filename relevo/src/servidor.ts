@@ -4,7 +4,7 @@ import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
 import { Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { servirEstatico } from './estaticos.js';
-import { CARGA_PUSH, CARGA_PUSH_GENERADA, suscripcionValida, type EnviarPush } from './push.js';
+import { CARGA_PUSH, CARGA_PUSH_AVISO, CARGA_PUSH_GENERADA, suscripcionValida, type EnviarPush } from './push.js';
 
 export const PUERTO_DEFECTO = 3050;
 export const TOPE_MENSAJE = 65536;
@@ -275,9 +275,10 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       ritmo.contar(id, ahora);
       json(res, 202, { ok: true });
       despertar(id);
-      // el aviso push sale solo por lo que pide atencion: una solicitud o una clave generada (el `t` va en claro)
+      // el aviso push sale solo por lo que pide atencion: una solicitud, una clave generada o un aviso de la puerta
+      // (el `t` va en claro); un r-panel (la respuesta del panel) no avisa
       const t = typeof c === 'object' ? (c as { t?: unknown }).t : undefined;
-      const carga = t === 'solicitud' ? CARGA_PUSH : t === 'generada' ? CARGA_PUSH_GENERADA : null;
+      const carga = t === 'solicitud' ? CARGA_PUSH : t === 'generada' ? CARGA_PUSH_GENERADA : t === 'aviso' ? CARGA_PUSH_AVISO : null;
       const sus = buzones.obtener(id)?.push;
       if (sus && carga) avisarPush(id, sus, carga);
       return;

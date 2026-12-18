@@ -9,6 +9,7 @@ import {
   codificarSolicitud, igualesTiempoConstante, ORIGEN, PREFIJO_SPKI_P256, retoDeCanonica, RP_ID, VIGENCIA_LOCAL_MS,
   verificarAsercion, type TipoSolicitud,
 } from '@santo-y-sena/nucleo/aprobacion-local';
+import { bytesPanel } from '@santo-y-sena/nucleo/puerta';
 import { ErrorRelevo, type ClienteRelevo, type Dispositivo } from './relevo-cliente.js';
 import type { TelefonoGuardado } from './telefonos.js';
 import { infoRelevo } from './emparejamiento.js';
@@ -24,6 +25,8 @@ export const RECHAZOS_PARA_PAUSA = 3;
 export const PAUSA_MS = 10 * 60_000;
 /** ventana de `ts` de los mensajes de control (11.8) */
 export const VENTANA_CONTROL_MS = 120_000;
+/** largo maximo (en caracteres) del `cuerpo` de un `panel` */
+export const TOPE_CUERPO_PANEL = 16 * 1024;
 // lo resuelto se recuerda un rato para contestar `resuelta` a una respuesta tardia
 const GRACIA_RESUELTAS_MS = 10 * 60_000;
 
@@ -616,5 +619,47 @@ export class Aprobaciones {
     }
     this.ultimoControl.set(tel.id, ts);
     return t === 'bloquear' ? { tel, t } : { tel, t, alias };
+  }
+
+  /**
+   * Verifica un `panel` ya abierto (13.3): misma regla que bloquear y revocar (firma de la llave de lectura de un
+   * telefono emparejado, `ts` a ±120 s, mayor que el ultimo aceptado de ese telefono y con el mismo contador).
+   * null si no vale: se descarta sin responder.
+   */
+  panel(j: Record<string, unknown>): { tel: TelefonoGuardado; ts: number; cuerpo: string } | null {
+    const ts = j.ts;
+    const cuerpo = j.cuerpo;
+    const firma = bytesDe(j.firmaLectura, 64, 64);
+    if (
+      !clavesExactas(j, ['t', 'ts', 'cuerpo', 'firmaLectura']) || !firma || typeof cuerpo !== 'string' ||
+      cuerpo.length > TOPE_CUERPO_PANEL || typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts < 0
+    ) {
+      this.anotarDescarte('panel-invalido');
+      return null;
+    }
+    if (Math.abs(ts - this.ahora()) > VENTANA_CONTROL_MS) {
+      this.anotarDescarte('panel-invalido');
+      return null;
+    }
+    // el cuerpo puede llevar una clave: los bytes que se firmaron se ponen en cero al terminar
+    let mensaje: Bytes;
+    try {
+      mensaje = bytesPanel(ts, cuerpo);
+    } catch {
+      this.anotarDescarte('panel-invalido');
+      return null;
+    }
+    let tel: TelefonoGuardado | undefined;
+    try {
+      tel = this.telefonoPorLectura(mensaje, firma);
+    } finally {
+      mensaje.fill(0);
+    }
+    if (!tel || ts <= (this.ultimoControl.get(tel.id) ?? 0)) {
+      this.anotarDescarte('panel-invalido');
+      return null;
+    }
+    this.ultimoControl.set(tel.id, ts);
+    return { tel, ts, cuerpo };
   }
 }

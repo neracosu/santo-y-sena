@@ -27,7 +27,12 @@ type Invitacion = {
   pendiente: boolean;
   /** lista: aprobada (consumida); muerta: el dueño rechazo su codigo */
   estado: 'esperando' | 'lista' | 'muerta';
+  /** levantar la solicitud al dueño fallo en el acto (sin telefono, relevo...): se dice «vencida» hasta un nuevo intento */
+  fallo: boolean;
 };
+
+// por que no se obtuvo respuesta del dueño: la solicitud si llego a sus manos y sigue siendo la misma alta
+const SIN_RESPUESTA_DEL_DUENO = new Set(['vencida', 'sin-respuesta', 'fallo', 'cancelada']);
 
 export type OpcionesAltas = {
   reloj: () => number;
@@ -35,6 +40,8 @@ export type OpcionesAltas = {
   agente: () => Promise<{ pkAgente: Bytes; parAgente: CryptoKeyPair }>;
   /** dominio que la puerta declaro en puerta.hola; null si no hay */
   dominio: () => string | null;
+  /** hay una conexion `puerta.escuchar` viva */
+  encendida: () => boolean;
   abierta: () => boolean;
   personas: () => Promise<Persona[]>;
   /** levanta la solicitud persona/confirmar y espera su resultado */
@@ -78,21 +85,21 @@ export class Altas {
   async invitar(nombre: string): Promise<{ enlace: string; vence: string } | string> {
     if (typeof nombre !== 'string' || nombre.length < 1 || nombre.length > 64 || tieneEnganosos(nombre) || nombre.trim() === '') return NOMBRE_INVALIDO;
     const dominio = this.o.dominio();
-    if (dominio === null) return PUERTA_APAGADA;
+    if (dominio === null || !this.o.encendida()) return PUERTA_APAGADA;
     const { pkAgente } = await this.o.agente();
     this.purgar();
     if ([...this.invs.values()].filter((i) => i.estado === 'esperando').length >= MAX_INVITACIONES) return DEMASIADAS_INVITACIONES;
     const idInv = azar(16);
     const secreto = azar(32);
     const vence = this.o.reloj() + VIGENCIA_INVITACION_MS;
-    this.invs.set(b64u(idInv), { idInv, secreto, nombre, vence, fijada: null, pendiente: false, estado: 'esperando' });
+    this.invs.set(b64u(idInv), { idInv, secreto, nombre, vence, fijada: null, pendiente: false, estado: 'esperando', fallo: false });
     return { enlace: enlaceMiembro(idInv, secreto, pkAgente, dominio), vence: new Date(vence).toISOString() };
   }
 
   estado(inv: string): EstadoAlta {
     this.purgar();
     const i = this.invs.get(inv);
-    if (!i || i.estado === 'muerta') return 'vencida';
+    if (!i || i.estado === 'muerta' || i.fallo) return 'vencida';
     return i.estado === 'lista' ? 'lista' : 'esperando';
   }
 
@@ -141,6 +148,7 @@ export class Altas {
     if (i.pendiente) return true;
     const inv = i;
     inv.pendiente = true;
+    inv.fallo = false;
     const codigo = codigoAlta(inv.secreto, inv.idInv, a.spki, a.credId);
     void this.o
       .solicitar({
@@ -159,8 +167,12 @@ export class Altas {
           // el dueño no reconocio el codigo: la invitacion no sirve mas
           inv.estado = 'muerta';
           inv.secreto.fill(0);
+        } else if (r.motivo === undefined || !SIN_RESPUESTA_DEL_DUENO.has(r.motivo)) {
+          // no se pudo ni levantar la solicitud (sin telefono, relevo, pausa, bloqueo...): el miembro no debe
+          // seguir viendo «esperando»; la misma transcripcion puede volver a pedirla
+          inv.fallo = true;
         }
-        // vencida, sin respuesta, bloqueo...: la misma transcripcion puede volver a pedirla
+        // vencida o sin respuesta: la misma transcripcion puede volver a pedirla
       });
     return true;
   }

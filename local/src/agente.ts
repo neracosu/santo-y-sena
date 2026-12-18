@@ -2,6 +2,7 @@ import { crearTachador } from './tachado.js';
 import { Autoridad, objetivoDe, validarDetalle, type Evento as EventoPuerta, type TipoPuerta } from './puerta/autoridad.js';
 import { limpiarSocketViejo, ServicioPuerta } from './puerta/socket.js';
 import { secretoWeb } from './puerta/registros.js';
+import { Panel } from './puerta/panel.js';
 import { createServer, type Server, type Socket } from 'node:net';
 import { existsSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -68,6 +69,8 @@ export type OpcionesAgente = {
   fetch?: typeof fetch;
   /** SOLO PARA PRUEBAS: se espera justo antes de abrir la ranura del telefono (para probar un bloqueo a mitad) */
   antesDeAbrirConTelefono?: () => Promise<void>;
+  /** SOLO PARA PRUEBAS: cuanto espera el panel la respuesta de la puerta a un `registro` (10 s) */
+  esperaRegistroMs?: number;
 };
 
 // ---- constantes ----
@@ -407,6 +410,8 @@ export class Agente {
   private readonly generacionLeida = new WeakMap<Contenido, number>();
   // el socket propio de la puerta (13.7): entradas, altas y vales
   private readonly servicioPuerta: ServicioPuerta;
+  // el panel del dueño (13.3): operaciones y avisos por los buzones del relevo
+  private readonly panel: Panel;
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -460,6 +465,31 @@ export class Agente {
       usado: () => {
         if (this.entradas) this.ultimoUso = this.ahora();
       },
+      avisar: (a) => this.panel.aviso(a),
+      alCambiarEscucha: () => {
+        this.asegurarEscucha();
+        this.soltarEscucha();
+      },
+      ...(o.esperaRegistroMs !== undefined ? { esperaRegistroMs: o.esperaRegistroMs } : {}),
+    });
+    // lo que la autoridad avisa (config, cortar, bloqueada) llega a la puerta por su flujo de eventos
+    this.alEventoPuerta((e) => {
+      this.servicioPuerta.emitir(e);
+    });
+    this.panel = new Panel({
+      reloj: () => this.ahora(),
+      relevo: () => this.relevo(),
+      telefonos: () => this.telefonos(),
+      verificar: (j) => this.aprob.panel(j),
+      abierta: () => {
+        this.revisar();
+        return this.entradas !== null && this.dk !== null;
+      },
+      autoridad: this.puerta,
+      puerta: this.servicioPuerta,
+      solicitar: (p) => this.solicitarPuerta(p),
+      agregarWeb: (entrada, quien) => this.agregarWebDelPanel(entrada, quien),
+      anotar: (f) => this.anotarAprobacion(f),
     });
   }
 
@@ -498,7 +528,11 @@ export class Agente {
       }
     }
     this.servidor = srv;
-    this.temporizador = setInterval(() => this.revisar(), REVISION_MS);
+    this.temporizador = setInterval(() => {
+      this.revisar();
+      // la prueba diaria de la entrada de cada sistema (13.3)
+      void this.revisarSaludPuerta().catch(() => undefined);
+    }, REVISION_MS);
     this.temporizador.unref();
   }
 
@@ -967,7 +1001,11 @@ export class Agente {
   // boveda esta abierta y hay telefonos (para recibir bloquear y revocar; con la boveda bloqueada no hay
   // nada que bajar, y un control viejo se rechaza por su ts).
   private necesitaBuzon(): boolean {
-    return this.sesiones.size > 0 || this.aprob.pendientes() > 0 || (this.entradas !== null && this.nTelefonos > 0);
+    // con la puerta encendida tambien: el panel (13.3) responde aunque la boveda este bloqueada
+    return (
+      this.sesiones.size > 0 || this.aprob.pendientes() > 0 ||
+      (this.entradas !== null && this.nTelefonos > 0) || (this.servicioPuerta.hayEscucha() && this.nTelefonos > 0)
+    );
   }
 
   private asegurarEscucha(): void {
@@ -1014,6 +1052,7 @@ export class Agente {
   // Un mensaje del buzon del agente: emparejar (11.4), respuesta (11.6) o control (11.8).
   private async procesarBuzon(c: object): Promise<void> {
     const cuerpo = c as Record<string, unknown>;
+    if (cuerpo.t === 'panel') return this.panel.recibir(cuerpo);
     if (cuerpo.t === 'respuesta' || cuerpo.t === 'bloquear' || cuerpo.t === 'revocar') {
       const { disp } = await this.relevo();
       const j = await abrirDelBuzon(disp.parAgente, cuerpo, cuerpo.t);
@@ -1445,9 +1484,24 @@ export class Agente {
     }
   }
 
-  /** Invitaciones que esperan su alta, y el dominio que declaro la puerta (para el panel). */
-  get estadoPuerta(): { dominio: string | null; invitaciones: Array<{ nombre: string; vence: string }> } {
-    return { dominio: this.servicioPuerta.dominio(), invitaciones: this.servicioPuerta.invitaciones() };
+  /**
+   * La prueba diaria de la entrada de cada sistema (13.3): la llama la revision periodica del agente (cada 30 s).
+   * Una vez cada 24 h por sistema, solo con la boveda abierta y la puerta escuchando.
+   */
+  revisarSaludPuerta(): Promise<void> {
+    return this.servicioPuerta.revisarSalud();
+  }
+
+  /** Una credencial web que pide el panel del dueño (13.3): la aprueba el telefono. `quien` es `panel@<telefono>`. */
+  async agregarWebDelPanel(entrada: Entrada, quien: string): Promise<Respuesta> {
+    const v = zEntrada.safeParse(entrada);
+    if (!v.success || v.data.tipo !== 'web') return falla(PEDIDO_INVALIDO);
+    return this.agregarConTelefono(v.data as Entrada, new AbortController().signal, () => {}, quien);
+  }
+
+  /** Invitaciones que esperan su alta, el dominio que declaro la puerta y si hay una conexion `puerta.escuchar` viva. */
+  get estadoPuerta(): { dominio: string | null; conectada: boolean; invitaciones: Array<{ nombre: string; vence: string }> } {
+    return { dominio: this.servicioPuerta.dominio(), conectada: this.servicioPuerta.hayEscucha(), invitaciones: this.servicioPuerta.invitaciones() };
   }
 
   // La puerta encontro la boveda bloqueada: un desbloquear al dueño, unido al que ya este pendiente (13.5).
@@ -1529,7 +1583,9 @@ export class Agente {
     return falla(this.mensajeTelefono(r, 'Rechazaste abrir la bóveda en el teléfono.', 'Ábrela con la frase: santo desbloquear --frase', ''), r.motivo);
   }
 
-  private async agregarConTelefono(entrada: Entrada, senal: AbortSignal, avisar: () => void): Promise<Respuesta> {
+  private async agregarConTelefono(
+    entrada: Entrada, senal: AbortSignal, avisar: () => void, quien: string = quienPide('cli'),
+  ): Promise<Respuesta> {
     this.revisar();
     if (!this.entradas || !this.dk) return falla('La bóveda está bloqueada; para guardar sin frase tiene que estar abierta.', 'bloqueada');
     if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
@@ -1540,7 +1596,7 @@ export class Agente {
     // nunca el valor de la credencial en el detalle (11.5)
     const detalle = { alias: entrada.alias, tipo: entrada.tipo, destino: recortar(destino(entrada), TOPE_DESTINO) };
     // la persona esta en su terminal: espera lo que vive la solicitud
-    const r = await this.aprob.pedir('agregar', detalle, quienPide('cli'), VIGENCIA_LOCAL_MS, senal, {
+    const r = await this.aprob.pedir('agregar', detalle, quien, VIGENCIA_LOCAL_MS, senal, {
       alias: entrada.alias,
       datos: entrada,
       cancelarAlIrse: true,

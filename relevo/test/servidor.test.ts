@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CARGA_PUSH_AVISO } from '../src/push.js';
 import { crearRelevo, TOPES_RELEVO, type TopesRelevo } from '../src/servidor.js';
 import { p256 } from '@noble/curves/nist.js';
 import { b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
@@ -175,7 +176,7 @@ describe('relevo', () => {
     expect(pushes[0]!.sub).toEqual(sub);
   });
 
-  it('el push sale solo por una solicitud (y por una clave generada, con su propia carga)', async () => {
+  it('el push sale solo por una solicitud, una clave generada o un aviso de la puerta, cada uno con su carga; r-panel no avisa', async () => {
     const pushes: Array<{ sub: unknown; carga: string }> = [];
     const s = await levantar({ pushes });
     const d = duenoEd();
@@ -183,14 +184,16 @@ describe('relevo', () => {
     const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } } });
     const f = await d.firmar('PUT', '/api/buzon/p3/push', s.reloj.t, cuerpo);
     expect((await fetch(`${s.base}/api/buzon/p3/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } })).status).toBe(204);
-    for (const t of ['estado', 'resuelta', 'ktel', 'otro']) expect((await dejar(s.base, 'p3', { t, id: 'x' })).status).toBe(202);
+    for (const t of ['estado', 'resuelta', 'ktel', 'otro', 'r-panel', 'panel']) expect((await dejar(s.base, 'p3', { t, id: 'x' })).status).toBe(202);
     expect((await dejar(s.base, 'p3', 'texto')).status).toBe(202);
     await new Promise((r) => setTimeout(r, 50));
     expect(pushes).toEqual([]);
     expect((await dejar(s.base, 'p3', { t: 'generada', id: 'x', enc: 'e', ct: 'c' })).status).toBe(202);
     expect((await dejar(s.base, 'p3', { t: 'solicitud', enc: 'e', ct: 'c' })).status).toBe(202);
+    expect((await dejar(s.base, 'p3', { t: 'aviso', enc: 'e', ct: 'c' })).status).toBe(202);
     await new Promise((r) => setTimeout(r, 50));
-    expect(pushes.map((p) => p.carga)).toEqual(['{"t":"generada"}', '{"t":"hay-algo"}']);
+    expect(pushes.map((p) => p.carga)).toEqual(['{"t":"generada"}', '{"t":"hay-algo"}', CARGA_PUSH_AVISO]);
+    expect(CARGA_PUSH_AVISO).toBe('{"t":"aviso"}');
   });
 
   it('push que da 410 elimina la suscripcion', async () => {

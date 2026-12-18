@@ -17,6 +17,7 @@ import { leerRegistro } from '../src/registro.js';
 import { ajustarGrupoSocket } from '../src/cli/agente.js';
 import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 import { asercionTexto, miembroNuevo, type Miembro } from './fijos/miembro.js';
+import { escuchar } from './fijos/escucha.js';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -173,6 +174,9 @@ let pkVales: Bytes;
 beforeEach(async () => {
   tel = await emparejar();
   pkVales = deB64u(datos<{ pkVales: string; abierta: boolean }>(await rp({ op: 'puerta.hola', dominio: DOMINIO })).pkVales);
+  // la puerta encendida: invitar exige una conexion puerta.escuchar viva (13.4)
+  abiertas.push((await escuchar(r.socketPuerta!)).s);
+  await hasta(() => agente!.estadoPuerta.conectada);
 });
 
 // ---------- datos de prueba ----------
@@ -382,9 +386,11 @@ describe('alta de un miembro', () => {
     expect((await agente!.invitarMiembro('Nueva')).ok).toBe(true);
   });
 
-  it('sin puerta.hola: «La puerta no está encendida»', async () => {
+  it('sin puerta.escuchar viva: «La puerta no está encendida», aunque haya dicho puerta.hola', async () => {
     await agente!.cerrar();
     await crearAgente();
+    expect(await agente!.invitarMiembro('Ana')).toMatchObject({ ok: false, mensaje: 'La puerta no está encendida' });
+    datos(await rp({ op: 'puerta.hola', dominio: DOMINIO }));
     expect(await agente!.invitarMiembro('Ana')).toMatchObject({ ok: false, mensaje: 'La puerta no está encendida' });
   });
 });
@@ -623,5 +629,112 @@ describe('ruta', () => {
     expect(datos(await rp(q))).toEqual({});
     expect(motivo(await rp({ ...q, idSistema: 'dos' }))).toBe('rechazada');
     ahora += ENTRE_ALIAS_MS + 1;
+  });
+});
+
+describe('deudas de la revision de la Task 5', () => {
+  it('un vale no se firma si la boveda se bloqueo mientras se leia: boveda', async () => {
+    const { m } = await persona({ sistemas: ['uno'] });
+    const { c } = await entrarQr(m);
+    const leer = A().registros.bind(A());
+    vi.spyOn(A(), 'registros').mockImplementationOnce(async () => {
+      const x = await leer();
+      await op({ op: 'bloquear' });
+      return x;
+    });
+    expect(motivo(await rp({ op: 'puerta.vale', idEntrada: c.id, idSistema: 'uno', host: DOMINIO, ip: IP_PC }))).toBe('boveda');
+  });
+
+  it('una aprobacion no firma el vale si la boveda se bloqueo mientras se leia: boveda', async () => {
+    const { m } = await persona({ sistemas: ['uno'] });
+    const c = await crear('qr', 'uno');
+    const a = datos<Abierta>(await abrir(c.id, m));
+    const leer = A().registros.bind(A());
+    vi.spyOn(A(), 'registros').mockImplementationOnce(async () => {
+      const x = await leer();
+      await op({ op: 'bloquear' });
+      return x;
+    });
+    const res = await aprobar(c.id, firmarEntrada(m, c.id, a.paraTelefono, a.numero), a.numero);
+    expect(motivo(res)).toBe('boveda');
+    expect(JSON.stringify(res)).not.toContain('vf');
+  });
+
+  it('si no se puede levantar la solicitud al dueño (sin telefono) la invitacion dice vencida, y sigue sirviendo si vuelve a mandarse', async () => {
+    const inv = (await agente!.invitarMiembro('Ana')) as Ok<{ enlace: string }>;
+    const e = leerEnlaceMiembro(inv.datos.enlace)!;
+    const m = miembroNuevo();
+    const mandar = async () => {
+      const mac = macAlta(e.secreto, e.idInv, m.spki, m.credId);
+      const s = await sellarAlta(e.pkAgente, { idInv: e.idInv, spki: m.spki, credId: m.credId, mac, dominio: e.dominio });
+      return rp({ op: 'puerta.alta', inv: b64u(e.idInv), enc: b64u(s.enc), ct: b64u(s.ct) });
+    };
+    const estado = async () => datos<{ estado: string }>(await rp({ op: 'puerta.alta-estado', inv: b64u(e.idInv) })).estado;
+    const guardado = readFileSync(r.telefonos);
+    rmSync(r.telefonos);
+    expect((await mandar()).ok).toBe(true);
+    await hasta(async () => (await estado()) === 'vencida');
+    // el telefono vuelve: la misma alta se acepta otra vez y el dueño ve su codigo
+    writeFileSync(r.telefonos, guardado, { mode: 0o600 });
+    expect((await mandar()).ok).toBe(true);
+    expect(await estado()).toBe('esperando');
+    const p = await solicitudNueva(tel);
+    expect(JSON.parse(p.solicitud.detalle).codigo).toBe(codigoAlta(e.secreto, e.idInv, m.spki, m.credId));
+    expect(await tel.aprobar(p.id)).toBe('ok');
+    await hasta(async () => (await estado()) === 'lista');
+  });
+
+  it('puerta.vale con la boveda bloqueada: boveda y un desbloquear de la puerta; el segundo cae en la antifatiga de 20 s', async () => {
+    const { m } = await persona({ sistemas: ['uno'] });
+    const { c } = await entrarQr(m);
+    await op({ op: 'bloquear' });
+    const vale = () => rp({ op: 'puerta.vale', idEntrada: c.id, idSistema: 'uno', host: DOMINIO, ip: IP_PC });
+    expect(motivo(await vale())).toBe('boveda');
+    const p = await solicitudNueva(tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    expect(p.solicitud.quien).toMatch(/^puerta@/);
+    expect(await tel.rechazar(p.id)).toBe('ok');
+    await hasta(async () => (await tel.solicitudes()).length === 0);
+    // dentro de los 20 s no nace otra
+    expect(motivo(await vale())).toBe('boveda');
+    for (let i = 0; i < 2; i++) expect((await tel.recibir(1)).filter((x) => x.t === 'solicitud')).toEqual([]);
+    ahora += ENTRE_ALIAS_MS + 1;
+    expect(motivo(await vale())).toBe('boveda');
+    expect((await solicitudNueva(tel)).solicitud.tipo).toBe('desbloquear');
+  });
+
+  it('puerta.vale de una persona que ya se quito: desconocida', async () => {
+    const { m, id } = await persona({ sistemas: ['uno'] });
+    const { c } = await entrarQr(m);
+    expect(await A().aplicar('persona', { accion: 'quitar', id, nombre: 'Ana' })).toBe(true);
+    expect(motivo(await rp({ op: 'puerta.vale', idEntrada: c.id, idSistema: 'uno', host: DOMINIO, ip: IP_PC }))).toBe('desconocida');
+  });
+
+  it('NDJSON malformado o una linea demasiado larga cierran la conexion sin tumbar al agente', async () => {
+    const conectar = async () => {
+      const s = await new Promise<Socket>((res, rej) => {
+        const c = connect(r.socketPuerta!);
+        c.once('connect', () => res(c));
+        c.once('error', rej);
+      });
+      abiertas.push(s);
+      s.on('error', () => {});
+      return s;
+    };
+    const cierre = (s: Socket) => new Promise<void>((res) => s.once('close', () => res()));
+    const mala = await conectar();
+    const cerrada1 = cierre(mala);
+    const recibido: string[] = [];
+    mala.on('data', (d) => recibido.push(d.toString()));
+    mala.write('esto no es json\n');
+    await cerrada1;
+    expect(recibido.join('')).toContain('Pedido inválido');
+    const larga = await conectar();
+    const cerrada2 = cierre(larga);
+    larga.write(Buffer.alloc(1_200_000, 0x61));
+    await cerrada2;
+    // el agente sigue en pie
+    expect(datos(await rp({ op: 'puerta.hola', dominio: DOMINIO }))).toMatchObject({ abierta: true });
+    expect((await op({ op: 'estado' })).ok).toBe(true);
   });
 });
