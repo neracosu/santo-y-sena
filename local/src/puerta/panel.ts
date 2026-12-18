@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { b64u, deB64u, hpkeAbrir, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { bytesPanel } from '@santo-y-sena/nucleo/puerta';
 import { tieneEnganosos } from '@santo-y-sena/nucleo/aprobacion-local';
+import { apuntaAEsteServidor } from './registros.js';
 import type { Entrada } from '../boveda.js';
 import type { FilaAprobacion } from '../aprobaciones.js';
 import { infoRelevo } from '../emparejamiento.js';
@@ -18,14 +19,11 @@ import type { ClaseAviso, ResultadoEvento, ServicioPuerta } from './socket.js';
 // la PWA repite esta funcion (Task 13): vive en nucleo para que los tres paquetes usen la misma
 export { bytesPanel };
 
-/** tope del texto de un `r-panel` (13.3) */
-export const TOPE_TEXTO_PANEL = 60_000;
-// el relevo rechaza mensajes de mas de 65536 bytes (relevo/src/servidor.ts) y el texto sellado crece 4/3 en
-// base64url: lo que cabe de verdad en un buzon es menos que los 60 000 del texto
-const TOPE_MENSAJE_RELEVO = 65_536;
-const SOBRE_MENSAJE = 74; // {"t":"r-panel","enc":"<43>","ct":""}
-const TAG_AEAD = 16;
-export const TOPE_TEXTO_EFECTIVO = Math.min(TOPE_TEXTO_PANEL, Math.floor(((TOPE_MENSAJE_RELEVO - SOBRE_MENSAJE) * 3) / 4) - TAG_AEAD - 100);
+/**
+ * Tope del texto de un `r-panel` (13.3). Sellado y en base64url (4/3 + etiqueta + sobre) tiene que caber en el
+ * mensaje de 65 536 bytes que acepta el relevo: 48 000 bytes dan unos 64 100.
+ */
+export const TOPE_TEXTO_PANEL = 48_000;
 /** como maximo un aviso por (clase, persona, sistema) en este tiempo (13.3) */
 export const VENTANA_AVISO_MS = 10 * 60_000;
 // tope global de avisos por ventana: una puerta que se descontrola no inunda el telefono
@@ -33,6 +31,7 @@ const MAX_AVISOS_VENTANA = 30;
 const MAX_EN_CURSO = 8;
 export const BOVEDA_BLOQUEADA = 'La bóveda está bloqueada';
 const PEDIDO_INVALIDO = 'Pedido inválido';
+const SOLICITUD_INVALIDA = 'La solicitud no es válida.';
 
 const vacio = new Uint8Array(0);
 const dec = new TextDecoder('utf-8', { fatal: true });
@@ -138,7 +137,7 @@ const bytesDe = (t: string): number => enc.encode(t).length;
  * El texto de un `r-panel` ok con `datos`, de a lo sumo `tope` bytes. Si no cabe y los datos son una lista de filas
  * (o un objeto con `filas`), se recortan filas del final hasta que quepa; si no, null.
  */
-export function textoRespuesta(ts: number, datos: unknown, tope = TOPE_TEXTO_EFECTIVO): string | null {
+export function textoRespuesta(ts: number, datos: unknown, tope = TOPE_TEXTO_PANEL): string | null {
   const armar = (d: unknown) => JSON.stringify({ t: 'r-panel', ts, ok: true, datos: d });
   const completo = armar(datos);
   if (bytesDe(completo) <= tope) return completo;
@@ -176,27 +175,35 @@ export class Panel {
     }
     const v = this.o.verificar(j);
     if (!v) return;
-    // las operaciones que esperan al dueño o a la puerta no frenan el buzon
-    if (this.enCurso >= MAX_EN_CURSO) {
+    let p: PedidoPanel | null = null;
+    try {
+      const x = zPanel.safeParse(JSON.parse(v.cuerpo));
+      if (x.success) p = x.data;
+    } catch {
+      // no es JSON: se contesta «Pedido inválido» en ejecutar
+    }
+    // las operaciones que esperan al dueño o a la puerta no frenan el buzon; bajar privilegios (cortar) nunca
+    // espera su turno
+    const cuenta = p?.op !== 'cortar';
+    if (cuenta && this.enCurso >= MAX_EN_CURSO) {
       await this.responder(v.tel, v.ts, falla('Hay demasiadas operaciones en curso; intenta de nuevo en un momento.'));
       return;
     }
-    this.enCurso++;
-    void this.ejecutar(v.tel, v.ts, v.cuerpo).finally(() => {
-      this.enCurso--;
+    if (cuenta) this.enCurso++;
+    void this.ejecutar(v.tel, v.ts, p).finally(() => {
+      if (cuenta) this.enCurso--;
     });
   }
 
-  private async ejecutar(tel: TelefonoGuardado, ts: number, cuerpo: string): Promise<void> {
+  private async ejecutar(tel: TelefonoGuardado, ts: number, p: PedidoPanel | null): Promise<void> {
     let res: Resultado;
     let op = '-';
     try {
-      const p = zPanel.safeParse(JSON.parse(cuerpo));
-      if (!p.success) {
+      if (p === null) {
         res = falla(PEDIDO_INVALIDO);
       } else {
-        op = p.data.op;
-        res = await this.operar(tel, p.data);
+        op = p.op;
+        res = await this.operar(tel, p);
       }
     } catch (e) {
       // nunca un valor del pedido: solo el tipo del error
@@ -210,6 +217,8 @@ export class Panel {
   }
 
   private async operar(tel: TelefonoGuardado, p: PedidoPanel): Promise<Resultado> {
+    // con la boveda bloqueada solo se contestan resumen (con su mensaje) y cortar: lo demas no hace nada
+    if (p.op !== 'resumen' && p.op !== 'cortar' && !this.o.abierta()) return falla(BOVEDA_BLOQUEADA);
     switch (p.op) {
       case 'resumen':
         return this.resumen();
@@ -227,6 +236,7 @@ export class Panel {
         return deRespuesta(await this.o.solicitar({ tipo: p.tipo, detalle: p.detalle, quien: quienDe(tel) }));
       }
       case 'agregar-web': {
+        if (apuntaAEsteServidor(p.inicio)) return falla(SOLICITUD_INVALIDA);
         let totp: string | undefined;
         if (p.totp !== undefined) {
           totp = p.totp.replace(/\s+/g, '').toUpperCase();
@@ -245,6 +255,7 @@ export class Panel {
         await this.o.autoridad.cortar(p.idPersona);
         return ok();
       case 'campos':
+        if (apuntaAEsteServidor(p.inicio)) return falla(SOLICITUD_INVALIDA);
         return deEvento(await this.o.puerta.pedirCampos(p.inicio));
       case 'probar': {
         if (!this.o.abierta()) return falla(BOVEDA_BLOQUEADA);
@@ -293,8 +304,9 @@ export class Panel {
       const { disp, cliente } = await this.o.relevo();
       const x = await hpkeSellarAuth(deB64u(tel.pkLecturaX25519), disp.parAgente, infoRelevo('r-panel'), vacio, enc.encode(texto));
       await cliente.mandar(tel.buzonTel, { t: 'r-panel', enc: b64u(x.enc), ct: b64u(x.ct) });
-    } catch {
+    } catch (e) {
       // sin relevo el telefono no recibe la respuesta; el pedido ya se ejecuto
+      console.error('agente: panel: no se pudo responder:', (e as Error)?.name ?? 'error');
     }
   }
 
@@ -304,29 +316,38 @@ export class Panel {
    */
   aviso(a: { clase: ClaseAviso; idPersona?: string; idSistema?: string }): void {
     const t = this.o.reloj();
-    for (const [k, v] of this.avisados) if (t - v >= VENTANA_AVISO_MS) this.avisados.delete(k);
-    this.avisosVentana = this.avisosVentana.filter((x) => t - x < VENTANA_AVISO_MS);
-    const clave = JSON.stringify([a.clase, a.idPersona ?? null, a.idSistema ?? null]);
-    if (this.avisados.has(clave) || this.avisosVentana.length >= MAX_AVISOS_VENTANA) return;
-    this.avisados.set(clave, t);
-    this.avisosVentana.push(t);
-    void this.mandarAviso(a, t).catch(() => undefined);
+    void this.resolverYAvisar(a, t).catch((e) => console.error('agente: panel: no se pudo avisar:', (e as Error)?.name ?? 'error'));
   }
 
-  private async mandarAviso(a: { clase: ClaseAviso; idPersona?: string; idSistema?: string }, t: number): Promise<void> {
+  // La clave de dedup es lo que el agente sabe: la clase y los ids que existen en su boveda. Un id inventado por
+  // la puerta, o con la boveda bloqueada, cuenta como «ninguno».
+  private async resolverYAvisar(a: { clase: ClaseAviso; idPersona?: string; idSistema?: string }, t: number): Promise<void> {
     const tels = this.o.telefonos();
     if (tels.length === 0) return;
     let persona: string | null = null;
     let sistema: string | null = null;
+    let idP: string | null = null;
+    let idS: string | null = null;
     if ((a.idPersona !== undefined || a.idSistema !== undefined) && this.o.abierta()) {
       try {
         const r = await this.o.autoridad.registros();
-        persona = r.personas.find((p) => p.id === a.idPersona)?.nombre ?? null;
-        sistema = r.sistemas.find((s) => s.id === a.idSistema)?.nombre ?? null;
+        const p = r.personas.find((x) => x.id === a.idPersona);
+        const s = r.sistemas.find((x) => x.id === a.idSistema);
+        persona = p?.nombre ?? null;
+        sistema = s?.nombre ?? null;
+        idP = p?.id ?? null;
+        idS = s?.id ?? null;
       } catch {
         // los nombres quedan en null
       }
     }
+    // de aqui al envio no hay esperas: lo que se mira y lo que se marca van juntos
+    for (const [k, v] of this.avisados) if (t - v >= VENTANA_AVISO_MS) this.avisados.delete(k);
+    this.avisosVentana = this.avisosVentana.filter((x) => t - x < VENTANA_AVISO_MS);
+    const clave = JSON.stringify([a.clase, idP, idS]);
+    if (this.avisados.has(clave) || this.avisosVentana.length >= MAX_AVISOS_VENTANA) return;
+    this.avisados.set(clave, t);
+    this.avisosVentana.push(t);
     const texto = enc.encode(JSON.stringify({ t: 'aviso', clase: a.clase, persona, sistema, hora: new Date(t).toISOString() }));
     const { disp, cliente } = await this.o.relevo();
     await Promise.allSettled(

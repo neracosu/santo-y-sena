@@ -1,5 +1,6 @@
 // Socket de la puerta (spec 13.7): un segundo socket del agente con su propia tabla de operaciones. Ninguna
 // operacion de la 1a ni de la 1b se acepta aqui, y ninguna puerta.* por el socket del agente.
+import { randomBytes } from 'node:crypto';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import { z } from 'zod';
@@ -72,6 +73,8 @@ const zIdPersona = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
 const zDominio = z.string().regex(/^[a-z0-9.-]{1,253}$/);
 const zIp = z.string().regex(/^[0-9A-Fa-f:.]{2,45}$/);
 const zNavegador = z.string().min(1).max(64).refine((x) => !tieneEnganosos(x) && x.trim() === x);
+// el n de un evento: 12 bytes al azar en base64url
+const zN = z.string().regex(/^[A-Za-z0-9_-]{16}$/);
 const zAsercion = z.strictObject({
   credId: zB64(1364),
   authenticatorData: zB64(5462),
@@ -95,14 +98,14 @@ export const zPedidoPuerta = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('puerta.alta-estado'), inv: zId16 }),
   // con idPersona: la clave de un miembro (13.7); con n: la prueba de entrada que lanzo el agente. Exactamente una.
   z.strictObject({
-    op: z.literal('puerta.clave'), idSistema: zIdSistema, idPersona: zIdPersona.optional(), n: z.number().int().min(1).max(0x7fffffff).optional(),
+    op: z.literal('puerta.clave'), idSistema: zIdSistema, idPersona: zIdPersona.optional(), n: zN.optional(),
   }),
   z.strictObject({
     op: z.literal('puerta.ruta'), idPersona: zIdPersona, idSistema: zIdSistema, metodo: z.string().regex(/^[A-Z]{1,16}$/),
     ruta: z.string().min(1).max(2048).refine((x) => x.startsWith('/') && !tieneEnganosos(x)), clase: z.enum(['sensible', 'descarga']),
   }),
   z.strictObject({ op: z.literal('puerta.aviso'), clase: z.enum(CLASES_AVISO), idPersona: zIdPersona.optional(), idSistema: zIdSistema.optional() }),
-  z.strictObject({ op: z.literal('puerta.resultado'), n: z.number().int().min(1).max(0x7fffffff), datos: z.unknown() }),
+  z.strictObject({ op: z.literal('puerta.resultado'), n: zN, datos: z.unknown() }),
   z.strictObject({ op: z.literal('puerta.escuchar') }),
 ]);
 type PedidoValido = z.infer<typeof zPedidoPuerta>;
@@ -156,8 +159,7 @@ export class ServicioPuerta {
   private jornadaPedida = false;
   // la unica conexion puerta.escuchar viva; una nueva cierra la anterior
   private escucha: Socket | null = null;
-  private nEvento = 0;
-  private readonly pendientes = new Map<number, Pendiente>();
+  private readonly pendientes = new Map<string, Pendiente>();
   private readonly saludes = new Map<string, Salud>();
   private readonly ultimaSalud = new Map<string, number>();
   private servidor: Server | undefined;
@@ -369,7 +371,11 @@ export class ServicioPuerta {
       this.pendientes.delete(n);
       if (p.timer) clearTimeout(p.timer);
       // una prueba que nunca contesto cuenta como fallida
-      if (p.tipo === 'probar') this.anotarSalud(p.idSistema, false, LA_PUERTA_NO_RESPONDIO);
+      if (p.tipo === 'probar') {
+        this.anotarSalud(p.idSistema, false, LA_PUERTA_NO_RESPONDIO);
+        // la prueba diaria que la puerta no contesta es un mal resultado como cualquier otro
+        if (p.origen === 'reloj') this.o.avisar({ clase: 'salud', idSistema: p.idSistema });
+      }
       p.fin?.({ ok: false, mensaje: LA_PUERTA_NO_RESPONDIO });
     }
   }
@@ -379,7 +385,7 @@ export class ServicioPuerta {
    * demasiados en espera, falla en el acto.
    */
   private pedirEvento(
-    armar: (n: number) => Evento,
+    armar: (n: string) => Evento,
     tipo: Pendiente['tipo'],
     idSistema: string,
     esperaMs: number,
@@ -389,7 +395,9 @@ export class ServicioPuerta {
     this.purgar();
     if (!this.hayEscucha()) return Promise.resolve({ ok: false, mensaje: PUERTA_APAGADA });
     if (this.pendientes.size >= MAX_PENDIENTES_EVENTO) return Promise.resolve({ ok: false, mensaje: 'La puerta está ocupada; intenta de nuevo en un momento.' });
-    const n = ++this.nEvento;
+    // al azar: el permiso de probar no depende de que nadie adivine un contador
+    let n = b64u(randomBytes(12));
+    while (this.pendientes.has(n)) n = b64u(randomBytes(12));
     const t = this.o.reloj();
     const rec: Pendiente = {
       tipo, idSistema, vence: t + (tipo === 'probar' ? VIGENCIA_PROBAR_MS : esperaMs), usada: false, origen, fin: null, timer: undefined,
@@ -410,7 +418,8 @@ export class ServicioPuerta {
     if (!this.emitir(armar(n))) {
       this.pendientes.delete(n);
       if (rec.timer) clearTimeout(rec.timer);
-      rec.fin?.({ ok: false, mensaje: PUERTA_APAGADA });
+      rec.fin = null;
+      return Promise.resolve({ ok: false, mensaje: PUERTA_APAGADA });
     }
     return resultado;
   }
@@ -431,7 +440,7 @@ export class ServicioPuerta {
   }
 
   // El resultado de la puerta a un evento con n. Un n que no esta esperando se ignora sin decir nada.
-  private resultado(n: number, datos: unknown): void {
+  private resultado(n: string, datos: unknown): void {
     this.purgar();
     const p = this.pendientes.get(n);
     if (!p) return;
@@ -482,13 +491,14 @@ export class ServicioPuerta {
       const ultima = this.ultimaSalud.get(sis.id);
       if (ultima !== undefined && t - ultima < PERIODO_SALUD_MS) continue;
       if ([...this.pendientes.values()].some((p) => p.tipo === 'probar' && p.idSistema === sis.id)) continue;
-      this.ultimaSalud.set(sis.id, t);
-      void this.pedirEvento((n) => ({ t: 'probar', n, idSistema: sis.id }), 'probar', sis.id, ESPERA_NAVEGADOR_MS, 'reloj', false);
+      // la marca solo se pone si el evento salio hacia una puerta que escucha
+      const sale = await this.pedirEvento((n) => ({ t: 'probar', n, idSistema: sis.id }), 'probar', sis.id, ESPERA_NAVEGADOR_MS, 'reloj', false);
+      if (sale.ok) this.ultimaSalud.set(sis.id, t);
     }
   }
 
   // La clave para una prueba de entrada que lanzo el agente (panel o reloj): sin persona ni jornada, un solo uso.
-  private async claveProbar(idSistema: string, n: number): Promise<Respuesta> {
+  private async claveProbar(idSistema: string, n: string): Promise<Respuesta> {
     if (!this.o.abierta()) return rechazo('boveda');
     this.purgar();
     const p = this.pendientes.get(n);

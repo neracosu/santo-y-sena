@@ -162,6 +162,8 @@ beforeEach(async () => {
   };
   ahora = Date.now();
   await crearAgente();
+  // los `panel` deben ser posteriores al arranque del agente
+  ahora += 1000;
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
   expect((await op({ op: 'agregar', frase: FRASE, entrada: WEB })).ok).toBe(true);
   expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
@@ -218,7 +220,7 @@ type ResumenDatos = {
 describe('verificacion del panel', () => {
   it('bytesPanel es el de nucleo (no hay otro)', () => {
     expect(bytesPanel).toBe(bytesPanelNucleo);
-    expect(TOPE_TEXTO_PANEL).toBe(60_000);
+    expect(TOPE_TEXTO_PANEL).toBe(48_000);
   });
 
   it('resumen firmado por el telefono emparejado: personas sin credId ni spki, con cortada', async () => {
@@ -377,13 +379,13 @@ describe('registro y campos: la puerta contesta con puerta.resultado', () => {
     const { id } = await persona();
     const ts = await panel.enviar({ op: 'registro', persona: id, sistema: 'uno', limite: 50 });
     const ev = await nuevoEvento('registro');
-    expect(ev).toEqual({ t: 'registro', n: expect.any(Number), filtro: { persona: id, sistema: 'uno', limite: 50 } });
+    expect(ev).toEqual({ t: 'registro', n: expect.any(String), filtro: { persona: id, sistema: 'uno', limite: 50 } });
     const filas = [{ hora: 'x', persona: 'Ana', metodo: 'GET', ruta: '/' }];
     expect(datos(await rp({ op: 'puerta.resultado', n: ev.n, datos: { filas } }))).toEqual({});
     expect(await panel.esperar(ts)).toMatchObject({ ok: true, datos: { filas } });
     // un n repetido o desconocido no hace nada
     expect(datos(await rp({ op: 'puerta.resultado', n: ev.n, datos: { filas: [] } }))).toEqual({});
-    expect(datos(await rp({ op: 'puerta.resultado', n: 99999, datos: 1 }))).toEqual({});
+    expect(datos(await rp({ op: 'puerta.resultado', n: 'AAAAAAAAAAAAAAAA', datos: 1 }))).toEqual({});
     // el limite va de 1 a 200
     expect(await panel.pedir({ op: 'registro', limite: 201 })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
     expect(await panel.pedir({ op: 'registro', limite: 0 })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
@@ -405,7 +407,7 @@ describe('registro y campos: la puerta contesta con puerta.resultado', () => {
     expect(await panel.pedir({ op: 'campos', inicio: 'https://x.ejemplo.test/' })).toMatchObject({ ok: false, mensaje: 'La puerta no está encendida' });
   });
 
-  it('una respuesta de 100 000 bytes se recorta a lo que cabe, siempre bajo 60 000', async () => {
+  it('una respuesta de 100 000 bytes se recorta a lo que cabe, siempre bajo 48 000', async () => {
     const ts = await panel.enviar({ op: 'registro', limite: 200 });
     const ev = await nuevoEvento('registro');
     const filas = Array.from({ length: 100 }, (_, i) => ({ i, texto: 'x'.repeat(1000) }));
@@ -417,7 +419,7 @@ describe('registro y campos: la puerta contesta con puerta.resultado', () => {
     expect(llegadas.length).toBeGreaterThan(0);
     expect(llegadas.length).toBeLessThan(100);
     expect(llegadas.map((f) => f.i)).toEqual(llegadas.map((_, i) => i));
-    expect(Buffer.byteLength(JSON.stringify(x))).toBeLessThanOrEqual(60_000);
+    expect(Buffer.byteLength(JSON.stringify(x))).toBeLessThanOrEqual(48_000);
     // y una lista simple tambien se recorta; lo que no son filas no cabe y se dice
     const ts2 = await panel.enviar({ op: 'registro', limite: 200 });
     const ev2 = await nuevoEvento('registro', 1);
@@ -434,7 +436,7 @@ describe('registro y campos: la puerta contesta con puerta.resultado', () => {
   it('campos manda {t:campos, n, inicio} y devuelve lo que lea la puerta; el inicio debe ser https sin usuario', async () => {
     const ts = await panel.enviar({ op: 'campos', inicio: 'https://login.ejemplo.test/entrar' });
     const ev = await nuevoEvento('campos');
-    expect(ev).toEqual({ t: 'campos', n: expect.any(Number), inicio: 'https://login.ejemplo.test/entrar' });
+    expect(ev).toEqual({ t: 'campos', n: expect.any(String), inicio: 'https://login.ejemplo.test/entrar' });
     datos(await rp({ op: 'puerta.resultado', n: ev.n, datos: { usuario: '#u', clave: '#p', boton: 'button' } }));
     expect(await panel.esperar(ts)).toMatchObject({ ok: true, datos: { usuario: '#u', clave: '#p', boton: 'button' } });
     for (const inicio of ['http://x.test/', 'https://u:p@x.test/', 'https://x.test/\u202e']) {
@@ -502,13 +504,13 @@ describe('avisos', () => {
 });
 
 describe('probar y la clave de una prueba', () => {
-  const clave = (idSistema: string, n: number) => rp({ op: 'puerta.clave', idSistema, n });
+  const clave = (idSistema: string, n: string) => rp({ op: 'puerta.clave', idSistema, n });
 
   /** Lanza un probar por el panel y devuelve su n y el ts para esperar el r-panel. */
   async function probar(idSistema: string, desde = 0) {
     const ts = await panel.enviar({ op: 'probar', idSistema });
     const ev = await nuevoEvento('probar', desde);
-    expect(ev).toEqual({ t: 'probar', n: expect.any(Number), idSistema });
+    expect(ev).toEqual({ t: 'probar', n: expect.stringMatching(/^[A-Za-z0-9_-]{16}$/), idSistema });
     return { ts, n: ev.n! };
   }
 
@@ -563,7 +565,7 @@ describe('probar y la clave de una prueba', () => {
   it('un n desconocido, inventado o de un registro, recibe el rechazo fijo y nada mas', async () => {
     const ts = await panel.enviar({ op: 'registro', limite: 5 });
     const ev = await nuevoEvento('registro');
-    const fijo = await clave('uno', 424242);
+    const fijo = await clave('uno', 'AAAAAAAAAAAAAAAA');
     expect(fijo).toEqual({ t: 'respuesta', ok: false, mensaje: 'No tiene acceso a ese sistema.', motivo: 'sin-acceso' });
     // el n de un evento que no es probar tampoco sirve para pedir la clave
     expect(await clave('uno', ev.n!)).toEqual(fijo);
@@ -662,3 +664,132 @@ describe('la prueba diaria', () => {
     expect(e.sistemas.map((s) => s.salud?.ok)).toEqual([false, false]);
   });
 });
+
+describe('rondas de la revision', () => {
+  it('un texto de exactamente 48 000 bytes cruza el limite de 65 536 bytes del relevo', async () => {
+    const texto = (k: number) => JSON.stringify({ t: 'r-panel', ts: ahora, ok: true, datos: { filas: [{ x: 'a'.repeat(k) }] } });
+    const k = 48_000 - Buffer.byteLength(texto(0));
+    expect(Buffer.byteLength(texto(k))).toBe(48_000);
+    const ts = await panel.enviar({ op: 'registro', limite: 1 });
+    const ev = await nuevoEvento('registro');
+    datos(await rp({ op: 'puerta.resultado', n: ev.n, datos: { filas: [{ x: 'a'.repeat(k) }] } }));
+    const x = await panel.esperar(ts);
+    expect(x.ok).toBe(true);
+    expect((x.datos as { filas: Array<{ x: string }> }).filas[0]!.x.length).toBe(k);
+  });
+
+  it('con la boveda bloqueada solo contestan resumen y cortar; lo demas dice «La bóveda está bloqueada» y no hace nada', async () => {
+    await persona({ sistemas: ['uno'] });
+    await op({ op: 'bloquear' });
+    puerta.eventos.length = 0;
+    const ops = [
+      { op: 'invitar', nombre: 'Luis' },
+      { op: 'registro', limite: 5 },
+      { op: 'campos', inicio: 'https://x.ejemplo.test/' },
+      { op: 'probar', idSistema: 'uno' },
+      { op: 'pedir', tipo: 'jornada', detalle: { sistemas: ['uno'] } },
+      { op: 'agregar-web', alias: 'w', inicio: 'https://x.ejemplo.test/', usuario: 'u', clave: 'c' },
+    ];
+    for (const o of ops) expect(await panel.pedir(o), JSON.stringify(o)).toMatchObject({ ok: false, mensaje: 'La bóveda está bloqueada' });
+    expect(puerta.eventos).toEqual([]);
+    expect(agente!.estadoPuerta.invitaciones).toEqual([]);
+    expect(await tel.solicitudes()).toEqual([]);
+    expect(await panel.pedir({ op: 'resumen' })).toMatchObject({ ok: false, mensaje: 'La bóveda está bloqueada' });
+    expect((await panel.pedir({ op: 'cortar', idPersona: 'EEEEEEEEEEE' })).ok).toBe(true);
+  });
+
+  it('un panel viejo no se repite tras reiniciar el agente: solo valen los posteriores al arranque', async () => {
+    const ts = await panel.enviar({ op: 'cortar', idPersona: 'CCCCCCCCCCC' });
+    expect((await panel.esperar(ts)).ok).toBe(true);
+    puerta.s.destroy();
+    await agente!.cerrar();
+    rmSync(r.cortadas!);
+    await crearAgente();
+    ahora += 1000;
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    const nueva = await escuchar(r.socketPuerta!);
+    abiertas.push(nueva.s);
+    await hasta(() => agente!.estadoPuerta.conectada);
+    // el relevo repite el mismo mensaje capturado
+    await panel.enviar({ op: 'cortar', idPersona: 'CCCCCCCCCCC' }, { ts });
+    await panel.silencio(2);
+    expect(agente!.autoridadPuerta.cortada('CCCCCCCCCCC')).toBe(false);
+    expect(nueva.eventos).toEqual([]);
+    // uno nuevo si pasa
+    expect((await panel.pedir({ op: 'cortar', idPersona: 'CCCCCCCCCCC' })).ok).toBe(true);
+    expect(agente!.autoridadPuerta.cortada('CCCCCCCCCCC')).toBe(true);
+  });
+
+  it('cortar no espera turno aunque haya 8 operaciones en curso; la novena de las demas si espera', async () => {
+    await persona({ sistemas: ['uno'] });
+    for (let i = 0; i < 8; i++) await panel.enviar({ op: 'probar', idSistema: 'uno' });
+    await hasta(() => eventosDe('probar').length === 8);
+    const ns = eventosDe('probar').map((e) => e.n);
+    expect(new Set(ns).size).toBe(8);
+    for (const n of ns) expect(n).toMatch(/^[A-Za-z0-9_-]{16}$/);
+    const t9 = await panel.enviar({ op: 'probar', idSistema: 'uno' });
+    expect(await panel.esperar(t9)).toMatchObject({ ok: false, mensaje: expect.stringContaining('demasiadas') });
+    expect((await panel.pedir({ op: 'cortar', idPersona: 'DDDDDDDDDDD' })).ok).toBe(true);
+    for (const n of ns) datos(await rp({ op: 'puerta.resultado', n, datos: { ok: true } }));
+  });
+
+  it('campos y agregar-web rechazan un inicio que apunta a este servidor, sin molestar a la puerta ni al telefono', async () => {
+    for (const inicio of ['https://localhost/', 'https://127.0.0.1/', 'https://[::1]/', 'https://10.1.2.3/', 'https://192.168.0.9/', 'https://169.254.1.1/', 'https://ejemplo.test:2083/', 'https://[::ffff:127.0.0.1]/', 'https://2130706433/']) {
+      expect(await panel.pedir({ op: 'campos', inicio }), inicio).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
+      expect(await panel.pedir({ op: 'agregar-web', alias: 'x', inicio, usuario: 'u', clave: 'c' }), inicio).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
+    }
+    expect(eventosDe('campos')).toEqual([]);
+    expect(await tel.solicitudes()).toEqual([]);
+  });
+
+  it('avisos: ids inventados por la puerta caen en una sola clave por clase', async () => {
+    for (const id of ['AAAAAAAAAAA', 'BBBBBBBBBBB', 'CCCCCCCCCCC']) datos(await rp({ op: 'puerta.aviso', clase: 'ritmo', idPersona: id }));
+    datos(await rp({ op: 'puerta.aviso', clase: 'ritmo', idSistema: 'inventado' }));
+    await panel.silencio(3);
+    expect(await panel.avisos()).toEqual([{ t: 'aviso', clase: 'ritmo', persona: null, sistema: null, hora: expect.any(String) }]);
+    // otra clase si es otro aviso, y un id que existe tiene su propia clave
+    const { id } = await persona({ nombre: 'Eva' });
+    datos(await rp({ op: 'puerta.aviso', clase: 'ritmo', idPersona: id }));
+    datos(await rp({ op: 'puerta.aviso', clase: 'salud' }));
+    await hasta(async () => (await panel.silencio(1), (await panel.avisos()).length === 3));
+  });
+});
+
+describe('la prueba diaria: rondas de la revision', () => {
+  beforeEach(async () => {
+    await persona({ sistemas: ['uno', 'dos'] });
+    puerta.eventos.length = 0;
+  });
+
+  it('una prueba que la puerta no contesta marca fallo y avisa «salud» por cada sistema', async () => {
+    await agente!.revisarSaludPuerta();
+    await hasta(() => eventosDe('probar').length === 2);
+    ahora += 5 * MIN + 1;
+    await agente!.revisarSaludPuerta();
+    await hasta(async () => (await panel.silencio(1), (await panel.avisos()).length === 2));
+    expect((await panel.avisos()).map((a) => [a.clase, a.sistema]).sort()).toEqual([['salud', 'Sistema dos'], ['salud', 'Sistema uno']]);
+    const d = (await panel.pedir({ op: 'resumen' })).datos as ResumenDatos;
+    expect(d.sistemas.map((s) => [s.salud?.ok, s.salud?.nota])).toEqual([[false, 'La puerta no respondió'], [false, 'La puerta no respondió']]);
+  });
+
+  it('la marca de 24 h solo se pone si el evento salio: los que no cupieron se prueban en la ronda siguiente', async () => {
+    for (let i = 3; i <= 32; i++) expect(await A().aplicar('sistema', { accion: 'guardar', sistema: sistema(`s${String(i).padStart(2, '0')}`) })).toBe(true);
+    const todos = (await A().sistemas()).map((s) => s.id).sort();
+    expect(todos.length).toBe(32);
+    // ocho pruebas del panel en espera ocupan parte de los 32 puestos
+    for (let i = 0; i < 8; i++) await panel.enviar({ op: 'probar', idSistema: 'uno' });
+    await hasta(() => eventosDe('probar').length === 8);
+    await agente!.revisarSaludPuerta();
+    await hasta(() => eventosDe('probar').length === 32);
+    const primeros = eventosDe('probar').slice(8).map((e) => e.idSistema as string);
+    expect(primeros.length).toBe(24);
+    for (const e of eventosDe('probar')) datos(await rp({ op: 'puerta.resultado', n: e.n, datos: { ok: true } }));
+    // sin avanzar el reloj: se prueban justo los que no salieron (y uno, que estaba ocupado con las del panel)
+    await agente!.revisarSaludPuerta();
+    await hasta(() => eventosDe('probar').length === 32 + (todos.length - primeros.length));
+    const segundos = eventosDe('probar').slice(32).map((e) => e.idSistema as string);
+    expect([...segundos].sort()).toEqual(todos.filter((id) => !primeros.includes(id)));
+    expect(segundos).toContain('uno');
+  });
+});
+

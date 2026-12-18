@@ -42,11 +42,50 @@ function reglasValidas(x: unknown): x is Reglas {
   return x.salir === null || esTexto(x.salir, 1, 512);
 }
 
+const PUERTOS_DEL_SERVIDOR = new Set(['2083', '2087', '2096']);
+
+function ipv4Interna(a: number, b: number): boolean {
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+/**
+ * ¿La URL apunta a este servidor? localhost, una IP literal de loopback, privada o de enlace local, o los puertos
+ * de cPanel, WHM y webmail (2083, 2087, 2096). Defensa en profundidad: la puerta tiene sus propias comprobaciones
+ * (y es la unica que conoce la IP publica del servidor). Lo que no se puede leer cuenta como que si.
+ */
+export function apuntaAEsteServidor(inicio: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(inicio);
+  } catch {
+    return true;
+  }
+  if (PUERTOS_DEL_SERVIDOR.has(u.port)) return true;
+  const h = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) return ipv4Interna(Number(v4[1]), Number(v4[2]));
+  if (h.startsWith('[')) {
+    const v6 = h.slice(1, -1);
+    if (v6 === '::' || v6 === '::1') return true;
+    const primero = parseInt(v6.split(':')[0] || '0', 16);
+    if ((primero & 0xfe00) === 0xfc00 || (primero & 0xffc0) === 0xfe80) return true;
+    // ::ffff:7f00:1 es 127.0.0.1 escrito en IPv6
+    const m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
+    if (m) {
+      const hi = parseInt(m[1]!, 16);
+      return ipv4Interna(hi >> 8, hi & 255);
+    }
+    return v6.startsWith('::ffff:') || v6.startsWith('64:ff9b:');
+  }
+  return false;
+}
+
 function inicioValido(x: unknown): x is string {
   if (!esTexto(x, 9, 2048) || !x.startsWith('https://') || /\s/.test(x) || tieneEnganosos(x)) return false;
   try {
     const u = new URL(x);
-    return u.protocol === 'https:' && u.username === '' && u.password === '' && u.hostname !== '';
+    return u.protocol === 'https:' && u.username === '' && u.password === '' && u.hostname !== '' && !apuntaAEsteServidor(x);
   } catch {
     return false;
   }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Entrada, Horario, Persona, SistemaGuardado } from '../src/boveda.js';
-import { dentroDeHorario, finDeHorario, personaValida, reglasPorDefecto, secretoWeb, sistemaValido } from '../src/puerta/registros.js';
+import { apuntaAEsteServidor, dentroDeHorario, finDeHorario, personaValida, reglasPorDefecto, secretoWeb, sistemaValido } from '../src/puerta/registros.js';
 
 const persona = (o: Record<string, unknown> = {}): Persona =>
   ({
@@ -53,6 +53,27 @@ describe('sistemaValido', () => {
     expect(sistemaValido(sistema({ reglas: reglas({ ritmoPorMin: 30 }) }))).toBe(true);
     expect(sistemaValido(sistema({ reglas: reglas({ ritmoPorMin: 6001 }) }))).toBe(false);
     expect(sistemaValido(sistema({ reglas: reglas({ descargas: 'otra' }) }))).toBe(false);
+  });
+});
+
+describe('apuntaAEsteServidor', () => {
+  const internos = [
+    'https://localhost/', 'https://app.localhost/', 'https://127.0.0.1/', 'https://127.1.2.3/', 'https://2130706433/', 'https://0x7f.1/',
+    'https://10.0.0.5/', 'https://172.16.0.1/', 'https://172.31.255.1/', 'https://192.168.1.1/', 'https://169.254.169.254/', 'https://0.0.0.0/',
+    'https://[::1]/', 'https://[::]/', 'https://[fe80::1]/', 'https://[fd00::1]/', 'https://[::ffff:127.0.0.1]/',
+    'https://ejemplo.test:2083/', 'https://ejemplo.test:2087/x', 'https://ejemplo.test:2096/',
+  ];
+  it('rechaza localhost, IP internas y los puertos de cPanel, WHM y webmail', () => {
+    for (const u of internos) {
+      expect(apuntaAEsteServidor(u), u).toBe(true);
+      expect(sistemaValido(sistema({ inicio: u })), u).toBe(false);
+    }
+  });
+  it('deja pasar un dominio y una IP publica con el puerto normal o uno cualquiera', () => {
+    for (const u of ['https://panel.ejemplo.test/', 'https://203.0.113.7/', 'https://172.32.0.1/', 'https://ejemplo.test:8443/', 'https://[2001:db8::1]/']) {
+      expect(apuntaAEsteServidor(u), u).toBe(false);
+      expect(sistemaValido(sistema({ inicio: u })), u).toBe(true);
+    }
   });
 });
 

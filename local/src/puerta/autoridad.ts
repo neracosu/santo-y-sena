@@ -15,10 +15,10 @@ export type Evento =
   | { t: 'config' }
   | { t: 'cortar'; idPersona: string; idSistema?: string }
   | { t: 'bloqueada' }
-  // los tres siguientes traen `n`: la puerta contesta con puerta.resultado {n, datos} (13.7)
-  | { t: 'registro'; n: number; filtro: FiltroRegistro }
-  | { t: 'campos'; n: number; inicio: string }
-  | { t: 'probar'; n: number; idSistema: string };
+  // los tres siguientes traen `n` (16 caracteres al azar, 96 bits): la puerta contesta con puerta.resultado {n, datos} (13.7)
+  | { t: 'registro'; n: string; filtro: FiltroRegistro }
+  | { t: 'campos'; n: string; inicio: string }
+  | { t: 'probar'; n: string; idSistema: string };
 
 export type TipoPuerta = 'persona' | 'sistema' | 'jornada' | 'ruta-web';
 

@@ -997,9 +997,9 @@ export class Agente {
     return this.relevoListo;
   }
 
-  // El buzon se escucha mientras haga falta: hay una sesion de emparejar, una solicitud pendiente, o la
-  // boveda esta abierta y hay telefonos (para recibir bloquear y revocar; con la boveda bloqueada no hay
-  // nada que bajar, y un control viejo se rechaza por su ts).
+  // El buzon se escucha mientras haga falta: hay una sesion de emparejar, una solicitud pendiente, la boveda
+  // esta abierta y hay telefonos (para recibir bloquear, revocar y panel), o hay una puerta escuchando y telefonos
+  // (13.3: con la boveda bloqueada solo se contestan resumen y cortar; un control viejo se rechaza por su ts).
   private necesitaBuzon(): boolean {
     // con la puerta encendida tambien: el panel (13.3) responde aunque la boveda este bloqueada
     return (

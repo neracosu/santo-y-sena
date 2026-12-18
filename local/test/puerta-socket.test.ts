@@ -658,6 +658,8 @@ describe('deudas de la revision de la Task 5', () => {
     const res = await aprobar(c.id, firmarEntrada(m, c.id, a.paraTelefono, a.numero), a.numero);
     expect(motivo(res)).toBe('boveda');
     expect(JSON.stringify(res)).not.toContain('vf');
+    // un solo intento (13.5): la asercion era valida, asi que la entrada quedo resuelta aunque el vale no salio
+    expect(motivo(await aprobar(c.id, firmarEntrada(m, c.id, a.paraTelefono, a.numero), a.numero))).toBe('resuelta');
   });
 
   it('si no se puede levantar la solicitud al dueño (sin telefono) la invitacion dice vencida, y sigue sirviendo si vuelve a mandarse', async () => {
@@ -736,5 +738,36 @@ describe('deudas de la revision de la Task 5', () => {
     // el agente sigue en pie
     expect(datos(await rp({ op: 'puerta.hola', dominio: DOMINIO }))).toMatchObject({ abierta: true });
     expect((await op({ op: 'estado' })).ok).toBe(true);
+  });
+
+  it('una solicitud al dueño que vence sin respuesta, o que se cancela, deja el alta en vencida y reenviable (la invitacion sigue viva)', async () => {
+    await persona({ sistemas: ['uno'] });
+    const e = leerEnlaceMiembro(((await agente!.invitarMiembro('Ana')) as Ok<{ enlace: string }>).datos.enlace)!;
+    const m = miembroNuevo();
+    const mandar = async () => {
+      const mac = macAlta(e.secreto, e.idInv, m.spki, m.credId);
+      const s = await sellarAlta(e.pkAgente, { idInv: e.idInv, spki: m.spki, credId: m.credId, mac, dominio: e.dominio });
+      return rp({ op: 'puerta.alta', inv: b64u(e.idInv), enc: b64u(s.enc), ct: b64u(s.ct) });
+    };
+    const estado = async () => datos<{ estado: string }>(await rp({ op: 'puerta.alta-estado', inv: b64u(e.idInv) })).estado;
+    // 1. se cancela: la boveda se bloquea con la solicitud viva
+    expect((await mandar()).ok).toBe(true);
+    await solicitudNueva(tel);
+    expect(await estado()).toBe('esperando');
+    await op({ op: 'bloquear' });
+    await hasta(async () => (await estado()) === 'vencida');
+    // 2. la misma alta vuelve a pasar con la boveda abierta; esta vez el dueño no responde y la solicitud vence
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    ahora += 21_000;
+    expect((await mandar()).ok).toBe(true);
+    expect(await estado()).toBe('esperando');
+    await solicitudNueva(tel);
+    ahora += 5 * 60_000 + 1;
+    // otra solicitud cualquiera hace que el agente repase las vencidas
+    await agente!.solicitarPuerta({ tipo: 'jornada', detalle: { sistemas: ['uno'] }, quien: 'puerta@prueba' });
+    await hasta(async () => (await estado()) === 'vencida');
+    // 3. y la invitacion sigue viva: la misma alta se acepta otra vez
+    expect((await mandar()).ok).toBe(true);
+    expect(await estado()).toBe('esperando');
   });
 });

@@ -174,10 +174,14 @@ export class Aprobaciones {
   private readonly resueltas = new Map<string, Resuelta>();
   private readonly ultimaPorAlias = new Map<string, number>();
   private readonly ultimoControl = new Map<string, number>();
+  // los `panel` no sobreviven a un reinicio con su contador: se rechaza todo `panel` que no sea posterior al arranque
+  private readonly inicio: number;
   private rechazosSeguidos = 0;
   private pausaHasta = 0;
 
-  constructor(private readonly o: OpcionesAprobaciones) {}
+  constructor(private readonly o: OpcionesAprobaciones) {
+    this.inicio = o.reloj();
+  }
 
   private ahora(): number {
     return this.o.reloj();
@@ -655,7 +659,7 @@ export class Aprobaciones {
     } finally {
       mensaje.fill(0);
     }
-    if (!tel || ts <= (this.ultimoControl.get(tel.id) ?? 0)) {
+    if (!tel || ts <= this.inicio || ts <= (this.ultimoControl.get(tel.id) ?? 0)) {
       this.anotarDescarte('panel-invalido');
       return null;
     }

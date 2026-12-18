@@ -27,12 +27,10 @@ type Invitacion = {
   pendiente: boolean;
   /** lista: aprobada (consumida); muerta: el dueño rechazo su codigo */
   estado: 'esperando' | 'lista' | 'muerta';
-  /** levantar la solicitud al dueño fallo en el acto (sin telefono, relevo...): se dice «vencida» hasta un nuevo intento */
+  /** la solicitud al dueño termino sin alta (no se pudo levantar, vencio o fallo al aplicar): se dice «vencida» hasta un nuevo intento */
   fallo: boolean;
 };
 
-// por que no se obtuvo respuesta del dueño: la solicitud si llego a sus manos y sigue siendo la misma alta
-const SIN_RESPUESTA_DEL_DUENO = new Set(['vencida', 'sin-respuesta', 'fallo', 'cancelada']);
 
 export type OpcionesAltas = {
   reloj: () => number;
@@ -167,12 +165,12 @@ export class Altas {
           // el dueño no reconocio el codigo: la invitacion no sirve mas
           inv.estado = 'muerta';
           inv.secreto.fill(0);
-        } else if (r.motivo === undefined || !SIN_RESPUESTA_DEL_DUENO.has(r.motivo)) {
-          // no se pudo ni levantar la solicitud (sin telefono, relevo, pausa, bloqueo...): el miembro no debe
-          // seguir viendo «esperando»; la misma transcripcion puede volver a pedirla
+        } else {
+          // sin solicitud viva y sin alta: no se pudo levantar (sin telefono, relevo, pausa, bloqueo), el dueño la
+          // dejo vencer o se aprobo y no se pudo aplicar. El miembro no debe seguir viendo «esperando»: dice
+          // «vencida», y la misma transcripcion puede volver a pedirla (la invitacion sigue viva hasta sus 72 h)
           inv.fallo = true;
         }
-        // vencida o sin respuesta: la misma transcripcion puede volver a pedirla
       });
     return true;
   }

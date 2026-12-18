@@ -941,10 +941,24 @@ fuera de regla.
 
 `pedir` con `persona`/`confirmar` DEBE rechazarse: esa solicitud solo nace de un alta (§13.4).
 
+**Con la puerta encendida** (hay una conexión `puerta.escuchar`, §13.7) y teléfonos emparejados, el agente escucha su
+buzón aunque la bóveda esté bloqueada. Con la bóveda bloqueada solo se contestan `resumen` (con «La bóveda está
+bloqueada») y `cortar`; las demás operaciones contestan «La bóveda está bloqueada» y no hacen nada. `cortar` no cuenta
+para el tope de operaciones en curso. Como el contador de `ts` vive en memoria, el agente rechaza todo `panel` cuyo `ts`
+no sea posterior a su hora de arranque. `campos` y `agregar-web` rechazan («La solicitud no es válida.») un `inicio`
+que apunte a este servidor (`localhost`, IP de loopback, privada o de enlace local, o los puertos 2083, 2087 y 2096).
+
+**Prueba de entrada.** El agente emite por sí mismo un evento `probar` en dos casos: la operación `probar` del panel y
+su prueba diaria (una vez cada 24 h por sistema, solo con la bóveda abierta y una puerta escuchando; la marca se pone
+solo si el evento salió). El resultado llega por `puerta.resultado` y queda como `salud` `{ok, hora, nota}` del sistema
+(se muestra en `resumen`); una prueba del reloj que falla, o que la puerta no contesta en 5 minutos, manda además un
+`aviso` de clase `salud`.
+
 **Agente → teléfono.** Se deja `{"t":"r-panel","enc","ct"}` en el buzón del teléfono, con
 `SealAuth(pkR = pkLecturaX25519, skS = skAgente, info = "SyS v1 relevo" ‖ "r-panel")`. El texto es
 `{"t":"r-panel","ts":<el del pedido>,"ok":true,"datos":…}` o `{"t":"r-panel","ts","ok":false,"mensaje"}`. El texto
-mide como máximo **60 000 bytes**; si `registro` no cabe, se recortan filas hasta que quepa.
+mide como máximo **48 000 bytes** (sellado y en base64url tiene que caber en el mensaje de 65 536 bytes que acepta el
+relevo, §11.8); si `registro` no cabe, se recortan filas hasta que quepa.
 
 - `resumen` devuelve `{puerta: {conectada, dominio|null}, jornada: [idSistema], personas: [Persona sin credId ni
   spki, más cortada: bool], sistemas: [SistemaGuardado más salud: {ok, hora, nota}|null], invitaciones: [{nombre,
@@ -954,7 +968,7 @@ mide como máximo **60 000 bytes**; si `registro` no cabe, se recortan filas has
 **Aviso.** Se deja `{"t":"aviso","enc","ct"}` (`SealAuth`, `info = "SyS v1 relevo" ‖ "aviso"`), con este texto:
 `{"t":"aviso","clase":"ritmo"|"clave-cambiada"|"entrada-fallida"|"salud","persona":<nombre|null>,"sistema":<nombre|null>,"hora":<ISO>}`.
 El relevo lo trata como una `solicitud` para el aviso push, con la carga `{"t":"aviso"}` y el texto «Hay un aviso de
-la puerta»; `r-panel` no avisa. El agente manda como máximo un aviso por (clase, persona, sistema) cada **10 minutos**.
+la puerta»; `r-panel` no avisa. El agente manda como máximo un aviso por (clase, persona, sistema) cada **10 minutos**. La clave es lo que el agente resuelve: un id que no existe en su bóveda cuenta como ninguno.
 
 ### 13.4 Alta de un miembro
 
@@ -1001,6 +1015,10 @@ la puerta»; `r-panel` no avisa. El agente manda como máximo un aviso por (clas
    código con el de la solicitud y aprueba con su huella; si no coinciden, rechaza. Mientras tanto, el teléfono del
    miembro pregunta cada 3 s `GET /__puerta/api/alta/<inv>`, que responde `{"estado":"esperando"|"lista"|"vencida"}`
    (`puerta.alta-estado`).
+
+Si la solicitud al dueño termina sin alta (no se pudo levantar, venció sin respuesta, o se aprobó y no se pudo aplicar),
+`alta-estado` responde `vencida` y la invitación sigue viva hasta sus 72 h: la misma transcripción puede reenviarse. Si el
+dueño rechaza, la invitación muere.
 
 El `mac` impide que alguien **sin** el enlace complete un alta. El código lo impide **aunque** el enlace se haya
 filtrado: un alta ajena da otro código, y el dueño rechaza.
@@ -1094,12 +1112,17 @@ acepta por `/run/santo/agente.sock`, y ninguna operación de la 1a ni de la 1b s
 | `puerta.vale` | `{idEntrada, idSistema, host, ip}` | `{vf}` |
 | `puerta.alta` | `{inv, enc, ct}` | `{}` |
 | `puerta.alta-estado` | `{inv}` | `{estado}` |
-| `puerta.clave` | `{idSistema, idPersona}` | `{usuario, clave, totp?}`; motivos `boveda`, `jornada` y `sin-acceso` |
+| `puerta.clave` | `{idSistema, idPersona}` o `{idSistema, n}` | `{usuario, clave, totp?}`; motivos `boveda`, `jornada` y `sin-acceso` |
 | `puerta.ruta` | `{idPersona, idSistema, metodo, ruta, clase}` | `{}` tras la aprobación (espera hasta 60 s); motivos `rechazada`, `sin-respuesta` y `boveda` |
 | `puerta.aviso` | `{clase, idPersona?, idSistema?}` | `{}` |
 | `puerta.resultado` | `{n, datos}` | `{}` (la respuesta a un evento que trae `n`) |
 | `puerta.escuchar` | — | flujo de eventos: `{t:'config'}`, `{t:'cortar', idPersona, idSistema?}`, `{t:'bloqueada'}`, `{t:'registro', n, filtro}`, `{t:'campos', n, inicio}`, `{t:'probar', n, idSistema}` |
 
+- `puerta.clave {idSistema, n}` es la clave para una prueba de entrada, sin persona ni jornada: `n` es el de un evento
+  `probar` que el agente emitió (16 caracteres al azar), sigue pendiente (sin `puerta.resultado`), es de ese sistema, se usa
+  una sola vez y vale 5 minutos, con la bóveda abierta. Un `n` desconocido, usado, vencido, de otro sistema o de otro
+  tipo de evento recibe el rechazo fijo `sin-acceso`; con la bóveda bloqueada, `boveda` y el `n` no se gasta. Los `n` de
+  una conexión `escuchar` que se cierra o se reemplaza dejan de valer. Anota la misma fila de registro.
 - Un `puerta.clave` sin jornada crea, una sola vez y sujeta a la antifatiga, una solicitud `jornada` con todos los
   sistemas que tengan alguna persona, y responde `jornada` sin esperar. Cada `puerta.clave` aceptada anota una fila
   en el registro del agente (`uso: 'web'`, `origen: 'puerta'`).
