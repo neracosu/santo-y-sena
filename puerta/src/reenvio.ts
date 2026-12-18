@@ -5,11 +5,16 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline, Transform, type Readable } from 'node:stream';
 import { Cookie } from 'tough-cookie';
 import { request, type Dispatcher } from 'undici';
+import type { ClaseAviso } from './agente.js';
 import { haciaPersona, haciaReal } from './cabeceras.js';
+import { campoDeClaveEn, formatoDe, TOPE_INSPECCION } from './cuerpo.js';
 import type { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, type Pases } from './pases.js';
-import { rutaParaRegistro, type LineaRegistro } from './registro.js';
+import { rutaParaRegistro, type LineaRegistro, type ReglaRegistro } from './registro.js';
+import {
+  alResponder, antesDeReenviar, esperarAprobacion, ESPERA_APROBACION_MS, paginaDeRuta, type Aprobaciones, type Clase, type Ritmo,
+} from './reglas.js';
 import { codificacionConocida, reescritor, TACHADO, type Hallazgos } from './reescribir.js';
 import { ErrorEntrada, pareceCaida, type Sesion, type Sesiones } from './sesiones.js';
 import { mapaDe } from './traducir.js';
@@ -74,6 +79,13 @@ export interface Reenvio {
   reentradaInutil(persona: string, idSistema: string): void;
   reentradaUtil(persona: string, idSistema: string): void;
   anotar(l: LineaRegistro): void;
+  // reglas dentro del sistema (solo los sistemas con `guardado`, reglas.ts)
+  ritmo: Ritmo;
+  aprobaciones: Aprobaciones;
+  pedirRuta(persona: string, idSistema: string, metodo: string, ruta: string, clase: Clase): Promise<true | string>;
+  aviso(clase: ClaseAviso, idPersona?: string, idSistema?: string): void;
+  esperaAprobacionMs?: number; // 60 s
+  suspendida(nombre: string): paginas.Pagina | null;
 }
 
 // Peticiones de salida: no se reenvian; cierran la sesion y el pase de la persona en ese sistema.
@@ -226,13 +238,61 @@ function cookiesParaNavegador(sesion: Sesion, urlReal: string, cookieNavegador: 
   return salida;
 }
 
+// Inactividad maxima mientras se leen los primeros bytes del cuerpo para la regla del campo de clave.
+const ESPERA_CUERPO_MS = 60_000;
+
+// Lee hasta `tope` bytes del cuerpo sin abrir nada hacia el sistema real. `completo`: el cuerpo termino ahi. Si no,
+// lo leido vuelve al flujo (unshift) y el resto sigue en el con contrapresion. null si la persona se fue o se corto.
+function leerPrimeros(req: IncomingMessage, tope: number, senal: AbortSignal): Promise<{ primeros: Buffer; completo: boolean } | 'tiempo' | null> {
+  return new Promise((resolver) => {
+    const trozos: Buffer[] = [];
+    let n = 0;
+    let listo = false;
+    let reloj: NodeJS.Timeout;
+    const armar = (): void => {
+      clearTimeout(reloj);
+      reloj = setTimeout(() => terminar('tiempo'), ESPERA_CUERPO_MS);
+    };
+    const terminar = (v: { primeros: Buffer; completo: boolean } | 'tiempo' | null): void => {
+      if (listo) return;
+      listo = true;
+      clearTimeout(reloj);
+      req.off('readable', leer);
+      req.off('end', alFin);
+      req.off('error', alError);
+      senal.removeEventListener('abort', alError);
+      if (v !== null && v !== 'tiempo' && !v.completo) req.unshift(v.primeros);
+      resolver(v);
+    };
+    const leer = (): void => {
+      armar();
+      let t: Buffer | null;
+      while (n < tope && (t = req.read() as Buffer | null) !== null) {
+        trozos.push(t);
+        n += t.length;
+      }
+      if (n >= tope) terminar({ primeros: Buffer.concat(trozos), completo: false });
+    };
+    const alFin = (): void => terminar({ primeros: Buffer.concat(trozos), completo: true });
+    const alError = (): void => terminar(null);
+    if (senal.aborted) return resolver(null);
+    req.on('readable', leer);
+    req.once('end', alFin);
+    req.once('error', alError);
+    senal.addEventListener('abort', alError, { once: true });
+    leer();
+  });
+}
+
 export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const inicio = Date.now();
   const { persona, sistema, origenReal } = acceso;
   const metodo = req.method ?? 'GET';
   const ruta = req.url ?? '/';
-  const urlReal = origenReal + ruta;
+  // lo que se pide al sistema real: la ruta tal cual llego, o la canonica si el dueño la aprobo (reglas.ts)
+  let urlReal = origenReal + ruta;
   let bytes = 0;
+  let regla: ReglaRegistro | undefined; // la regla que intervino, para el registro
   const paseRenovado = r.pases.cabeceraSetCookie(acceso.pase);
 
   res.once('close', () => {
@@ -245,6 +305,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       estado: res.statusCode,
       bytes,
       ms: Date.now() - inicio,
+      ...(regla !== undefined ? { regla } : {}),
     });
   });
 
@@ -278,6 +339,60 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   });
   res.once('close', soltarVuelo);
 
+  // ---- reglas dentro del sistema: despues del CSRF y antes de sesiones.de (solo sistemas del agente) ----
+  const g = sistema.guardado;
+  let cuerpo: Readable | Buffer | null = tieneCuerpo(req) ? req : null;
+  // con un cuerpo a medio leer, la pagina de bloqueo cierra la conexion (lo que falta no se lee)
+  let aMedias = false;
+  const bloquear = (p: paginas.Pagina, x: ReglaRegistro): void => {
+    regla = x;
+    if (!aMedias) return pagina(p);
+    req.pause();
+    res.once('finish', () => req.destroy());
+    pagina(p, [paseRenovado], { connection: 'close' });
+  };
+  // la aprobacion del dueño para (persona, sistema, metodo, ruta canonica): vigente, o se pide y se espera hasta
+  // 60 s; null si mientras tanto la cortaron, se suspendio la puerta o la persona se fue (y ya no se reenvia nada)
+  const aprobar = async (clase: Clase, canonica: string): Promise<true | string | null> => {
+    if (r.aprobaciones.vigente(persona, sistema.id, metodo, canonica, clase)) return true;
+    const espera = r.aprobaciones.pedir(persona, sistema.id, metodo, canonica, clase, () => r.pedirRuta(persona, sistema.id, metodo, canonica, clase));
+    const x = await esperarAprobacion(espera, r.esperaAprobacionMs ?? ESPERA_APROBACION_MS, corte.signal);
+    if (x === null || res.destroyed || corte.signal.aborted) return null;
+    return x;
+  };
+  if (g) {
+    const v = antesDeReenviar(g, persona, metodo, ruta, r.ritmo);
+    if (v.que === 'bloquea') {
+      if (v.regla === 'ritmo' && r.ritmo.avisar(persona, sistema.id)) r.aviso('ritmo', persona, sistema.id);
+      return bloquear(v.pagina, v.regla);
+    }
+    // el campo de clave: se miran los primeros 256 KiB antes de abrir nada hacia el sistema real
+    const tipo = str(req.headers['content-type']);
+    if (cuerpo !== null && formatoDe(tipo) !== null) {
+      const codificado = str(req.headers['content-encoding']);
+      // un cuerpo comprimido no se puede revisar: no pasa
+      if (codificado !== undefined && codificado.trim().toLowerCase() !== 'identity') return bloquear(paginas.peticionMala(415), 'clave');
+      const leido = await leerPrimeros(req, TOPE_INSPECCION, corte.signal);
+      if (leido === null || res.destroyed) return void res.destroy();
+      aMedias = leido === 'tiempo' || !leido.completo;
+      if (leido === 'tiempo') return bloquear(paginas.peticionMala(408), 'clave');
+      if (campoDeClaveEn(tipo, leido.primeros)) return bloquear(paginas.noCambiarClave(sistema.nombre), 'clave');
+      cuerpo = leido.completo ? leido.primeros : req;
+    }
+    if (v.que === 'pide') {
+      regla = v.regla;
+      // mientras se espera, el cuerpo no va al sistema real: queda lo leido (hasta 256 KiB) y el resto en el socket
+      const x = await aprobar(v.clase, v.ruta);
+      if (x === null) return;
+      const pausa = r.suspendida(sistema.nombre);
+      if (pausa) return bloquear(pausa, v.regla);
+      if (x !== true) return bloquear(paginaDeRuta(x, sistema.nombre), v.regla);
+      // se reenvia exactamente la ruta aprobada (con la consulta de la peticion)
+      const q = ruta.indexOf('?');
+      urlReal = origenReal + v.ruta + (q < 0 ? '' : ruta.slice(q));
+    }
+  }
+
   // una sesion marcada caida por una señal (campo de clave, pulso) vuelve a entrar aqui: pasa por el techo
   if (r.sesiones.porReentrar(persona, sistema.id) && !r.puedeReentrar(persona, sistema.id)) return pagina(paginas.entradaFallida(sistema.nombre));
 
@@ -292,7 +407,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   if (res.destroyed) return;
 
   const mapa = mapaDe(r.origenes, sistema.id, r.esquema);
-  const conCuerpo = tieneCuerpo(req);
+  const conCuerpo = cuerpo !== null;
   const repetible = !conCuerpo && (metodo === 'GET' || metodo === 'HEAD');
   const dispatcher = r.salida(sistema);
 
@@ -334,7 +449,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       headers: cabeceras,
       dispatcher,
       signal: corte.signal,
-      ...(conCuerpo ? { body: req as Readable } : {}),
+      ...(cuerpo !== null ? { body: cuerpo } : {}),
     });
   };
 
@@ -405,6 +520,28 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     if (lanza) {
       if (leido.caida) r.reentradaInutil(persona, sistema.id);
       else r.reentradaUtil(persona, sistema.id);
+    }
+  }
+
+  // las descargas (Content-Disposition: attachment): permitidas, bloqueadas (ni un byte del archivo sale) o pedidas
+  // al dueño (la respuesta espera sin leerse)
+  if (g) {
+    const v = alResponder(g, metodo, urlReal.slice(origenReal.length), resp.headers);
+    if (v.que === 'bloquea') {
+      descartar(resp.body);
+      return bloquear(v.pagina, v.regla);
+    }
+    if (v.que === 'pide') {
+      regla = v.regla;
+      const x = await aprobar(v.clase, v.ruta);
+      if (x !== true) descartar(resp.body);
+      if (x === null) return;
+      const pausa = r.suspendida(sistema.nombre);
+      if (pausa) {
+        descartar(resp.body);
+        return bloquear(pausa, v.regla);
+      }
+      if (x !== true) return bloquear(paginaDeRuta(x, sistema.nombre), v.regla);
     }
   }
 

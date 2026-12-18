@@ -946,7 +946,10 @@ buzón aunque la bóveda esté bloqueada. Con la bóveda bloqueada solo se conte
 bloqueada») y `cortar`; las demás operaciones contestan «La bóveda está bloqueada» y no hacen nada. `cortar` no cuenta
 para el tope de operaciones en curso. Como el contador de `ts` vive en memoria, el agente rechaza todo `panel` cuyo `ts`
 no sea posterior a su hora de arranque. `campos` y `agregar-web` rechazan («La solicitud no es válida.») un `inicio`
-que apunte a este servidor (`localhost`, IP de loopback, privada o de enlace local, o los puertos 2083, 2087 y 2096).
+que apunte a este servidor (`localhost`, IP de loopback, privada, de enlace local o CGNAT), en cualquier puerto. Los
+puertos 2083, 2087 y 2096 de un servidor ajeno se admiten (para eso existen las plantillas `cpanel` y `whm`); la
+puerta, que sí resuelve el nombre, rechaza además al conectar toda IP de este servidor (sus interfaces y la lista
+`propias`).
 
 **Prueba de entrada.** El agente emite por sí mismo un evento `probar` en dos casos: la operación `probar` del panel y
 su prueba diaria (una vez cada 24 h por sistema, solo con la bóveda abierta y una puerta escuchando; la marca se pone

@@ -86,8 +86,10 @@ export function canonica(ip: string): string {
   return b.map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-// Puertos de cPanel, WHM y webmail: los de este servidor nunca se tocan, y no hay forma de distinguir los de otro
-// detras de un mismo nombre; el agente tampoco acepta un `inicio` con ellos.
+// Puertos de cPanel, WHM y webmail. Un sistema ajeno en ellos se admite (las plantillas cpanel y whm existen para
+// eso, Ruling 28): lo que se rechaza es apuntar a ESTE servidor, en cualquier puerto. Solo con `permitirInternos`
+// (pruebas o un sistema interno), donde el destino si puede ser esta maquina, esos puertos se rechazan siempre: ahi
+// estan el cPanel, el WHM y el webmail reales de este servidor.
 export const PUERTOS_PROHIBIDOS = new Set(['2083', '2087', '2096']);
 
 export function puertoProhibido(puerto: string | number): boolean {
@@ -102,9 +104,10 @@ function puertoEfectivo(protocolo: string, puerto: string | number | undefined):
 
 /**
  * ¿Se puede registrar este sistema? Lo mismo para los de la configuracion fija y para los que manda el agente:
- * `inicio` https sin usuario, sin los puertos prohibidos y, sin `permitirInternos`, que no apunte a este servidor
- * (localhost, una IP interna o una de sus direcciones). Los nombres se revisan otra vez al conectar (salidaPara y
- * la ruta vigilada de Chromium), con la IP ya resuelta. null si sirve; si no, el motivo (sin datos del sistema).
+ * `inicio` https sin usuario y que no apunte a este servidor (localhost, una IP interna o una de sus direcciones), en
+ * cualquier puerto; con `permitirInternos`, sin los puertos prohibidos. Los nombres se revisan otra vez al conectar
+ * (salidaPara y la ruta vigilada de Chromium), con la IP ya resuelta. null si sirve; si no, el motivo (sin datos del
+ * sistema).
  */
 export function inicioInadmisible(s: Sistema, propias: Set<string>): string | null {
   let u: URL;
@@ -115,8 +118,7 @@ export function inicioInadmisible(s: Sistema, propias: Set<string>): string | nu
   }
   if (u.protocol !== 'https:' && !(s.permitirInternos && u.protocol === 'http:')) return 'debe empezar en https';
   if (u.username !== '' || u.password !== '') return 'inicio con usuario';
-  if (puertoProhibido(puertoEfectivo(u.protocol, u.port))) return 'puerto prohibido';
-  if (s.permitirInternos) return null;
+  if (s.permitirInternos) return puertoProhibido(puertoEfectivo(u.protocol, u.port)) ? 'puerto prohibido' : null;
   const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (h === '' || h === 'localhost' || h.endsWith('.localhost')) return 'apunta a este servidor';
   if (isIP(h) !== 0 && (esInterna(h) || propias.has(canonica(h)))) return 'apunta a este servidor';
@@ -172,8 +174,8 @@ export function salidaPara(
     void (async () => {
       const nombre = opts.hostname.replace(/^\[|\]$/g, '');
       if (!s.permitirInternos && opts.protocol !== 'https:') throw new ErrorDestino();
-      // cPanel, WHM y webmail: nunca, ni con permitirInternos
-      if (puertoProhibido(puertoEfectivo(opts.protocol, opts.port))) throw new ErrorDestino();
+      // con permitirInternos el destino puede ser esta maquina: nunca sus puertos de cPanel, WHM y webmail
+      if (s.permitirInternos && puertoProhibido(puertoEfectivo(opts.protocol, opts.port))) throw new ErrorDestino();
       const direcciones = isIP(nombre) !== 0 ? [nombre] : await resolverConTope(resolver, nombre, conexionMs);
       if (!s.permitirInternos) verificarDestinos(direcciones, propiasCanonicas);
       else if (direcciones.length === 0) throw new ErrorDestino();

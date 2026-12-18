@@ -42,16 +42,16 @@ function reglasValidas(x: unknown): x is Reglas {
   return x.salir === null || esTexto(x.salir, 1, 512);
 }
 
-const PUERTOS_DEL_SERVIDOR = new Set(['2083', '2087', '2096']);
-
 function ipv4Interna(a: number, b: number): boolean {
   return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
 }
 
 /**
- * ¿La URL apunta a este servidor? localhost, una IP literal de loopback, privada o de enlace local, o los puertos
- * de cPanel, WHM y webmail (2083, 2087, 2096). Defensa en profundidad: la puerta tiene sus propias comprobaciones
- * (y es la unica que conoce la IP publica del servidor). Lo que no se puede leer cuenta como que si.
+ * ¿La URL apunta a este servidor? localhost o una IP literal de loopback, privada, de enlace local o CGNAT, en
+ * cualquier puerto. Los puertos de cPanel, WHM y webmail (2083, 2087, 2096) de un servidor ajeno se admiten: para
+ * eso estan las plantillas cpanel y whm (Ruling 28). Defensa en profundidad: la puerta tiene sus propias
+ * comprobaciones (y es la unica que resuelve el nombre y conoce las direcciones del servidor). Lo que no se puede
+ * leer cuenta como que si.
  */
 export function apuntaAEsteServidor(inicio: string): boolean {
   let u: URL;
@@ -60,7 +60,6 @@ export function apuntaAEsteServidor(inicio: string): boolean {
   } catch {
     return true;
   }
-  if (PUERTOS_DEL_SERVIDOR.has(u.port)) return true;
   const h = u.hostname.toLowerCase().replace(/\.$/, '');
   if (h === 'localhost' || h.endsWith('.localhost')) return true;
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);

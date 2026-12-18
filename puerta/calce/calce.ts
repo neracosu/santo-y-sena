@@ -115,8 +115,49 @@ export function leerConfig(script: { dataset?: { config?: string } } | null): Co
   }
 }
 
+// Los campos de clave nueva (autocomplete="new-password", en cualquier posicion de la lista y sin importar
+// mayusculas) quedan deshabilitados: la puerta no deja cambiar la clave (y un envio con el campo igual se bloquea).
+export const SELECTOR_CLAVE_NUEVA = 'input[autocomplete~="new-password" i]';
+
+interface ConCampos {
+  querySelectorAll(selector: string): ArrayLike<{ disabled: boolean }>;
+}
+
+export function deshabilitarClavesNuevas(raiz: ConCampos): number {
+  let n = 0;
+  try {
+    const campos = raiz.querySelectorAll(SELECTOR_CLAVE_NUEVA);
+    for (let i = 0; i < campos.length; i++) {
+      const c = campos[i]!;
+      if (!c.disabled) {
+        c.disabled = true;
+        n++;
+      }
+    }
+  } catch {
+    // sin campos que tocar
+  }
+  return n;
+}
+
+// Ahora, al terminar de cargar y en cada cambio del documento (campos agregados o un autocomplete cambiado).
+function vigilarClavesNuevas(): void {
+  try {
+    deshabilitarClavesNuevas(document);
+    document.addEventListener('DOMContentLoaded', () => deshabilitarClavesNuevas(document));
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(() => deshabilitarClavesNuevas(document)).observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ['autocomplete', 'disabled'],
+      });
+    }
+  } catch {
+    // el calce nunca rompe la pagina
+  }
+}
+
 function iniciar(config: Config): void {
   const { pares } = config;
+  vigilarClavesNuevas();
   const w = window as unknown as Record<string, any>;
   const fetchOriginal: typeof fetch | undefined = typeof fetch === 'function' ? fetch.bind(window) : undefined;
   const MAX_REPORTES = 20;

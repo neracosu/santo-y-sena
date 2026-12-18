@@ -1,0 +1,538 @@
+// Reglas dentro del sistema (Task 9): clave, rutas sensibles, descargas y ritmo, en unidades y a traves de la puerta
+// con el agente de mentira y el panel de mentira (sin Chromium: la entrada es un POST /login directo).
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { Agent, request } from 'undici';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
+import type { ResultadoEntrada } from '../src/entrada/navegador.js';
+import { INCLUIDAS } from '../src/incluidas.js';
+import {
+  alResponder, antesDeReenviar, Aprobaciones, DEMASIADAS, ESPERAS_POR_PERSONA, esperarAprobacion, Ritmo, rutaCanonica,
+} from '../src/reglas.js';
+import { crearPuerta } from '../src/servidor.js';
+import type { Sistema } from '../src/tipos.js';
+import { AgenteFalso, idPersonaAlAzar, sistemaGuardado } from './fijos/agente-falso.js';
+import { CLAVE, panelClasico, RESPALDO, USUARIO, type SistemaDeMentira } from './fijos/sistemas.js';
+import { abrirWs, asegurarCalce, Cliente, DIR_CALCE, DOMINIO, montar as montarFijo, type Puerta } from './ayuda.js';
+
+const espera = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+async function hasta(f: () => boolean, ms = 5000): Promise<void> {
+  const fin = Date.now() + ms;
+  while (!f()) {
+    if (Date.now() > fin) throw new Error('no se cumplio a tiempo');
+    await espera(10);
+  }
+}
+const FORM = 'application/x-www-form-urlencoded';
+const IP = '203.0.113.9';
+const PASE = '__Host-sys-pase';
+
+// ---------------------------------------------------------------------------------------------
+// unidades
+
+const sis = (extra: Partial<SistemaGuardado> = {}, reglas: Partial<SistemaGuardado['reglas']> = {}): SistemaGuardado => {
+  const s = sistemaGuardado('a', 'https://panel.ejemplo.com/', extra);
+  return { ...s, reglas: { ...s.reglas, ...reglas } };
+};
+const ritmoLibre = (): Ritmo => new Ritmo(() => 0);
+
+describe('rutaCanonica', () => {
+  it('una sola forma para //, /./, /../, %2e, ;parametros y %XX; sin la consulta', () => {
+    const casos: Array<[string, string]> = [
+      ['/security/x', '/security/x'],
+      ['//security//x', '/security/x'],
+      ['/./security/./x', '/security/x'],
+      ['/otra/../security/x', '/security/x'],
+      ['/otra/%2e%2e/security/x', '/security/x'],
+      ['/otra/%2E./security/x', '/security/x'],
+      ['/otra/..;y/security/x', '/security/x'],
+      ['/security;jsessionid=1/x;a=b', '/security/x'],
+      ['/%73ecurity/x?password=1#f', '/security/x'],
+      ['/Security/X', '/Security/X'],
+      ['/a%20b/%C3%B1/', '/a%20b/%C3%B1/'],
+      ['/a%3bb', '/a%3Bb'],
+      ['/../..', '/'],
+    ];
+    for (const [crudo, canon] of casos) {
+      expect(rutaCanonica(crudo)?.ruta, crudo).toBe(canon);
+      // es idempotente: lo que se reenvia se lee igual
+      expect(rutaCanonica(canon)?.ruta, canon).toBe(canon);
+    }
+  });
+  it('se busca en minusculas, decodificado, con los parametros y decodificado dos veces', () => {
+    const r = rutaCanonica('/Pass%77ord;x=SECURITY/a%252fb')!;
+    expect(r.formas).toContain('/password/a%2fb');
+    expect(r.formas.some((f) => f.includes('security'))).toBe(true);
+    expect(r.formas).toContain('/password/a/b');
+  });
+  it('ilegible o ambigua: %XX malo, barra o barra invertida codificada, nulo, controles', () => {
+    for (const c of ['/a%2fb', '/a%2Fb', '/a%5cb', '/a%00', '/a%zz', '/a%4', '/a\\b', '/a b', 'x/y', '/a\tb']) expect(rutaCanonica(c), c).toBeNull();
+  });
+});
+
+describe('antesDeReenviar', () => {
+  it('palabras genericas, de la plantilla y del sistema; pide con la ruta canonica', () => {
+    const s = sis();
+    for (const r of ['/password', '/user/passwd', '/SECURITY', '/2fa', '/twofactor/x', '/email/cambiar', '/api-token', '/x/api_token', '/users/new', '/wp/user-new']) {
+      expect(antesDeReenviar(s, 'p', 'GET', r, ritmoLibre()), r).toMatchObject({ que: 'pide', clase: 'sensible', regla: 'sensible' });
+    }
+    expect(antesDeReenviar(s, 'p', 'POST', '/x/../pass%77ord/;y?q=1', ritmoLibre())).toEqual({ que: 'pide', clase: 'sensible', regla: 'sensible', ruta: '/password/' });
+    expect(antesDeReenviar(s, 'p', 'GET', '/inicio?password_hint=1', ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'clave' });
+    expect(antesDeReenviar(s, 'p', 'GET', '/inicio?accion=password', ritmoLibre())).toEqual({ que: 'pasa' });
+    expect(antesDeReenviar(sis({ plantilla: 'cpanel' }), 'p', 'GET', '/frontend/jupiter/contact/index.html', ritmoLibre())).toMatchObject({ que: 'pide' });
+    expect(antesDeReenviar(s, 'p', 'GET', '/frontend/jupiter/contact/index.html', ritmoLibre())).toEqual({ que: 'pasa' });
+    expect(antesDeReenviar(sis({}, { sensibles: ['Facturas'] }), 'p', 'GET', '/admin/facturas', ritmoLibre())).toMatchObject({ que: 'pide' });
+    expect(antesDeReenviar(s, 'p', 'GET', '/a%2fpassword', ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'ruta' });
+    // la consulta previa de CORS no se pregunta; la clave en su consulta igual se bloquea
+    expect(antesDeReenviar(s, 'p', 'OPTIONS', '/password', ritmoLibre())).toEqual({ que: 'pasa' });
+    expect(antesDeReenviar(s, 'p', 'OPTIONS', '/x?pwd=1', ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'clave' });
+  });
+  it('descargas por ruta de la plantilla: bloquear, pedir o permitir', () => {
+    const r = '/cpsess0123456789/backup/descargar';
+    expect(antesDeReenviar(sis({ plantilla: 'cpanel' }, { descargas: 'bloquear' }), 'p', 'GET', r, ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'descarga' });
+    expect(antesDeReenviar(sis({ plantilla: 'cpanel' }, { descargas: 'pedir' }), 'p', 'GET', r, ritmoLibre())).toMatchObject({ que: 'pide', clase: 'descarga', ruta: r });
+    expect(antesDeReenviar(sis({ plantilla: 'cpanel' }, { descargas: 'permitir' }), 'p', 'GET', r, ritmoLibre())).toEqual({ que: 'pasa' });
+  });
+  it('las incluidas traen receta y salida', () => {
+    for (const k of ['cpanel', 'whm', 'wordpress'] as const) {
+      expect(INCLUIDAS[k].receta.usuario).not.toBe('');
+      expect(INCLUIDAS[k].salir.startsWith('/')).toBe(true);
+      expect(INCLUIDAS[k].sensibles.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('alResponder', () => {
+  const adjunto = { 'content-disposition': 'Attachment; filename="r.tgz"' };
+  it('Content-Disposition attachment segun la regla del sistema; HEAD y lo que no es adjunto pasan', () => {
+    expect(alResponder(sis({}, { descargas: 'bloquear' }), 'GET', '/r', adjunto)).toMatchObject({ que: 'bloquea', regla: 'descarga' });
+    expect(alResponder(sis({}, { descargas: 'pedir' }), 'GET', '/r?x=1', adjunto)).toEqual({ que: 'pide', clase: 'descarga', regla: 'descarga', ruta: '/r' });
+    expect(alResponder(sis({}, { descargas: 'permitir' }), 'GET', '/r', adjunto)).toEqual({ que: 'pasa' });
+    expect(alResponder(sis({}, { descargas: 'bloquear' }), 'HEAD', '/r', adjunto)).toEqual({ que: 'pasa' });
+    expect(alResponder(sis({}, { descargas: 'bloquear' }), 'GET', '/r', { 'content-disposition': 'inline' })).toEqual({ que: 'pasa' });
+  });
+});
+
+describe('Ritmo', () => {
+  it('ventana de un minuto por persona y sistema; los rechazos no cuentan; un aviso cada 10 minutos', () => {
+    const t = { v: 0 };
+    const r = new Ritmo(() => t.v);
+    for (let i = 0; i < 3; i++) expect(r.cuenta('p', 'a', 3)).toBe(true);
+    expect(r.cuenta('p', 'a', 3)).toBe(false);
+    expect(r.cuenta('p', 'b', 3)).toBe(true);
+    expect(r.cuenta('q', 'a', 3)).toBe(true);
+    expect(r.avisar('p', 'a')).toBe(true);
+    expect(r.avisar('p', 'a')).toBe(false);
+    t.v = 60_000;
+    expect(r.cuenta('p', 'a', 3)).toBe(true);
+    expect(r.avisar('p', 'a')).toBe(false);
+    t.v = 11 * 60_000;
+    expect(r.avisar('p', 'a')).toBe(true);
+  });
+});
+
+describe('Aprobaciones', () => {
+  it('10 minutos por (persona, sistema, metodo, ruta, clase); iguales a la vez comparten un pedido', async () => {
+    const t = { v: 0 };
+    const a = new Aprobaciones(() => t.v);
+    let pedidos = 0;
+    let soltar!: (v: true | string) => void;
+    const pedir = (): Promise<true | string> => {
+      pedidos++;
+      return new Promise((r) => (soltar = r));
+    };
+    const p1 = a.pedir('p', 'a', 'post', '/x', 'sensible', pedir);
+    const p2 = a.pedir('p', 'a', 'POST', '/x', 'sensible', pedir);
+    expect(pedidos).toBe(1);
+    soltar(true);
+    expect(await p1).toBe(true);
+    expect(await p2).toBe(true);
+    expect(a.vigente('p', 'a', 'POST', '/x', 'sensible')).toBe(true);
+    expect(a.vigente('p', 'a', 'POST', '/x', 'descarga')).toBe(false);
+    expect(a.vigente('p', 'a', 'GET', '/x', 'sensible')).toBe(false);
+    expect(a.vigente('q', 'a', 'POST', '/x', 'sensible')).toBe(false);
+    t.v = 10 * 60_000 + 1;
+    expect(a.vigente('p', 'a', 'POST', '/x', 'sensible')).toBe(false);
+  });
+  it('un rechazo no queda; un corte borra las vigentes y la que esta en espera ya no queda vigente', async () => {
+    const a = new Aprobaciones(() => 0);
+    expect(await a.pedir('p', 'a', 'GET', '/x', 'sensible', async () => 'rechazada')).toBe('rechazada');
+    expect(a.vigente('p', 'a', 'GET', '/x', 'sensible')).toBe(false);
+    await a.pedir('p', 'a', 'GET', '/y', 'sensible', async () => true);
+    let soltar!: (v: true) => void;
+    const pendiente = a.pedir('p', 'a', 'GET', '/z', 'sensible', () => new Promise((r) => (soltar = r)));
+    a.olvidar({ persona: 'p' });
+    soltar(true);
+    expect(await pendiente).toBe(true);
+    expect(a.vigente('p', 'a', 'GET', '/y', 'sensible')).toBe(false);
+    expect(a.vigente('p', 'a', 'GET', '/z', 'sensible')).toBe(false);
+  });
+  it(`a lo sumo ${ESPERAS_POR_PERSONA} esperas distintas por persona`, async () => {
+    const a = new Aprobaciones(() => 0);
+    const nunca = (): Promise<true | string> => new Promise(() => undefined);
+    for (let i = 0; i < ESPERAS_POR_PERSONA; i++) void a.pedir('p', 'a', 'GET', `/x${i}`, 'sensible', nunca);
+    expect(await a.pedir('p', 'a', 'GET', '/otra', 'sensible', nunca)).toBe(DEMASIADAS);
+    void a.pedir('q', 'a', 'GET', '/otra', 'sensible', nunca);
+  });
+  it('esperarAprobacion: tope de tiempo y aborto', async () => {
+    expect(await esperarAprobacion(new Promise(() => undefined), 20, new AbortController().signal)).toBe('sin-respuesta');
+    const c = new AbortController();
+    const e = esperarAprobacion(new Promise(() => undefined), 5000, c.signal);
+    c.abort();
+    expect(await e).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// a traves de la puerta
+
+// entrada sin navegador: POST /login al panel de mentira, como lo haria Chromium
+const entradas = {
+  async entrar(s: Sistema, c: { usuario: string; clave: string }): Promise<ResultadoEntrada> {
+    const base = new URL(s.inicio).origin;
+    const r = await request(`${base}/login`, { method: 'POST', body: `usuario=${c.usuario}&clave=${c.clave}`, headers: { 'content-type': FORM } });
+    await r.body.dump();
+    const sc = ([] as string[]).concat(r.headers['set-cookie'] ?? []);
+    const valor = sc.map((x) => /^sesion=([^;]+)/.exec(x)?.[1]).find((x) => x !== undefined);
+    if (!valor) return { ok: false, motivo: 'rechazada' };
+    return {
+      ok: true,
+      cookies: [{ name: 'sesion', value: valor, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false }],
+      ua: 'UA-prueba',
+      llegada: `${base}${String(r.headers.location)}`,
+      receta: null,
+      entrada: `${base}/`,
+    };
+  },
+  async cerrar() {},
+};
+
+interface Montaje {
+  agente: AgenteFalso;
+  real: SistemaDeMentira;
+  puerta: Puerta;
+  registro: string;
+  persona: string;
+  reloj: { t: number };
+  host: string;
+  c: Cliente;
+  pedir(ruta: string, o?: { metodo?: string; cuerpo?: string | Buffer | Readable; tipo?: string; cabeceras?: Record<string, string> }): ReturnType<Cliente['pedir']>;
+  vio(ruta: string): number;
+  reglas(r: Partial<SistemaGuardado['reglas']>, extra?: Partial<SistemaGuardado>): Promise<void>;
+  cerrar(): Promise<void>;
+}
+
+const abiertos: Array<{ cerrar(): Promise<void> }> = [];
+afterEach(async () => {
+  for (const m of abiertos.splice(0)) await m.cerrar();
+});
+
+async function montar(espAprobacionMs = 5000): Promise<Montaje> {
+  asegurarCalce();
+  const dir = mkdtempSync(join(tmpdir(), 'puerta-reglas-'));
+  const registro = join(dir, 'registro.jsonl');
+  const reloj = { t: Date.now() };
+  const agente = new AgenteFalso(() => reloj.t);
+  const real = await panelClasico();
+  const persona = idPersonaAlAzar();
+  agente.ponerPersona({ id: persona, nombre: 'Ana', sistemas: ['a'] });
+  const base = sistemaGuardado('a', `${real.url}/`);
+  agente.ponerSistema(base, { usuario: USUARIO, clave: CLAVE });
+  agente.jornada.add('a');
+  agente.darEntrada(persona, IP);
+  const puerta = await crearPuerta({
+    dominio: DOMINIO, puerto: 0, secreto: randomBytes(32), autoridad: agente, chromium: '/no', dirCalce: DIR_CALCE, registro, entradas,
+    reloj: () => reloj.t, soloPruebas: { permitirInternos: true, resincronizarMs: 100, esperaAprobacionMs: espAprobacionMs },
+  });
+  const http = new Agent({ keepAliveTimeout: 1000 });
+  const host = puerta.origenes.hostDe('a', new URL(real.url).origin)!;
+  const c = new Cliente(puerta.puerto, http, IP);
+  const vf = agente.firmarVale({ host, idPersona: persona, idSistema: 'a', ip: IP, tope: reloj.t + 8 * 3600_000 });
+  expect((await c.pedir(`https://${host}/__puerta/canjear?vf=${vf}&volver=%2F`)).estado).toBe(302);
+  const m: Montaje = {
+    agente, real, puerta, registro, persona, reloj, host, c,
+    pedir: (ruta, o = {}) =>
+      c.pedir(`https://${host}${ruta}`, {
+        ...(o.metodo ? { metodo: o.metodo } : {}),
+        ...(o.cuerpo !== undefined ? { cuerpo: o.cuerpo } : {}),
+        cabeceras: { ...(o.tipo ? { 'content-type': o.tipo } : {}), ...(o.cabeceras ?? {}) },
+      }),
+    vio: (ruta) => real.vistos.filter((v) => v.ruta.split('?')[0] === ruta).length,
+    async reglas(r, extra = {}) {
+      const nuevo = { ...base, ...extra, reglas: { ...base.reglas, ...r } };
+      agente.ponerSistema(nuevo, { usuario: USUARIO, clave: CLAVE });
+      await hasta(() => JSON.stringify(puerta.origenes.sistema('a')?.guardado) === JSON.stringify(nuevo));
+    },
+    async cerrar() {
+      await http.close();
+      await puerta.cerrar();
+      await real.cerrar();
+    },
+  };
+  abiertos.push(m);
+  return m;
+}
+
+// HTTP/1.1 a mano: el cliente de undici normaliza la ruta (/./, /../, %2e) antes de mandarla
+function crudo(m: Montaje, ruta: string): Promise<number> {
+  return new Promise((res) => {
+    const s = connect(m.puerta.puerto, '127.0.0.1');
+    let datos = '';
+    s.on('data', (t) => (datos += t.toString('latin1')));
+    s.on('close', () => res(Number(/^HTTP\/1\.1 (\d{3})/.exec(datos)?.[1] ?? 0)));
+    s.on('error', () => undefined);
+    s.write(`GET ${ruta} HTTP/1.1\r\nhost: ${m.host}\r\ncookie: ${PASE}=${m.c.cookie(m.host, PASE)}\r\nx-forwarded-for: ${IP}\r\nconnection: close\r\n\r\n`);
+  });
+}
+
+// tras mover el reloj de prueba, una sincronizacion con el agente (cada 100 ms) para no caer en la suspension
+const sincronizada = (m: Montaje): Promise<void> => hasta(() => m.puerta.contexto.suspendida('') === null);
+
+const lineasRegistro = (ruta: string): Array<Record<string, unknown>> =>
+  readFileSync(ruta, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as Record<string, unknown>);
+
+const SECRETO = 'valor-secreto-del-cuerpo';
+
+describe('la regla del campo de clave', () => {
+  it('urlencoded, multipart, JSON, en trozos y en la consulta: 403 y el sistema no ve la peticion', async () => {
+    const m = await montar();
+    const multipart = `--f\r\nContent-Disposition: form-data; name="usuario"\r\n\r\nana\r\n--f\r\nContent-Disposition: form-data; name="password2"\r\n\r\n${SECRETO}\r\n--f--\r\n`;
+    const casos: Array<{ cuerpo: string | Readable; tipo: string; ruta?: string }> = [
+      { cuerpo: `usuario=ana&newpass=${SECRETO}`, tipo: FORM },
+      { cuerpo: multipart, tipo: 'multipart/form-data; boundary=f' },
+      { cuerpo: JSON.stringify({ user: { pwd: SECRETO } }), tipo: 'application/json; charset=utf-8' },
+      // en trozos (Transfer-Encoding: chunked), con el nombre partido entre dos trozos
+      { cuerpo: Readable.from([Buffer.from('usuario=ana&new'), Buffer.from(`pass=${SECRETO}`)]), tipo: 'APPLICATION/X-WWW-FORM-URLENCODED; Charset=UTF-8' },
+      { cuerpo: `dato=x`, tipo: FORM, ruta: `/cambiar-clave?nueva%5Fclave=${SECRETO}` },
+    ];
+    for (const k of casos) {
+      const r = await m.pedir(k.ruta ?? '/cambiar-clave', { metodo: 'POST', cuerpo: k.cuerpo, tipo: k.tipo });
+      expect(r.estado, k.tipo).toBe(403);
+      expect(r.texto).toContain('Sistema a: cambiar la clave o el correo no se puede desde la puerta.');
+    }
+    expect(m.vio('/cambiar-clave')).toBe(0);
+    // un cuerpo comprimido no se puede revisar: tampoco pasa
+    const gz = await m.pedir('/cambiar-clave', { metodo: 'POST', cuerpo: 'x', tipo: FORM, cabeceras: { 'content-encoding': 'gzip' } });
+    expect(gz.estado).toBe(415);
+    expect(m.vio('/cambiar-clave')).toBe(0);
+    // el valor «password» en un campo llamado comentario pasa, y el cuerpo llega intacto
+    const ok = await m.pedir('/eco', { metodo: 'POST', cuerpo: 'comentario=password', tipo: FORM });
+    expect(ok.estado).toBe(200);
+    expect(ok.texto).toContain('eco-recibido');
+    expect(m.real.vistos.find((v) => v.ruta === '/eco')!.cuerpo.toString()).toBe('comentario=password');
+    // la linea del registro lleva la regla y nunca el cuerpo ni la consulta
+    const bloqueos = lineasRegistro(m.registro).filter((l) => l.regla === 'clave');
+    expect(bloqueos.length).toBe(casos.length + 1);
+    expect(bloqueos.every((l) => l.estado === 403 || l.estado === 415)).toBe(true);
+    expect(readFileSync(m.registro, 'utf8')).not.toContain(SECRETO);
+  });
+
+  it('un cuerpo de 5 MB con el campo de clave despues de los primeros 256 KiB pasa entero (limite declarado)', async () => {
+    const m = await montar();
+    const cabeza = Buffer.from('a=' + 'x'.repeat(300 * 1024) + '&password=1&b=');
+    const total = 5 * 1024 * 1024;
+    const cuerpo = Buffer.concat([cabeza, Buffer.alloc(total - cabeza.length, 0x79)]);
+    const r = await m.pedir('/subir', { metodo: 'POST', cuerpo, tipo: FORM });
+    expect(r.estado).toBe(200);
+    expect(JSON.parse(r.texto)).toEqual({ bytes: total });
+    // y en trozos, sin Content-Length
+    const trozos = Readable.from((function* () {
+      for (let i = 0; i < cuerpo.length; i += 64 * 1024) yield cuerpo.subarray(i, i + 64 * 1024);
+    })());
+    const r2 = await m.pedir('/subir', { metodo: 'POST', cuerpo: trozos, tipo: FORM });
+    expect(JSON.parse(r2.texto)).toEqual({ bytes: total });
+  });
+});
+
+describe('rutas sensibles', () => {
+  it('espera a Autoridad.ruta: aprobada, el sistema recibe el cuerpo intacto y la siguiente igual pasa sin pedir', async () => {
+    const m = await montar();
+    let soltar!: (v: true | string) => void;
+    m.agente.esperaRuta = new Promise((r) => (soltar = r));
+    const pendiente = m.pedir('/security/ajustes', { metodo: 'POST', cuerpo: `dato=${'z'.repeat(1000)}`, tipo: FORM });
+    await hasta(() => m.agente.rutas.length === 1);
+    expect(m.agente.rutas[0]).toEqual({ idPersona: m.persona, idSistema: 'a', metodo: 'POST', ruta: '/security/ajustes', clase: 'sensible' });
+    await espera(50);
+    // mientras espera, nada llego al sistema real
+    expect(m.vio('/security/ajustes')).toBe(0);
+    soltar(true);
+    const r = await pendiente;
+    expect(r.estado).toBe(404); // la respuesta del panel de mentira: la peticion paso
+    expect(m.real.vistos.find((v) => v.ruta === '/security/ajustes')!.cuerpo.toString()).toBe(`dato=${'z'.repeat(1000)}`);
+    m.agente.esperaRuta = null;
+    m.agente.respuestaRuta = 'rechazada'; // si volviera a preguntar, se notaria
+    // la misma (persona, sistema, metodo, ruta), escrita de otra forma, pasa sin pedir durante 10 minutos
+    expect((await m.pedir('/%73ecurity//./ajustes;x=1', { metodo: 'POST', cuerpo: 'dato=2', tipo: FORM })).estado).toBe(404);
+    expect(m.agente.cuenta('puerta.ruta')).toBe(1);
+    expect(m.real.vistos.filter((v) => v.ruta === '/security/ajustes').length).toBe(2);
+    // otro metodo es otra aprobacion
+    expect((await m.pedir('/security/ajustes')).estado).toBe(403);
+    expect(m.agente.cuenta('puerta.ruta')).toBe(2);
+    m.reloj.t += 10 * 60_000 + 1000;
+    await sincronizada(m);
+    expect((await m.pedir('/security/ajustes', { metodo: 'POST', cuerpo: 'dato=3', tipo: FORM })).estado).toBe(403);
+  });
+
+  it('rechazada → noAprobada y el sistema no ve nada; sin respuesta a tiempo, igual; con la boveda cerrada, su pagina', async () => {
+    const m = await montar(300);
+    m.agente.respuestaRuta = 'rechazada';
+    const r = await m.pedir('/password/nueva', { metodo: 'POST', cuerpo: 'dato=1', tipo: FORM });
+    expect(r.estado).toBe(403);
+    expect(r.texto).toContain('Quien administra Sistema a no aprobó esta acción.');
+    m.agente.esperaRuta = new Promise(() => undefined);
+    const lenta = await m.pedir('/email/cambiar');
+    expect(lenta.estado).toBe(403);
+    expect(lenta.texto).toContain('no aprobó');
+    m.agente.esperaRuta = null;
+    m.agente.respuestaRuta = 'boveda';
+    expect((await m.pedir('/2fa')).texto).toContain('La bóveda está cerrada');
+    expect(m.vio('/password/nueva') + m.vio('/email/cambiar') + m.vio('/2fa')).toBe(0);
+    const lineas = lineasRegistro(m.registro).filter((l) => l.regla === 'sensible');
+    expect(lineas.map((l) => l.estado)).toEqual([403, 403, 503]);
+  });
+
+  it('la ruta aprobada es la canonica y es la que se reenvia; una barra codificada no pasa', async () => {
+    const m = await montar();
+    const casos: Array<[string, string]> = [
+      ['/otra/../Security/./x', '/Security/x'],
+      ['/security//y', '/security/y'],
+      ['/%73ecurity/z?q=1', '/security/z'],
+      ['/security;jsessionid=1/w', '/security/w'],
+      ['/x/%2e%2e/security/v', '/security/v'],
+    ];
+    for (const [c] of casos) expect(await crudo(m, c), c).toBe(404);
+    expect(m.agente.rutas.map((x) => x.ruta)).toEqual(casos.map(([, c]) => c));
+    for (const [c, canon] of casos) {
+      const visto = m.real.vistos.find((v) => v.ruta.split('?')[0] === canon);
+      expect(visto, c).toBeDefined();
+      expect(visto!.ruta).toBe(canon + (c.includes('?') ? '?q=1' : ''));
+    }
+    expect(await crudo(m, '/a%2fsecurity')).toBe(400);
+    expect(m.real.vistos.some((v) => v.ruta.includes('%2f'))).toBe(false);
+  });
+
+  it('un corte mientras espera la aborta y no se reenvia nada despues; tambien si la persona se va', async () => {
+    const m = await montar();
+    let soltar!: (v: true | string) => void;
+    m.agente.esperaRuta = new Promise((r) => (soltar = r));
+    const pendiente = m.pedir('/security/a', { metodo: 'POST', cuerpo: 'dato=1', tipo: FORM }).then(
+      (r) => r.estado,
+      () => 'cortada',
+    );
+    await hasta(() => m.agente.rutas.length === 1);
+    m.agente.cortar(m.persona);
+    expect(await pendiente).toBe('cortada');
+    soltar(true);
+    await espera(100);
+    expect(m.vio('/security/a')).toBe(0);
+    // la persona se va mientras espera
+    const m2 = await montar();
+    let soltar2!: (v: true | string) => void;
+    m2.agente.esperaRuta = new Promise((r) => (soltar2 = r));
+    const c = new AbortController();
+    const p2 = request(`http://127.0.0.1:${m2.puerta.puerto}/security/b`, {
+      method: 'POST', body: 'dato=1', signal: c.signal,
+      headers: { host: m2.host, 'content-type': FORM, cookie: `${PASE}=${m2.c.cookie(m2.host, PASE)}`, 'x-forwarded-for': IP },
+    }).catch(() => 'abortada');
+    await hasta(() => m2.agente.rutas.length === 1);
+    c.abort();
+    expect(await p2).toBe('abortada');
+    await espera(50);
+    soltar2(true);
+    await espera(100);
+    expect(m2.vio('/security/b')).toBe(0);
+    expect(m2.puerta.contexto.enVuelo.total()).toBe(0);
+  });
+
+  it('el WebSocket a una ruta sensible tambien pide', async () => {
+    const m = await montar();
+    m.agente.respuestaRuta = 'rechazada';
+    const ws = await abrirWs(m.puerta.puerto, m.host, { ruta: '/security/ws?x=1', cookie: `${PASE}=${m.c.cookie(m.host, PASE)}`, ip: IP });
+    expect(ws.estado).toBe(403);
+    ws.destruir();
+    expect(m.agente.rutas).toEqual([{ idPersona: m.persona, idSistema: 'a', metodo: 'GET', ruta: '/security/ws', clase: 'sensible' }]);
+    expect(m.vio('/security/ws')).toBe(0);
+    m.agente.respuestaRuta = true;
+    const ws2 = await abrirWs(m.puerta.puerto, m.host, { ruta: '/./security//ws?x=1', cookie: `${PASE}=${m.c.cookie(m.host, PASE)}`, ip: IP });
+    ws2.destruir();
+    // aprobada, el upgrade llega al sistema real con la ruta canonica (el panel de mentira no hace WebSocket)
+    await hasta(() => m.vio('/security/ws') === 1);
+    expect(m.real.vistos.find((v) => v.ruta.startsWith('/security/ws'))!.ruta).toBe('/security/ws?x=1');
+    const lineas = lineasRegistro(m.registro).filter((l) => l.regla === 'sensible');
+    expect(lineas.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('descargas', () => {
+  it('bloquear: descargaBloqueada y ni un byte del archivo; pedir: espera la aprobacion; permitir: pasa', async () => {
+    const m = await montar();
+    await m.reglas({ descargas: 'bloquear' });
+    const b = await m.pedir('/respaldo');
+    expect(b.estado).toBe(403);
+    expect(b.texto).toContain('Las descargas de Sistema a están bloqueadas.');
+    expect(b.texto).not.toContain('CONTENIDO');
+    expect(b.cabeceras['content-disposition']).toBeUndefined();
+
+    await m.reglas({ descargas: 'pedir' });
+    m.agente.respuestaRuta = 'rechazada';
+    const no = await m.pedir('/respaldo');
+    expect(no.estado).toBe(403);
+    expect(no.texto).not.toContain('CONTENIDO');
+    m.agente.respuestaRuta = true;
+    const si = await m.pedir('/respaldo');
+    expect(si.estado).toBe(200);
+    expect(si.texto).toBe(RESPALDO.repeat(1000));
+    expect(m.agente.rutas.map((x) => [x.metodo, x.ruta, x.clase])).toEqual([['GET', '/respaldo', 'descarga'], ['GET', '/respaldo', 'descarga']]);
+
+    await m.reglas({ descargas: 'permitir' });
+    const libre = await m.pedir('/respaldo');
+    expect(libre.texto).toBe(RESPALDO.repeat(1000));
+    expect(m.agente.cuenta('puerta.ruta')).toBe(2);
+    const lineas = lineasRegistro(m.registro).filter((l) => l.regla === 'descarga');
+    expect(lineas.map((l) => l.estado)).toEqual([403, 403, 200]);
+  });
+});
+
+describe('ritmo', () => {
+  it('la peticion 601 en un minuto da 429 y un solo aviso; al minuto siguiente pasa', async () => {
+    const m = await montar();
+    let buenas = 0;
+    for (let i = 0; i < 600; i += 30) {
+      const lote = await Promise.all(Array.from({ length: 30 }, () => m.pedir('/estatico/app.js')));
+      buenas += lote.filter((r) => r.estado === 200).length;
+    }
+    expect(buenas).toBe(600);
+    const r = await m.pedir('/estatico/app.js');
+    expect(r.estado).toBe(429);
+    expect(r.texto).toContain('Vas demasiado rápido en Sistema a. Espera un minuto.');
+    expect((await m.pedir('/estatico/app.js')).estado).toBe(429);
+    expect(m.agente.avisos).toEqual([{ clase: 'ritmo', idPersona: m.persona, idSistema: 'a' }]);
+    // el WebSocket tambien cuenta
+    const ws = await abrirWs(m.puerta.puerto, m.host, { ruta: '/ws', cookie: `${PASE}=${m.c.cookie(m.host, PASE)}`, ip: IP });
+    expect(ws.estado).toBe(429);
+    ws.destruir();
+    m.reloj.t += 60_000;
+    await sincronizada(m);
+    expect((await m.pedir('/estatico/app.js')).estado).toBe(200);
+    expect(m.agente.avisos.length).toBe(1);
+    expect(lineasRegistro(m.registro).filter((l) => l.regla === 'ritmo').map((l) => l.estado)).toEqual([429, 429, 429]);
+  });
+});
+
+describe('sin reglas', () => {
+  it('un sistema fijo de la entrega 1 (sin guardado) no aplica reglas', async () => {
+    const real = await panelClasico();
+    const m = await montarFijo([{ id: 'f', real }], { entradas });
+    abiertos.push(m);
+    const c = m.cliente();
+    await m.entrar(c, 'f');
+    const r = await c.pedir(`https://${m.host('f')}/cambiar-clave`, { metodo: 'POST', cuerpo: 'password=x', cabeceras: { 'content-type': FORM } });
+    expect(r.estado).toBe(200);
+    expect(r.texto).toContain('clave-cambiada');
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { traducirParaCalce, origenNoTraducible, leerConfig, hermanoDe } from '../calce/calce.js';
+import { traducirParaCalce, origenNoTraducible, leerConfig, hermanoDe, deshabilitarClavesNuevas, SELECTOR_CLAVE_NUEVA } from '../calce/calce.js';
 
 const P = 'https://p-0123456789.puerta.test';
 const P2 = 'https://p-aaaaaaaaaa.puerta.test';
@@ -118,5 +118,19 @@ describe('hermanoDe', () => {
     expect(hermanoDe('https://api.puerta.test/x', base)).toBeNull();
     expect(hermanoDe('data:text/plain,x', base)).toBeNull();
     expect(hermanoDe(`${P2}/x`, 'https://otra.test/pagina')).toBeNull();
+  });
+});
+
+describe('deshabilitarClavesNuevas', () => {
+  it('deshabilita los input[autocomplete="new-password"] (en cualquier lugar de la lista y capitalizacion)', () => {
+    const campos = [{ disabled: false }, { disabled: true }, { disabled: false }];
+    const pedidos: string[] = [];
+    const raiz = { querySelectorAll: (sel: string) => (pedidos.push(sel), campos) };
+    expect(deshabilitarClavesNuevas(raiz)).toBe(2);
+    expect(campos.every((c) => c.disabled)).toBe(true);
+    expect(pedidos).toEqual(['input[autocomplete~="new-password" i]']);
+    expect(SELECTOR_CLAVE_NUEVA).toBe('input[autocomplete~="new-password" i]');
+    // nunca rompe la pagina
+    expect(deshabilitarClavesNuevas({ querySelectorAll: () => { throw new Error('x'); } })).toBe(0);
   });
 });

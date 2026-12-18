@@ -1,7 +1,8 @@
 import { closeSync, fchmodSync, openSync, writeSync } from 'node:fs';
 
 // Registro de peticiones reenviadas y de eventos: una linea JSON por cada uno, en un archivo con modo 600.
-// Nunca lleva consulta, cabeceras ni cuerpos: solo quien, a que sistema, que ruta (recortada) y cuanto.
+// Nunca lleva consulta, cabeceras ni cuerpos: solo quien, a que sistema, que ruta (recortada), cuanto y, si una
+// regla intervino, cual.
 
 // Lineas que no son una peticion reenviada: WebSocket (al abrir, o al rechazarlo ya autenticado, y al cerrar),
 // canje de un vale, entrada al sistema real, salida y corte (el agente corto a la persona o quito el sistema).
@@ -10,8 +11,12 @@ export type EventoRegistro = 'ws-abre' | 'ws-cierra' | 'canje' | 'entrada' | 'sa
 // Motivos fijos (nunca una clave, una cookie ni el texto de un error): el de la entrada o el del canje.
 export type MotivoRegistro = 'ok' | 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' | 'claves' | 'cerrada' | 'vale-invalido';
 
+// La regla que intervino (reglas.ts): un bloqueo, o una ruta que espero o tenia la aprobacion del dueño.
+export type ReglaRegistro = 'clave' | 'sensible' | 'descarga' | 'ritmo' | 'ruta';
+
 const EVENTOS = new Set<string>(['ws-abre', 'ws-cierra', 'canje', 'entrada', 'salida', 'corte']);
 const MOTIVOS = new Set<string>(['ok', 'sin-campos', 'rechazada', 'tiempo', 'navegador', 'claves', 'cerrada', 'vale-invalido']);
+const REGLAS = new Set<string>(['clave', 'sensible', 'descarga', 'ritmo', 'ruta']);
 
 export interface LineaRegistro {
   t: string;
@@ -24,6 +29,7 @@ export interface LineaRegistro {
   ms: number;
   evento?: EventoRegistro;
   motivo?: MotivoRegistro;
+  regla?: ReglaRegistro;
 }
 
 const TOPE_RUTA = 512;
@@ -67,6 +73,7 @@ export class Registro {
     };
     if (l.evento !== undefined && EVENTOS.has(l.evento)) limpia.evento = l.evento;
     if (l.motivo !== undefined && MOTIVOS.has(l.motivo)) limpia.motivo = l.motivo;
+    if (l.regla !== undefined && REGLAS.has(l.regla)) limpia.regla = l.regla;
     try {
       writeSync(this.fd, JSON.stringify(limpia) + '\n');
     } catch {

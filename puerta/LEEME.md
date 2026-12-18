@@ -176,11 +176,64 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 - `/__puerta/canjear?vf=…` acepta el vale firmado (13.6): firma con `pkVales`, sin vencer, del host, de la IP y del
   sistema de ese host, un solo uso (se recuerda hasta que vence; un intento con firma buena lo gasta). El pase nace
   con el tope del vale.
-- Un sistema del agente pasa por el mismo control que uno fijo (`inicioInadmisible`): `https`, sin usuario, sin
-  los puertos 2083, 2087 y 2096, y sin apuntar a este servidor (localhost, IP interna o una de sus direcciones,
-  tomadas de sus interfaces al arrancar). Al conectar se vuelve a revisar con la IP resuelta, y los puertos 2083,
-  2087 y 2096 se rechazan también con `permitirInternos`. `permitirInternos` nunca viene del agente: solo la
-  opción `soloPruebas` lo pone.
+- Un sistema del agente pasa por el mismo control que uno fijo (`inicioInadmisible`): `https`, sin usuario y sin
+  apuntar a este servidor (localhost, IP interna o una de sus direcciones, tomadas de sus interfaces al arrancar, o
+  la lista `propias`), **en cualquier puerto**. Al conectar se vuelve a revisar con la IP ya resuelta. Un cPanel,
+  WHM o webmail **ajeno** en 2083, 2087 o 2096 se admite (para eso están las plantillas `cpanel` y `whm`, Ruling
+  28): lo que se rechaza es que el destino sea esta máquina. Con NAT, la IP pública no aparece en las interfaces:
+  hay que ponerla en `propias`. Con `permitirInternos` (el destino puede ser esta máquina) los puertos 2083, 2087 y
+  2096 se rechazan siempre, porque ahí están el cPanel, el WHM y el webmail reales de este servidor.
+  `permitirInternos` nunca viene del agente: solo la opción `soloPruebas` lo pone.
+
+## Reglas dentro del sistema (entrega 2, `src/reglas.ts`, `src/cuerpo.ts`, `src/incluidas.ts`)
+
+Solo para los sistemas que vienen del agente (`Sistema.guardado`); los fijos de la entrega 1 no tienen reglas. Se
+aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `upgrade` de WebSocket.
+
+- **Ruta canónica** (`rutaCanonica`): la única forma de leer una ruta para decidir, pedir la aprobación y reenviar.
+  Sin la consulta; cada segmento sin `;parámetros`, con `.`, `..` (también `%2e`, `..;x`) y `//` resueltos y el
+  `%XX` normalizado (mayúsculas y caracteres seguros literales; el `;` codificado sigue codificado). Una ruta con
+  `%2F`, `%5C`, `%00`, un `%` mal formado o controles da 400 (Apache, delante, también rechaza `%2F`). Las palabras
+  se buscan en minúsculas en la ruta decodificada, en la misma con sus `;parámetros` y decodificada dos veces.
+- **Ritmo:** `reglas.ritmoPorMin` peticiones (y aperturas de WebSocket) por persona y sistema en el último minuto,
+  ventana deslizante; las rechazadas no cuentan. La siguiente da 429 («Vas demasiado rápido…») y un
+  `aviso('ritmo')` al agente, a lo sumo uno cada 10 minutos por persona y sistema.
+- **Campo de clave:** se bloquea (403, «… cambiar la clave o el correo no se puede desde la puerta») todo envío
+  cuyo cuerpo lleve un campo con nombre de clave (`NOMBRE_DE_CLAVE = /pass|pwd|clave|contrase/i`, sobre nombres,
+  nunca valores), y toda petición con un parámetro así en la consulta. Nombres decodificados como los leería el
+  sistema: urlencoded (`+`, `%XX`, separadores `&` y `;`), multipart (`name=` con o sin comillas, escapes, `name*=`
+  de RFC 5987, en cualquier capitalización, aunque la frontera declarada no cuadre) y JSON (claves a cualquier
+  profundidad, con `\uXXXX`, también un JSON cortado). Cada nombre se prueba crudo, decodificado y decodificado dos
+  veces. El `Content-Type` se lee sin importar mayúsculas ni `charset`; sin tipo o con `text/plain` se prueban los
+  tres formatos (en urlencoded solo cuentan los pares con `=`). Los cuerpos en trozos (`chunked`) se leen igual.
+  La inspección retiene hasta **256 KiB** antes de abrir la conexión al sistema real; después, lo leído vuelve al
+  flujo y el resto sigue con contrapresión. Un cuerpo con `Content-Encoding` (comprimido) de un tipo inspeccionable
+  no se puede revisar: 415. Más de 60 s sin recibir bytes mientras se leen esos 256 KiB: 408.
+- **Rutas sensibles** (salvo `OPTIONS`, la consulta previa de CORS): las palabras genéricas (`password`,
+  `passwd`, `security`, `2fa`, `twofactor`, `email`, `api-token`, `api_token`, `users/new`, `user-new`), las de
+  `INCLUIDAS[plantilla]` y `reglas.sensibles`. La petición espera abierta (hasta 60 s) a `Autoridad.ruta(persona, sistema, método, ruta canónica, clase)`; aprobada,
+  se reenvía **exactamente esa ruta canónica** (más la consulta original), y esa misma combinación (con la clase)
+  pasa sin preguntar durante 10 minutos. Rechazada o sin respuesta: 403 «Quien administra … no aprobó esta
+  acción.»; con la bóveda cerrada, su página. Mientras espera, el cuerpo no va al sistema real: en memoria queda a
+  lo sumo lo leído para la inspección (256 KiB) y el resto se queda en el socket de la persona por contrapresión,
+  así que no hace falta un 413. Dos peticiones iguales a la vez comparten un solo pedido; una persona puede tener
+  hasta 8 esperas distintas, y la novena da 429. Un `cortar`, la suspensión (90 s sin sincronizar) o la persona
+  que se va abortan la espera (la espera está en `EnVuelo`) y después no se reenvía nada; un corte borra además las
+  aprobaciones vigentes de esa persona, y un cambio del sistema las de ese sistema.
+- **Descargas** (`reglas.descargas`): una respuesta con `Content-Disposition: attachment`, o una ruta de descarga
+  de la plantilla (`backup`, `download`, …). `permitir` pasa; `bloquear` da 403 «Las descargas de … están
+  bloqueadas.» y no sale ni un byte del archivo (la respuesta del sistema se descarta sin leer); `pedir` espera la
+  aprobación (clase `descarga`) con la respuesta del sistema retenida sin leer.
+- **Registro:** la línea de una petición en la que intervino una regla lleva `regla` (`clave`, `sensible`,
+  `descarga`, `ritmo` o `ruta`), también si la aprobación llegó. Nunca el cuerpo, los valores de la consulta ni
+  las cabeceras.
+- **Calce:** deshabilita los `input[autocomplete~="new-password" i]` al cargar y cada vez que cambia el documento.
+- **No cubre:** un campo de clave después de los primeros 256 KiB del cuerpo; cuerpos XML, GraphQL, binarios
+  (`application/octet-stream` y cualquier tipo que no sea formulario, JSON, `text/plain` o sin tipo) y mensajes de
+  WebSocket; nombres de campo que el sistema derive de otra forma (por ejemplo, desde el valor de otro campo o un
+  nombre en otra codificación que la puerta no reconoce); las palabras sensibles en la **consulta** (`?accion=…`):
+  solo se miran en la ruta; una descarga sin `Content-Disposition: attachment` fuera de las rutas de la plantilla.
+  Los nombres de clave también bloquean campos legítimos que se llamen así (`bypass`, `passport`).
 
 ## Huecos conocidos de la entrega 1
 

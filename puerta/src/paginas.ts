@@ -124,6 +124,28 @@ export const sinAutoridad = (): Pagina => ({
   html: documento('Santo y Seña', '<h1>No pudimos hablar con la bóveda. Intenta de nuevo en un momento.</h1>'),
 });
 
+// ---- reglas dentro del sistema (reglas.ts) ----
+
+export const noCambiarClave = (nombre: string): Pagina => ({
+  estado: 403,
+  html: documento('Santo y Seña', `<h1>${escapar(nombre)}: cambiar la clave o el correo no se puede desde la puerta.</h1>`),
+});
+
+export const noAprobada = (nombre: string): Pagina => ({
+  estado: 403,
+  html: documento('Santo y Seña', `<h1>Quien administra ${escapar(nombre)} no aprobó esta acción.</h1>`),
+});
+
+export const descargaBloqueada = (nombre: string): Pagina => ({
+  estado: 403,
+  html: documento('Santo y Seña', `<h1>Las descargas de ${escapar(nombre)} están bloqueadas.</h1>`),
+});
+
+export const demasiadoRapido = (nombre: string): Pagina => ({
+  estado: 429,
+  html: documento('Santo y Seña', `<h1>Vas demasiado rápido en ${escapar(nombre)}. Espera un minuto.</h1>`),
+});
+
 export const errorInterno = (): Pagina => ({
   estado: 500,
   html: documento('Santo y Seña', '<h1>Algo falló en la puerta. Intenta de nuevo en un momento.</h1>'),

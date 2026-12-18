@@ -237,12 +237,12 @@ export class Entradas {
         const u = new URL(route.request().url());
         if (!esquemaPermitido(s, u, this.o.httpSinInternos)) return await route.abort('blockedbyclient');
         if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return await route.continue();
-        // cPanel, WHM y webmail: nunca, ni con permitirInternos (ni en un salto, abajo)
-        if (puertoProhibido(puertoDe(u.href))) return await route.abort('blockedbyclient');
-        if (s.permitirInternos) return await route.continue();
+        // con permitirInternos el destino puede ser esta maquina: nunca sus puertos de cPanel, WHM y webmail.
+        // Sin el, un sistema ajeno en esos puertos se admite (Ruling 28): lo que manda es que no sea este servidor
+        if (s.permitirInternos) return await (puertoProhibido(puertoDe(u.href)) ? route.abort('blockedbyclient') : route.continue());
         // solo el dominio del sistema y los `permitidos`: un tercero no se resuelve ni se pide
         // (cierra la revinculacion de DNS hacia direcciones internas desde dominios ajenos)
-        const ok = async (h: URL): Promise<boolean> => !puertoProhibido(puertoDe(h.href)) && hostPermitido(s, h.hostname) && (await permitido(h.hostname));
+        const ok = async (h: URL): Promise<boolean> => hostPermitido(s, h.hostname) && (await permitido(h.hostname));
         if (!(await ok(u))) return await route.abort('blockedbyclient');
         // Chromium no vuelve a enrutar las redirecciones que sigue solo: aqui se piden sin seguirlas
         // y cada destino se revisa antes de que el navegador lo toque.

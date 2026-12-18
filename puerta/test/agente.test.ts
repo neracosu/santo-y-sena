@@ -483,31 +483,40 @@ describe('puerta con autoridad: sistemas dinamicos', () => {
     expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
   });
 
-  it('un sistema del agente que apunta a este servidor no se registra (loopback, privada, IP propia, puertos 2083/2087/2096)', async () => {
+  it('un sistema del agente que apunta a este servidor no se registra en ningun puerto; uno ajeno en 2083/2087/2096 si (Ruling 28)', async () => {
     const m = await montar({ soloPruebas: { permitirInternos: false }, propias: ['93.184.216.34', '127.0.0.1'] }, { sinSistema: true });
     const malos = [
       'https://127.0.0.1/', 'https://localhost/', 'https://cpanel.localhost/', 'https://10.1.2.3/', 'https://[::1]/',
-      'https://169.254.169.254/', 'https://93.184.216.34/', 'https://panel.ejemplo.com:2083/', 'https://panel.ejemplo.com:2087/',
-      'https://panel.ejemplo.com:2096/', 'http://panel.ejemplo.com/',
+      'https://169.254.169.254/', 'https://93.184.216.34/', 'http://panel.ejemplo.com/', 'https://127.0.0.1:2083/',
+      'https://localhost:2087/', 'https://93.184.216.34:2096/', 'https://100.64.0.1:2083/', 'https://93.184.216.34:8443/',
     ];
     malos.forEach((inicio, i) => m.agente.ponerSistema(sistemaGuardado(`malo-${i}`, inicio), { usuario: 'u', clave: 'c' }));
-    m.agente.ponerSistema(sistemaGuardado('bueno', 'https://93.184.216.35/'), { usuario: 'u', clave: 'c' });
-    await hasta(() => m.puerta.origenes.sistema('bueno') !== undefined);
-    expect(m.puerta.origenes.ids()).toEqual(['bueno']);
+    const buenos = ['https://93.184.216.35/', 'https://panel.ejemplo.com:2083/', 'https://panel.ejemplo.com:2087/', 'https://93.184.216.35:2096/'];
+    buenos.forEach((inicio, i) => m.agente.ponerSistema(sistemaGuardado(`bueno-${i}`, inicio, { plantilla: i === 1 ? 'cpanel' : i === 2 ? 'whm' : null }), { usuario: 'u', clave: 'c' }));
+    await hasta(() => m.puerta.origenes.ids().length === buenos.length);
+    expect(m.puerta.origenes.ids().sort()).toEqual(buenos.map((_, i) => `bueno-${i}`));
   });
 
-  it('los puertos 2083, 2087 y 2096 se rechazan tambien en la configuracion fija y al conectar, aun con permitirInternos', async () => {
+  it('configuracion fija y conexion: un sistema ajeno en 2083/2087 se admite, este servidor en ningun puerto; con permitirInternos esos puertos nunca', async () => {
     const { crearPuerta: crear } = await import('../src/servidor.js');
     const dir = mkdtempSync(join(tmpdir(), 'puerta-'));
     const base = { dominio: DOMINIO, puerto: 0, secreto: new Uint8Array(32), fuente: { obtener: async () => ({ usuario: 'u', clave: 'c' }) }, chromium: '/no', dirCalce: DIR_CALCE, registro: join(dir, 'r.jsonl') };
-    await expect(crear({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'https://panel.ejemplo.com:2087/', alias: 'x' }] })).rejects.toThrow(/puerto/);
+    const ajena = await crear({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'https://panel.ejemplo.com:2087/', alias: 'x' }] });
+    await ajena.cerrar();
     await expect(crear({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'https://127.0.0.1/', alias: 'x' }] })).rejects.toThrow(/servidor/);
+    await expect(crear({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'https://127.0.0.1:2083/', alias: 'x' }] })).rejects.toThrow(/servidor/);
+    await expect(crear({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'http://127.0.0.1:2083/', alias: 'x', permitirInternos: true }] })).rejects.toThrow(/puerto/);
+    // al conectar: un nombre en 2083 que resuelve a una IP propia no se toca (sin red: el resolvedor de la prueba)
+    const propia: Sistema = { id: 'y', nombre: 'Y', inicio: 'https://panel.ejemplo.com:2083/', alias: 'y' };
+    const dp = salidaPara(propia, async () => ['93.184.216.34'], {}, ['93.184.216.34']);
     const s: Sistema = { id: 'x', nombre: 'X', inicio: 'http://127.0.0.1:2083/', alias: 'x', permitirInternos: true };
     const d = salidaPara(s);
     try {
+      await expect(request('https://panel.ejemplo.com:2083/', { dispatcher: dp })).rejects.toThrow(/Destino no permitido/);
       await expect(request('http://127.0.0.1:2083/', { dispatcher: d })).rejects.toThrow(/Destino no permitido/);
     } finally {
       await d.destroy();
+      await dp.destroy();
     }
   });
 

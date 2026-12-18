@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { Dispatcher } from 'undici';
 import { abrirVale, type SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
-import { ErrorAutoridad, type Autoridad, type EventoPuerta, type Vigentes } from './agente.js';
+import { ErrorAutoridad, SIN_AUTORIDAD, type Autoridad, type ClaseAviso, type EventoPuerta, type Vigentes } from './agente.js';
 import { atenderApi, falloApi, nuevoLimitadorApi } from './api.js';
 import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
@@ -17,6 +17,7 @@ import { atenderRaiz, CREACIONES_POR_MINUTO, Esperas, Limitador, type ContextoPo
 import { COOKIE_PASE, Pases } from './pases.js';
 import { EnVuelo, entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro, type LineaRegistro } from './registro.js';
+import { Aprobaciones, Ritmo, type Clase } from './reglas.js';
 import { canonica, direccionesPropias, inicioInadmisible, salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
 import { atenderUpgrade, ConexionesWs } from './ws.js';
@@ -45,7 +46,8 @@ export interface OpcionesPuerta {
   reverificarMs?: number; // cada cuanto un WebSocket vivo revisa su pase y su sesion (60 s por defecto)
   // SOLO PARA PRUEBAS: los sistemas del agente se registran con permitirInternos (sistemas de mentira en 127.0.0.1)
   // y otra espera entre sincronizaciones periodicas con el agente (30 s)
-  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number; esperaCuerpoMs?: number };
+  // y la espera de una aprobacion de ruta del dueño (60 s)
+  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number; esperaCuerpoMs?: number; esperaAprobacionMs?: number };
 }
 
 const RESINCRONIZAR_MS = 30_000;
@@ -78,6 +80,12 @@ export interface ContextoPuerta {
   salida(s: Sistema): Dispatcher; // salida hacia el sistema real (con sus reglas de SSRF y certificado)
   anotar(l: LineaRegistro): void; // una linea en el registro (peticiones, WebSocket, canjes, entradas, salidas)
   puedeReentrar(persona: string, idSistema: string): boolean; // techo de reentradas (cuenta la que autoriza)
+  // reglas dentro del sistema (reglas.ts): ritmo, aprobaciones de ruta vigentes y en espera, y los pedidos al agente
+  ritmo: Ritmo;
+  aprobaciones: Aprobaciones;
+  pedirRuta(persona: string, idSistema: string, metodo: string, ruta: string, clase: Clase): Promise<true | string>;
+  aviso(clase: ClaseAviso, idPersona?: string, idSistema?: string): void;
+  esperaAprobacionMs?: number;
 }
 
 export type { Acceso } from './reenvio.js';
@@ -297,8 +305,15 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     return r;
   };
 
+  const aprobaciones = new Aprobaciones(reloj);
   const contexto: ContextoPuerta = {
     origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
+    ritmo: new Ritmo(reloj),
+    aprobaciones,
+    pedirRuta: (persona, idSistema, metodo, ruta, clase) =>
+      autoridad ? autoridad.ruta(persona, idSistema, metodo, ruta, clase) : Promise.resolve(SIN_AUTORIDAD),
+    aviso: (clase, idPersona, idSistema) => autoridad?.aviso(clase, idPersona, idSistema),
+    ...(o.soloPruebas?.esperaAprobacionMs !== undefined ? { esperaAprobacionMs: o.soloPruebas.esperaAprobacionMs } : {}),
   };
 
   // el portal del dominio raiz y la API del telefono del miembro (13.5): solo con la autoridad del agente
@@ -320,6 +335,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     const f = { persona, ...(idSistema !== undefined ? { idSistema } : {}) };
     contexto.ws.cerrar(f);
     contexto.enVuelo.cerrar(f);
+    aprobaciones.olvidar(f);
     evento('corte', persona, idSistema ?? '');
   };
 
@@ -329,6 +345,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     sesiones.cerrarSistema(id);
     contexto.ws.cerrar({ idSistema: id });
     contexto.enVuelo.cerrar({ idSistema: id });
+    aprobaciones.olvidar({ idSistema: id });
   };
 
   // La lista nueva de sistemas: los quitados cierran todo lo suyo; un cambio de inicio o alias cierra las sesiones
@@ -345,7 +362,11 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         evento('corte', '', id);
         continue;
       }
-      if (JSON.stringify(viejo) !== JSON.stringify(nuevo)) soltarSalida(id, true);
+      if (JSON.stringify(viejo) !== JSON.stringify(nuevo)) {
+        soltarSalida(id, true);
+        // las aprobaciones de ruta eran para el sistema como estaba (sus reglas, su inicio)
+        aprobaciones.olvidar({ idSistema: id });
+      }
       if (viejo.inicio !== nuevo.inicio || viejo.alias !== nuevo.alias) {
         sesiones.cerrarSistema(id);
         contexto.ws.cerrar({ idSistema: id });

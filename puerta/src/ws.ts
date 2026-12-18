@@ -7,7 +7,8 @@ import { pipeline } from 'node:stream';
 import type { Dispatcher } from 'undici';
 import { haciaReal } from './cabeceras.js';
 import { origenDelSistema, paginaDeFallo } from './reenvio.js';
-import { rutaParaRegistro } from './registro.js';
+import { rutaParaRegistro, type ReglaRegistro } from './registro.js';
+import { antesDeReenviar, esperarAprobacion, ESPERA_APROBACION_MS, paginaDeRuta } from './reglas.js';
 import { autenticar, hostDe, prefijoReservado, type ContextoPuerta } from './servidor.js';
 import { mapaDe } from './traducir.js';
 
@@ -174,9 +175,13 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     // registro: una linea al abrir (o al rechazar un upgrade ya autenticado) y otra al cerrar
     const abierto = Date.now();
     const rutaReg = rutaParaRegistro(crudo);
+    let regla: ReglaRegistro | undefined; // la regla que intervino (reglas.ts)
     const linea = (evento: 'ws-abre' | 'ws-cierra', estado: number, bytes = 0): void => {
       try {
-        ctx.anotar({ t: new Date(abierto).toISOString(), persona, sistema: sistema.id, metodo: 'GET', ruta: rutaReg, estado, bytes, ms: Date.now() - abierto, evento });
+        ctx.anotar({
+          t: new Date(abierto).toISOString(), persona, sistema: sistema.id, metodo: 'GET', ruta: rutaReg, estado, bytes, ms: Date.now() - abierto, evento,
+          ...(regla !== undefined ? { regla } : {}),
+        });
       } catch {
         // sin registro antes que sin servicio
       }
@@ -195,6 +200,35 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     const soltar = liberar;
     socket.once('close', soltar);
 
+    // reglas dentro del sistema, como en HTTP: ritmo, clave en la consulta y rutas sensibles (la apertura espera la
+    // aprobacion del dueño; un corte, la suspension o la persona que se va la abortan y no se abre nada)
+    let rutaReal = crudo;
+    const g = sistema.guardado;
+    if (g) {
+      const v = antesDeReenviar(g, persona, 'GET', crudo, ctx.ritmo);
+      if (v.que === 'bloquea') {
+        regla = v.regla;
+        if (v.regla === 'ritmo' && ctx.ritmo.avisar(persona, sistema.id)) ctx.aviso('ritmo', persona, sistema.id);
+        return negar(v.pagina.estado);
+      }
+      if (v.que === 'pide') {
+        regla = v.regla;
+        if (!ctx.aprobaciones.vigente(persona, sistema.id, 'GET', v.ruta, v.clase)) {
+          const corte = new AbortController();
+          const abortar = (): void => corte.abort();
+          socket.once('close', abortar);
+          const espera = ctx.aprobaciones.pedir(persona, sistema.id, 'GET', v.ruta, v.clase, () => ctx.pedirRuta(persona, sistema.id, 'GET', v.ruta, v.clase));
+          const x = await esperarAprobacion(espera, ctx.esperaAprobacionMs ?? ESPERA_APROBACION_MS, corte.signal);
+          socket.off('close', abortar);
+          if (x === null || socket.destroyed) return;
+          if (ctx.suspendida(sistema.nombre)) return negar(503);
+          if (x !== true) return negar(paginaDeRuta(x, sistema.nombre).estado);
+        }
+        const q = crudo.indexOf('?');
+        rutaReal = v.ruta + (q < 0 ? '' : crudo.slice(q));
+      }
+    }
+
     // una sesion marcada caida (por una señal o por el pulso) vuelve a entrar aqui: pasa por el techo
     if (ctx.sesiones.porReentrar(persona, sistema.id) && !ctx.puedeReentrar(persona, sistema.id)) return negar(502);
     let sesion;
@@ -206,7 +240,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     }
     if (socket.destroyed) return;
 
-    const urlReal = origenReal + crudo;
+    const urlReal = origenReal + rutaReal;
     sesion.frasco.sincronizar(req.headers.cookie, urlReal);
     const cabeceras = haciaReal(req.headers, { mapa: mapaDe(ctx.origenes, sistema.id, esquema), origenReal, ua: sesion.ua, cookie: sesion.frasco.cabecera(urlReal) });
     delete cabeceras['accept-encoding'];
@@ -214,7 +248,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
 
     let real: Respuesta101 | { estado: number };
     try {
-      real = await abrirReal(ctx.salida(sistema), origenReal, crudo, cabeceras, socket);
+      real = await abrirReal(ctx.salida(sistema), origenReal, rutaReal, cabeceras, socket);
     } catch {
       return negar(502);
     }

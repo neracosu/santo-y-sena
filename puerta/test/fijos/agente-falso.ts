@@ -67,6 +67,10 @@ export class AgenteFalso implements Autoridad {
   vigentesFalla: string | null = null;
   /** respuesta de puerta.ruta */
   respuestaRuta: true | string = true;
+  /** si se pone, puerta.ruta espera esta promesa (para probar la espera de la aprobacion) */
+  esperaRuta: Promise<true | string> | null = null;
+  /** cada puerta.ruta recibida, con sus campos */
+  readonly rutas: Array<{ idPersona: string; idSistema: string; metodo: string; ruta: string; clase: 'sensible' | 'descarga' }> = [];
   readonly avisos: Array<{ clase: ClaseAviso; idPersona?: string; idSistema?: string }> = [];
   readonly resultados: Array<{ n: string; datos: unknown }> = [];
   /** cuantas veces se pidio cada operacion */
@@ -200,9 +204,11 @@ export class AgenteFalso implements Autoridad {
     return { ...c! };
   }
 
-  async ruta(): Promise<true | string> {
+  async ruta(idPersona: string, idSistema: string, metodo: string, ruta: string, clase: 'sensible' | 'descarga'): Promise<true | string> {
     this.contar('puerta.ruta');
+    this.rutas.push({ idPersona, idSistema, metodo, ruta, clase });
     if (!this.abierta) return 'boveda';
+    if (this.esperaRuta) return this.esperaRuta;
     return this.respuestaRuta;
   }
 
@@ -383,7 +389,7 @@ async function operar(a: AgenteFalso, p: PedidoPuerta): Promise<unknown> {
     case 'puerta.clave':
       return 'n' in p ? a.claveDePrueba(p.idSistema, p.n) : a.clave(p.idSistema, p.idPersona);
     case 'puerta.ruta': {
-      const r = await a.ruta();
+      const r = await a.ruta(p.idPersona, p.idSistema, p.metodo, p.ruta, p.clase);
       if (r !== true) rechazo(r);
       return {};
     }

@@ -27,6 +27,8 @@
 //                                  propio origen (el navegador manda `Origin: null`)
 //     POST /eco                    200 HTML con el texto `eco-recibido`; es la unica ruta que acepta `Origin: null`
 //                                  (un sitio real con no-referrer tambien lo recibe de su propio navegador)
+//     POST /cambiar-clave          200 HTML `clave-cambiada` (la puerta nunca deberia dejarlo pasar con un campo de clave)
+//     GET  /respaldo               un archivo (`content-disposition: attachment`) con RESPALDO repetido 1000 veces
 //     GET  /navega                 pagina cuyo script navega (`location.href`) a /latin1 del origen REAL, con la URL
 //                                  armada por partes para que nadie la traduzca antes de tiempo
 //   Rutas privadas (cookie `sesion` HttpOnly valida y token del path igual al de la sesion; si no, 302 a /):
@@ -85,6 +87,9 @@ export interface OpcionesPanel {
   lento?: 'cuelga' | 'corta';
   errorAlRechazar?: boolean;
 }
+
+/** Contenido de GET /respaldo (repetido 1000 veces): ni un trozo debe llegar si las descargas estan bloqueadas. */
+export const RESPALDO = 'CONTENIDO-DEL-RESPALDO;';
 
 export const USUARIO = 'admin';
 export const CLAVE = 'secreta';
@@ -325,6 +330,12 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
 </body></html>`, { 'referrer-policy': 'no-referrer' });
     }
     if (metodo === 'POST' && ruta === '/eco') return html(res, 200, '<!doctype html><p>eco-recibido</p>');
+    if (metodo === 'POST' && ruta === '/cambiar-clave') return html(res, 200, '<!doctype html><p>clave-cambiada</p>');
+    if (metodo === 'GET' && ruta === '/respaldo') {
+      res.writeHead(200, { 'content-type': 'application/gzip', 'content-disposition': 'attachment; filename="respaldo.tar.gz"' });
+      res.end(RESPALDO.repeat(1000));
+      return;
+    }
     if (metodo === 'GET' && ruta === '/navega') {
       const [, ip, pto] = /^http:\/\/([^:]+):(\d+)$/.exec(origen)!;
       return html(res, 200, `<!doctype html><html><body><p>navegando</p>

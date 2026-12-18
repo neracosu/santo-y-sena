@@ -734,7 +734,7 @@ describe('rondas de la revision', () => {
   });
 
   it('campos y agregar-web rechazan un inicio que apunta a este servidor, sin molestar a la puerta ni al telefono', async () => {
-    for (const inicio of ['https://localhost/', 'https://127.0.0.1/', 'https://[::1]/', 'https://10.1.2.3/', 'https://192.168.0.9/', 'https://169.254.1.1/', 'https://ejemplo.test:2083/', 'https://[::ffff:127.0.0.1]/', 'https://2130706433/']) {
+    for (const inicio of ['https://localhost/', 'https://127.0.0.1/', 'https://[::1]/', 'https://10.1.2.3/', 'https://192.168.0.9/', 'https://169.254.1.1/', 'https://127.0.0.1:2083/', 'https://[::ffff:127.0.0.1]/', 'https://2130706433/']) {
       expect(await panel.pedir({ op: 'campos', inicio }), inicio).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
       expect(await panel.pedir({ op: 'agregar-web', alias: 'x', inicio, usuario: 'u', clave: 'c' }), inicio).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
     }
