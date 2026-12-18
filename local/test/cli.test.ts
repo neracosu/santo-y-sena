@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import ssh2 from 'ssh2';
 import { Agente, type Ejecutores, type FlujoUso } from '../src/agente.js';
 import { abrirConFrase, opcionesArgon, type Entrada, type Contenido } from '../src/boveda.js';
-import { pedir } from '../src/protocolo.js';
+import { pedir, pedirPuerta as pedirPuertaCli } from '../src/protocolo.js';
 import { ejecutarHttp } from '../src/usos/http.js';
 import { ejecutarMysql } from '../src/usos/mysql.js';
 import { conexionFalsa } from './fijos/conexion-falsa.js';
@@ -22,6 +22,7 @@ import { ajustarGrupoSocket } from '../src/cli/agente.js';
 import { huellaSha256 } from '../src/cli/llave.js';
 import { EditorLinea } from '../src/cli/terminal.js';
 import { retransmiteStdin } from '../src/cli/uso.js';
+import { escuchar } from './fijos/escucha.js';
 
 const abrirBoveda = async (ruta: string, frase: string): Promise<Contenido> => (await abrirConFrase(ruta, frase)).contenido;
 
@@ -291,6 +292,68 @@ describe('estado', () => {
     const r = await correr(['estado']);
     expect(r.codigo).toBe(1);
     expect(r.error).toMatch(/No se pudo conectar con el agente/);
+  });
+});
+
+describe('puerta', () => {
+  it('sin puerta conectada dice que esta apagada y no muestra nada de personas', async () => {
+    await preparar();
+    const r = await correr(['puerta']);
+    expect(r.error).toBe('');
+    expect(r.codigo).toBe(0);
+    expect(r.salida).toMatch(/^Puerta: no conectada\.$/m);
+    expect(r.salida).toMatch(/^Personas: 0$/m);
+    expect(r.salida).toMatch(/^Jornada: ninguna$/m);
+  });
+
+  it('con la boveda bloqueada no inventa el numero de personas', async () => {
+    const r = await correr(['puerta']);
+    expect(r.codigo).toBe(0);
+    expect(r.salida).toMatch(/^Personas: desconocidas \(la bóveda está bloqueada\)$/m);
+  });
+
+  it('con la puerta conectada muestra dominio, personas y jornada, sin pedir frase', async () => {
+    await agente!.cerrar();
+    agente = new Agente({
+      rutas: {
+        estado: dir, boveda: join(dir, 'boveda.syb'), registro: join(dir, 'registro.jsonl'), socket: join(dir, 'a.sock'),
+        dispositivo: join(dir, 'dispositivo.json'), telefonos: join(dir, 'telefonos.json'), relevo: 'http://127.0.0.1:9',
+        socketPuerta: join(dir, 'puerta.sock'), firmaPuerta: join(dir, 'firma-puerta.json'), cortadas: join(dir, 'cortadas.json'),
+      },
+      ejecutores: ejecutoresPrueba(),
+    });
+    await agente.escuchar();
+    await preparar();
+    await pedirPuertaCli(join(dir, 'puerta.sock'), { op: 'puerta.hola', dominio: 'puerta.ejemplo.test' });
+    const l = await escuchar(join(dir, 'puerta.sock'));
+    try {
+      for (let i = 0; i < 100 && !agente.estadoPuerta.conectada; i++) await new Promise((r) => setTimeout(r, 25));
+      const r = await correr(['puerta']);
+      expect(r.hechas).toEqual([]);
+      expect(r.codigo).toBe(0);
+      expect(r.salida).toMatch(/^Puerta: conectada en puerta\.ejemplo\.test\.$/m);
+      expect(r.salida).toMatch(/^Personas: 0$/m);
+    } finally {
+      l.s.destroy();
+    }
+  });
+
+  it('el estado del agente trae puerta solo con conteos y dominio', async () => {
+    await preparar();
+    const e = (await pedir(join(dir, 'a.sock'), { op: 'estado' })) as { ok: true; datos: { puerta: Record<string, unknown> } };
+    expect(Object.keys(e.datos.puerta).sort()).toEqual(['conectada', 'dominio', 'jornada', 'personas']);
+    expect(e.datos.puerta).toEqual({ conectada: false, dominio: null, personas: 0, jornada: 0 });
+  });
+
+  it('rechaza argumentos sobrantes', async () => {
+    const r = await correr(['puerta', 'x']);
+    expect(r.codigo).toBe(2);
+    expect(r.error).toMatch(/Uso: santo puerta/);
+  });
+
+  it('la ayuda lo lista', async () => {
+    const r = await correr(['ayuda']);
+    expect(r.salida).toMatch(/santo puerta /);
   });
 });
 

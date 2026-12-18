@@ -752,7 +752,7 @@ export class Agente {
     switch (p.op) {
       case 'estado': {
         const pausa = this.aprob.enPausaHasta();
-        return ok({ ...this.estado(), telefonos: this.telefonos().length, pausaHasta: pausa === null ? null : new Date(pausa).toISOString() });
+        return ok({ ...this.estado(), telefonos: this.telefonos().length, pausaHasta: pausa === null ? null : new Date(pausa).toISOString(), puerta: await this.resumenPuerta() });
       }
       case 'lista':
         if (!this.entradas) return falla(MENSAJE_BLOQUEADA);
@@ -805,6 +805,21 @@ export class Agente {
 
   private bloqueaA(): number | null {
     return this.entradas !== null ? Math.min(this.desbloqueadaEn + BLOQUEO_TOTAL_MS, this.ultimoUso + BLOQUEO_INACTIVO_MS) : null;
+  }
+
+  // Lo de la puerta que muestra `santo puerta`: solo conteos y el dominio publico, nunca nombres ni ids. El numero de
+  // personas vive dentro de la boveda: con ella bloqueada (o ilegible) es null. La jornada ya la daba `estado`.
+  private async resumenPuerta(): Promise<{ conectada: boolean; dominio: string | null; personas: number | null; jornada: number }> {
+    const e = this.estadoPuerta;
+    let personas: number | null = null;
+    if (this.entradas !== null) {
+      try {
+        personas = (await this.puerta.personas()).length;
+      } catch {
+        personas = null;
+      }
+    }
+    return { conectada: e.conectada, dominio: e.dominio, personas, jornada: this.puerta.jornada().length };
   }
 
   private estado() {

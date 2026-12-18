@@ -420,3 +420,30 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
 ## Pendiente para la entrega 2
 
 - Lo que falte de la entrega 2 va en las tareas siguientes del plan.
+
+## El servicio (`bin/puerta.mjs`, `src/arranque.ts`)
+
+`node bin/puerta.mjs` (o `npm run servir`) arranca la puerta con el agente como autoridad. Lee **solo variables de
+entorno**; no acepta argumentos (un secreto en la línea de comandos lo ve `ps`).
+
+| Variable | Por defecto | Qué es |
+|---|---|---|
+| `PUERTA_DOMINIO` | (obligatoria) | el dominio de la puerta: minúsculas, sin esquema, sin ruta ni puerto |
+| `PUERTA_PUERTO` | `3060` | entero de 1 a 65535; escucha solo en `127.0.0.1` |
+| `PUERTA_SOCKET` | `/run/santo/puerta.sock` | el socket de la puerta del agente (§13.7) |
+| `PUERTA_ESTADO` | `/var/lib/santo-puerta` | carpeta del secreto y del registro (modo 700) |
+| `PUERTA_CHROMIUM` | `/usr/bin/chromium` | ejecutable de Chromium para las entradas |
+| `PUERTA_SANDBOX` | `1` | `1` deja el sandbox de Chromium; `0` lo quita (`--no-sandbox`). Las pruebas usan `0` |
+| `PUERTA_PROPIAS` | (vacía) | opcional: IP públicas de este servidor, separadas por comas. Con NAT la interfaz de red no las muestra y la puerta rechaza todo destino que sea este servidor; estas se suman a las de sus interfaces |
+
+- `<estado>/secreto`: 32 bytes al azar, modo `600`, creado la primera vez y reutilizado después (de él salen los
+  subdominios opacos: si cambia, cambian todos). Si existe con otro modo, no mide 32 bytes o es un enlace, el
+  arranque falla; nunca se regenera solo.
+- `<estado>`: si no existe se crea con modo `700`; si existe y tiene acceso de grupo u otros, el arranque falla.
+- `<estado>/registro.jsonl`: modo `600`. No lleva secretos. El panel del dueño lee de ahí sus últimas 50 filas
+  (evento `registro` del socket, §13.7), filtradas por persona o por sistema.
+- SIGTERM y SIGINT cierran limpio: las sesiones salen de los sistemas reales (6 s como máximo), se cierra Chromium
+  y se suelta el socket; si todo eso pasa de 20 s, el proceso sale igual con código 1. Un fallo de arranque sale
+  con código 2 y un mensaje en español.
+- Necesita lo construido: `npm run construir` (`dist/`), `node calce/construir.mjs` (`dist-calce/`) y `npm run construir`
+  en `nucleo/`. Si falta algo, el ejecutable lo dice y sale con 2.

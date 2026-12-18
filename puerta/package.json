@@ -7,7 +7,8 @@
   "scripts": {
     "test": "vitest run",
     "tipos": "tsc --noEmit",
-    "construir": "tsc -p tsconfig.build.json"
+    "construir": "tsc -p tsconfig.build.json",
+    "servir": "node bin/puerta.mjs"
   },
   "dependencies": {
     "@santo-y-sena/nucleo": "file:../nucleo",

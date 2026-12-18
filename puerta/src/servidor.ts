@@ -19,7 +19,7 @@ import * as paginas from './paginas.js';
 import { atenderRaiz, CREACIONES_POR_MINUTO, Esperas, Limitador, type ContextoPortal } from './portal.js';
 import { COOKIE_PASE, Pases } from './pases.js';
 import { EnVuelo, entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
-import { Registro, type LineaRegistro } from './registro.js';
+import { leerFilasDeRegistro, Registro, TOPE_FILAS_PANEL, type LineaRegistro } from './registro.js';
 import { Aprobaciones, Retenido, Ritmo, type Clase } from './reglas.js';
 import { canonica, direccionesPropias, inicioInadmisible, salidaPara, type Tiempos } from './salida.js';
 import { probarEntrada, Vigia } from './salud.js';
@@ -40,6 +40,8 @@ export interface OpcionesPuerta {
   autoridad?: Autoridad;
   propias?: string[]; // direcciones de este servidor; por defecto, las de sus interfaces al arrancar
   chromium: string;
+  // false (por defecto) lanza Chromium con --no-sandbox; true lo deja con su sandbox (el arranque del servicio lo pide)
+  sandbox?: boolean;
   dirCalce: string;
   registro: string; // ruta del JSONL
   esquema?: 'https' | 'http';
@@ -55,6 +57,10 @@ export interface OpcionesPuerta {
 }
 
 const RESINCRONIZAR_MS = 30_000;
+// los `datos` de la respuesta a `registro`: el r-panel entero mide a lo sumo 48 000 bytes y el sobre ocupa unos 60
+const TOPE_DATOS_REGISTRO = 47_000;
+const MENSAJE_REGISTRO_ILEGIBLE = 'No se pudo leer el registro de la puerta.';
+const MENSAJE_REGISTRO_OCUPADO = 'La puerta está ocupada leyendo el registro; intenta de nuevo en un momento.';
 // sin una sincronizacion buena en este tiempo, nada con pase se sirve (falla cerrado)
 const SIN_SINCRONIZAR_MS = 90_000;
 // un corte por evento vale hasta el proximo vigentes, y al menos lo que vive un vale
@@ -226,6 +232,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   const pases = new Pases({ reloj });
   const entradas = o.entradas ?? new Entradas({
     chromium: o.chromium,
+    ...(o.sandbox === true ? { sandbox: true } : {}),
     propias: delServidor,
     ...(o.resolver ? { resolver: o.resolver } : {}),
     ...(o.soloPruebas?.permitirInternos === true ? { internosDePrueba: true } : {}),
@@ -526,6 +533,41 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     })();
   };
 
+  // `registro` (13.3, 13.7): las ultimas filas del registro de la puerta (hasta 50), de una persona o de un sistema,
+  // las mas nuevas primero. Se contesta siempre (un archivo ilegible da una lista vacia con un mensaje fijo): el agente
+  // no se queda esperando. La respuesta cabe en el tope del `r-panel` del agente (48 000 bytes con su sobre): se
+  // quitan filas, las mas viejas primero. Las filas ya no llevan secretos y aqui no se les agrega ningun campo.
+  let registrosEnCurso = 0;
+  const atenderRegistro = (n: unknown, filtro: unknown): void => {
+    if (!autoridad || typeof n !== 'string' || n === '' || n.length > 64) return;
+    const contestar = (datos: unknown): Promise<void> => autoridad.resultado(n, datos).catch(() => undefined);
+    if (registrosEnCurso >= 2) {
+      void contestar({ ok: false, mensaje: MENSAJE_REGISTRO_OCUPADO, filas: [] });
+      return;
+    }
+    registrosEnCurso++;
+    void (async () => {
+      try {
+        const r = await leerFilasDeRegistro(o.registro, filtro);
+        if (!r.ok) return void (await contestar({ ok: false, mensaje: MENSAJE_REGISTRO_ILEGIBLE, filas: [] }));
+        const todas = r.filas.slice(0, TOPE_FILAS_PANEL);
+        const armar = (k: number): { ok: true; filas: LineaRegistro[] } => ({ ok: true, filas: todas.slice(0, k) });
+        const cabe = (k: number): boolean => Buffer.byteLength(JSON.stringify(armar(k))) <= TOPE_DATOS_REGISTRO;
+        // la mayor cantidad de filas (de las mas nuevas) que cabe
+        let lo = 0;
+        let hi = todas.length;
+        while (lo < hi) {
+          const m = Math.ceil((lo + hi) / 2);
+          if (cabe(m)) lo = m;
+          else hi = m - 1;
+        }
+        await contestar(armar(lo));
+      } finally {
+        registrosEnCurso--;
+      }
+    })();
+  };
+
   // `probar` (13.3, 13.7): entra sola a un sistema con la clave de prueba y abre 3 pantallas. La clave sale solo con
   // el `n` de este evento (un solo uso, 5 minutos): la puerta nunca la pide por su cuenta. La prueba toma un cupo de
   // sondeo, asi que las entradas de personas no esperan por ella.
@@ -593,8 +635,10 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       case 'probar':
         atenderProbar(e.n, e.idSistema);
         return;
+      case 'registro':
+        atenderRegistro(e.n, e.filtro);
+        return;
       default:
-        // registro lo atiende una tarea posterior; sin respuesta, el agente da «no respondio»
         return;
     }
   };

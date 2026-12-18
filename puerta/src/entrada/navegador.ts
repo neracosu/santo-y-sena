@@ -18,6 +18,7 @@ export type ResultadoEntrada =
 
 export interface OpcionesEntradas {
   chromium: string; // ruta del ejecutable
+  sandbox?: boolean; // true deja el sandbox de Chromium; por defecto se lanza con --no-sandbox
   simultaneas?: number; // por defecto 2
   tiempoMs?: number; // tope por entrada, por defecto 30 000
   // Solo para pruebas y observacion:
@@ -227,7 +228,7 @@ export class Entradas {
     const trabajo = (async (): Promise<R> => {
       const srv = await playwright.launchServer({
         executablePath: this.o.chromium,
-        args: ['--no-sandbox'],
+        args: this.o.sandbox === true ? [] : ['--no-sandbox'],
         handleSIGINT: false,
         handleSIGTERM: false,
         handleSIGHUP: false,

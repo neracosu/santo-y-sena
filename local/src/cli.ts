@@ -80,6 +80,8 @@ export async function principal(argv: string[], io: Io): Promise<number> {
         return await ops.estado(c);
       case 'registro':
         return await ops.registro(args, c);
+      case 'puerta':
+        return await ops.puerta(args, c);
       case 'emparejar':
         return await tels.emparejar(args, c);
       case 'dispositivos':

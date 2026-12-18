@@ -1,7 +1,7 @@
 // La puerta como cliente del agente (13.6, 13.7): el cliente NDJSON, los sistemas dinamicos, el vale firmado, los
 // cortes y las paginas de la autoridad. El agente es test/fijos/agente-falso.ts servido por un socket propio.
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { chmodSync, mkdtempSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { createServer as crearSocket, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -217,6 +217,7 @@ const entradas = {
 // ---- montaje: agente falso por socket, una puerta con autoridad y un sistema `a` ----
 
 interface Montaje {
+  dirRegistro: string;
   agente: AgenteFalso;
   socket: AgentePorSocket;
   ruta: string;
@@ -271,6 +272,7 @@ async function montar(extra: Partial<OpcionesPuerta> = {}, o: { sinSistema?: boo
   const http = new Agent({ keepAliveTimeout: 1000 });
   let sock = socket;
   const m: Montaje = {
+    dirRegistro: dir,
     agente,
     get socket() {
       return sock;
@@ -1102,6 +1104,75 @@ describe('Task 10: salir del sistema real, campos y ajustes con el agente', () =
       await panel.cerrar();
     }
   }, 60_000);
+
+  describe('{t:registro}', () => {
+    const fila = (i: number, persona: string, sistema: string, ruta = `/r${i}`) =>
+      ({ t: new Date(1_800_000_000_000 + i * 1000).toISOString(), persona, sistema, metodo: 'GET', ruta, estado: 200, bytes: 1, ms: 1 });
+    const registroDe = (m: Montaje): string => join(m.dirRegistro, 'registro.jsonl');
+    const contestado = async (m: Montaje, n: string): Promise<{ ok: boolean; filas: Array<Record<string, unknown>>; mensaje?: string }> => {
+      await hasta(() => m.agente.resultados.some((r) => r.n === n));
+      return m.agente.resultados.find((r) => r.n === n)!.datos as never;
+    };
+
+    it('filtra por persona y por sistema, mas nuevas primero, y contesta con puerta.resultado', async () => {
+      const m = await conEscucha(await montar());
+      for (let i = 0; i < 6; i++) m.puerta.contexto.anotar(fila(i, i % 2 ? 'ana' : 'beto', i < 3 ? 'a' : 'b'));
+      m.agente.emitir({ t: 'registro', n: 'n-reg-1', filtro: { limite: 50, persona: 'ana' } });
+      expect((await contestado(m, 'n-reg-1')).filas.map((f) => f.ruta)).toEqual(['/r5', '/r3', '/r1']);
+      m.agente.emitir({ t: 'registro', n: 'n-reg-2', filtro: { limite: 50, sistema: 'a' } });
+      const d = await contestado(m, 'n-reg-2');
+      expect(d.ok).toBe(true);
+      expect(d.filas.map((f) => f.ruta)).toEqual(['/r2', '/r1', '/r0']);
+      expect(Object.keys(d.filas[0]!).sort()).toEqual(['bytes', 'estado', 'metodo', 'ms', 'persona', 'ruta', 'sistema', 't']);
+    });
+
+    it('nunca pasa de 50 filas, aunque pidan 200', async () => {
+      const m = await conEscucha(await montar());
+      for (let i = 0; i < 80; i++) m.puerta.contexto.anotar(fila(i, 'ana', 'a'));
+      m.agente.emitir({ t: 'registro', n: 'n-reg-50', filtro: { limite: 200 } });
+      const d = await contestado(m, 'n-reg-50');
+      expect(d.filas).toHaveLength(50);
+      expect(d.filas[0]!.ruta).toBe('/r79');
+    });
+
+    it('recorta las filas mas viejas hasta que la respuesta quepa en 47 000 bytes', async () => {
+      const m = await conEscucha(await montar());
+      // 50 filas de ~1,4 KB: no caben en 47 000 con el sobre; las mas viejas son las que se van
+      for (let i = 0; i < 50; i++) m.puerta.contexto.anotar(fila(i, 'p'.repeat(400), 's'.repeat(400), `/${'x'.repeat(400)}${i}`));
+      m.agente.emitir({ t: 'registro', n: 'n-reg-cota', filtro: { limite: 50 } });
+      const d = await contestado(m, 'n-reg-cota');
+      expect(Buffer.byteLength(JSON.stringify(d))).toBeLessThanOrEqual(47_000);
+      expect(d.filas.length).toBeGreaterThan(10);
+      expect(d.filas.length).toBeLessThan(50);
+      expect(d.filas[0]!.ruta).toMatch(/49$/);
+      expect(String(d.filas.at(-1)!.ruta)).not.toMatch(/x0$/);
+    });
+
+    it('un registro ilegible contesta una lista vacia con un mensaje fijo, sin dejar al agente esperando', async () => {
+      const m = await conEscucha(await montar());
+      m.puerta.contexto.anotar(fila(0, 'ana', 'a'));
+      chmodSync(registroDe(m), 0o000);
+      try {
+        m.agente.emitir({ t: 'registro', n: 'n-reg-mal', filtro: { limite: 10 } });
+        const d = await contestado(m, 'n-reg-mal');
+        expect(d).toEqual({ ok: false, mensaje: 'No se pudo leer el registro de la puerta.', filas: [] });
+      } finally {
+        chmodSync(registroDe(m), 0o600);
+      }
+    });
+
+    it('un filtro raro da una lista vacia y un n raro se ignora', async () => {
+      const m = await conEscucha(await montar());
+      m.puerta.contexto.anotar(fila(0, 'ana', 'a'));
+      m.agente.emitir({ t: 'registro', n: 'n-reg-raro', filtro: { limite: 5, persona: 4 } as never });
+      expect((await contestado(m, 'n-reg-raro')).filas).toEqual([]);
+      const antes = m.agente.resultados.length;
+      m.agente.emitir({ t: 'registro', n: '', filtro: { limite: 5 } });
+      m.agente.emitir({ t: 'registro', n: 'x'.repeat(200), filtro: { limite: 5 } });
+      await espera(150);
+      expect(m.agente.resultados.length).toBe(antes);
+    });
+  });
 
   it('{t:campos}: sin sondeo contesta un error fijo; con 4 en curso, el quinto da «ocupada»; un n raro se ignora', async () => {
     let libera!: () => void;

@@ -1,0 +1,220 @@
+// El arranque del servicio de la puerta: lee SOLO variables de entorno (nunca argumentos: un secreto en la linea de
+// comandos lo ve `ps`), guarda el secreto de la instalacion, abre el registro y cierra limpio con SIGTERM/SIGINT.
+// bin/puerta.mjs es solo un envoltorio de `principal`.
+import { randomBytes } from 'node:crypto';
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { autoridadPorSocket } from './agente.js';
+import { direccionesPropias } from './salida.js';
+import { crearPuerta, PUERTO_DEFECTO } from './servidor.js';
+
+/** Tope total del cierre: las sesiones salen de los sistemas reales en 6 s como maximo; despues, Chromium y el resto. */
+export const TOPE_CIERRE_MS = 20_000;
+
+export const SOCKET_DEFECTO = '/run/santo/puerta.sock';
+export const ESTADO_DEFECTO = '/var/lib/santo-puerta';
+export const CHROMIUM_DEFECTO = '/usr/bin/chromium';
+
+export interface OpcionesArranque {
+  dominio: string;
+  puerto: number;
+  socket: string;
+  estado: string;
+  chromium: string;
+  /** true (por defecto) deja el sandbox de Chromium; 0 en PUERTA_SANDBOX lo quita (--no-sandbox) */
+  sandbox: boolean;
+  /** direcciones publicas de este servidor que la interfaz de red no muestra (NAT); se suman a las de sus interfaces */
+  propias: string[];
+}
+
+/** Un fallo de arranque con un mensaje pensado para quien opera el servicio (sale con codigo 2). */
+export class ErrorArranque extends Error {
+  constructor(mensaje: string) {
+    super(mensaje);
+    this.name = 'ErrorArranque';
+  }
+}
+
+const ETIQUETA = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+function dominioValido(d: string): boolean {
+  if (d.length > 253) return false;
+  const etiquetas = d.split('.');
+  if (etiquetas.length < 2 || !etiquetas.every((e) => ETIQUETA.test(e))) return false;
+  return /^[a-z]{2,}$/.test(etiquetas[etiquetas.length - 1]!); // una IP no es un dominio
+}
+
+const rutaDe = (env: NodeJS.ProcessEnv, nombre: string, defecto: string): string => {
+  const v = env[nombre];
+  if (v === undefined) return defecto;
+  if (!isAbsolute(v) || /[\0\r\n]/.test(v)) throw new ErrorArranque(`${nombre} debe ser una ruta absoluta.`);
+  return v;
+};
+
+/** La configuracion desde las variables de entorno. Los valores por defecto se comprueban como texto, sin arrancar. */
+export function configDeEntorno(env: NodeJS.ProcessEnv): OpcionesArranque {
+  const dominio = env.PUERTA_DOMINIO;
+  if (dominio === undefined || dominio === '') throw new ErrorArranque('Falta PUERTA_DOMINIO: el dominio de la puerta (por ejemplo puerta.ejemplo.com).');
+  if (!dominioValido(dominio)) throw new ErrorArranque('PUERTA_DOMINIO no es un dominio válido: minúsculas, sin esquema, sin ruta ni puerto.');
+  let puerto = PUERTO_DEFECTO;
+  if (env.PUERTA_PUERTO !== undefined) {
+    puerto = /^[0-9]{1,5}$/.test(env.PUERTA_PUERTO) ? Number(env.PUERTA_PUERTO) : 0;
+    if (puerto < 1 || puerto > 65535) throw new ErrorArranque('PUERTA_PUERTO debe ser un entero entre 1 y 65535.');
+  }
+  let sandbox = true;
+  if (env.PUERTA_SANDBOX !== undefined) {
+    if (env.PUERTA_SANDBOX !== '1' && env.PUERTA_SANDBOX !== '0') throw new ErrorArranque('PUERTA_SANDBOX debe ser 1 o 0.');
+    sandbox = env.PUERTA_SANDBOX === '1';
+  }
+  let propias: string[] = [];
+  if (env.PUERTA_PROPIAS !== undefined && env.PUERTA_PROPIAS !== '') {
+    propias = env.PUERTA_PROPIAS.split(',').map((x) => x.trim());
+    if (!propias.every((x) => isIP(x) !== 0)) throw new ErrorArranque('PUERTA_PROPIAS debe ser una lista de direcciones IP separadas por comas.');
+  }
+  return {
+    dominio,
+    puerto,
+    socket: rutaDe(env, 'PUERTA_SOCKET', SOCKET_DEFECTO),
+    estado: rutaDe(env, 'PUERTA_ESTADO', ESTADO_DEFECTO),
+    chromium: rutaDe(env, 'PUERTA_CHROMIUM', CHROMIUM_DEFECTO),
+    sandbox,
+    propias,
+  };
+}
+
+/** Crea la carpeta de estado con modo 700; si existe, tiene que ser una carpeta tuya sin acceso de grupo ni de otros. */
+export function prepararEstado(estado: string): void {
+  let st = (() => {
+    try {
+      return lstatSync(estado);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new ErrorArranque(`No se pudo revisar la carpeta de estado ${estado}.`);
+    }
+  })();
+  if (st === null) {
+    try {
+      mkdirSync(estado, { recursive: true, mode: 0o700 });
+      st = lstatSync(estado);
+    } catch {
+      throw new ErrorArranque(`No se pudo crear la carpeta de estado ${estado}.`);
+    }
+  }
+  if (!st.isDirectory()) throw new ErrorArranque(`La ruta de estado ${estado} no es una carpeta.`);
+  if (st.uid !== process.getuid!()) throw new ErrorArranque(`La carpeta de estado ${estado} no es de este usuario.`);
+  if ((st.mode & 0o077) !== 0) throw new ErrorArranque(`La carpeta de estado ${estado} tiene acceso de grupo u otros: debe tener permisos 700.`);
+}
+
+/** El secreto de la instalacion (32 bytes, modo 600): se crea la primera vez y despues se reutiliza. */
+export function leerOCrearSecreto(estado: string): Uint8Array {
+  const ruta = join(estado, 'secreto');
+  const abrir = (): number => {
+    try {
+      return openSync(ruta, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (e) {
+      const c = (e as NodeJS.ErrnoException).code;
+      if (c === 'ELOOP') throw new ErrorArranque('El secreto de la puerta es un enlace: no se usa.');
+      throw e;
+    }
+  };
+  let fd: number;
+  try {
+    fd = abrir();
+  } catch (e) {
+    if (e instanceof ErrorArranque) throw e;
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new ErrorArranque('No se pudo abrir el secreto de la puerta.');
+    try {
+      writeFileSync(ruta, randomBytes(32), { flag: 'wx', mode: 0o600 });
+    } catch (e2) {
+      if ((e2 as NodeJS.ErrnoException).code !== 'EEXIST') throw new ErrorArranque('No se pudo crear el secreto de la puerta.');
+    }
+    try {
+      fd = abrir();
+    } catch (e3) {
+      if (e3 instanceof ErrorArranque) throw e3;
+      throw new ErrorArranque('No se pudo abrir el secreto de la puerta.');
+    }
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new ErrorArranque('El secreto de la puerta no es un archivo.');
+    if ((st.mode & 0o077) !== 0) throw new ErrorArranque('El secreto de la puerta tiene permisos demasiado abiertos: debe ser 600.');
+    if (st.size !== 32) throw new ErrorArranque('El secreto de la puerta debe medir 32 bytes; no se regenera solo (cambiaría todos los subdominios).');
+    const b = Buffer.alloc(32);
+    if (readSync(fd, b, 0, 32, 0) !== 32) throw new ErrorArranque('No se pudo leer el secreto de la puerta.');
+    return new Uint8Array(b);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Corre `cerrar` con un tope total: sale con 0 si cierra bien, y con 1 si falla o se acaba el tiempo. */
+export async function cerrarConTope(cerrar: () => Promise<void>, topeMs: number, salir: (codigo: number) => void): Promise<void> {
+  let reloj: NodeJS.Timeout | undefined;
+  const tope = new Promise<'tope'>((res) => {
+    reloj = setTimeout(() => res('tope'), topeMs);
+  });
+  const r = await Promise.race([cerrar().then(() => 'ok' as const, () => 'mal' as const), tope]);
+  clearTimeout(reloj);
+  salir(r === 'ok' ? 0 : 1);
+}
+
+export interface ExtrasArranque {
+  /** donde esta el calce construido (por defecto el de al lado de este archivo, `../dist-calce`) */
+  dirCalce?: string;
+}
+
+/** Arranca la puerta con la configuracion dada. Lanza ErrorArranque con un mensaje claro si falta algo. */
+export async function arrancar(c: OpcionesArranque, x: ExtrasArranque = {}): Promise<Awaited<ReturnType<typeof crearPuerta>>> {
+  try {
+    accessSync(c.chromium, constants.X_OK);
+  } catch {
+    throw new ErrorArranque(`No se encontró Chromium en ${c.chromium} (PUERTA_CHROMIUM): instálalo o indica su ruta.`);
+  }
+  const dirCalce = x.dirCalce ?? fileURLToPath(new URL('../dist-calce', import.meta.url));
+  if (!existsSync(join(dirCalce, 'calce.js')) || !existsSync(join(dirCalce, 'HASH'))) {
+    throw new ErrorArranque(`Falta el calce construido en ${dirCalce}: corre «node calce/construir.mjs» en puerta/.`);
+  }
+  prepararEstado(c.estado);
+  const secreto = leerOCrearSecreto(c.estado);
+  try {
+    return await crearPuerta({
+      dominio: c.dominio,
+      puerto: c.puerto,
+      secreto,
+      autoridad: autoridadPorSocket(c.socket),
+      propias: [...new Set([...direccionesPropias(), ...c.propias])],
+      chromium: c.chromium,
+      ...(c.sandbox ? { sandbox: true } : {}),
+      dirCalce,
+      registro: join(c.estado, 'registro.jsonl'),
+    });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new ErrorArranque(`El puerto ${c.puerto} ya está en uso.`);
+    throw new ErrorArranque(`No se pudo arrancar la puerta: ${e instanceof Error ? e.message : 'error desconocido'}.`);
+  }
+}
+
+/** Lo que corre bin/puerta.mjs: configura, arranca y cierra limpio con SIGTERM o SIGINT. Un fallo de arranque sale con 2. */
+export async function principal(env: NodeJS.ProcessEnv, x: ExtrasArranque = {}): Promise<void> {
+  let puerta: Awaited<ReturnType<typeof arrancar>>;
+  let c: OpcionesArranque;
+  try {
+    c = configDeEntorno(env);
+    puerta = await arrancar(c, x);
+  } catch (e) {
+    process.stderr.write(`${e instanceof ErrorArranque ? e.message : 'No se pudo arrancar la puerta.'}\n`);
+    process.exit(2);
+  }
+  // Chromium se lanza sin manejar señales: hay que cerrar la puerta (y sus navegadores) antes de salir
+  let cerrando = false;
+  for (const senal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(senal, () => {
+      if (cerrando) return;
+      cerrando = true;
+      void cerrarConTope(() => puerta.cerrar(), TOPE_CIERRE_MS, (codigo) => process.exit(codigo));
+    });
+  }
+  process.stdout.write(`Puerta escuchando en 127.0.0.1:${puerta.puerto} (${c.dominio}).\n`);
+}

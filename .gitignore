@@ -5,3 +5,4 @@ dist/
 local/test/fijos/.envoltura-*
 local/test/fijos/.mysql-real-*
 dist-calce/
+puerta/test/fijos/.arranque-*

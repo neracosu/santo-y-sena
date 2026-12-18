@@ -1127,6 +1127,10 @@ acepta por `/run/santo/agente.sock`, y ninguna operación de la 1a ni de la 1b s
   una sola vez y vale 5 minutos, con la bóveda abierta. Un `n` desconocido, usado, vencido, de otro sistema o de otro
   tipo de evento recibe el rechazo fijo `sin-acceso`; con la bóveda bloqueada, `boveda` y el `n` no se gasta. Los `n` de
   una conexión `escuchar` que se cierra o se reemplaza dejan de valer. Anota la misma fila de registro.
+- La respuesta a un evento `registro {n, filtro}` va por `puerta.resultado {n, datos}` con `datos = {ok: true, filas}`: las
+  últimas filas del registro de la puerta (hasta 50, las más nuevas primero), de la persona o del sistema del `filtro`,
+  recortadas por las más viejas hasta que `datos` mida a lo sumo 47 000 bytes. Con el registro ilegible, `{ok: false,
+  mensaje, filas: []}`: la puerta siempre contesta. Las filas no llevan secretos (§12).
 - Un `puerta.clave` sin jornada crea, una sola vez y sujeta a la antifatiga, una solicitud `jornada` con todos los
   sistemas que tengan alguna persona, y responde `jornada` sin esperar. Cada `puerta.clave` aceptada anota una fila
   en el registro del agente (`uso: 'web'`, `origen: 'puerta'`).

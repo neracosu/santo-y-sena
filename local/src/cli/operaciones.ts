@@ -87,6 +87,7 @@ type Estado = {
   secretosCortos: string[];
   creada?: string | null;
   pausaHasta?: string | null;
+  puerta?: { conectada: boolean; dominio: string | null; personas: number | null; jornada: number };
 };
 
 export async function estado(io: IoCompleta): Promise<number> {
@@ -121,5 +122,16 @@ export async function registro(args: string[], io: IoCompleta): Promise<number> 
   for (const f of filas) {
     linea(io.salida, `${hora(f.hora)}  ${f.alias}  ${f.uso}  ${f.destino || '-'}  código ${f.codigo ?? '-'}  ${f.origen}  ${f.resultado}`);
   }
+  return 0;
+}
+
+// Solo lectura y sin frase: lo mismo que ya da `estado`, mas dos conteos (sin nombres ni ids).
+export async function puerta(args: string[], io: IoCompleta): Promise<number> {
+  if (args.length > 0) throw new ErrorCli('Uso: santo puerta', 2);
+  const p = ((await pedirOk({ op: 'estado' })) as Estado).puerta;
+  if (!p || !p.conectada) linea(io.salida, 'Puerta: no conectada.');
+  else linea(io.salida, `Puerta: conectada${p.dominio ? ` en ${p.dominio}` : ''}.`);
+  linea(io.salida, p?.personas == null ? 'Personas: desconocidas (la bóveda está bloqueada)' : `Personas: ${p.personas}`);
+  linea(io.salida, !p || p.jornada === 0 ? 'Jornada: ninguna' : `Jornada: ${p.jornada} sistema${p.jornada === 1 ? '' : 's'} con permiso vigente`);
   return 0;
 }
