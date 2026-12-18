@@ -92,3 +92,71 @@ entradas reales con Chromium (el de la puerta; se limita a una a la vez, así qu
   y en `document.cookie` de las páginas abiertas; exige cero lecturas fallidas, cero `pageerror` y cero violaciones
   de CSP (texto de consola y evento `securitypolicyviolation`). «Salir» baja `sesiones.activas()` en uno (la
   puerta suelta su lado; el sistema real no se avisa y su sesión vence sola).
+
+# El equipo entra por la puerta (de punta a punta)
+
+`test/equipo.test.ts` junta todo: el **agente** (`local/src`, con sus dos sockets en un directorio temporal: el suyo y
+el de la puerta), el **relevo** (`relevo/src`, con `origenPuerta` para que la CSP de la app deje hablar con la
+puerta), la **PWA construida**, la **puerta** (`puerta/src`, con `autoridadPorSocket` sobre el socket de la puerta del
+agente) y un **panel de mentira** (`panelClasico`) como sistema real. Un solo Chromium con tres contextos: el
+teléfono del dueño (autenticador virtual con PRF), el teléfono de Ana (autenticador virtual sin PRF) y una
+computadora sin autenticador.
+
+```
+cd pwa && node construir.mjs              # la app construida (pwa/dist)
+cd ../puerta && node calce/construir.mjs  # el calce construido (dist-calce/)
+cd ../e2e && npm ci && npm run test:equipo
+```
+
+Tarda de 60 a 150 s según la carga del servidor (el límite que la prueba se pone es 180 s desde `beforeAll`).
+
+## Qué recorre (un solo `describe`, en orden)
+
+1. El dueño empareja su teléfono (como `telefono.test.ts`) y abre la bóveda: `santo desbloquear` sin frase, aprobado
+   con la huella.
+2. Desde el panel agrega el sistema («Sistemas» → «Agregar un sistema») y aprueba las dos solicitudes: «Guardar
+   «web-panel-de-pruebas»» (la credencial `web`) y «Guardar el sistema «Panel de pruebas»». El sistema llega a la
+   puerta por el socket.
+3. Invita a «Ana»: el teléfono de Ana abre el enlace `#m=…`, crea su llave y muestra el código; el dueño ve «Dar de
+   alta a Ana» con el mismo código y aprueba; el teléfono de Ana queda como miembro.
+4. El dueño le da el sistema a Ana («Cambiar el acceso de Ana») y aprueba.
+5. La computadora abre `https://puerta.test/` y ve el QR. Ana «escanea»: la prueba lee el `idEntrada` de la cookie
+   `__Host-sys-espera` de la computadora (el mismo que va en el QR) y abre `…/app/#e=<id>` en el teléfono de Ana.
+   La computadora pasa a mostrar el número; Ana toca el que coincide de sus tres botones. La computadora ve «Tus
+   sistemas», entra a «Panel de pruebas», recibe «Falta el permiso de hoy…» y al dueño le llega «Permiso de hoy para
+   la puerta»; lo aprueba y la computadora queda dentro del panel. La puerta entró con la clave que el dueño guardó,
+   sacada de la bóveda por el socket de la puerta.
+6. Barrido de fugas sobre lo que vio la computadora: la clave (con todas las formas de `puerta/src/entrada/fuga.ts`)
+   y los valores de la cookie de sesión real, en todas las cabeceras y cuerpos de texto, en las tramas de WebSocket,
+   en las cookies del contexto y en `document.cookie`.
+7. `POST /cambiar-clave` con un campo de clave desde la computadora → 403 «Panel de pruebas: cambiar la clave o el
+   correo no se puede desde la puerta.»; el panel no ve la petición.
+8. El dueño toca «Cortar ahora» y confirma «Cortar»: la siguiente petición de la computadora vuelve al portal (y no
+   llega al panel).
+9. Ana intenta entrar otra vez: su teléfono dice «Tu acceso fue cortado. Habla con quien administra tu equipo.»
+10. Sin errores de consola, de página ni violaciones de CSP en los tres contextos (el barrido se repite al final).
+
+## Lo que la prueba arma a propósito
+
+- **Nombres y certificado:** `test/tls-global.ts` (la preparación global de vitest) genera un certificado propio de un
+  día para `santoysena.app`, `puerta.test`, `*.puerta.test` y `panel.sistema.test`, y lo deja como raíz de confianza
+  de los procesos de prueba (`NODE_EXTRA_CA_CERTS`, que Node solo lee al arrancar). Chromium arranca con
+  `--host-resolver-rules` hacia tres terminadores TLS (`test/comun.ts`) y `--ignore-certificate-errors-spki-list`.
+  La app corre en su origen de verdad (`https://santoysena.app`), así que el CORS de la puerta y el enlace del QR
+  quedan como en producción.
+- **El sistema real tiene un nombre, no una IP:** el agente (y la app) solo admiten sistemas `https://` que no
+  apunten a este servidor, así que el panel de mentira va detrás de un terminador TLS en
+  `https://panel.sistema.test:<puerto>/` (opción `origenPublico` del panel). La puerta lo resuelve a `127.0.0.1` con
+  su opción `resolver` y lo deja conectar con `soloPruebas.permitirInternos`.
+- **La entrada al panel no usa el Chromium de la puerta:** ese Chromium no puede resolver `panel.sistema.test` ni
+  confiar en su certificado. La prueba le pasa a la puerta una entrada (`entradas`) que hace lo mismo que el
+  formulario del panel (`POST /login` por https) con la clave que la puerta recibió del agente, y devuelve sus
+  cookies; la prueba diaria de salud que ordena el agente entra igual y se anota aparte. La entrada con Chromium
+  real ya la recorre `puerta.test.ts`.
+- **Una sola IP:** el agente y los dos teléfonos le dejan mensajes al relevo desde `127.0.0.1`; el tope de 30 por
+  minuto y por IP del relevo (pensado para teléfonos con IP propia) se sube en esta prueba.
+- **Consola:** Chromium anota en la consola «Failed to load resource» por cada respuesta 4xx/5xx; la prueba los separa
+  y solo admite los que provoca a propósito: el 403 de la API al abrir la entrada de Ana cortada, el 503 de «Falta el
+  permiso de hoy», el 403 del cambio de clave y el 404 del `favicon.ico` que Chromium pide solo y el panel no tiene.
+- **Ruido conocido:** Node avisa `MaxListenersExceededWarning` (11 oyentes de `close` en una respuesta) desde el
+  `pipeline` de `puerta/src/reenvio.ts`: son los oyentes fijos de una respuesta reescrita, no crecen con el uso.

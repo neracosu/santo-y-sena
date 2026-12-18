@@ -3,8 +3,62 @@
 Proxy inverso que deja usar un sistema web sin que la contraseña ni la cookie de sesión real lleguen al
 navegador de la persona. Licencia AGPL-3.0-only.
 
-Estado: entrega 1 en construcción. Reglas y valores del pase, el vale y los subdominios en
-`../protocolo/ESPECIFICACION.md` (sección 12).
+Estado: entregas 1 y 2 construidas y probadas de punta a punta (rama `puerta-entrega-2`, 18/12/2026). **No está
+instalada ni unida a `main`.** Reglas y valores del pase, el vale y los subdominios en
+`../protocolo/ESPECIFICACION.md` (sección 12); personas, sistemas, entradas y el socket del agente, en la sección 13.
+
+## De punta a punta, en palabras simples
+
+Lo recorre `../e2e/test/equipo.test.ts` con el agente, el relevo, la app y la puerta reales:
+
+1. **El dueño** empareja su teléfono (`santo emparejar`) y abre la bóveda con la huella.
+2. **Agrega un sistema** desde la app («Sistemas» → «Agregar un sistema»): nombre, dirección `https://`, usuario y
+   clave. Son dos huellas: una guarda la clave en la bóveda (credencial `web`) y otra crea el sistema que la usa. La
+   clave viaja sellada al agente y no se queda en el teléfono. El agente avisa a la puerta y el sistema queda
+   atendido en un subdominio opaco (`p-` y 10 cifras hex) sin reiniciar nada.
+3. **Invita a una persona** («Equipo» → «Invitar a alguien»): sale un enlace `…/app/#m=…` que la persona abre en su
+   teléfono. Ahí crea su propia llave (una passkey sin PRF, que solo prueba quién es) y ve un código de 6 dígitos.
+   Al dueño le llega «Dar de alta a …» con el mismo código: lo aprueba solo si coinciden.
+4. **Le da un sistema** (la persona → marcar el sistema → «Guardar los cambios», con huella).
+5. **La persona entra desde una computadora:** abre el dominio de la puerta y ve un QR. Lo escanea con su teléfono,
+   la computadora pasa a mostrar un número de dos cifras y el teléfono tres botones: toca el que coincide y pone su
+   huella. La computadora ve «Tus sistemas» y elige uno. La primera entrada del día le pide al dueño el «Permiso de
+   hoy para la puerta»; con eso la puerta saca la clave de la bóveda, entra al sistema y la persona queda adentro.
+   Su navegador solo tiene el pase de la puerta: ni la clave ni la cookie de sesión real.
+6. **Adentro**, la puerta aplica las reglas: por ejemplo, un formulario con un campo de clave da «…: cambiar la clave
+   o el correo no se puede desde la puerta» y no llega al sistema.
+7. **El dueño corta** («Cortar ahora» → «¿Cortar a … ahora?» → «Cortar», sin huella: quitar no la pide). La
+   siguiente petición de la computadora vuelve al portal, y si la persona intenta entrar otra vez su teléfono dice
+   «Tu acceso fue cortado. Habla con quien administra tu equipo.» Devolver el acceso sí pide huella.
+
+## Qué puede y qué no puede sacar la persona (diseño 5.8)
+
+- **Nunca:** la contraseña ni la cookie de sesión real. Las tiene la puerta, no su navegador.
+- **Sí, pero vale poco:** el pase de la puerta (dura minutos, va atado a su IP y se revoca al cortar) y los datos que
+  el propio sistema deja en el navegador, como en el sitio real. Si el sistema solo acepta la IP de la puerta, esos
+  datos sacados de ahí no sirven.
+- **Siempre:** lo que ve en la pantalla. Copiarlo a mano es lento y queda en el registro, pero no es imposible.
+
+## Huecos y límites vigentes (resumen)
+
+El detalle está en cada sección de abajo; aquí, todos juntos:
+
+- **Inspección de cuerpos:** las reglas leen a lo sumo los primeros **256 KiB** de un cuerpo; lo que venga después
+  no se mira (ver «Reglas dentro del sistema» para lo que se rechaza por eso).
+- **Tachado de la clave en las respuestas:** no cubre cuerpos binarios, mensajes de WebSocket, la clave escrita como
+  entidades HTML o `\uXXXX`, ni claves de **menos de 6 caracteres** (con menos daría falsos positivos en todo texto).
+- **Escalón 4 (la persona pasa el CAPTCHA):** antes de entrar, la persona puede mandar la ficha a cualquier ruta del
+  origen exacto en un campo con nombre de clave; un CAPTCHA mal escrito cuenta como entrada fallida (espera
+  creciente y aviso `entrada-fallida`), porque la puerta no sabe si falló la clave o el CAPTCHA.
+- **Prueba diaria de salud:** la ordena el agente (no la puerta por su cuenta); los sistemas con entrada de la
+  persona no se prueban solos.
+- **Firefox:** sin Navigation API, las navegaciones por script hacia el origen real no se traducen en el calce.
+- **Revinculación de DNS en el Chromium de la entrada (heredado de la entrega 1):** cada pedido se revisa con una
+  resolución de DNS propia antes de que Playwright lo haga con la suya: un dominio de sistema (o de sus
+  `permitidos`) que cambie su DNS entre las dos podría llevar ese pedido a otra dirección. (El sandbox de Chromium:
+  el servicio lo deja puesto, `PUERTA_SANDBOX=1`; las pruebas lo quitan.)
+- Los demás huecos de la entrega 1 (cookies con `Domain=<dominio de la puerta>`, el primer WebSocket a un origen
+  hermano) siguen como se describen abajo.
 
 - `npm test` corre las pruebas; `npm run tipos` revisa los tipos; `npm run construir` compila a `dist/`.
 - `test/fijos/sistemas.ts` trae los «sistemas de mentira» contra los que se prueba todo. Las pruebas nunca
@@ -417,9 +471,13 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
   una cookie legible homónima; también permite llenar de cookies a los demás («bomba de cookies»). Es la
   consecuencia aceptada de dejar fuera la Public Suffix List para el dominio de la puerta.
 
-## Pendiente para la entrega 2
+## Lo que falta (con Neri)
 
-- Lo que falte de la entrega 2 va en las tareas siguientes del plan.
+- Comprar el dominio de la puerta y apuntar el DNS comodín.
+- Instalar con root (`instalar.sh --puerta <dominio>`), el host virtual de Apache y el certificado comodín
+  (`instalar/`; nada de eso se ha corrido).
+- Emparejar el teléfono real, dar de alta a una persona real y entrar desde un iPhone y un Android.
+- La campaña con sistemas reales en un servidor de pruebas aparte (`campana/`), y su informe de medidas.
 
 ## El servicio (`bin/puerta.mjs`, `src/arranque.ts`)
 

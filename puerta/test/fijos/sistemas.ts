@@ -95,6 +95,8 @@ export interface OpcionesPanel {
   errorAlRechazar?: boolean;
   ecoAlRechazar?: boolean;
   raro?: boolean | 'cpanel'; // `panelRaro`: el formulario no tiene <input> ni campo de clave (textareas y un enlace con JavaScript)
+  // detras de un terminador TLS (e2e/test/equipo.test.ts): el panel se enlaza y se compara (Host, Origin) con este origen
+  origenPublico?: string;
 }
 
 /** Contenido de GET /respaldo (repetido 1000 veces): ni un trozo debe llegar si las descargas estan bloqueadas. */
@@ -406,9 +408,9 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
   });
 
   const puerto = await escuchar(servidor);
-  host = `127.0.0.1:${puerto}`;
-  origen = `http://${host}`;
-  return { url: origen, vistos, cerrar: () => cerrarServidor(servidor) };
+  host = opts.origenPublico ? new URL(opts.origenPublico).host : `127.0.0.1:${puerto}`;
+  origen = opts.origenPublico ? new URL(opts.origenPublico).origin : `http://${host}`;
+  return { url: `http://127.0.0.1:${puerto}`, vistos, cerrar: () => cerrarServidor(servidor) };
 }
 
 // ---------------------------------------------------------------------------------------------

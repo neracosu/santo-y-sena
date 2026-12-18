@@ -1,12 +1,11 @@
 // La puerta con un navegador real: crearPuerta (puerta/src) delante de sistemas de mentira, con un
 // terminador TLS minimo (como Apache) y subdominios comodin opacos *.puerta.test. Ver LEEME.md.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { createHash, createPublicKey, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { request as pedirHttp } from 'node:http';
-import { createServer as crearHttps, type Server as ServidorHttps } from 'node:https';
-import { connect, type AddressInfo } from 'node:net';
+import type { Server as ServidorHttps } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page, type Response } from 'playwright-core';
@@ -15,6 +14,7 @@ import { crearPuerta } from '../../puerta/src/servidor.js';
 import type { Sistema } from '../../puerta/src/tipos.js';
 import { asegurarCalce, CHROME, DIR_CALCE, DOMINIO } from '../../puerta/test/ayuda.js';
 import { appDeUnaPagina, CLAVE, panelClasico, USUARIO, type AppDeUnaPagina, type SistemaDeMentira } from '../../puerta/test/fijos/sistemas.js';
+import { certificado, levantarTerminador } from './comun.js';
 
 type Puerta = Awaited<ReturnType<typeof crearPuerta>>;
 
@@ -48,38 +48,6 @@ const sesionesReales = (real: SistemaDeMentira): Set<string> => {
   for (const v of real.vistos) for (const m of String(v.cabeceras.cookie ?? '').matchAll(/(?:^|;\s*)sesion=([^;]+)/g)) s.add(m[1]!);
   return s;
 };
-
-// Terminador TLS como Apache: https hacia el http de la puerta, con la IP del cliente al final de X-Forwarded-For.
-function levantarTerminador(llave: Buffer, cert: Buffer, puertoPuerta: number): Promise<ServidorHttps> {
-  const xff = (crudo: string | undefined, dir: string | undefined): string => (crudo ? `${crudo}, ${dir ?? ''}` : (dir ?? ''));
-  const srv = crearHttps({ key: llave, cert }, (req, res) => {
-    const cab = { ...req.headers, 'x-forwarded-for': xff(req.headers['x-forwarded-for'] as string | undefined, req.socket.remoteAddress) };
-    const salida = pedirHttp({ host: '127.0.0.1', port: puertoPuerta, method: req.method, path: req.url, headers: cab }, (r) => {
-      res.writeHead(r.statusCode ?? 502, r.headers);
-      r.pipe(res);
-      r.on('error', () => res.destroy());
-    });
-    salida.on('error', () => (res.headersSent ? res.destroy() : (res.writeHead(502), res.end())));
-    res.on('close', () => salida.destroy());
-    req.pipe(salida);
-  });
-  srv.on('upgrade', (req, socket, cabeza) => {
-    const previo = req.headers['x-forwarded-for'] as string | undefined;
-    const lineas = [`${req.method} ${req.url} HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      if (req.rawHeaders[i]!.toLowerCase() !== 'x-forwarded-for') lineas.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
-    }
-    lineas.push(`X-Forwarded-For: ${xff(previo, req.socket.remoteAddress)}`);
-    const dest = connect(puertoPuerta, '127.0.0.1');
-    dest.on('error', () => socket.destroy());
-    socket.on('error', () => dest.destroy());
-    dest.write(lineas.join('\r\n') + '\r\n\r\n');
-    if (cabeza.length > 0) dest.write(cabeza);
-    dest.pipe(socket);
-    socket.pipe(dest);
-  });
-  return new Promise((ok) => srv.listen(0, '127.0.0.1', () => ok(srv)));
-}
 
 // Anota cada respuesta de cualquier pagina (todas las cabeceras y el cuerpo de lo que no es binario),
 // las tramas de WebSocket y las violaciones de CSP. Una lectura que falla sin motivo conocido cuenta como fallo.
@@ -156,18 +124,7 @@ async function entrarPanel(s: Sistema): Promise<ResultadoEntrada> {
 beforeAll(async () => {
   inicioMs = Date.now();
   tmp = mkdtempSync(join(tmpdir(), 'puerta-e2e-'));
-  const llaveArch = join(tmp, 'llave.pem');
-  const certArch = join(tmp, 'cert.pem');
-  execFileSync(
-    'openssl',
-    [
-      'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', `/CN=*.${DOMINIO}`,
-      '-addext', `subjectAltName=DNS:*.${DOMINIO}`, '-days', '1', '-keyout', llaveArch, '-out', certArch,
-    ],
-    { stdio: 'ignore' },
-  );
-  const cert = readFileSync(certArch);
-  const huella = createHash('sha256').update(createPublicKey(cert).export({ type: 'spki', format: 'der' })).digest('base64');
+  const { llave, cert, huella } = certificado(tmp, [`*.${DOMINIO}`]);
 
   asegurarCalce();
   panelA = await panelClasico();
@@ -198,7 +155,7 @@ beforeAll(async () => {
     registro: join(tmp, 'registro.jsonl'),
     entradas,
   });
-  terminador = await levantarTerminador(readFileSync(llaveArch), cert, puerta.puerto);
+  terminador = await levantarTerminador(llave, cert, puerta.puerto);
   const puertoHttps = (terminador.address() as AddressInfo).port;
   hostA = puerta.origenes.hostDe('a', panelA.url)!;
   hostB = puerta.origenes.hostDe('b', panelB.url)!;

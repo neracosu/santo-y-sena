@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | **Sitio** | [santoysena.app](https://santoysena.app) |
-| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: diseño aprobado, en plan de construcción |
+| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: entregas 1 y 2 construidas y probadas de punta a punta (18/12/2026); sin instalar ni unir a `main` |
 | **Para quién** | Hoy: una persona técnica que trabaja con una IA en su servidor. Mañana: equipos de pymes que se pasan claves por WhatsApp |
 | **Idioma** | Español de Venezuela en todo lo visible |
 | **Repositorio** | Privado |
@@ -25,7 +25,7 @@
 8. [Conectar la IA](#conectar-la-ia)
 9. [Seguridad: qué protege y qué no](#seguridad-qué-protege-y-qué-no)
 10. [Hoja de ruta](#hoja-de-ruta)
-11. [La puerta (lo que viene)](#la-puerta-lo-que-viene)
+11. [La puerta](#la-puerta)
 12. [Desarrollo](#desarrollo)
 13. [Instalación](#instalación)
 14. [Documentos](#documentos)
@@ -165,7 +165,8 @@ santo-y-sena/
 ├── local/         El agente, la bóveda, el comando «santo» y el servidor MCP para la IA
 ├── relevo/        El transportista de mensajes cifrados y de avisos al teléfono
 ├── pwa/           La app del teléfono (una página web instalable)
-├── e2e/           Prueba de punta a punta con un teléfono simulado
+├── puerta/        La puerta: entrar a un sistema web sin conocer la clave
+├── e2e/           Pruebas de punta a punta con teléfonos simulados
 └── docs/          Diseños aprobados y planes de construcción
 ```
 
@@ -176,7 +177,8 @@ santo-y-sena/
 | [`local/`](local) | Agente (servicio `santo-agente`), bóveda, CLI `santo`, usos (SSH, MySQL, HTTP) y servidor MCP | En el servidor, con el usuario `santo` | `@santo-y-sena/local` |
 | [`relevo/`](relevo) | Buzones de mensajes opacos, Web Push y servidor de la PWA (servicio `santo-relevo`, `127.0.0.1:3050`) | Detrás de Apache, en `santoysena.app/api/` | `@santo-y-sena/relevo` |
 | [`pwa/`](pwa) | Emparejar, ver solicitudes, aprobar con la huella, revocar y bloquear | En el teléfono, desde `santoysena.app/app/` | `@santo-y-sena/pwa` |
-| [`e2e/`](e2e) | Agente, relevo y PWA reales, con un Chromium que hace de teléfono | Solo en desarrollo | `@santo-y-sena/e2e` |
+| [`puerta/`](puerta) | Proxy inverso con subdominios opacos, entrada con Chromium, reglas, portal con QR y la API de la app del miembro (servicio `santo-puerta`, `127.0.0.1:3060`; sin instalar) | Detrás de Apache, en el dominio de la puerta | `@santo-y-sena/puerta` |
+| [`e2e/`](e2e) | Agente, relevo, PWA y puerta reales, con un Chromium que hace de teléfonos y de computadora | Solo en desarrollo | `@santo-y-sena/e2e` |
 
 Cada carpeta es un paquete de Node independiente, con su propio `package.json` y `package-lock.json`. No hay un
 `package.json` en la raíz.
@@ -312,7 +314,7 @@ flowchart LR
 | **0 · Protocolo** | «Apertura aprobada» v1: especificación, vectores y modelo formal | ✅ Hecha |
 | **1a · Programa local** | Agente, bóveda, CLI `santo` y servidor MCP (nivel *Blindado*) | ✅ Instalada |
 | **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Falta probarla en los teléfonos reales |
-| **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Diseño aprobado; plan de la primera entrega escrito |
+| **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas y probadas de punta a punta. Falta instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
 | **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | ⏳ Pendiente |
 | **3 · Equipos y pago** | Varias personas, aprobadores de respaldo, plan de pago | ⏳ Pendiente |
 | **4 · Librería** | Usar Santo y Seña desde el código de una aplicación | ⏳ Pendiente |
@@ -321,7 +323,7 @@ Regla del proyecto: **nada nuevo se construye sin un diseño aprobado.**
 
 ---
 
-## La puerta (lo que viene)
+## La puerta
 
 **El caso:** en casi todas las empresas el personal se pasa por WhatsApp las contraseñas de los sistemas de trabajo,
 y muchos de esos sistemas solo aceptan usuario y contraseña.
@@ -343,13 +345,29 @@ flowchart LR
 | ¿Memoria por persona? | — | **1 a 5 MB (estimado, sin medir)** | 1 a 2 GB (navegador remoto) |
 | ¿Para quién? | Cualquiera | **Pymes, en español** | Grandes empresas |
 
-Se construye en **dos entregas**, con un punto de «seguir o parar» en medio:
+Se construyó en **dos entregas**:
 
-1. **Proxy y entrada**, medidos con cPanel, WHM y WordPress de un servidor de pruebas.
-2. Solo si eso funciona: personas, panel del dueño, reglas y la prueba diaria.
+1. **Proxy y entrada:** subdominios opacos, el frasco de cookies, la reescritura y el tachado, la entrada con
+   Chromium.
+2. **Personas, panel del dueño, reglas y la prueba diaria:** el dueño agrega sistemas, invita personas y les da
+   sistemas desde la app del teléfono (dar acceso pide su huella; cortar, no). La persona entra desde una computadora
+   escaneando un QR con su propio teléfono y tocando el número que ve. La primera entrada del día le pide al dueño
+   el permiso de hoy.
+
+Las dos están construidas en la rama `puerta-entrega-2` y la prueba de punta a punta
+([`e2e/test/equipo.test.ts`](e2e/test/equipo.test.ts)) recorre todo con el agente, el relevo, la app y la puerta
+reales. **Nada de la puerta está instalado ni unido a `main` todavía.** Falta:
+
+- comprar el dominio de la puerta y apuntar el DNS comodín;
+- instalar con root (`instalar.sh --puerta <dominio>`), el host virtual de Apache y el certificado comodín;
+- la campaña con sistemas reales (cPanel, WHM, WordPress) en un servidor de pruebas aparte, con su informe;
+- las pruebas en teléfonos reales: emparejar, dar de alta a una persona y entrar desde un iPhone y un Android.
+
+Cómo funciona, sus reglas y los huecos que quedan: [`puerta/LEEME.md`](puerta/LEEME.md).
 
 - Diseño: [`docs/superpowers/specs/2026-12-17-puerta-intermediaria-design.md`](docs/superpowers/specs/2026-12-17-puerta-intermediaria-design.md)
-- Plan de la primera entrega: [`docs/superpowers/plans/2026-12-17-puerta-entrega-1.md`](docs/superpowers/plans/2026-12-17-puerta-entrega-1.md)
+- Planes: [`entrega 1`](docs/superpowers/plans/2026-12-17-puerta-entrega-1.md) y
+  [`entrega 2`](docs/superpowers/plans/2026-12-17-puerta-entrega-2.md)
 
 **No se promete «funciona con todo».** Quedan fuera Google Workspace, Microsoft 365, Shopify, QuickBooks y los
 bancos, que bloquean los navegadores automatizados o atan la sesión al equipo.
@@ -371,7 +389,7 @@ bancos, que bloquean los navegadores automatizados o atan la sesión al equipo.
 ### Probar un paquete
 
 ```bash
-cd nucleo            # o local, relevo, pwa
+cd nucleo            # o local, relevo, pwa, puerta
 npm ci
 npx tsc --noEmit     # tipos
 npx vitest run       # pruebas
@@ -384,8 +402,9 @@ cd pwa && node construir.mjs          # la prueba usa pwa/dist tal cual
 cd ../e2e && npm ci && npx vitest run
 ```
 
-Recorre emparejar, desbloquear y aprobar un permiso con un teléfono simulado. Detalle en
-[`e2e/LEEME.md`](e2e/LEEME.md).
+Tres pruebas: el teléfono del dueño (emparejar, desbloquear y aprobar un permiso), la puerta con un navegador real
+y el equipo entrando por la puerta de punta a punta (`npm run test:equipo`; necesita también
+`cd puerta && node calce/construir.mjs`). Detalle en [`e2e/LEEME.md`](e2e/LEEME.md).
 
 ### El modelo formal
 
@@ -437,7 +456,8 @@ cambiarlos justo antes de que root los use.
 | [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md) | El protocolo, byte por byte |
 | [`protocolo/proverif/LEEME.md`](protocolo/proverif/LEEME.md) | Qué demuestra el modelo formal y qué no |
 | [`local/instalar/LEEME.md`](local/instalar/LEEME.md) | Instalar, usar a diario y los riesgos que quedan |
-| [`e2e/LEEME.md`](e2e/LEEME.md) | La prueba de punta a punta |
+| [`puerta/LEEME.md`](puerta/LEEME.md) | La puerta: cómo funciona, sus reglas y sus huecos |
+| [`e2e/LEEME.md`](e2e/LEEME.md) | Las pruebas de punta a punta |
 | [`docs/superpowers/specs/`](docs/superpowers/specs) | Diseños aprobados de cada fase |
 | [`docs/superpowers/plans/`](docs/superpowers/plans) | Planes de construcción de cada fase |
 
@@ -445,6 +465,6 @@ cambiarlos justo antes de que root los use.
 
 ## Licencia
 
-`relevo/` y `pwa/` declaran **AGPL-3.0-only** en su `package.json`, y la puerta seguirá la misma licencia.
+`relevo/`, `pwa/` y `puerta/` declaran **AGPL-3.0-only** en su `package.json`.
 `nucleo/` y `local/` todavía no declaran licencia, y el repositorio no tiene un archivo `LICENSE`: está pendiente
 de decidir antes de publicar el código.

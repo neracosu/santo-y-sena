@@ -4,7 +4,9 @@ import { defineConfig } from 'vitest/config';
 const nucleo = (f: string) => fileURLToPath(new URL(`../nucleo/src/${f}.ts`, import.meta.url));
 
 export default defineConfig({
-  test: { include: ['test/**/*.test.ts'], testTimeout: 180_000, hookTimeout: 60_000 },
+  // tls-global.ts: el certificado de equipo.test.ts, como raiz de confianza de los procesos de prueba.
+  // Un archivo a la vez: cada uno lanza su Chromium y nunca debe haber dos pruebas con Chromium al mismo tiempo.
+  test: { include: ['test/**/*.test.ts'], testTimeout: 180_000, hookTimeout: 60_000, globalSetup: ['test/tls-global.ts'], fileParallelism: false },
   resolve: {
     // el agente y el relevo corren desde su fuente; nucleo tambien (sin su build)
     alias: [
