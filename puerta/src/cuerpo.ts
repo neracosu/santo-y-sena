@@ -27,7 +27,12 @@ export function tipoDeMedio(tipo: string | undefined): string {
 }
 
 // binarios conocidos: nadie los lee como formulario ni como JSON
-const BINARIO = /^(application\/(octet-stream|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|pdf|wasm)|image\/|audio\/|video\/|font\/)/;
+const BINARIO = /^(?:application\/(?:octet-stream|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|pdf|wasm)|(?:image|audio|video|font)\/[a-z0-9!#$&^_.+-]+)$/;
+
+/** Fronteras multipart distintas que se prueban a lo sumo; con mas, la peticion no pasa (cada una es una pasada). */
+export const MAX_FRONTERAS = 8;
+/** Largo total de los Content-Type que se considera; con mas, la peticion no pasa. */
+export const TOPE_TIPO = 1024;
 
 /**
  * Que formato se inspecciona segun UN Content-Type. `adivinar`: sin tipo, text/plain o un tipo que no se reconoce
@@ -52,6 +57,16 @@ export function candidatosDeTipo(tipo: Tipo): string[] {
     for (const p of v.split(',')) c.add(p.trim());
   }
   return [...c];
+}
+
+/**
+ * ¿Se puede inspeccionar con este Content-Type en un tiempo acotado? No si sus valores suman mas de TOPE_TIPO o dan
+ * mas de MAX_FRONTERAS fronteras distintas (cada frontera es una pasada sobre el cuerpo, en el bucle de eventos).
+ */
+export function tipoAdmisible(tipo: Tipo): boolean {
+  const valores = tipo === undefined ? [] : Array.isArray(tipo) ? tipo : [tipo];
+  if (valores.reduce((n, v) => n + v.length, 0) > TOPE_TIPO) return false;
+  return fronteras(tipo).length <= MAX_FRONTERAS;
 }
 
 /** ¿Hay que inspeccionar un cuerpo con este Content-Type? Si algun candidato no es un binario conocido. */
@@ -84,9 +99,29 @@ export function decodificarPorciento(s: string): string {
   return u.includes('\ufffd') ? b.toString('latin1') : u;
 }
 
-const esClave = (nombre: string): boolean => NOMBRE_DE_CLAVE.test(nombre);
+/**
+ * Un nombre de parametro (ya decodificado) como lo registra PHP (`php_register_variable_ex`, PHP 8): se corta en el
+ * primer NUL; se quitan los espacios iniciales; ` ` y `.` pasan a `_` hasta el primer `[`. Si ese `[` tiene un `]`
+ * despues, es un arreglo y su nombre base es lo de antes del `[`; si no, el `[` pasa a `_` y, en el resto, ` `, `.`
+ * y `[` tambien. null: un nombre vacio, que PHP descarta.
+ */
+export function nombrePhp(nombre: string): { base: string; arreglo: boolean } | null {
+  let n = nombre.split('\u0000', 1)[0]!.replace(/^ +/, '');
+  const i = n.indexOf('[');
+  const antes = (i < 0 ? n : n.slice(0, i)).replace(/[ .]/g, '_');
+  if (antes === '') return null;
+  if (i < 0) return { base: antes, arreglo: false };
+  if (n.indexOf(']', i + 1) >= 0) return { base: antes, arreglo: true };
+  n = antes + '_' + n.slice(i + 1).replace(/[ .[]/g, '_');
+  return { base: n, arreglo: false };
+}
 
-/** ¿Algun nombre es de clave? Cada uno crudo, decodificado y decodificado dos veces (el sistema puede decodificar de mas). */
+const esClave = (nombre: string): boolean => NOMBRE_DE_CLAVE.test(nombre) || NOMBRE_DE_CLAVE.test(nombrePhp(nombre)?.base ?? '');
+
+/**
+ * ¿Algun nombre es de clave? Cada uno crudo, decodificado y decodificado dos veces (el sistema puede decodificar de
+ * mas), y cada forma tambien como la registra PHP.
+ */
 export function hayNombreDeClave(nombres: string[]): boolean {
   return nombres.some((n) => {
     if (esClave(n)) return true;
@@ -102,6 +137,8 @@ export type Par = { nombre: string; valor: string | null };
 export interface Campos {
   nombres: string[];
   pares: Par[];
+  /** pasadas lineales sobre el cuerpo (para acotar el costo de la inspeccion) */
+  pasadas?: number;
 }
 
 const recortar = (v: string): string => (v.length > TOPE_VALOR ? v.slice(0, TOPE_VALOR) : v);
@@ -177,8 +214,9 @@ export function fronteras(tipo: Tipo): string[] {
 /** Campos de un multipart/form-data: las partes de cada frontera posible y toda cabecera de parte suelta. */
 export function leerMultipart(cuerpo: Buffer, tipo: Tipo): Campos {
   const texto = cuerpo.toString('latin1');
-  const c: Campos = { nombres: [], pares: [] };
-  for (const frontera of fronteras(tipo)) {
+  const c: Campos = { nombres: [], pares: [], pasadas: 0 };
+  for (const frontera of fronteras(tipo).slice(0, MAX_FRONTERAS)) {
+    c.pasadas!++;
     const partes = texto.split(`--${frontera}`);
     for (const p of partes.slice(1)) {
       const sinSalto = p.replace(/^\r?\n/, '');
@@ -198,6 +236,7 @@ export function leerMultipart(cuerpo: Buffer, tipo: Tipo): Campos {
     }
   }
   // cualquier cabecera de parte suelta (frontera mal declarada, o una que el sistema lea distinto), ya desplegada
+  c.pasadas!++;
   for (const d of desplegar(texto).matchAll(/(?:^|\n)[ \t]*content-disposition[ \t]*:([^\r\n]*)/gi)) {
     c.nombres.push(...disposicion(d[1]!).nombres);
   }
@@ -270,6 +309,7 @@ export function clavesJson(texto: string): string[] {
 function sumar(a: Campos, b: Campos): void {
   a.nombres.push(...b.nombres);
   a.pares.push(...b.pares);
+  a.pasadas = (a.pasadas ?? 0) + (b.pasadas ?? 1);
 }
 
 /**
@@ -279,7 +319,7 @@ function sumar(a: Campos, b: Campos): void {
 export function leerCampos(tipo: Tipo, primeros: Buffer): Campos {
   const cuerpo = primeros.length > TOPE_INSPECCION ? primeros.subarray(0, TOPE_INSPECCION) : primeros;
   const formatos = new Set(candidatosDeTipo(tipo).map(formatoDe));
-  const c: Campos = { nombres: [], pares: [] };
+  const c: Campos = { nombres: [], pares: [], pasadas: 0 };
   const texto = cuerpo.toString('utf8').replace(/^\ufeff/, '');
   if (formatos.has('urlencoded')) sumar(c, leerUrlencoded(texto));
   if (formatos.has('multipart') || formatos.has('adivinar')) sumar(c, leerMultipart(cuerpo, tipo));

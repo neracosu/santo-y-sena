@@ -1,7 +1,8 @@
 // La regla del campo de clave sobre el cuerpo (cuerpo.ts): solo nombres, ya decodificados como los leeria el sistema.
 import { describe, expect, it } from 'vitest';
 import {
-  campoDeClaveEn, candidatosDeTipo, clavesJson, consultaConClave, formatoDe, fronteras, NOMBRE_DE_CLAVE, nombresMultipart, seInspecciona, TOPE_INSPECCION,
+  campoDeClaveEn, candidatosDeTipo, clavesJson, consultaConClave, formatoDe, fronteras, leerCampos, MAX_FRONTERAS, NOMBRE_DE_CLAVE, nombrePhp,
+  nombresMultipart, seInspecciona, tipoAdmisible, TOPE_INSPECCION, TOPE_TIPO,
 } from '../src/cuerpo.js';
 
 const b = (s: string): Buffer => Buffer.from(s, 'utf8');
@@ -125,5 +126,62 @@ describe('consultaConClave', () => {
     expect(consultaConClave('/password?x=1')).toBe(false);
     expect(consultaConClave('/x?action=lostpassword')).toBe(false);
     expect(consultaConClave('/x')).toBe(false);
+  });
+});
+
+describe('nombrePhp (php_register_variable_ex, PHP 8)', () => {
+  const casos: Array<[string, { base: string; arreglo: boolean } | null]> = [
+    ['_method', { base: '_method', arreglo: false }],
+    [' _method', { base: '_method', arreglo: false }],
+    ['   rest_route', { base: 'rest_route', arreglo: false }],
+    ['rest[route', { base: 'rest_route', arreglo: false }],
+    [' action', { base: 'action', arreglo: false }],
+    ['a.b', { base: 'a_b', arreglo: false }],
+    ['a b', { base: 'a_b', arreglo: false }],
+    ['a[b]', { base: 'a', arreglo: true }],
+    ['a[b', { base: 'a_b', arreglo: false }],
+    ['a[b[c', { base: 'a_b_c', arreglo: false }],
+    ['a[b.c d', { base: 'a_b_c_d', arreglo: false }],
+    [' a', { base: 'a', arreglo: false }],
+    ['a[]', { base: 'a', arreglo: true }],
+    ['a.b[c.d]', { base: 'a_b', arreglo: true }],
+    ['a[b[c]', { base: 'a', arreglo: true }],
+    ['pass word', { base: 'pass_word', arreglo: false }],
+    ['_method\u0000x', { base: '_method', arreglo: false }],
+    ['\u0000password', null],
+    ['', null],
+    ['   ', null],
+    ['[a]', null],
+    ['\u00ff\u00fe.x', { base: '\u00ff\u00fe_x', arreglo: false }],
+    ['x\ufffd y', { base: 'x\ufffd_y', arreglo: false }],
+  ];
+  it.each(casos)('%j', (n, esperado) => expect(nombrePhp(n)).toEqual(esperado));
+  it('los nombres de clave se reconocen como los veria PHP', () => {
+    for (const c of ['pass word=1', 'pass.word=1', '+password=1', 'x[pass=1', 'pa%73s.word=1']) expect(campoDeClaveEn(FORM, b(c)), c).toBe(true);
+  });
+});
+
+describe('costo acotado de la inspeccion', () => {
+  it(`a lo sumo ${MAX_FRONTERAS} fronteras y ${TOPE_TIPO} bytes de Content-Type; el peor caso admitido hace pocas pasadas`, () => {
+    const conFronteras = (k: number): string => 'multipart/form-data' + Array.from({ length: k }, (_, i) => `,boundary=b${i}`).join('');
+    // cada `,boundary=` da dos candidatas distintas (cortada como PHP y cortada solo en `;`): el peor caso admitido es 4
+    expect(fronteras(conFronteras(4)).length).toBeLessThanOrEqual(MAX_FRONTERAS);
+    expect(fronteras(conFronteras(5)).length).toBeGreaterThan(MAX_FRONTERAS);
+    expect(tipoAdmisible(conFronteras(4))).toBe(true);
+    expect(tipoAdmisible(conFronteras(5))).toBe(false);
+    expect(tipoAdmisible(`text/plain; x=${'y'.repeat(TOPE_TIPO)}`)).toBe(false);
+    expect(tipoAdmisible([`text/plain; a=${'y'.repeat(600)}`, `text/plain; b=${'y'.repeat(600)}`])).toBe(false);
+    expect(tipoAdmisible('multipart/form-data; boundary="a b"')).toBe(true);
+    const cuerpo = Buffer.alloc(TOPE_INSPECCION, 0x61);
+    const c = leerCampos([conFronteras(4), 'application/x-cosa'], cuerpo);
+    expect(c.pasadas).toBeLessThanOrEqual(MAX_FRONTERAS + 4);
+    // aunque alguien llamara sin mirar tipoAdmisible, no pasa de MAX_FRONTERAS
+    expect(leerCampos(conFronteras(200), cuerpo).pasadas).toBeLessThanOrEqual(MAX_FRONTERAS + 4);
+  });
+  it('BINARIO esta anclado al final del subtipo', () => {
+    expect(formatoDe('application/zip')).toBeNull();
+    expect(formatoDe('application/zipx')).toBe('adivinar');
+    expect(formatoDe('application/pdf-cosa')).toBe('adivinar');
+    expect(formatoDe('image/png')).toBeNull();
   });
 });

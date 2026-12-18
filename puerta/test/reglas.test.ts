@@ -198,7 +198,12 @@ describe('Aprobaciones', () => {
     const wp = sis({ plantilla: 'wordpress' });
     expect(parametrosDeRuta(wp, '/?x=1&rest_route=%2Fwp%2Fv2%2Fusers&action=a', null)).toEqual([['action', 'a'], ['rest_route', '/wp/v2/users']]);
     expect(parametrosDeRuta(sis(), '/?rest_route=/wp/v2/users', null)).toEqual([]);
-    expect(parametrosDeRuta(wp, `/?page=${'x'.repeat(300)}`, null)[0]![1].length).toBe(200);
+    expect(parametrosDeRuta(wp, `/?page=${'x'.repeat(300)}`, null)).toBeNull();
+    expect(parametrosDeRuta(wp, `/?page=${'x'.repeat(200)}`, null)![0]![1].length).toBe(200);
+    expect(parametrosDeRuta(wp, '/?action=a&action=b', null)).toBeNull();
+    expect(parametrosDeRuta(wp, '/?action=a&action=a', null)).toEqual([['action', 'a']]);
+    expect(parametrosDeRuta(wp, '/?action[]=a', null)).toBeNull();
+    expect(parametrosDeRuta(wp, '/?+Rest.Route=x', null)).toEqual([['rest_route', 'x']]);
     // el valor tambien con su ruta resuelta
     expect(antesDeReenviar(wp, 'p', 'GET', '/?rest_route=/wp/v2/./x/../users//1', ritmoLibre())).toMatchObject({ que: 'pide' });
   });
@@ -723,5 +728,62 @@ describe('atajos: el WebSocket usa la misma ruta canonica', () => {
     ws.destruir();
     expect(m.agente.rutas).toEqual([{ idPersona: m.persona, idSistema: 'a', metodo: 'GET', ruta: '/ws?rest_route=/wp/v2/users', clase: 'sensible' }]);
     expect(m.vio('/ws')).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// ronda 2: los nombres como los lee PHP, el tope de fronteras y los parametros ambiguos
+
+describe('atajos ronda 2: nombres de parametro como PHP', () => {
+  it('+_method, %20_method, +rest_route, rest[route y +action en el cuerpo piden', async () => {
+    const m = await montar();
+    await m.reglas({}, { plantilla: 'wordpress' });
+    m.agente.respuestaRuta = 'rechazada';
+    expect((await m.pedir('/wp-json/wp/v2/users/me?+_method=POST&email=x', { metodo: 'OPTIONS' })).estado).toBe(403);
+    expect((await m.pedir('/wp-json/wp/v2/users/1?%20_method=PUT')).estado).toBe(403);
+    expect((await m.pedir('/?+rest_route=/wp/v2/users/1')).estado).toBe(403);
+    expect((await m.pedir('/?rest[route=/wp/v2/users/1')).estado).toBe(403);
+    expect((await m.pedir('/wp-admin/admin-ajax.php', { metodo: 'POST', cuerpo: '+action=install-plugin&slug=x', tipo: FORM })).estado).toBe(403);
+    expect(m.agente.rutas.map((x) => [x.metodo, x.ruta])).toEqual([
+      ['POST', '/wp-json/wp/v2/users/me'],
+      ['PUT', '/wp-json/wp/v2/users/1'],
+      ['GET', '/?rest_route=/wp/v2/users/1'],
+      ['GET', '/?rest_route=/wp/v2/users/1'],
+      ['POST', '/wp-admin/admin-ajax.php?action=install-plugin'],
+    ]);
+  });
+
+  it('un parametro de enrutamiento con valores distintos, o mas largo que el tope, da 400 y no llega', async () => {
+    const m = await montar();
+    await m.reglas({}, { plantilla: 'wordpress' });
+    expect((await m.pedir('/wp-admin/admin-ajax.php?action=heartbeat&action=install-plugin')).estado).toBe(400);
+    expect((await m.pedir('/wp-admin/admin-ajax.php?action=heartbeat', { metodo: 'POST', cuerpo: 'action=install-plugin', tipo: FORM })).estado).toBe(400);
+    expect((await m.pedir(`/?rest_route=/${'x'.repeat(250)}/wp/v2/users`)).estado).toBe(400);
+    // el mismo valor repetido pasa
+    expect((await m.pedir('/wp-admin/admin-ajax.php?action=heartbeat&action=heartbeat')).estado).toBe(404);
+    expect(m.agente.rutas.length).toBe(0);
+    expect(m.vio('/wp-admin/admin-ajax.php')).toBe(1);
+  });
+});
+
+describe('atajos ronda 2: tope de fronteras y de Content-Type', () => {
+  it('mas de 8 fronteras o mas de 1 KiB de Content-Type: 400 regla clave, nada se reenvia', async () => {
+    const m = await montar();
+    const muchas = 'multipart/form-data' + Array.from({ length: 9 }, (_, i) => `,boundary=b${i}`).join('');
+    expect(await crudoCon(m, 'POST', '/eco', [`content-type: ${muchas}`], 'dato=1')).toBe(400);
+    expect(await crudoCon(m, 'POST', '/eco', [`content-type: application/x-cosa; x=${'y'.repeat(1100)}`], 'dato=1')).toBe(400);
+    expect(await crudoCon(m, 'POST', '/eco', [`content-type: text/plain; a=${'y'.repeat(600)}`, `content-type: text/plain; b=${'y'.repeat(600)}`], 'dato=1')).toBe(400);
+    expect(m.vio('/eco')).toBe(0);
+    const pocas = 'multipart/form-data' + Array.from({ length: 4 }, (_, i) => `,boundary=b${i}`).join('');
+    expect(await crudoCon(m, 'POST', '/eco', [`content-type: ${pocas}`], 'dato=1')).toBe(200);
+    const lineas = lineasRegistro(m.registro).filter((l) => l.estado === 400);
+    expect(lineas.length).toBe(3);
+    expect(lineas.every((l) => l.regla === 'clave')).toBe(true);
+  });
+
+  it('el 503 por bytes retenidos lleva regla en el registro', async () => {
+    const m = await montar(20_000, { topeRetenido: 1024 });
+    expect((await m.pedir('/eco', { metodo: 'POST', cuerpo: `dato=${'b'.repeat(4096)}`, tipo: FORM })).estado).toBe(503);
+    expect(lineasRegistro(m.registro).find((l) => l.estado === 503)?.regla).toBe('clave');
   });
 });

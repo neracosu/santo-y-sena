@@ -195,13 +195,21 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
   `;parámetros`, con `.`, `..` (también `%2e`, `..;x`) y `//` resueltos y el `%XX` normalizado) **más** `?k=v` por
   cada parámetro de enrutamiento de la plantilla presente (`INCLUIDAS[plantilla].parametrosDeRuta`: en WordPress
   `rest_route`, `action` y `page`; en cPanel y WHM `cpanel_jsonapi_module`, `cpanel_jsonapi_func`,
-  `cpanel_jsonapi_apiversion` y `api.version`), ordenados por nombre, decodificados y normalizados, con el valor
-  recortado a 200 bytes, tomados de la consulta y, en un formulario, del cuerpo inspeccionado. Ningún otro
-  parámetro de la consulta entra. UAPI (`/execute/Modulo/funcion`) y la API 1 de WHM (`/json-api/funcion`) llevan
+  `cpanel_jsonapi_apiversion` y `api.version`), ordenados por nombre, decodificados y normalizados, tomados de la
+  consulta y, en un formulario, del cuerpo inspeccionado. Ningún otro parámetro de la consulta entra. Da 400
+  (regla `ruta`), y no se reenvía nada, un parámetro de enrutamiento repetido con valores distintos (en la consulta,
+  en el cuerpo o uno en cada uno: PHP toma el último y el dueño no debe aprobar una ruta ambigua), uno en forma de
+  arreglo (`action[]=`) o uno cuyo valor pase de 200 bytes (no se recorta: lo que siga al byte 200 no se vería). UAPI (`/execute/Modulo/funcion`) y la API 1 de WHM (`/json-api/funcion`) llevan
   el módulo y la función en el camino, que ya se mira. Una ruta con `%2F`, `%5C`, `%00`, un `%` mal formado o
   controles da 400 (Apache, delante, también rechaza `%2F`). Las palabras se buscan en minúsculas en el camino
   decodificado, con sus `;parámetros` y decodificado dos veces, y en cada `k=v` de enrutamiento (también con el
   valor decodificado y, si es una ruta, resuelto). Se reenvía el camino normalizado con la consulta original.
+- **Nombres de parámetro** (`nombrePhp`): todo nombre que se compara (`_method`, los de enrutamiento y los de clave)
+  se lee, ya decodificado, como lo registra PHP 8 (`php_register_variable_ex`): se corta en el primer NUL, se quitan
+  los espacios iniciales y ` ` y `.` pasan a `_` hasta el primer `[`; con un `]` después es un arreglo y cuenta el
+  nombre base (lo anterior al `[`); sin `]`, el `[` pasa a `_` y, en el resto, ` `, `.` y `[` también. Así
+  `+_method`, `%20_method`, `rest[route` y `+action` son `_method`, `rest_route` y `action`. Se compara en
+  minúsculas (PHP distingue mayúsculas: es más estricto). Los nombres de clave se prueban crudos y así.
 - **Método efectivo:** cada decisión, la llave de la aprobación y lo que ve el dueño usan el valor de `_method` (en
   la consulta, o en un campo de formulario o JSON dentro de lo inspeccionado) si viene, o el método real. Un
   `_method` que no sea GET, HEAD, POST, PUT, PATCH o DELETE, varios distintos o `_method[...]` dan 400 (regla
@@ -216,11 +224,12 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
   Nombres decodificados como los leería el sistema: urlencoded (`+`, `%XX`, separadores `&` y `;`), multipart
   (`name=` con o sin comillas, escapes, `name*=` de RFC 5987, cabeceras plegadas, en cualquier capitalización, y
   además toda cabecera `Content-Disposition` suelta) y JSON (claves a cualquier profundidad, con `\uXXXX`, también
-  un JSON cortado). Cada nombre se prueba crudo, decodificado y decodificado dos veces. El `Content-Type` se lee
-  como PHP: sin importar mayúsculas, cortado en `;`, `,` o espacio; con varias cabeceras `Content-Type` o un valor
+  un JSON cortado). Cada nombre se prueba crudo, decodificado y decodificado dos veces, y cada forma también como la
+  registra PHP. El `Content-Type` se corta como lo corta PHP: sin importar mayúsculas, en `;`, `,` o espacio; con varias cabeceras `Content-Type` o un valor
   unido con comas, se inspecciona bajo cada candidato. La frontera multipart se toma de **cada** aparición de
   `boundary` (también dentro de otra palabra, como `xboundary=`, porque PHP toma la primera subcadena), hasta `,`/`;`
-  y también hasta `;` solo. Un tipo que no se reconoce (XML, GraphQL, `text/plain`, sin tipo, uno inventado) se lee
+  y también hasta `;` solo. Para que la inspección (síncrona) tenga un costo acotado, un `Content-Type` que sume más
+  de 1 KiB o dé más de 8 fronteras distintas recibe 400 (regla `clave`) y no se reenvía nada. Un tipo que no se reconoce (XML, GraphQL, `text/plain`, sin tipo, uno inventado) se lee
   con las tres sintaxis (en urlencoded solo cuentan los pares con `=`); solo los binarios conocidos
   (`application/octet-stream`, `zip`, `gzip`, `pdf`, `image/*`, `audio/*`, `video/*`, `font/*`…) pasan sin mirar.
   Se eligió leer en vez de rechazar con 415 porque rompe menos sistemas reales: un 415 tumbaría todo XML-RPC, SOAP
@@ -239,7 +248,7 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
   iguales a la vez comparten un solo pedido al agente, pero **cada petición cuenta**: una persona puede tener hasta
   8 peticiones esperando (la novena, 429) y la puerta entera hasta 64 (la siguiente, 503 «La puerta está
   ocupada»). Los cuerpos retenidos para la inspección suman a lo sumo **16 MiB** en toda la puerta; lo que no cabe
-  recibe ese 503. Una página propia de la puerta nunca retiene el cuerpo: lo leído se suelta al responderla. Un
+  recibe ese 503 (regla `clave` en el registro). Una página propia de la puerta nunca retiene el cuerpo: lo leído se suelta al responderla. Un
   `cortar` o la persona que se va abortan la espera al instante; la suspensión (90 s sin sincronizar) la aborta a
   lo sumo en un segundo con la página de la suspensión. Después no se reenvía nada; un corte borra además las
   aprobaciones vigentes de esa persona, y un cambio del sistema las de ese sistema. HTTP y WebSocket usan la misma

@@ -8,7 +8,7 @@ import { request, type Dispatcher } from 'undici';
 import type { ClaseAviso } from './agente.js';
 import type { Ajustes } from './ajustes.js';
 import { haciaPersona, haciaReal } from './cabeceras.js';
-import { seInspecciona, TOPE_INSPECCION } from './cuerpo.js';
+import { seInspecciona, tipoAdmisible, TOPE_INSPECCION } from './cuerpo.js';
 import type { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, type Pases } from './pases.js';
@@ -384,6 +384,8 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     // y parametros de enrutamiento); todo Content-Type que no sea un binario conocido se inspecciona
     const tipo = req.headersDistinct['content-type'];
     let primeros: Buffer | null = null;
+    // un Content-Type demasiado largo o con demasiadas fronteras haria la inspeccion cara (bucle de eventos): no pasa
+    if (cuerpo !== null && !tipoAdmisible(tipo)) return bloquear(paginas.peticionMala(400), 'clave');
     if (cuerpo !== null && seInspecciona(tipo)) {
       const codificado = str(req.headers['content-encoding']);
       // un cuerpo comprimido no se puede revisar: no pasa
@@ -395,7 +397,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       });
       if (leido === null || res.destroyed) return void res.destroy();
       aMedias = typeof leido === 'string' || !leido.completo;
-      if (leido === 'lleno') return bloquear(paginas.puertaOcupada());
+      if (leido === 'lleno') return bloquear(paginas.puertaOcupada(), 'clave');
       if (leido === 'tiempo') return bloquear(paginas.peticionMala(408), 'clave');
       primeros = leido.primeros;
       cuerpo = leido.completo ? leido.primeros : req;

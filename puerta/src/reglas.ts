@@ -6,7 +6,7 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import type { SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
 import {
-  consultaConClave, consultaDe, decodificarPorciento, hayNombreDeClave, leerCampos, leerUrlencoded, type Campos, type Par, type Tipo,
+  consultaConClave, consultaDe, decodificarPorciento, hayNombreDeClave, leerCampos, leerUrlencoded, nombrePhp, type Campos, type Par, type Tipo,
 } from './cuerpo.js';
 import { INCLUIDAS } from './incluidas.js';
 import * as paginas from './paginas.js';
@@ -175,9 +175,12 @@ export class Ritmo {
 
 // ---------- metodo efectivo y parametros de enrutamiento ----------
 
-// como PHP nombra las variables: `.` y espacio pasan a `_`; se compara en minusculas
-const nombreNormal = (n: string): string => n.toLowerCase().replace(/[ .]/g, '_');
-const esMetodo = (n: string): boolean => nombreNormal(n.split('[', 1)[0]!) === '_method';
+// un nombre como lo registra PHP (cuerpo.ts, nombrePhp), en minusculas (mas estricto: PHP distingue mayusculas)
+const nombreNormal = (n: string): { base: string; arreglo: boolean } | null => {
+  const r = nombrePhp(n);
+  return r && { base: r.base.toLowerCase(), arreglo: r.arreglo };
+};
+const esMetodo = (n: string): boolean => nombreNormal(n)?.base === '_method';
 
 /**
  * El metodo efectivo: el de `_method` (en la consulta o en un campo del cuerpo inspeccionado) si viene, o el real.
@@ -190,7 +193,7 @@ export function metodoEfectivo(metodo: string, ruta: string, campos: Campos | nu
   const valores: string[] = [];
   for (const p of pares) {
     if (!esMetodo(p.nombre)) continue;
-    if (p.nombre.includes('[') || p.valor === null) return null;
+    if (nombreNormal(p.nombre)!.arreglo || p.valor === null) return null;
     valores.push(p.valor.toUpperCase());
   }
   // un nombre `_method` que solo se vio sin valor (una cabecera de parte suelta, por ejemplo)
@@ -204,9 +207,10 @@ export function metodoEfectivo(metodo: string, ruta: string, campos: Campos | nu
 // lo que queda literal en el valor de un parametro canonico (la `/` si, para que se lea; `&`, `=`, `;`, `?`, `#` no)
 const LITERAL_VALOR = /^[A-Za-z0-9\-._~!$'()*+,:@/]$/;
 
-function codificarValor(v: string): string {
-  let b = Buffer.from(v, 'utf8');
-  if (b.length > TOPE_PARAMETRO) b = b.subarray(0, TOPE_PARAMETRO);
+// null si el valor pasa del tope (no se recorta: una palabra despues del tope no se veria)
+function codificarValor(v: string): string | null {
+  const b = Buffer.from(v, 'utf8');
+  if (b.length > TOPE_PARAMETRO) return null;
   let s = '';
   for (const x of b) {
     const c = String.fromCharCode(x);
@@ -215,23 +219,28 @@ function codificarValor(v: string): string {
   return s;
 }
 
-/** Los parametros de enrutamiento de la plantilla presentes en la consulta o en el cuerpo, ordenados (nombre, valor). */
-export function parametrosDeRuta(s: SistemaGuardado, ruta: string, campos: Campos | null): Array<[string, string]> {
+/**
+ * Los parametros de enrutamiento de la plantilla presentes en la consulta o en el cuerpo, ordenados (nombre, valor).
+ * null si la ruta es ambigua: uno repetido con valores distintos (PHP toma el ultimo y el dueño no debe aprobar una
+ * ruta ambigua), uno en forma de arreglo, uno sin valor legible o un valor de mas de 200 bytes.
+ */
+export function parametrosDeRuta(s: SistemaGuardado, ruta: string, campos: Campos | null): Array<[string, string]> | null {
   const lista = s.plantilla ? INCLUIDAS[s.plantilla].parametrosDeRuta : [];
   if (lista.length === 0) return [];
-  const porNombre = new Map(lista.map((x) => [nombreNormal(x), x]));
-  const vistos = new Set<string>();
-  const sal: Array<[string, string]> = [];
+  const porNombre = new Map(lista.map((x) => [nombreNormal(x)!.base, x]));
+  const valores = new Map<string, string>();
   for (const p of [...leerUrlencoded(consultaDe(ruta)).pares, ...(campos?.pares ?? [])]) {
-    const k = porNombre.get(nombreNormal(p.nombre));
-    if (k === undefined || p.valor === null) continue;
+    const n = nombreNormal(p.nombre);
+    const k = n && porNombre.get(n.base);
+    if (!k) continue;
+    if (n.arreglo || p.valor === null) return null;
     const v = codificarValor(p.valor);
-    const llave = `${k}=${v}`;
-    if (vistos.has(llave)) continue;
-    vistos.add(llave);
-    sal.push([k, v]);
+    if (v === null) return null;
+    const ya = valores.get(k);
+    if (ya !== undefined && ya !== v) return null;
+    valores.set(k, v);
   }
-  return sal.sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+  return [...valores].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** Lo que las reglas leen de una peticion: el metodo efectivo, el camino a reenviar y la ruta canonica. */
@@ -249,6 +258,7 @@ export function analizar(s: SistemaGuardado, metodo: string, ruta: string, campo
   const m = efectivo ? metodoEfectivo(metodo, ruta, campos) : metodo.toUpperCase();
   if (m === null) return 'metodo';
   const params = parametrosDeRuta(s, ruta, campos);
+  if (params === null) return 'ruta';
   const formas = [...r.formas];
   for (const [k, v] of params) {
     const dec = decodificarPorciento(v);
