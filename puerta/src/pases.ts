@@ -58,6 +58,7 @@ export class Pases {
   }
 
   crearVale(persona: string, idSistema: string, host: string): string {
+    if (!/^[A-Za-z0-9._@-]{1,64}$/.test(persona)) throw new Error('Persona inválida'); // las llaves la unen con \0
     return this.nuevoVale({ persona, idSistema, host });
   }
 

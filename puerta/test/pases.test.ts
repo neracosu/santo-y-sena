@@ -292,3 +292,11 @@ describe('vale de salto (hereda IP y tope del pase que lo pide)', () => {
     expect(p.canjear(p.crearVale('ana', 'sis1', HOST), HOST, '198.51.100.9')).not.toBeNull();
   });
 });
+
+describe('persona del vale', () => {
+  it('crearVale rechaza una persona vacia, larga o con separadores', () => {
+    const { p } = nuevo();
+    for (const x of ['', 'a\u0000b', 'a b', 'x'.repeat(65), 'ana\nbeto']) expect(() => p.crearVale(x, 'sis1', HOST), JSON.stringify(x)).toThrow();
+    expect(p.crearVale('ana.perez@ejemplo-1_x', 'sis1', HOST)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+});
