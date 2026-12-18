@@ -17,6 +17,8 @@ const ESPERA_S = 120;
 /** Lo que abre la app del miembro desde el QR (13.5). */
 export const ENLACE_APP = 'https://santoysena.app/app/#e=';
 const FORMA_ID = /^[A-Za-z0-9_-]{22}$/;
+/** Entradas nuevas por minuto y por IP (el portal y la API del telefono). */
+export const CREACIONES_POR_MINUTO = 20;
 const TOPE_ESPERAS = 5_000;
 const TOPE_VALES_LIGADOS = 10_000;
 const GRACIA_MS = 60_000;
@@ -115,6 +117,7 @@ export interface ContextoPortal {
   sabidaCortada(persona: string, idSistema: string): boolean;
   ipDe(req: IncomingMessage): string;
   paseDe(cookie: string | undefined): string | undefined;
+  esperaCuerpoMs?: number; // solo pruebas: plazo para leer el cuerpo de la API
 }
 
 function cookieDe(cookie: string | undefined, nombre: string): string | undefined {
@@ -161,7 +164,8 @@ const sinPortal = (c: ContextoPortal): paginas.Pagina | null => (c.suspension() 
 
 export async function atenderRaiz(c: ContextoPortal, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const metodo = req.method ?? 'GET';
-  const lectura = metodo === 'GET' || metodo === 'HEAD';
+  // HEAD no crea entradas ni gasta cupo: 405
+  const lectura = metodo === 'GET';
   const ruta = url.pathname;
   const enviar = paginas.enviarPagina;
 
@@ -206,6 +210,10 @@ export async function atenderRaiz(c: ContextoPortal, req: IncomingMessage, res: 
       const p = m === 'sin-acceso' || m === 'cortada' || m === 'vencida' ? paginas.sinAccesoASistema() : m === 'boveda' ? paginas.portalBovedaCerrada() : paginas.sistemaNoAbrio();
       return enviar(res, p, { 'set-cookie': renovado });
     }
+    // el vale del agente se abre y se compara antes de ponerlo en un Location
+    const pk = c.pkVales();
+    const v = pk ? abrirVale(pk, vf) : null;
+    if (!v || v.host !== host || v.idPersona !== s.persona || v.idSistema !== idSistema) return enviar(res, paginas.sistemaNoAbrio(), { 'set-cookie': renovado });
     return redirigir(res, `${c.esquema}://${host}/__puerta/canjear?vf=${vf}&volver=%2F`, { 'set-cookie': renovado });
   }
 

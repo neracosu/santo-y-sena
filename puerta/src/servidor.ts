@@ -9,11 +9,11 @@ import { join } from 'node:path';
 import type { Dispatcher } from 'undici';
 import { abrirVale, type SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
 import { ErrorAutoridad, type Autoridad, type EventoPuerta, type Vigentes } from './agente.js';
-import { atenderApi, nuevoLimitadorApi } from './api.js';
+import { atenderApi, falloApi, nuevoLimitadorApi } from './api.js';
 import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
-import { atenderRaiz, Esperas, Limitador, type ContextoPortal } from './portal.js';
+import { atenderRaiz, CREACIONES_POR_MINUTO, Esperas, Limitador, type ContextoPortal } from './portal.js';
 import { COOKIE_PASE, Pases } from './pases.js';
 import { EnVuelo, entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro, type LineaRegistro } from './registro.js';
@@ -45,7 +45,7 @@ export interface OpcionesPuerta {
   reverificarMs?: number; // cada cuanto un WebSocket vivo revisa su pase y su sesion (60 s por defecto)
   // SOLO PARA PRUEBAS: los sistemas del agente se registran con permitirInternos (sistemas de mentira en 127.0.0.1)
   // y otra espera entre sincronizaciones periodicas con el agente (30 s)
-  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number };
+  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number; esperaCuerpoMs?: number };
 }
 
 const RESINCRONIZAR_MS = 30_000;
@@ -304,7 +304,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   // el portal del dominio raiz y la API del telefono del miembro (13.5): solo con la autoridad del agente
   const portal: ContextoPortal | null = autoridad
     ? {
-        dominio, esquema, autoridad, pases, origenes, esperas: new Esperas(reloj), limite: new Limitador(20, 60_000, reloj), reloj,
+        dominio, esquema, autoridad, pases, origenes, esperas: new Esperas(reloj), limite: new Limitador(CREACIONES_POR_MINUTO, 60_000, reloj), reloj,
+        ...(o.soloPruebas?.esperaCuerpoMs !== undefined ? { esperaCuerpoMs: o.soloPruebas.esperaCuerpoMs } : {}),
         pkVales: () => pkVales,
         suspension: () => (reloj() - ultimaBuena <= SIN_SINCRONIZAR_MS ? null : ultimoFallo),
         admitida, sabidaCortada, ipDe, paseDe: paseDeCookie,
@@ -688,7 +689,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
 
     if (portal && host === dominio) {
       if (url.pathname.startsWith('/__puerta/api/')) {
-        void atenderApi(portal, limiteApi, req, res, url).catch(() => fallo(res));
+        void atenderApi(portal, limiteApi, req, res, url).catch(() => falloApi(req, res));
       } else {
         void atenderRaiz(portal, req, res, url).catch(() => fallo(res));
       }

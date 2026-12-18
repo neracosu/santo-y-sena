@@ -157,6 +157,17 @@ describe('portal: entrada qr', () => {
   });
 });
 
+describe('portal: HEAD', () => {
+  it('HEAD / no crea entrada en el agente ni gasta el cupo de creacion', async () => {
+    const m = await montar();
+    const pc = m.pc();
+    for (let i = 0; i < 30; i++) expect((await pc.pedir(`${RAIZ}/`, { metodo: 'HEAD' })).estado).toBe(405);
+    expect(m.agente.cuenta('puerta.entrada.crear')).toBe(0);
+    expect((await pc.pedir(`${RAIZ}/`)).estado).toBe(200);
+    expect(m.agente.cuenta('puerta.entrada.crear')).toBe(1);
+  });
+});
+
 describe('portal: modo telefono', () => {
   it('la url da un pase de portal a quien la abre desde la misma IP y 401 desde otra', async () => {
     const m = await montar();
@@ -240,14 +251,28 @@ describe('portal: /__puerta/ir y salir', () => {
     expect(pc.cookie(m.hostSistema, PASE)).toBeTruthy();
   });
 
-  it('si el agente rechaza el vale, pagina propia sin texto del agente', async () => {
+  it('si el agente rechaza el vale (persona cortada alla): 403 propio y sin vf', async () => {
     const m = await montar();
     const pc = await conPase(m);
     m.agente.cortadas.add(m.persona);
     const r = await pc.pedir(`${RAIZ}/__puerta/ir?s=a`);
-    expect([302, 403]).toContain(r.estado);
-    if (r.estado === 403) expect(r.texto).not.toContain('No.');
-    expect(r.cabeceras.location ?? '').not.toContain('vf=');
+    expect(r.estado).toBe(403);
+    expect(r.texto).toContain('No tienes acceso a ese sistema.');
+    expect(r.cabeceras.location).toBeUndefined();
+    expect(r.texto).not.toContain('vf=');
+  });
+
+  it('un vf raro del agente no llega a un Location', async () => {
+    const m = await montar();
+    const pc = await conPase(m);
+    m.agente.vale = async () => 'basura\r\nset-cookie: x=1';
+    const r = await pc.pedir(`${RAIZ}/__puerta/ir?s=a`);
+    expect(r.estado).toBe(503);
+    expect(r.texto).toContain('No pudimos abrir ese sistema');
+    expect(r.cabeceras.location).toBeUndefined();
+    // un vale bien firmado pero de otro host tampoco pasa
+    m.agente.vale = async (_id, idSistema, _host, ip) => m.agente.firmarVale({ host: 'otro.puerta.test', idPersona: m.persona, idSistema: idSistema ?? '', ip, tope: m.reloj.t + 1000 });
+    expect((await pc.pedir(`${RAIZ}/__puerta/ir?s=a`)).estado).toBe(503);
   });
 
   it('Salir cierra el pase de portal', async () => {

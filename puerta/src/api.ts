@@ -6,17 +6,25 @@ import { ErrorAutoridad, type AsercionPuerta } from './agente.js';
 import { etiquetaNavegador } from './navegadores.js';
 import { ligarValeDeEntrada, Limitador, type ContextoPortal, type Espera } from './portal.js';
 
+export interface LimitesApi {
+  general: Limitador; // 20 por minuto y por IP para todo menos el sondeo del alta
+  sondeo: Limitador; // 40 por minuto y por IP solo para GET alta/<inv> (la app lo sondea cada 3 s)
+}
+
 export const ORIGEN_APP = 'https://santoysena.app';
 export const TOPE_CUERPO = 8 * 1024;
 export const PEDIDOS_POR_MINUTO = 20;
+export const SONDEOS_POR_MINUTO = 40;
+/** Plazo para recibir el cuerpo de un pedido (el servidor no tiene tope de peticion). */
+export const ESPERA_CUERPO_MS = 10_000;
 
 // los unicos motivos que salen de la puerta: los de 13.5 y los propios de la API
 const MOTIVOS = new Set([
   'desconocida', 'cortada', 'fuera-de-horario', 'boveda', 'sin-acceso', 'vencida', 'numero', 'firma', 'resuelta',
-  'forma', 'origen', 'limite', 'invalido', 'sin-autoridad',
+  'forma', 'origen', 'limite', 'tiempo', 'invalido', 'sin-autoridad',
 ]);
 const ESTADO_DE_MOTIVO: Record<string, number> = {
-  desconocida: 404, vencida: 410, resuelta: 409, boveda: 503, 'sin-autoridad': 503, forma: 400, origen: 403, limite: 429,
+  desconocida: 404, vencida: 410, resuelta: 409, boveda: 503, 'sin-autoridad': 503, forma: 400, origen: 403, limite: 429, tiempo: 408,
 };
 
 const B64U = /^[A-Za-z0-9_-]+$/;
@@ -51,9 +59,20 @@ function error(res: ServerResponse, motivo: string, extra: Record<string, string
 const motivoDe = (e: unknown): string => (e instanceof ErrorAutoridad && MOTIVOS.has(e.motivo) ? e.motivo : 'sin-autoridad');
 
 // El cuerpo JSON de un pedido: hasta TOPE_CUERPO bytes. null = ya se respondio (413 o 400).
-function leerJson(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | null> {
+function leerJson(req: IncomingMessage, res: ServerResponse, esperaMs: number): Promise<Record<string, unknown> | null> {
   return new Promise((resolver) => {
+    const reloj = setTimeout(() => {
+      if (listo) return;
+      listo = true;
+      req.pause();
+      res.once('finish', () => req.destroy());
+      responder(res, 408, { ok: false, motivo: 'tiempo' }, { connection: 'close' });
+      resolver(null);
+    }, esperaMs);
+    reloj.unref();
+    let listo = false;
     const demasiado = (): void => {
+      clearTimeout(reloj);
       req.pause();
       res.once('finish', () => req.destroy());
       responder(res, 413, { ok: false, motivo: 'forma' }, { connection: 'close' });
@@ -62,7 +81,6 @@ function leerJson(req: IncomingMessage, res: ServerResponse): Promise<Record<str
     if (Number(req.headers['content-length'] ?? '0') > TOPE_CUERPO) return demasiado();
     const trozos: Buffer[] = [];
     let n = 0;
-    let listo = false;
     req.on('data', (t: Buffer) => {
       if (listo) return;
       n += t.length;
@@ -75,6 +93,7 @@ function leerJson(req: IncomingMessage, res: ServerResponse): Promise<Record<str
     req.on('end', () => {
       if (listo) return;
       listo = true;
+      clearTimeout(reloj);
       try {
         const j: unknown = JSON.parse(Buffer.concat(trozos).toString('utf8'));
         if (esObjeto(j)) return resolver(j);
@@ -87,6 +106,7 @@ function leerJson(req: IncomingMessage, res: ServerResponse): Promise<Record<str
     req.on('error', () => {
       if (!listo) {
         listo = true;
+        clearTimeout(reloj);
         res.destroy();
         resolver(null);
       }
@@ -101,12 +121,23 @@ function asercionDe(x: unknown): AsercionPuerta | null {
   return { credId, authenticatorData, clientDataJSON, firma };
 }
 
-export function nuevoLimitadorApi(reloj: () => number): Limitador {
-  return new Limitador(PEDIDOS_POR_MINUTO, 60_000, reloj);
+export function nuevoLimitadorApi(reloj: () => number): LimitesApi {
+  return { general: new Limitador(PEDIDOS_POR_MINUTO, 60_000, reloj), sondeo: new Limitador(SONDEOS_POR_MINUTO, 60_000, reloj) };
 }
 
-/** Atiende `/__puerta/api/...` del dominio raiz. `limiteApi` cuenta los pedidos por IP. */
-export async function atenderApi(c: ContextoPortal, limiteApi: Limitador, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+/** Un fallo no previsto dentro de la API: error JSON fijo (con CORS si es la app), nunca la pagina HTML. */
+export function falloApi(req: IncomingMessage, res: ServerResponse): void {
+  if (res.headersSent) return void res.destroy();
+  const datos = Buffer.from(JSON.stringify({ ok: false, motivo: 'sin-autoridad' }), 'utf8');
+  res.writeHead(500, {
+    ...(req.headers.origin === ORIGEN_APP ? cabecerasCors() : {}),
+    'content-type': 'application/json; charset=utf-8', 'content-length': String(datos.length), 'cache-control': 'no-store',
+  });
+  res.end(datos);
+}
+
+/** Atiende `/__puerta/api/...` del dominio raiz. `limites` cuenta los pedidos por IP. */
+export async function atenderApi(c: ContextoPortal, limites: LimitesApi, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const metodo = req.method ?? 'GET';
   const resto = url.pathname.slice('/__puerta/api/'.length);
   const partes = resto.split('/');
@@ -131,17 +162,18 @@ export async function atenderApi(c: ContextoPortal, limiteApi: Limitador, req: I
     return void res.end();
   }
   const ip = c.ipDe(req);
-  if (!limiteApi.permite(ip)) {
-    req.resume();
-    return error(res, 'limite', { 'retry-after': '60' });
-  }
-
   const alta = partes[0] === 'alta';
   const rutaEntrada = partes[0] === 'entrada';
   const conocida =
     (metodo === 'POST' && ((alta && partes.length === 1) || (rutaEntrada && partes.length === 1) ||
       (rutaEntrada && partes.length === 3 && (partes[2] === 'abrir' || partes[2] === 'aprobar')))) ||
     (metodo === 'GET' && alta && partes.length === 2);
+  // el sondeo del alta tiene su propio cubo; todo lo demas, el general
+  const sondeo = metodo === 'GET' && alta && partes.length === 2;
+  if (!(sondeo ? limites.sondeo : limites.general).permite(ip)) {
+    req.resume();
+    return error(res, 'limite', { 'retry-after': '60' });
+  }
   if (!conocida) {
     req.resume();
     return responder(res, 404, { ok: false, motivo: 'desconocida' });
@@ -167,7 +199,7 @@ export async function atenderApi(c: ContextoPortal, limiteApi: Limitador, req: I
     }
   }
 
-  const cuerpo = await leerJson(req, res);
+  const cuerpo = await leerJson(req, res, c.esperaCuerpoMs ?? ESPERA_CUERPO_MS);
   if (cuerpo === null) return;
 
   try {
@@ -201,10 +233,12 @@ export async function atenderApi(c: ContextoPortal, limiteApi: Limitador, req: I
       if (!cadena(cuerpo.credId, 1400)) return error(res, 'forma');
       const r = await c.autoridad.entrada.abrir(id, cuerpo.credId);
       const p = r.paraTelefono;
+      // el numero (10 a 99 en `qr`, nulo en `telefono`) se queda en la puerta: solo lo ve la computadora con la cookie
+      const numeroBueno = e.modo === 'qr' ? typeof r.numero === 'number' && Number.isInteger(r.numero) && r.numero >= 10 && r.numero <= 99 : r.numero === null;
+      if (!numeroBueno) return error(res, 'sin-autoridad');
       if (e.estado === 'esperando') {
-        // el numero se queda en la puerta: solo lo ve la computadora que trae la cookie de espera
         e.estado = 'abierta';
-        if (e.modo === 'qr' && typeof r.numero === 'number') e.numero = r.numero;
+        e.numero = r.numero;
       }
       return responder(res, 200, {
         ok: true,

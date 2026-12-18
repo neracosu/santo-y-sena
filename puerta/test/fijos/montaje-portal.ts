@@ -41,7 +41,7 @@ afterEach(async () => {
   for (const f of abiertos.splice(0)) await f();
 });
 
-export async function montar(extra: { sistemas?: string[] } = {}): Promise<Montaje> {
+export async function montar(extra: { sistemas?: string[]; esperaCuerpoMs?: number } = {}): Promise<Montaje> {
   asegurarCalce();
   const dir = mkdtempSync(join(tmpdir(), 'puerta-portal-'));
   const reloj = { t: Date.now() };
@@ -53,7 +53,7 @@ export async function montar(extra: { sistemas?: string[] } = {}): Promise<Monta
   agente.ponerPersona({ id: persona, nombre: 'Ana', sistemas: extra.sistemas ?? ['a'], credId: b64u(miembro.credId), spki: b64u(miembro.spki) });
   const puerta = await crearPuerta({
     dominio: DOMINIO, puerto: 0, secreto: randomBytes(32), autoridad: agente, chromium: '/no', dirCalce: DIR_CALCE,
-    registro: join(dir, 'registro.jsonl'), reloj: () => reloj.t, soloPruebas: { permitirInternos: true, resincronizarMs: 100 },
+    registro: join(dir, 'registro.jsonl'), reloj: () => reloj.t, soloPruebas: { permitirInternos: true, resincronizarMs: 100, ...(extra.esperaCuerpoMs !== undefined ? { esperaCuerpoMs: extra.esperaCuerpoMs } : {}) },
   });
   const http = new Agent({ keepAliveTimeout: 1000 });
   abiertos.push(async () => {

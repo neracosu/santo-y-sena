@@ -1013,7 +1013,7 @@ la puerta»; `r-panel` no avisa. El agente manda como máximo un aviso por (clas
    bloqueada responde `boveda`. La misma transcripción puede volver a pedirla si la solicitud venció.
 4. **Dueño.** El miembro le dice su nombre y su código al dueño, de viva voz o por una llamada. El dueño compara ese
    código con el de la solicitud y aprueba con su huella; si no coinciden, rechaza. Mientras tanto, el teléfono del
-   miembro pregunta cada 3 s `GET /__puerta/api/alta/<inv>`, que responde `{"estado":"esperando"|"lista"|"vencida"}`
+   miembro pregunta cada 3 s `GET /__puerta/api/alta/<inv>`, que responde `{"ok":true,"estado":"esperando"|"lista"|"vencida"}` (toda respuesta de la API lleva `ok`)
    (`puerta.alta-estado`).
 
 Si la solicitud al dueño termina sin alta (no se pudo levantar, venció sin respuesta, o se aprobó y no se pudo aplicar),
