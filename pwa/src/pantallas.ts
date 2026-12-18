@@ -271,6 +271,10 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
 
 // ---------- detalle ----------
 
+const ETIQUETA_TIPO: Record<string, string> = {
+  desbloquear: 'Abrir', generar: 'Crear', agregar: 'Guardar', persona: 'Equipo', sistema: 'Sistema', jornada: 'Permiso de hoy', 'ruta-web': 'Ruta',
+};
+
 export function pantallaDetalle(o: {
   p: Pendiente;
   ahora: number;
@@ -294,13 +298,15 @@ export function pantallaDetalle(o: {
     'section',
     { class: 'botones' },
     volver,
-    el('p', { class: 'eti' }, s.tipo === 'desbloquear' ? 'Abrir' : s.tipo === 'generar' ? 'Crear' : s.tipo === 'agregar' ? 'Guardar' : 'Permiso'),
+    el('p', { class: 'eti' }, ETIQUETA_TIPO[s.tipo] ?? 'Permiso'),
     el('h1', {}, t.titulo),
     el('dl', { class: 'filas caja' }, ...filas.map(([k, val]) => el('div', {}, el('dt', {}, k), el('dd', {}, val)))),
+    t.nota ? el('p', { class: 'aviso' }, t.nota) : null,
     el('p', { class: 'aviso' }, AVISO_ORIGEN),
     v.viva ? null : el('p', { class: 'alerta' }, AVISO_VENCIDA),
+    t.entendida ? null : el('p', { class: 'alerta' }, 'Este teléfono no sabe explicar lo que pide esta solicitud, así que no te deja aprobarla. Recházala.'),
     err,
-    v.viva ? boton('Aprobar con mi huella', 'btn', o.alAprobar, err) : null,
+    v.viva && t.entendida ? boton('Aprobar con mi huella', 'btn', o.alAprobar, err) : null,
     boton('Rechazar', 'btn btn-r', o.alRechazar, err),
   );
 }

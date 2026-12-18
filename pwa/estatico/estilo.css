@@ -145,3 +145,21 @@ main{max-width:560px;margin:0 auto;padding:24px 20px 48px;display:grid;gap:22px}
 @media (prefers-reduced-motion:reduce){.espera::before{animation:none}}
 .miembro{margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}
 .numero-opcion{font:800 38px 'JetBrains Mono',monospace;min-height:72px;letter-spacing:.06em}
+/* panel del dueno */
+.campo{display:grid;gap:6px}
+.campo span{font-size:14px;color:var(--mut)}
+input[type=text],input[type=password],select,textarea{width:100%;min-height:48px;padding:10px 12px;border-radius:6px;border:1px solid #4a5f55;background:#0b1813;color:var(--ink);font:500 16px 'JetBrains Mono',ui-monospace,monospace}
+textarea{min-height:84px;resize:vertical}
+input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--acento);outline-offset:2px}
+.casilla{display:flex;align-items:center;gap:10px;min-height:44px}
+.casilla input{width:22px;height:22px;accent-color:var(--acento);flex:none}
+.dias{display:flex;flex-wrap:wrap;gap:4px 16px}
+.fila-persona{display:grid;gap:8px}
+.sistema .a{font:700 16px 'JetBrains Mono',monospace;overflow-wrap:anywhere}
+.salud{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.enlace-invitacion{user-select:all;-webkit-user-select:all}
+.registro .fila-registro{padding:10px 0;border-top:1px solid var(--line)}
+.registro .fila-registro .s{font:500 13px 'JetBrains Mono',monospace;color:var(--mut);overflow-wrap:anywhere}
+.registro .fila-registro .t{overflow-wrap:anywhere}
+.avisos-puerta .caja .t{font-weight:700}
+.avisos-puerta .caja .s{font-size:13px;color:var(--mut)}

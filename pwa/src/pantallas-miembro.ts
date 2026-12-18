@@ -79,6 +79,24 @@ export function pantallaEntrada(o: { p: ParaTelefono; alElegir: (n: number) => P
   const { p } = o;
   const cancelar = el('button', { type: 'button', class: 'volver' }, 'Cancelar');
   cancelar.addEventListener('click', o.alVolver);
+  // al tocar uno de los tres numeros, los tres quedan deshabilitados hasta que termine: no se pueden tocar dos
+  const numeros: HTMLButtonElement[] = [];
+  let ocupado = false;
+  for (const n of p.opciones ?? []) {
+    numeros.push(
+      boton(String(n), 'btn numero-opcion', async () => {
+        if (ocupado) return;
+        ocupado = true;
+        for (const b of numeros) b.disabled = true;
+        try {
+          await o.alElegir(n);
+        } finally {
+          ocupado = false;
+          for (const b of numeros) b.disabled = false;
+        }
+      }, err),
+    );
+  }
   return el(
     'section',
     { class: 'botones' },
@@ -87,7 +105,7 @@ export function pantallaEntrada(o: { p: ParaTelefono; alElegir: (n: number) => P
     el('p', { class: 'lede' }, `Desde: ${neutralizar(p.desde)}`),
     el('p', {}, 'Toca el número que ves en la computadora'),
     err,
-    ...(p.opciones ?? []).map((n) => boton(String(n), 'btn numero-opcion', () => o.alElegir(n), err)),
+    ...numeros,
     el('p', { class: 'alerta' }, 'Si no estás frente a esa computadora, no toques nada.'),
     cancelar,
   );

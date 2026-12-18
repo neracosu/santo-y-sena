@@ -157,7 +157,9 @@ export type MensajeEntrante =
   | { t: 'estado'; enc: Bytes; ct: Bytes }
   | { t: 'ktel'; sesion: Bytes; idTel: string; enc: Bytes; ct: Bytes }
   | { t: 'generada'; id: Bytes; enc: Bytes; ct: Bytes }
-  | { t: 'resuelta'; id: Bytes };
+  | { t: 'resuelta'; id: Bytes }
+  | { t: 'r-panel'; enc: Bytes; ct: Bytes }
+  | { t: 'aviso'; enc: Bytes; ct: Bytes };
 
 const TOPE_CT = 65536;
 
@@ -183,7 +185,7 @@ export function leerMensajeEntrante(x: unknown): MensajeEntrante | null {
   const enc = bytesDe(m.enc, 32, 32);
   const ct = bytesDe(m.ct, 16, TOPE_CT);
   if (!enc || !ct) return null;
-  if (m.t === 'solicitud' || m.t === 'estado') return { t: m.t, enc, ct };
+  if (m.t === 'solicitud' || m.t === 'estado' || m.t === 'r-panel' || m.t === 'aviso') return { t: m.t, enc, ct };
   if (m.t === 'generada') {
     const id = bytesDe(m.id, 16, 16);
     return id ? { t: 'generada', id, enc, ct } : null;
@@ -254,20 +256,190 @@ function detalleDe(s: Solicitud): Record<string, unknown> {
   return {};
 }
 
-export type TextoSolicitud = { titulo: string; lineas: Array<[string, string]> };
+export type TextoSolicitud = {
+  titulo: string;
+  lineas: Array<[string, string]>;
+  /** una advertencia que va aparte, bajo las lineas */
+  nota?: string;
+  /** false: la forma del detalle no es la esperada; no se explica y no se deja aprobar */
+  entendida: boolean;
+};
+
+export const NO_ENTIENDE = 'Solicitud que este teléfono no entiende';
+const NO_ENTENDIDA: TextoSolicitud = { titulo: NO_ENTIENDE, lineas: [], entendida: false };
+
+// ---------- detalles de la puerta (13.2): forma estricta, igual a lo que valida el agente ----------
+
+const RE_ID_PERSONA = /^[A-Za-z0-9_-]{11}$/;
+const RE_ID_SISTEMA = /^[a-z0-9-]{1,32}$/;
+const RE_HORA = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const RE_METODO = /^[A-Z]{1,16}$/;
+const DIAS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+
+const esObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const esTxt = (x: unknown, min: number, max: number): x is string => typeof x === 'string' && x.length >= min && x.length <= max;
+const mismas = (o: Record<string, unknown>, claves: string[]): boolean => {
+  const k = Object.keys(o);
+  return k.length === claves.length && claves.every((c) => k.includes(c));
+};
+const esIdSis = (x: unknown): x is string => typeof x === 'string' && RE_ID_SISTEMA.test(x) && x !== 'portal';
+const esListaSis = (x: unknown, min: number): x is string[] =>
+  Array.isArray(x) && x.length >= min && x.length <= 32 && x.every(esIdSis) && new Set(x).size === x.length;
+const esListaTxt = (x: unknown, maxN: number, maxL: number): x is string[] =>
+  Array.isArray(x) && x.length <= maxN && x.every((t) => esTxt(t, 1, maxL));
+
+export function horarioOk(h: unknown): h is { dias: number[]; desde: string; hasta: string } {
+  if (!esObj(h) || !mismas(h, ['dias', 'desde', 'hasta'])) return false;
+  const { dias, desde, hasta } = h;
+  if (!Array.isArray(dias) || dias.length < 1 || dias.length > 7) return false;
+  if (!dias.every((d) => Number.isInteger(d) && d >= 0 && d <= 6) || new Set(dias).size !== dias.length) return false;
+  return typeof desde === 'string' && typeof hasta === 'string' && RE_HORA.test(desde) && RE_HORA.test(hasta) && desde !== hasta;
+}
+
+/** «lun, mar de 08:00 a 18:00» o «Sin horario». Texto de cosas ya validadas. */
+export function textoHorario(h: { dias: number[]; desde: string; hasta: string } | null): string {
+  if (h === null) return 'Sin horario';
+  return `${[...h.dias].sort((x, y) => x - y).map((d) => DIAS[d] ?? '?').join(', ')} de ${h.desde} a ${h.hasta}`;
+}
+
+export function textoDuracion(m: number | null): string {
+  return m === null ? 'Sin tope' : `${m} minutos`;
+}
+
+const textoSistemas = (ids: string[]): string => (ids.length === 0 ? 'Ninguno' : ids.join(', '));
+
+function reglasOk(r: unknown): r is Record<string, unknown> & { sensibles: string[]; descargas: string; ritmoPorMin: number; salir: string | null } {
+  if (!esObj(r) || !mismas(r, ['sensibles', 'descargas', 'ritmoPorMin', 'salir'])) return false;
+  if (!esListaTxt(r.sensibles, 16, 64)) return false;
+  if (r.descargas !== 'permitir' && r.descargas !== 'pedir' && r.descargas !== 'bloquear') return false;
+  if (!Number.isInteger(r.ritmoPorMin) || (r.ritmoPorMin as number) < 30 || (r.ritmoPorMin as number) > 6000) return false;
+  return r.salir === null || esTxt(r.salir, 1, 512);
+}
+
+function recetaOk(r: unknown): boolean {
+  if (r === null) return true;
+  return esObj(r) && mismas(r, ['usuario', 'clave', 'boton', 'totp']) && esTxt(r.usuario, 1, 256) && esTxt(r.clave, 1, 256) &&
+    esTxt(r.boton, 1, 256) && (r.totp === null || esTxt(r.totp, 1, 256));
+}
+
+/** Forma exacta de un `SistemaGuardado` (13.1); lo que no encaja no se muestra. */
+export function sistemaGuardadoOk(x: unknown): x is Record<string, unknown> & {
+  id: string; nombre: string; inicio: string; alias: string; permitidos: string[]; plantilla: string | null; entrada: string;
+  reglas: { sensibles: string[]; descargas: string; ritmoPorMin: number; salir: string | null }; receta: { usuario: string; clave: string; boton: string; totp: string | null } | null;
+} {
+  if (!esObj(x) || !mismas(x, ['id', 'nombre', 'inicio', 'alias', 'permitidos', 'plantilla', 'entrada', 'reglas', 'receta'])) return false;
+  return esIdSis(x.id) && esTxt(x.nombre, 1, 64) && esTxt(x.inicio, 9, 2048) && x.inicio.startsWith('https://') && esTxt(x.alias, 1, 64) &&
+    esListaTxt(x.permitidos, 64, 253) && (x.plantilla === null || x.plantilla === 'cpanel' || x.plantilla === 'whm' || x.plantilla === 'wordpress') &&
+    (x.entrada === 'puerta' || x.entrada === 'persona') && reglasOk(x.reglas) && recetaOk(x.receta);
+}
+
+const TEXTO_ENTRADA: Record<string, string> = { puerta: 'La puerta escribe la clave', persona: 'La persona pasa el CAPTCHA' };
+const TEXTO_DESCARGAS: Record<string, string> = { permitir: 'Permitidas', pedir: 'Piden tu permiso', bloquear: 'Bloqueadas' };
+
+function textoPuerta(tipo: 'persona' | 'sistema' | 'jornada' | 'ruta-web', d: Record<string, unknown>): TextoSolicitud {
+  switch (tipo) {
+    case 'jornada':
+      if (!mismas(d, ['sistemas']) || !esListaSis(d.sistemas, 1)) return NO_ENTENDIDA;
+      return {
+        titulo: 'Permiso de hoy para la puerta',
+        lineas: d.sistemas.map((id): [string, string] => ['Sistema', id]),
+        nota: 'La puerta podrá pedir la clave de estos sistemas hasta que la bóveda se bloquee.',
+        entendida: true,
+      };
+    case 'ruta-web': {
+      if (!mismas(d, ['persona', 'idPersona', 'sistema', 'idSistema', 'metodo', 'ruta', 'clase'])) return NO_ENTENDIDA;
+      if (!esTxt(d.persona, 1, 64) || !esTxt(d.idPersona, 11, 11) || !RE_ID_PERSONA.test(d.idPersona) || !esTxt(d.sistema, 1, 64) || !esIdSis(d.idSistema)) return NO_ENTENDIDA;
+      if (!esTxt(d.metodo, 1, 16) || !RE_METODO.test(d.metodo) || !esTxt(d.ruta, 1, 2048) || !d.ruta.startsWith('/')) return NO_ENTENDIDA;
+      if (d.clase !== 'sensible' && d.clase !== 'descarga') return NO_ENTENDIDA;
+      return {
+        titulo: `${neutralizar(d.persona)} quiere ${d.clase === 'descarga' ? 'descargar' : 'abrir'} en ${neutralizar(d.sistema)}`,
+        lineas: [['Método', d.metodo], ['Ruta', neutralizar(d.ruta)]],
+        nota: 'Si apruebas, esa ruta queda abierta para esa persona durante 10 minutos.',
+        entendida: true,
+      };
+    }
+    case 'sistema':
+      if (d.accion === 'quitar') {
+        if (!mismas(d, ['accion', 'id', 'nombre']) || !esIdSis(d.id) || !esTxt(d.nombre, 1, 64)) return NO_ENTENDIDA;
+        return {
+          titulo: `Quitar el sistema «${neutralizar(d.nombre)}»`,
+          lineas: [['Id', d.id]],
+          nota: 'Se borra el sistema y todas las personas lo pierden.',
+          entendida: true,
+        };
+      }
+      if (d.accion === 'guardar' && mismas(d, ['accion', 'sistema']) && sistemaGuardadoOk(d.sistema)) {
+        const x = d.sistema;
+        const lineas: Array<[string, string]> = [
+          ['Id', x.id],
+          ['Dirección', neutralizar(x.inicio)],
+          ['Credencial', neutralizar(x.alias)],
+          ['Entrada', TEXTO_ENTRADA[x.entrada] ?? '?'],
+          ['Plantilla', x.plantilla ?? 'Ninguna'],
+          ['Otros dominios', x.permitidos.length === 0 ? 'Ninguno' : x.permitidos.map(neutralizar).join(', ')],
+          ['Rutas sensibles', x.reglas.sensibles.length === 0 ? 'Ninguna' : x.reglas.sensibles.map(neutralizar).join(', ')],
+          ['Descargas', TEXTO_DESCARGAS[x.reglas.descargas] ?? '?'],
+          ['Ritmo máximo', `${x.reglas.ritmoPorMin} por minuto`],
+          ['Ruta de salida', x.reglas.salir === null ? 'Ninguna' : neutralizar(x.reglas.salir)],
+        ];
+        if (x.receta) {
+          lineas.push(['Campo del usuario', neutralizar(x.receta.usuario)], ['Campo de la clave', neutralizar(x.receta.clave)], ['Botón', neutralizar(x.receta.boton)]);
+          if (x.receta.totp) lineas.push(['Campo del TOTP', neutralizar(x.receta.totp)]);
+        }
+        return { titulo: `Guardar el sistema «${neutralizar(x.nombre)}»`, lineas, entendida: true };
+      }
+      return NO_ENTENDIDA;
+    case 'persona':
+      if (d.accion === 'confirmar') {
+        if (!mismas(d, ['accion', 'nombre', 'codigo']) || !esTxt(d.nombre, 1, 64) || typeof d.codigo !== 'string' || !/^\d{6}$/.test(d.codigo)) return NO_ENTENDIDA;
+        const n = neutralizar(d.nombre);
+        return { titulo: `Dar de alta a ${n}`, lineas: [['Código', d.codigo]], nota: `Aprueba solo si ${n} te dijo este mismo código.`, entendida: true };
+      }
+      if (d.accion === 'quitar') {
+        if (!mismas(d, ['accion', 'id', 'nombre']) || !esTxt(d.id, 11, 11) || !RE_ID_PERSONA.test(d.id) || !esTxt(d.nombre, 1, 64)) return NO_ENTENDIDA;
+        return { titulo: `Quitar a ${neutralizar(d.nombre)}`, lineas: [['Id', d.id]], nota: 'Pierde el acceso a todos los sistemas.', entendida: true };
+      }
+      if (d.accion === 'cambiar') {
+        if (!mismas(d, ['accion', 'id', 'nombre', 'sistemas', 'horario', 'maxMinutos'])) return NO_ENTENDIDA;
+        if (!esTxt(d.id, 11, 11) || !RE_ID_PERSONA.test(d.id) || !esTxt(d.nombre, 1, 64) || !(Array.isArray(d.sistemas) && d.sistemas.length <= 32 && d.sistemas.every(esIdSis))) return NO_ENTENDIDA;
+        if (d.horario !== null && !horarioOk(d.horario)) return NO_ENTENDIDA;
+        if (d.maxMinutos !== null && !(Number.isInteger(d.maxMinutos) && (d.maxMinutos as number) >= 15 && (d.maxMinutos as number) <= 480)) return NO_ENTENDIDA;
+        return {
+          titulo: `Cambiar el acceso de ${neutralizar(d.nombre)}`,
+          lineas: [
+            ['Id', d.id],
+            ['Sistemas', textoSistemas(d.sistemas as string[])],
+            ['Horario', textoHorario(d.horario as { dias: number[]; desde: string; hasta: string } | null)],
+            ['Duración máxima', textoDuracion(d.maxMinutos as number | null)],
+          ],
+          nota: 'Si esta persona estaba cortada, al aprobar recupera el acceso.',
+          entendida: true,
+        };
+      }
+      return NO_ENTENDIDA;
+  }
+}
 
 export function textoSolicitud(s: Solicitud): TextoSolicitud {
   const d = detalleDe(s);
   switch (s.tipo) {
-    case 'desbloquear':
-      if (typeof d.alias === 'string' && d.alias !== '') {
-        return { titulo: `Abrir la bóveda y permitir usar «${neutralizar(d.alias)}»`, lineas: [] };
+    case 'desbloquear': {
+      const lineas: Array<[string, string]> = [];
+      // con jornada, abrir la boveda tambien da el permiso de hoy (13.2): se muestra y se explica
+      if ('jornada' in d) {
+        if (!esListaSis(d.jornada, 1)) return NO_ENTENDIDA;
+        for (const id of d.jornada) lineas.push(['Permiso de hoy', id]);
       }
-      return { titulo: 'Abrir la bóveda', lineas: [] };
+      if (typeof d.alias === 'string' && d.alias !== '') {
+        return { titulo: `Abrir la bóveda y permitir usar «${neutralizar(d.alias)}»`, lineas, entendida: true };
+      }
+      return { titulo: lineas.length > 0 ? 'Abrir la bóveda y dar el permiso de hoy para la puerta' : 'Abrir la bóveda', lineas, entendida: true };
+    }
     case 'permiso':
       return {
         titulo: `Usar «${texto(d, 'alias')}» (${texto(d, 'tipo')} · ${texto(d, 'destino')})`,
         lineas: [['El permiso dura', 'hasta que la bóveda se bloquee']],
+        entendida: true,
       };
     case 'agregar':
       return {
@@ -276,18 +448,19 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
           ['Tipo', texto(d, 'tipo')],
           ['Destino', texto(d, 'destino')],
         ],
+        entendida: true,
       };
     case 'generar':
       return {
         titulo: `Crear el usuario MySQL «${texto(d, 'usuario')}» con ${texto(d, 'permisos')} en «${texto(d, 'base')}»`,
         lineas: [['Con la credencial de cPanel', texto(d, 'admin')]],
+        entendida: true,
       };
-    // provisional: una tarea posterior los explica
     case 'persona':
     case 'sistema':
     case 'jornada':
     case 'ruta-web':
-      return { titulo: 'Solicitud que este teléfono no entiende', lineas: [] };
+      return textoPuerta(s.tipo, d);
   }
 }
 

@@ -1,7 +1,7 @@
 // Service worker: solo los avisos Web Push. No guarda nada en cache: cada apertura trae la PWA del relevo.
-// El aviso nunca dice que se pide: solo «Hay algo que aprobar» o «Llegó una clave generada» (el relevo
-// tampoco sabe mas).
-import { textoAviso } from './aviso.js';
+// El aviso nunca dice que se pide: solo «Hay algo que aprobar», «Llegó una clave generada» o «Hay un aviso de la
+// puerta» (el relevo tampoco sabe mas).
+import { etiquetaAviso, textoAviso } from './aviso.js';
 
 interface EventoExtensible extends Event {
   waitUntil(p: Promise<unknown>): void;
@@ -40,7 +40,7 @@ sw.addEventListener('push', (e) => {
   e.waitUntil(
     sw.registration.showNotification('Santo y Seña', {
       body: textoAviso(carga),
-      tag: 'santo-aprobar',
+      tag: etiquetaAviso(carga),
       icon: 'icono-192.png',
     }),
   );

@@ -25,6 +25,14 @@ export type Dependencias = {
   fetch?: typeof fetch;
 };
 
+/**
+ * Tras un fallo al aprobar una entrada: una huella cancelada o fallida deja reintentar en la misma pantalla mientras la
+ * entrada no venza. Lo demas (la puerta dijo que no, ya vencio) termina en el resultado.
+ */
+export function sePuedeReintentar(e: unknown, p: Pick<ParaTelefono, 'vence'>, ahora: number): boolean {
+  return e instanceof ErrorPasskey && ahora < p.vence;
+}
+
 export class Miembro {
   private readonly reloj: () => number;
 

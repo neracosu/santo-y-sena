@@ -2,11 +2,17 @@
 // La logica vive en telefono.ts; aqui solo hay pegamento con el navegador.
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
-import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, TEXTO_GENERICO, type Enlace } from './logica.js';
-import { ErrorMiembro, Miembro, type ParaTelefono } from './miembro.js';
+import { AVISO_PUERTA } from './aviso.js';
+import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
+import { ErrorMiembro, Miembro, sePuedeReintentar, type ParaTelefono } from './miembro.js';
+import {
+  agregarSistema, armarSistemaNuevo, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
+  leerRegistro, leerSalud, pedirAprobacion, sistemaConReceta, textoSalud, type CampoVisto, type FilaVista, type Resumen,
+} from './panel.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
 import * as M from './pantallas-miembro.js';
+import * as PP from './pantallas-panel.js';
 import { ErrorRelevo } from './relevo.js';
 import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
 
@@ -27,7 +33,15 @@ type Vista =
   | { v: 'codigo-miembro'; codigo: string }
   | { v: 'miembro' }
   | { v: 'entrada'; id: string; p: ParaTelefono }
-  | { v: 'resultado'; ok: boolean; texto: string };
+  | { v: 'resultado'; ok: boolean; texto: string }
+  | { v: 'equipo' }
+  | { v: 'invitacion'; nombre: string; enlace: string; vence: string }
+  | { v: 'persona'; id: string }
+  | { v: 'sistemas' }
+  | { v: 'sistema-nuevo' }
+  | { v: 'ensenar'; id: string; campos: CampoVisto[] }
+  | { v: 'hoy' }
+  | { v: 'registro'; persona: string; sistema: string };
 
 const almacen = new AlmacenIndexado();
 const tel = new Telefono({ almacen, credenciales: navigator.credentials });
@@ -40,7 +54,7 @@ const GENERICO = 'Algo salió mal. Vuelve a intentar.';
 
 /** Solo mensajes propios llegan a la pantalla; lo demas (errores del navegador en ingles) se resume. */
 function propio(e: unknown): Error {
-  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro) return e;
+  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro || e instanceof ErrorPanel) return e;
   return new Error(GENERICO);
 }
 
@@ -101,6 +115,44 @@ const olvidarMiembro = accion(async () => {
   if (!window.confirm('¿Olvidar tu equipo en este teléfono? Dejarás de entrar a sus sistemas con esta huella. Para volver tendrás que pedir otra invitación.')) return;
   await miembro.olvidar();
   await inicioSegunFase();
+});
+
+// ---------- panel del dueno (13.3) ----------
+
+const VISTAS_PANEL = ['equipo', 'persona', 'sistemas', 'sistema-nuevo', 'hoy', 'registro'];
+
+/** El resumen del panel, o el motivo por el que no hay (la boveda bloqueada, sin respuesta...), siempre como texto propio. */
+async function leerPanel(): Promise<{ resumen: Resumen | null; mensaje: string | null }> {
+  try {
+    return { resumen: await cargarResumen(tel), mensaje: null };
+  } catch (e) {
+    return { resumen: null, mensaje: propio(e).message };
+  }
+}
+
+/** Una operacion que espera tu huella: se pide, la solicitud llega a esta app y el resultado sale en un aviso breve. */
+function enSegundoPlano(pedido: string, trabajo: Promise<unknown>, listo: string): void {
+  P.avisar(pedido);
+  trabajo.then(
+    () => P.avisar(listo),
+    (e) => P.avisar(propio(e).message),
+  ).finally(() => {
+    if (VISTAS_PANEL.includes(vista.v)) void pintar();
+  });
+}
+
+const pedirYVolver = (pedido: string, trabajo: () => Promise<unknown>, listo: string) =>
+  accion(async () => {
+    enSegundoPlano(pedido, trabajo(), listo);
+    ir({ v: 'inicio' });
+  });
+
+const PEDIDO_APROBAR = 'Te pedí la aprobación. Ábrela en Solicitudes y aprueba con tu huella.';
+
+const cortarPersona = accion(async (id: string, nombre: string) => {
+  await cortarAhora(tel, id);
+  P.avisar(`Corté el acceso de ${neutralizar(nombre)}.`);
+  if (VISTAS_PANEL.includes(vista.v)) void pintar();
 });
 
 /** Adonde se vuelve despues de una entrada o un olvido: lo que corresponda a lo que este telefono es. */
@@ -217,6 +269,15 @@ async function pintar(): Promise<void> {
           ir({ v: (await miembro.fase()) === 'listo' ? 'miembro' : 'sin-enlace' });
         }),
       });
+      const avisosPuerta = PP.seccionAvisos({
+        avisos: await tel.avisosPuerta(),
+        alDescartar: accion(async () => {
+          await tel.descartarAvisosPuerta();
+          await pintar();
+        }),
+      });
+      if (avisosPuerta) inicio.prepend(avisosPuerta);
+      inicio.append(PP.seccionPanel({ alIr: (d) => ir(d === 'registro' ? { v: 'registro', persona: '', sistema: '' } : { v: d }) }));
       // un mismo telefono puede ser dueno y miembro: el inicio muestra las dos partes
       const dom = await miembro.dominio();
       if (dom) inicio.append(seccionMiembro(dom));
@@ -260,6 +321,132 @@ async function pintar(): Promise<void> {
         alVolver: () => ir({ v: 'inicio' }),
       });
       break;
+    case 'equipo': {
+      raiz.replaceChildren(P.el('p', { class: 'espera' }, 'Leyendo el equipo…'));
+      const { resumen, mensaje } = await leerPanel();
+      n = PP.pantallaEquipo({
+        resumen,
+        mensaje,
+        cache: resumen ? null : await tel.equipoCache(),
+        alInvitar: accion(async (nombre: string) => {
+          const inv = leerInvitacion(await tel.pedirPanel('invitar', { nombre }));
+          ir({ v: 'invitacion', nombre, ...inv });
+        }),
+        alAbrirPersona: (id) => ir({ v: 'persona', id }),
+        alCortar: cortarPersona,
+        alVolver: () => ir({ v: 'inicio' }),
+      });
+      break;
+    }
+    case 'invitacion':
+      n = PP.pantallaInvitacion({ nombre: v.nombre, enlace: v.enlace, vence: v.vence, alVolver: () => ir({ v: 'equipo' }) });
+      break;
+    case 'persona': {
+      raiz.replaceChildren(P.el('p', { class: 'espera' }, 'Leyendo…'));
+      const { resumen, mensaje } = await leerPanel();
+      const p = resumen?.personas.find((x) => x.id === v.id);
+      if (!resumen || !p) {
+        P.avisar(mensaje ?? 'Esa persona ya no está.');
+        return ir({ v: 'equipo' });
+      }
+      n = PP.pantallaPersona({
+        p,
+        sistemas: resumen.sistemas,
+        alGuardar: (c) =>
+          pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'persona', detalleCambiarPersona(p, c)), 'Listo: el cambio quedó aplicado.')(),
+        alCortar: () => cortarPersona(p.id, p.nombre),
+        alQuitar: pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'persona', { accion: 'quitar', id: p.id, nombre: p.nombre }), 'Listo: la persona se quitó.'),
+        alVolver: () => ir({ v: 'equipo' }),
+      });
+      break;
+    }
+    case 'sistemas': {
+      raiz.replaceChildren(P.el('p', { class: 'espera' }, 'Leyendo los sistemas…'));
+      const { resumen, mensaje } = await leerPanel();
+      n = PP.pantallaSistemas({
+        resumen,
+        mensaje,
+        alAgregar: () => ir({ v: 'sistema-nuevo' }),
+        alProbar: accion(async (id: string) => {
+          const salud = leerSalud(await tel.pedirPanel('probar', { idSistema: id }, { esperaMs: ESPERA_NAVEGADOR_MS }));
+          if (!salud) throw new ErrorPanel('El servidor mandó algo que este teléfono no entiende.');
+          const t = textoSalud(salud);
+          P.avisar(`Prueba: ${t.etiqueta}${t.nota === '' ? '' : `. ${t.nota}`}`);
+          if (vista.v === 'sistemas') void pintar();
+        }),
+        alEnsenar: accion(async (id: string) => {
+          const s = resumen?.sistemas.find((x) => x.id === id);
+          if (!s) throw new ErrorPanel('Ese sistema ya no está.');
+          const campos = leerCampos(await tel.pedirPanel('campos', { inicio: s.inicio }, { esperaMs: ESPERA_NAVEGADOR_MS }));
+          ir({ v: 'ensenar', id, campos });
+        }),
+        alQuitar: (s) =>
+          pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'sistema', { accion: 'quitar', id: s.id, nombre: s.nombre }), 'Listo: el sistema se quitó.')(),
+        alVolver: () => ir({ v: 'inicio' }),
+      });
+      break;
+    }
+    case 'sistema-nuevo': {
+      const { resumen } = await leerPanel();
+      const existentes = resumen?.sistemas ?? [];
+      n = PP.pantallaSistemaNuevo({
+        validar: (f) => void armarSistemaNuevo(f, existentes),
+        alEnviar: (f) =>
+          pedirYVolver(PEDIDO_APROBAR, () => agregarSistema(tel, f, existentes), 'Listo: el sistema quedó agregado.')(),
+        alVolver: () => ir({ v: 'sistemas' }),
+      });
+      break;
+    }
+    case 'ensenar': {
+      const { resumen } = await leerPanel();
+      const s = resumen?.sistemas.find((x) => x.id === v.id);
+      if (!s) {
+        P.avisar('Ese sistema ya no está.');
+        return ir({ v: 'sistemas' });
+      }
+      n = PP.pantallaEnsenar({
+        sistema: s,
+        campos: v.campos,
+        alElegir: (r) =>
+          pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'sistema', { accion: 'guardar', sistema: sistemaConReceta(s, r) }), 'Listo: la entrada quedó guardada.')(),
+        alVolver: () => ir({ v: 'sistemas' }),
+      });
+      break;
+    }
+    case 'hoy': {
+      raiz.replaceChildren(P.el('p', { class: 'espera' }, 'Leyendo…'));
+      const { resumen, mensaje } = await leerPanel();
+      n = PP.pantallaHoy({
+        resumen,
+        mensaje,
+        alDar: (ids) => pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'jornada', { sistemas: ids }), 'Listo: el permiso de hoy está dado.')(),
+        alVolver: () => ir({ v: 'inicio' }),
+      });
+      break;
+    }
+    case 'registro': {
+      raiz.replaceChildren(P.el('p', { class: 'espera' }, 'Leyendo el registro…'));
+      const { resumen, mensaje } = await leerPanel();
+      let filas: FilaVista[] | null = null;
+      let falla = mensaje;
+      try {
+        filas = leerRegistro(
+          await tel.pedirPanel('registro', { limite: 50, ...(v.persona !== '' ? { persona: v.persona } : {}), ...(v.sistema !== '' ? { sistema: v.sistema } : {}) }),
+        );
+      } catch (e) {
+        falla = propio(e).message;
+      }
+      n = PP.pantallaRegistro({
+        resumen,
+        mensaje: falla,
+        filas,
+        persona: v.persona,
+        sistema: v.sistema,
+        alFiltrar: async (persona, sistema) => ir({ v: 'registro', persona, sistema }),
+        alVolver: () => ir({ v: 'inicio' }),
+      });
+      break;
+    }
     case 'sin-equipo':
       n = M.pantallaSinEquipo();
       break;
@@ -298,6 +485,8 @@ async function pintar(): Promise<void> {
             await miembro.aprobar(v.id, v.p, numero);
             ir({ v: 'resultado', ok: true, texto: 'Listo. Vuelve a la computadora.' });
           } catch (e) {
+            // una huella cancelada o fallida no cierra la entrada: se queda aqui y se puede reintentar mientras no venza
+            if (sePuedeReintentar(e, v.p, Date.now())) throw new Error(textoDe(e));
             ir({ v: 'resultado', ok: false, texto: textoDe(e) });
           }
         },
@@ -312,6 +501,7 @@ async function pintar(): Promise<void> {
 
 async function alEventos(ev: Evento[]): Promise<void> {
   for (const e of ev) {
+    if (e.t === 'aviso') P.avisar(AVISO_PUERTA);
     if (e.t === 'emparejado') return ir({ v: 'emparejado' });
     if (e.t === 'falta-huella') return ir({ v: 'falta-huella' });
     if (e.t === 'resuelta' && vista.v === 'detalle' && vista.id === e.id) {

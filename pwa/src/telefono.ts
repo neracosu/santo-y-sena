@@ -6,14 +6,16 @@ import {
 import {
   azar, b64u, concatenar, hpkeAbrirAuth, hpkeSellar, type Bytes,
 } from '@santo-y-sena/nucleo/primitivas';
+import { bytesPanel } from '@santo-y-sena/nucleo/puerta';
 import type { Almacen } from './almacen.js';
 import {
   aesNueva, cifrarAes, descifrarAes, firmarP256, llavePrfDe, p256Nueva, parX25519, publicaP256, x25519Nueva, type Cifrado,
 } from './cripto.js';
 import {
   armarControl, armarEmparejar, armarRespuestaAprobar, armarRespuestaRechazar, AVISO_SIN_PRF, buzonDelAgente, bytesControl,
-  infoRelevo, leerEstado, leerMensajeEntrante, vigencia, type Enlace, type Estado, type MensajeEntrante, type TipoControl,
+  infoRelevo, leerEstado, neutralizar, leerMensajeEntrante, textoSolicitud, vigencia, type Enlace, type Estado, type MensajeEntrante, type TipoControl,
 } from './logica.js';
+import { leerAviso, leerRPanel, type AvisoGuardado, type EquipoCache, type RespuestaPanel } from './panel.js';
 import { afirmar, crearPasskey, ErrorPasskey, type Credenciales } from './passkey.js';
 import { ClienteRelevo, ErrorRelevo } from './relevo.js';
 
@@ -53,7 +55,8 @@ export type Evento =
   | { t: 'estado' }
   | { t: 'emparejado' }
   | { t: 'falta-huella' }
-  | { t: 'generada'; id: string };
+  | { t: 'generada'; id: string }
+  | { t: 'aviso' };
 
 export type ResultadoAprobar = 'ok' | 'vencida' | 'no-esta';
 
@@ -63,14 +66,24 @@ export type Dependencias = {
   base?: string;
   reloj?: () => number;
   fetch?: typeof fetch;
+  /** SOLO PARA PRUEBAS: cuanto espera `pedirPanel` el r-panel (20 s) */
+  esperaPanelMs?: number;
 };
 
 /** Las claves del almacen que son del telefono aprobador (el dueno). */
-export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'solicitudes', 'ultimoTs'] as const;
+export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache'] as const;
 
 const TOPE_PENDIENTES = 20;
 const TOPE_GENERADAS = 10;
 const TOPE_RESUELTAS = 200;
+const TOPE_AVISOS = 20;
+/** el texto de un r-panel mide a lo sumo 48 000 bytes (13.3) */
+const TOPE_TEXTO_PANEL = 48_000;
+/** lo que se acepta de un cuerpo de `panel` antes de sellarlo (cabe de sobra en el mensaje de 65 536 bytes) */
+const TOPE_CUERPO_PANEL = 40_000;
+/** cuanto espera un r-panel (13.3) */
+export const ESPERA_PANEL_MS = 20_000;
+export const MENSAJE_SIN_RESPUESTA = 'El servidor no respondió';
 const GRACIA_VENCIDA_MS = 10 * 60_000;
 const VIDA_EMPAREJO_MS = 10 * 60_000;
 
@@ -88,6 +101,10 @@ export class Telefono {
   private cliente: ClienteRelevo | null = null;
   /** el buzon ya se registro en esta apertura de la app */
   private registrado = false;
+  /** r-panel que se esperan, por el `ts` del pedido */
+  private tsMemoria = 0;
+  private envioPanel: Promise<unknown> = Promise.resolve();
+  private readonly esperasPanel = new Map<number, (r: RespuestaPanel) => void>();
 
   constructor(private readonly d: Dependencias) {
     this.reloj = d.reloj ?? (() => Date.now());
@@ -377,6 +394,27 @@ export class Telefono {
         await this.d.almacen.guardar('ktelPendiente', g);
         return { t: 'falta-huella' };
       }
+      case 'r-panel': {
+        // sellado por el agente del enlace; lo que no abre, o no es de un pedido en espera, se descarta
+        const texto = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('r-panel'), vacio, m.ct);
+        if (texto.length > TOPE_TEXTO_PANEL) return null;
+        const r = leerRPanel(new TextDecoder('utf-8', { fatal: true }).decode(texto));
+        if (!r) return null;
+        const espera = this.esperasPanel.get(r.ts);
+        if (!espera) return null;
+        this.esperasPanel.delete(r.ts);
+        espera(r.res);
+        return null;
+      }
+      case 'aviso': {
+        const texto = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('aviso'), vacio, m.ct);
+        const a = leerAviso(new TextDecoder('utf-8', { fatal: true }).decode(texto));
+        if (!a) return null;
+        const lista = (await this.d.almacen.leer<AvisoGuardado[]>('avisosPuerta')) ?? [];
+        lista.push({ ...a, recibido: this.reloj() });
+        await this.d.almacen.guardar('avisosPuerta', lista.slice(-TOPE_AVISOS));
+        return { t: 'aviso' };
+      }
       case 'generada': {
         const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
         const id = b64u(m.id);
@@ -479,6 +517,8 @@ export class Telefono {
     if (!p) return 'no-esta';
     const s = p.solicitud;
     if (!vigencia(s, this.reloj()).viva) return 'vencida';
+    // lo que el dueno ve es lo que se aplica: una forma que no se entiende no se aprueba
+    if (!textoSolicitud(s).entendida) throw new ErrorTelefono('Este teléfono no entiende esta solicitud, así que no la puede aprobar. Recházala.');
     const reto = retoDeCanonica(p.canonica);
     const { asercion, prf } = await afirmar(this.d.credenciales, t.credId, reto);
 
@@ -518,13 +558,92 @@ export class Telefono {
 
   // ---------- control y estado ----------
 
+  /** El `ts` de lo que firma la llave de lectura: creciente (11.8), compartido por bloquear, revocar y panel. */
+  private async siguienteTs(): Promise<number> {
+    const ultimo = (await this.d.almacen.leer<number>('ultimoTs')) ?? 0;
+    const ts = Math.max(this.reloj(), ultimo + 1, this.tsMemoria + 1);
+    this.tsMemoria = ts;
+    await this.d.almacen.guardar('ultimoTs', ts);
+    return ts;
+  }
+
   private async control(tipo: TipoControl, alias: string): Promise<void> {
     const t = await this.datosSeguro();
-    const ultimo = (await this.d.almacen.leer<number>('ultimoTs')) ?? 0;
-    const ts = Math.max(this.reloj(), ultimo + 1);
-    await this.d.almacen.guardar('ultimoTs', ts);
+    const ts = await this.siguienteTs();
     const firma = await firmarP256(t.lecturaP256.privateKey, bytesControl(tipo, alias, ts));
     await this.mandarAlAgente(t, tipo, armarControl(tipo, alias, ts, firma));
+  }
+
+  // ---------- panel del dueno (13.3) ----------
+
+  /**
+   * Pide una operacion del panel al agente: firma con la llave de lectura (sin huella), sella, deja en el buzon del
+   * agente y espera el r-panel con el mismo `ts` (20 s). Devuelve `datos`; si el agente contesta que no, lanza
+   * ErrorTelefono con su mensaje. El cuerpo se arma de inmediato: quien llama puede borrar su copia de una clave al volver.
+   */
+  async pedirPanel(op: string, args: Record<string, unknown> = {}, o: { esperaMs?: number } = {}): Promise<unknown> {
+    if (Object.hasOwn(args, 'op')) throw new ErrorTelefono('Pedido inválido');
+    const cuerpo = JSON.stringify({ op, ...args });
+    if (utf8(cuerpo).length > TOPE_CUERPO_PANEL) throw new ErrorTelefono('Eso es demasiado grande para mandarlo.');
+    const t = await this.datosSeguro();
+    if (!t.ktel) throw new ErrorTelefono('Este teléfono todavía no terminó de emparejarse.');
+    const esperaMs = o.esperaMs ?? this.d.esperaPanelMs ?? ESPERA_PANEL_MS;
+
+    // de uno en uno: el agente descarta un `ts` que no supere al ultimo que acepto
+    let ts = 0;
+    let respuesta!: Promise<RespuestaPanel>;
+    const enviar = async (): Promise<void> => {
+      ts = await this.siguienteTs();
+      const firma = await firmarP256(t.lecturaP256.privateKey, bytesPanel(ts, cuerpo));
+      respuesta = new Promise<RespuestaPanel>((ok) => this.esperasPanel.set(ts, ok));
+      await this.mandarAlAgente(t, 'panel', JSON.stringify({ t: 'panel', ts, cuerpo, firmaLectura: b64u(firma) }));
+    };
+    const turno = this.envioPanel.then(enviar, enviar);
+    this.envioPanel = turno.catch(() => undefined);
+    try {
+      await turno;
+    } catch (e) {
+      this.esperasPanel.delete(ts);
+      throw e;
+    }
+
+    let res: RespuestaPanel | undefined;
+    void respuesta.then((r) => {
+      res = r;
+    });
+    const fin = this.reloj() + esperaMs;
+    try {
+      // quien tambien lee el buzon (la app) puede recibir el r-panel antes: da igual, ambos pasan por procesar
+      while (res === undefined) {
+        const resto = fin - this.reloj();
+        if (resto <= 0) break;
+        await Promise.race([this.recibir(Math.min(25, Math.max(1, Math.ceil(resto / 1000)))), respuesta]);
+      }
+    } finally {
+      this.esperasPanel.delete(ts);
+    }
+    const r = res as RespuestaPanel | undefined;
+    if (!r) throw new ErrorTelefono(MENSAJE_SIN_RESPUESTA);
+    if (!r.ok) throw new ErrorTelefono(neutralizar(r.mensaje));
+    return r.datos;
+  }
+
+  /** Avisos de la puerta recibidos (13.3), del mas nuevo al mas viejo. */
+  async avisosPuerta(): Promise<AvisoGuardado[]> {
+    return [...((await this.d.almacen.leer<AvisoGuardado[]>('avisosPuerta')) ?? [])].reverse();
+  }
+
+  async descartarAvisosPuerta(): Promise<void> {
+    await this.d.almacen.borrar('avisosPuerta');
+  }
+
+  /** Las personas de la ultima lectura del panel: para cortar aunque la boveda este bloqueada (solo id y nombre). */
+  async equipoCache(): Promise<EquipoCache | null> {
+    return (await this.d.almacen.leer<EquipoCache>('equipoCache')) ?? null;
+  }
+
+  async guardarEquipoCache(c: EquipoCache): Promise<void> {
+    await this.d.almacen.guardar('equipoCache', c);
   }
 
   bloquear(): Promise<void> {

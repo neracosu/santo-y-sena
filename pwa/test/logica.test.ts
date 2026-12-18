@@ -77,9 +77,9 @@ const sol = (tipo: Solicitud['tipo'], detalle: object, quien = 'mcp@vps1'): Soli
 });
 
 describe('textos de las solicitudes', () => {
-  it('los tipos de la puerta aun no explicados dicen que no se entienden', () => {
+  it('los tipos de la puerta con un detalle que no es el suyo dicen que no se entienden (y no se aprueban)', () => {
     for (const t of ['persona', 'sistema', 'jornada', 'ruta-web'] as const) {
-      expect(textoSolicitud(sol(t, { nombre: 'x' }))).toEqual({ titulo: 'Solicitud que este teléfono no entiende', lineas: [] });
+      expect(textoSolicitud(sol(t, { nombre: 'x' }))).toEqual({ titulo: 'Solicitud que este teléfono no entiende', lineas: [], entendida: false });
     }
   });
 
