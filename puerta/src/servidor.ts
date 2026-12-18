@@ -11,7 +11,7 @@ import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, Pases } from './pases.js';
-import { mismoSistema, reenviar, type Acceso } from './reenvio.js';
+import { entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro } from './registro.js';
 import { salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
@@ -253,7 +253,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       const renovado = pases.cabeceraSetCookie(acceso.pase);
       const ajeno =
         ruta === '/__puerta/salto'
-          ? req.headers['sec-fetch-site'] === 'cross-site'
+          ? req.headers['sec-fetch-site'] === 'cross-site' || !entreSitiosPermitido({ origenes, esquema }, req, acceso.sistema.id)
           : !mismoSistema({ origenes, esquema }, req, acceso.sistema.id);
       if (ajeno) {
         req.resume();

@@ -1129,4 +1129,49 @@ describe('servidor: revision final con un sistema propio (tachado, entre sitios,
       expect(r.texto, ruta).toContain('[oculto]');
     }
   });
+
+  // I5: entre sistemas, solo pasa lo que viene de un host del mismo sistema o la navegacion de primer nivel
+  const nuevas = (): number => vistos.length;
+  it('same-site o cross-site sin Origin ni Referer del sistema: 403 y el sistema no lo ve (imagen, script, iframe, fetch)', async () => {
+    const casos: Array<Record<string, string>> = [
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'script', referer: `https://${HB}/pagina` },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe', referer: `https://${HB}/` },
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', origin: `https://${HB}` },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', origin: 'null' },
+      // un Origin ajeno manda aunque el Referer sea del sistema
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', origin: `https://${HB}`, referer: `https://${H}/` },
+    ];
+    for (const cab of casos) {
+      const antes = nuevas();
+      const r = await c.pedir(`https://${H}/x`, { cabeceras: cab });
+      expect(r.estado, JSON.stringify(cab)).toBe(403);
+      expect(nuevas(), JSON.stringify(cab)).toBe(antes);
+    }
+  });
+
+  it('pasa la navegacion de primer nivel desde otro sitio y lo que trae Origin o Referer de un host del mismo sistema', async () => {
+    const HH = m.puerta.origenes.hostDe('propio', 'http://127.0.0.1:1')!; // un hermano del mismo sistema
+    const casos: Array<Record<string, string>> = [
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', referer: `https://${HB}/` },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image', referer: `https://${HH}/app` },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', origin: `https://${HH}` },
+      { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' },
+      {},
+    ];
+    for (const cab of casos) {
+      const r = await c.pedir(`https://${H}/x`, { cabeceras: cab });
+      expect(r.estado, JSON.stringify(cab)).toBe(200);
+    }
+    // la navegacion de primer nivel no vale para un POST
+    const post = await c.pedir(`https://${H}/x`, { metodo: 'POST', cuerpo: 'a=1', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+    expect(post.estado).toBe(403);
+  });
+
+  it('un salto pedido desde otro sistema (same-site sin Origin ni Referer del sistema): 403', async () => {
+    const HH = m.puerta.origenes.hostDe('propio', 'http://127.0.0.1:1')!;
+    const r = await c.pedir(`https://${H}/__puerta/salto?a=${HH}`, { cabeceras: { 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'image', referer: `https://${HB}/` } });
+    expect(r.estado).toBe(403);
+  });
 });

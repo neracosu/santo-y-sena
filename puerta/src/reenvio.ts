@@ -71,6 +71,31 @@ export function mismoSistema(
   return sitio === undefined || sitio === 'same-origin' || sitio === 'none';
 }
 
+// Entre sistemas (I5): todos los subdominios de la puerta son el mismo «site», asi que una pagina del sistema A
+// puede pedir con <img>, <script>, un iframe o fetch sin CORS al host de B y el navegador manda el pase de B.
+// Con Sec-Fetch-Site same-site o cross-site solo pasa lo que trae un Origin (si viene, manda el) o un Referer
+// de un host del MISMO sistema, o la navegacion de primer nivel (GET, navigate, document). Sin excepciones
+// por tipo de recurso. Sin Sec-Fetch-Site (navegadores viejos) no se decide aqui.
+export function entreSitiosPermitido(
+  r: Pick<Reenvio, 'origenes' | 'esquema'>,
+  req: Pick<IncomingMessage, 'headers' | 'method'>,
+  idSistema: string,
+): boolean {
+  const sitio = req.headers['sec-fetch-site'];
+  if (sitio !== 'same-site' && sitio !== 'cross-site') return true;
+  const o = req.headers.origin;
+  if (typeof o === 'string' && o !== 'null') return origenDelSistema(r, o, idSistema);
+  const ref = req.headers.referer;
+  if (typeof o !== 'string' && typeof ref === 'string') {
+    try {
+      if (origenDelSistema(r, new URL(ref).origin, idSistema)) return true;
+    } catch {
+      // un Referer que no se entiende no cuenta
+    }
+  }
+  return req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
+}
+
 const sinConsulta = (url: string): string => {
   const u = new URL(url);
   return u.origin + u.pathname;
@@ -158,6 +183,8 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     bytes = Buffer.byteLength(p.html);
     paginas.enviarPagina(res, p, { 'set-cookie': cookies, ...extra });
   };
+
+  if (!entreSitiosPermitido(r, req, sistema.id)) return pagina(paginas.prohibido(sistema.nombre));
 
   const salir = SALIR.test(ruta);
   const inseguro = metodo !== 'GET' && metodo !== 'HEAD' && metodo !== 'OPTIONS';

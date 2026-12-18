@@ -802,6 +802,12 @@ Conexión **10 s**; cabeceras de respuesta **60 s**; flujo sin actividad **120 s
 3. **El pase de un subdominio no vale en otro** (§12.2), y un vale canjeado en el subdominio equivocado queda
    consumido.
 4. Los nombres de subdominio no dependen del nombre del sistema real (§12.1).
+5. **Un sistema no alcanza a otro a través del navegador.** Todos los subdominios de la puerta son el mismo
+   «site», así que `SameSite` no los separa. Una petición con `Sec-Fetch-Site: same-site` o `cross-site` solo se
+   reenvía si su `Origin` (cuando viene, decide él) o, sin `Origin`, su `Referer` es de un subdominio del mismo
+   sistema, o si es una navegación de primer nivel (`GET` con `Sec-Fetch-Mode: navigate` y
+   `Sec-Fetch-Dest: document`); si no, 403. No hay excepciones por tipo de recurso. Un `Origin` ajeno nunca se
+   traduce al origen del sistema real: se quita.
 
 ### 12.8 Lo que queda fuera de la entrega 1
 

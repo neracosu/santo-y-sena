@@ -26,8 +26,10 @@ export function haciaReal(
   }
   sal.host = new URL(ctx.origenReal).host;
   if (cab.origin !== undefined) {
+    // un Origin ajeno nunca se convierte en el del sistema: anularia su propio control de Origin (I5)
     const o = unir(cab.origin);
-    sal.origin = o === 'null' ? o : originDe(ctx.mapa.aReal(o)) ?? ctx.origenReal;
+    const real = o === 'null' ? o : originDe(ctx.mapa.aReal(o));
+    if (real !== null) sal.origin = real;
   }
   if (cab.referer !== undefined) {
     sal.referer = ctx.mapa.aReal(unir(cab.referer)) ?? `${ctx.origenReal}/`;

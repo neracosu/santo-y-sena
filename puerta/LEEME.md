@@ -94,6 +94,11 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   las salidas y `reporte` exigen un `Origin` del mismo sistema o, sin `Origin`, `Sec-Fetch-Site`
   `same-origin`/`none` (o ausente); `Origin: null` (páginas con `no-referrer`) solo pasa con
   `Sec-Fetch-Site: same-origin`. Si no, 403. `salto` rechaza `Sec-Fetch-Site: cross-site`.
+- Entre sistemas, también los GET: con `Sec-Fetch-Site` `same-site` o `cross-site`, una petición solo pasa si su
+  `Origin` (si viene, decide él) o su `Referer` es de un host del mismo sistema, o si es una navegación de primer
+  nivel (`GET`, `navigate`, `document`). Si no, 403, sin excepción por tipo de recurso: una página con
+  `Referrer-Policy: no-referrer` que cargue imágenes o estilos de su propio hermano los verá rechazados. Un
+  `Origin` ajeno no se traduce al origen real: se quita.
 - `req.url` que empieza por `//` o lleva `\`: 400. `CONNECT` no se atiende (Node cierra la conexión).
 - Un 206 se entrega sin reescribir (su `content-range` debe seguir valiendo).
 - Una ruta o consulta de salida (`logout`, `salir`, …) no se reenvía: cierra la sesión y el pase de la
