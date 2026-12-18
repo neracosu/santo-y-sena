@@ -1,8 +1,10 @@
 // Reglas dentro del sistema (plan, Task 9; 13.1 Reglas y plantilla; 13.2 ruta-web): rutas sensibles que esperan la
 // aprobacion del dueño, descargas permitidas, pedidas o bloqueadas, el campo de clave (en el cuerpo, que lee
 // cuerpo.ts, y en la consulta) y el ritmo por persona y sistema. Solo para los sistemas que vinieron del agente
-// (`Sistema.guardado`). La decision se toma con el metodo EFECTIVO (`_method`) y la ruta canonica (el camino
-// normalizado mas los parametros de enrutamiento de la plantilla): lo mismo se decide, se pide y se le muestra al dueño.
+// (`Sistema.guardado`). La decision se toma con lo MAS RESTRICTIVO del metodo real y el efectivo (`_method`): la puerta
+// no sabe si el sistema hace caso a `_method`, asi que ninguno de los dos afloja una regla. La ruta canonica (el camino
+// normalizado mas los parametros de enrutamiento de la plantilla, y `_method` si cambia el metodo) es lo que se decide,
+// se pide y se le muestra al dueño.
 import type { IncomingHttpHeaders } from 'node:http';
 import type { SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
 import {
@@ -16,9 +18,9 @@ export type Regla = 'clave' | 'sensible' | 'descarga' | 'ritmo' | 'ruta' | 'meto
 export type Clase = 'sensible' | 'descarga';
 
 /**
- * En `pide`: `ruta` es la ruta canonica (camino normalizado y parametros de enrutamiento), la que se manda a aprobar,
- * la llave de la aprobacion y lo que ve el dueño; `camino` es el camino normalizado que se reenvia (con la consulta
- * original); `metodo` es el metodo efectivo.
+ * En `pide`: `ruta` es la ruta canonica (camino normalizado, parametros de enrutamiento y `_method` si difiere del
+ * metodo real), la que se manda a aprobar, la llave de la aprobacion y lo que ve el dueño; `camino` es el camino
+ * normalizado que se reenvia (con la consulta original); `metodo` es el metodo real.
  */
 export type Veredicto =
   | { que: 'pasa' }
@@ -175,12 +177,14 @@ export class Ritmo {
 
 // ---------- metodo efectivo y parametros de enrutamiento ----------
 
-// un nombre como lo registra PHP (cuerpo.ts, nombrePhp), en minusculas (mas estricto: PHP distingue mayusculas)
+// un parametro de enrutamiento: su nombre como lo registra PHP (cuerpo.ts, nombrePhp), en minusculas (mas estricto:
+// la ruta canonica toma tambien `REST_ROUTE`, que PHP no enruta, y nunca pierde uno que si)
 const nombreNormal = (n: string): { base: string; arreglo: boolean } | null => {
   const r = nombrePhp(n);
   return r && { base: r.base.toLowerCase(), arreglo: r.arreglo };
 };
-const esMetodo = (n: string): boolean => nombreNormal(n)?.base === '_method';
+// `_method` con su capitalizacion exacta, como PHP (`_METHOD` es otro parametro): el metodo efectivo es el que veria
+const esMetodo = (n: string): boolean => nombrePhp(n)?.base === '_method';
 
 /**
  * El metodo efectivo: el de `_method` (en la consulta o en un campo del cuerpo inspeccionado) si viene, o el real.
@@ -193,7 +197,7 @@ export function metodoEfectivo(metodo: string, ruta: string, campos: Campos | nu
   const valores: string[] = [];
   for (const p of pares) {
     if (!esMetodo(p.nombre)) continue;
-    if (nombreNormal(p.nombre)!.arreglo || p.valor === null) return null;
+    if (nombrePhp(p.nombre)!.arreglo || p.valor === null) return null;
     valores.push(p.valor.toUpperCase());
   }
   // un nombre `_method` que solo se vio sin valor (una cabecera de parte suelta, por ejemplo)
@@ -220,9 +224,11 @@ function codificarValor(v: string): string | null {
 }
 
 /**
- * Los parametros de enrutamiento de la plantilla presentes en la consulta o en el cuerpo, ordenados (nombre, valor).
- * null si la ruta es ambigua: uno repetido con valores distintos (PHP toma el ultimo y el dueño no debe aprobar una
- * ruta ambigua), uno en forma de arreglo, uno sin valor legible o un valor de mas de 200 bytes.
+ * Los parametros de enrutamiento de la plantilla presentes en la consulta o en un cuerpo de formulario (urlencoded o
+ * multipart), ordenados (nombre, valor). Las claves de un JSON no cuentan: PHP no enruta por ellas (`rest_route` sale
+ * de $_GET, `action` de $_REQUEST, `cpanel_jsonapi_*` de la consulta o el formulario). null si la ruta es ambigua: uno
+ * repetido con valores distintos (PHP toma el ultimo y el dueño no debe aprobar una ruta ambigua), uno en forma de
+ * arreglo, uno sin valor legible o un valor de mas de 200 bytes.
  */
 export function parametrosDeRuta(s: SistemaGuardado, ruta: string, campos: Campos | null): Array<[string, string]> | null {
   const lista = s.plantilla ? INCLUIDAS[s.plantilla].parametrosDeRuta : [];
@@ -230,6 +236,7 @@ export function parametrosDeRuta(s: SistemaGuardado, ruta: string, campos: Campo
   const porNombre = new Map(lista.map((x) => [nombreNormal(x)!.base, x]));
   const valores = new Map<string, string>();
   for (const p of [...leerUrlencoded(consultaDe(ruta)).pares, ...(campos?.pares ?? [])]) {
+    if (p.json) continue;
     const n = nombreNormal(p.nombre);
     const k = n && porNombre.get(n.base);
     if (!k) continue;
@@ -243,9 +250,13 @@ export function parametrosDeRuta(s: SistemaGuardado, ruta: string, campos: Campo
   return [...valores].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** Lo que las reglas leen de una peticion: el metodo efectivo, el camino a reenviar y la ruta canonica. */
+/**
+ * Lo que las reglas leen de una peticion: el metodo real, el efectivo (el de `_method`, o el real), el camino a
+ * reenviar y la ruta canonica (con `_method=efectivo` si difiere del real: la llave y lo que ve el dueño).
+ */
 export interface Analisis {
   metodo: string;
+  efectivo: string;
   camino: string;
   ruta: string;
   formas: string[];
@@ -255,7 +266,8 @@ export interface Analisis {
 export function analizar(s: SistemaGuardado, metodo: string, ruta: string, campos: Campos | null, efectivo = true): Analisis | 'ruta' | 'metodo' {
   const r = rutaCanonica(ruta);
   if (r === null) return 'ruta';
-  const m = efectivo ? metodoEfectivo(metodo, ruta, campos) : metodo.toUpperCase();
+  const real = metodo.toUpperCase();
+  const m = efectivo ? metodoEfectivo(metodo, ruta, campos) : real;
   if (m === null) return 'metodo';
   const params = parametrosDeRuta(s, ruta, campos);
   if (params === null) return 'ruta';
@@ -266,11 +278,16 @@ export function analizar(s: SistemaGuardado, metodo: string, ruta: string, campo
     const resuelto = dec.startsWith('/') ? (rutaCanonica(dec.replace(/%/g, '%25'))?.formas[0] ?? dec) : dec;
     for (const f of [`${k}=${v}`, `${k}=${dec}`, `${k}=${resuelto}`, `${k}=${decodificarPorciento(dec)}`]) formas.push(f.toLowerCase());
   }
-  const sufijo = params.length > 0 ? '?' + params.map(([k, v]) => `${k}=${v}`).join('&') : '';
-  return { metodo: m, camino: r.ruta, ruta: r.ruta + sufijo, formas: [...new Set(formas)] };
+  // los dos metodos en la ruta cuando difieren: una aprobacion de GET no sirve para un POST con `_method=GET`
+  const enRuta = m === real ? params : [...params, ['_method', m] as [string, string]].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const sufijo = enRuta.length > 0 ? '?' + enRuta.map(([k, v]) => `${k}=${v}`).join('&') : '';
+  return { metodo: real, efectivo: m, camino: r.ruta, ruta: r.ruta + sufijo, formas: [...new Set(formas)] };
 }
 
 // ---------- los veredictos ----------
+
+// una exencion por metodo (HEAD en descargas, OPTIONS en todo) solo si los dos metodos la cumplen
+const soloCon = (a: Analisis, m: string): boolean => a.metodo === m && a.efectivo === m;
 
 /** Un cuerpo inspeccionado: su Content-Type (uno o varios) y sus primeros bytes. */
 export interface Cuerpo {
@@ -285,7 +302,8 @@ export function porRitmo(s: SistemaGuardado, persona: string, ritmo: Ritmo): Ver
 
 /**
  * Todo menos el ritmo: ruta ilegible, `_method` malo, campo de clave (consulta y cuerpo), descargas por ruta y rutas
- * sensibles. `efectivo` false (WebSocket): no hay metodo efectivo, es GET.
+ * sensibles, cada regla con los dos metodos (la exencion de un metodo vale solo si ambos la cumplen). `efectivo`
+ * false (WebSocket): no hay metodo efectivo, es GET.
  */
 export function decidirPeticion(
   s: SistemaGuardado, metodo: string, ruta: string, cuerpo: Cuerpo | null, efectivo = true,
@@ -298,8 +316,8 @@ export function decidirPeticion(
   if (consultaConClave(ruta) || (campos !== null && hayNombreDeClave(campos.nombres))) return bloquea(paginas.noCambiarClave(s.nombre), 'clave');
   const conAnalisis = (veredicto: Veredicto): { veredicto: Veredicto; analisis: Analisis } => ({ veredicto, analisis: a });
   // un OPTIONS sin `_method` (la consulta previa de CORS) no hace nada en el sistema: no se le pregunta al dueño
-  if (a.metodo === 'OPTIONS') return conAnalisis({ que: 'pasa' });
-  const descarga = a.metodo !== 'HEAD' && contiene(a, palabrasDeDescarga(s));
+  if (soloCon(a, 'OPTIONS')) return conAnalisis({ que: 'pasa' });
+  const descarga = !soloCon(a, 'HEAD') && contiene(a, palabrasDeDescarga(s));
   if (descarga && s.reglas.descargas === 'bloquear') return conAnalisis({ que: 'bloquea', pagina: paginas.descargaBloqueada(s.nombre), regla: 'descarga' });
   const pide = (clase: Clase): Veredicto => ({ que: 'pide', clase, regla: clase, ruta: a.ruta, camino: a.camino, metodo: a.metodo });
   if (contiene(a, palabrasSensibles(s))) return conAnalisis(pide('sensible'));
@@ -321,12 +339,12 @@ export function esDescarga(cabeceras: IncomingHttpHeaders): boolean {
 
 /**
  * Con la respuesta del sistema real en la mano (sus cabeceras; el cuerpo aun no se leyo): la regla de descargas.
- * `analisis`: el de la peticion (su metodo efectivo y su ruta canonica); sin el, se analiza la ruta sola.
+ * `analisis`: el de la peticion (sus dos metodos y su ruta canonica); sin el, se analiza la ruta sola.
  */
 export function alResponder(s: SistemaGuardado, metodo: string, ruta: string, cabeceras: IncomingHttpHeaders, analisis?: Analisis): Veredicto {
   const a = analisis ?? analizar(s, metodo, ruta, null);
   if (a === 'ruta' || a === 'metodo') return { que: 'bloquea', pagina: paginas.peticionMala(400), regla: a };
-  if (a.metodo === 'HEAD' || !esDescarga(cabeceras) || s.reglas.descargas === 'permitir') return { que: 'pasa' };
+  if (soloCon(a, 'HEAD') || !esDescarga(cabeceras) || s.reglas.descargas === 'permitir') return { que: 'pasa' };
   if (s.reglas.descargas === 'bloquear') return { que: 'bloquea', pagina: paginas.descargaBloqueada(s.nombre), regla: 'descarga' };
   return { que: 'pide', clase: 'descarga', regla: 'descarga', ruta: a.ruta, camino: a.camino, metodo: a.metodo };
 }
@@ -461,7 +479,7 @@ export interface ParaAprobar {
 }
 
 /**
- * La aprobacion del dueño para (persona, sistema, metodo efectivo, ruta canonica, clase), para HTTP y WebSocket:
+ * La aprobacion del dueño para (persona, sistema, metodo real, ruta canonica, clase), para HTTP y WebSocket:
  * vigente, o se pide y se espera (hasta 60 s, contando la peticion para los topes). true, el motivo (del agente,
  * DEMASIADAS, OCUPADA o SUSPENDIDA), o null si `senal` aborto (un corte o la persona que se fue): tras null no se
  * reenvia nada.

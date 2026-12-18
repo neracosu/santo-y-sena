@@ -633,7 +633,14 @@ describe('atajos: el metodo efectivo', () => {
     expect((await m.pedir('/security/k', { metodo: 'POST', cuerpo: '_method=DELETE', tipo: FORM })).estado).toBe(403);
     expect((await m.pedir('/security/k', { metodo: 'POST', cuerpo: JSON.stringify({ _method: 'patch' }), tipo: 'application/json' })).estado).toBe(403);
     expect((await m.pedir('/security/k?_method=DELETE', { metodo: 'OPTIONS' })).estado).toBe(403);
-    expect(m.agente.rutas.map((x) => x.metodo)).toEqual(['GET', 'PUT', 'DELETE', 'PATCH', 'DELETE']);
+    // el metodo real y, cuando difiere, el efectivo en la ruta (Ruling 33)
+    expect(m.agente.rutas.map((x) => [x.metodo, x.ruta])).toEqual([
+      ['GET', '/security/k'],
+      ['GET', '/security/k?_method=PUT'],
+      ['POST', '/security/k?_method=DELETE'],
+      ['POST', '/security/k?_method=PATCH'],
+      ['OPTIONS', '/security/k?_method=DELETE'],
+    ]);
     // OPTIONS sin `_method` sigue sin preguntar
     expect((await m.pedir('/security/k', { metodo: 'OPTIONS' })).estado).not.toBe(403);
     expect(m.agente.rutas.length).toBe(5);
@@ -745,8 +752,8 @@ describe('atajos ronda 2: nombres de parametro como PHP', () => {
     expect((await m.pedir('/?rest[route=/wp/v2/users/1')).estado).toBe(403);
     expect((await m.pedir('/wp-admin/admin-ajax.php', { metodo: 'POST', cuerpo: '+action=install-plugin&slug=x', tipo: FORM })).estado).toBe(403);
     expect(m.agente.rutas.map((x) => [x.metodo, x.ruta])).toEqual([
-      ['POST', '/wp-json/wp/v2/users/me'],
-      ['PUT', '/wp-json/wp/v2/users/1'],
+      ['OPTIONS', '/wp-json/wp/v2/users/me?_method=POST'],
+      ['GET', '/wp-json/wp/v2/users/1?_method=PUT'],
       ['GET', '/?rest_route=/wp/v2/users/1'],
       ['GET', '/?rest_route=/wp/v2/users/1'],
       ['POST', '/wp-admin/admin-ajax.php?action=install-plugin'],
@@ -785,5 +792,112 @@ describe('atajos ronda 2: tope de fronteras y de Content-Type', () => {
     const m = await montar(20_000, { topeRetenido: 1024 });
     expect((await m.pedir('/eco', { metodo: 'POST', cuerpo: `dato=${'b'.repeat(4096)}`, tipo: FORM })).estado).toBe(503);
     expect(lineasRegistro(m.registro).find((l) => l.estado === 503)?.regla).toBe('clave');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// ronda 3: lo mas restrictivo del metodo real y el efectivo (Ruling 33), `_method` con su capitalizacion exacta y
+// sin parametros de enrutamiento en un cuerpo JSON (Ruling 34)
+
+describe('ronda 3: unidades', () => {
+  const wpBloquear = sis({ plantilla: 'wordpress' }, { descargas: 'bloquear' });
+  const adjunto = { 'content-disposition': 'attachment; filename="e.xml"' };
+  it('un `_method=HEAD` (o `_METHOD`) no salta la regla de descargas, ni por ruta ni al responder', () => {
+    for (const r of ['/wp-admin/export.php?download=true&_method=HEAD', '/wp-admin/export.php?download=true&_METHOD=HEAD']) {
+      expect(antesDeReenviar(wpBloquear, 'p', 'GET', r, ritmoLibre()), r).toMatchObject({ que: 'bloquea', regla: 'descarga' });
+    }
+    expect(alResponder(sis({}, { descargas: 'bloquear' }), 'GET', '/r?_method=HEAD', adjunto)).toMatchObject({ que: 'bloquea', regla: 'descarga' });
+    expect(alResponder(sis({}, { descargas: 'bloquear' }), 'HEAD', '/r?_method=GET', adjunto)).toMatchObject({ que: 'bloquea', regla: 'descarga' });
+    // HEAD de verdad, sin otro metodo, sigue exento
+    expect(alResponder(sis({}, { descargas: 'bloquear' }), 'HEAD', '/r', adjunto)).toEqual({ que: 'pasa' });
+  });
+  it('la ruta que se pide y la llave llevan los dos metodos cuando difieren', () => {
+    const wp = sis({ plantilla: 'wordpress' });
+    expect(antesDeReenviar(wp, 'p', 'POST', '/wp-json/wp/v2/users/me?_method=GET', ritmoLibre())).toMatchObject({
+      que: 'pide', metodo: 'POST', ruta: '/wp-json/wp/v2/users/me?_method=GET', camino: '/wp-json/wp/v2/users/me',
+    });
+    expect(antesDeReenviar(wp, 'p', 'GET', '/wp-json/wp/v2/users/me?_method=POST', ritmoLibre())).toMatchObject({ metodo: 'GET', ruta: '/wp-json/wp/v2/users/me?_method=POST' });
+    expect(antesDeReenviar(wp, 'p', 'POST', '/wp-json/wp/v2/users/me?_method=post', ritmoLibre())).toMatchObject({ metodo: 'POST', ruta: '/wp-json/wp/v2/users/me' });
+    // OPTIONS solo queda exento si no trae otro metodo
+    expect(antesDeReenviar(sis(), 'p', 'OPTIONS', '/password?_method=GET', ritmoLibre())).toMatchObject({ que: 'pide', metodo: 'OPTIONS', ruta: '/password?_method=GET' });
+  });
+  it('`_method` se compara con su capitalizacion exacta, como PHP', () => {
+    expect(metodoEfectivo('POST', '/x?_METHOD=GET', null)).toBe('POST');
+    expect(metodoEfectivo('POST', '/x?_Method=PUT', null)).toBe('POST');
+    expect(metodoEfectivo('POST', '/x?+_method=PUT', null)).toBe('PUT');
+    expect(metodoEfectivo('POST', '/x?_METHOD=TRACE', null)).toBe('POST');
+  });
+  it('las claves de un JSON no son parametros de enrutamiento; las de un formulario si', () => {
+    const wp = sis({ plantilla: 'wordpress' });
+    const json = (o: unknown): { tipo: string; primeros: Buffer } => ({ tipo: 'application/json', primeros: Buffer.from(JSON.stringify(o)) });
+    for (const o of [{ title: 'x', meta: { page: 2 } }, { action: { a: 1 } }, { action: null }, { rest_route: '/wp/v2/users' }, { a: { action: 'install-plugin' } }]) {
+      expect(antesDeReenviar(wp, 'p', 'POST', '/wp-json/wp/v2/posts/1', ritmoLibre(), json(o)), JSON.stringify(o)).toEqual({ que: 'pasa' });
+    }
+    // un tipo que se adivina tambien se lee como JSON: tampoco enruta
+    expect(antesDeReenviar(wp, 'p', 'POST', '/wp-json/wp/v2/posts/1', ritmoLibre(), { tipo: 'text/plain', primeros: Buffer.from('{"page":2}') })).toEqual({ que: 'pasa' });
+    expect(antesDeReenviar(wp, 'p', 'POST', '/wp-admin/admin-ajax.php', ritmoLibre(), { tipo: FORM, primeros: Buffer.from('action=install-plugin') })).toMatchObject({
+      que: 'pide', ruta: '/wp-admin/admin-ajax.php?action=install-plugin',
+    });
+    // la regla de la clave sobre un JSON no cambia
+    expect(antesDeReenviar(wp, 'p', 'POST', '/wp-json/wp/v2/posts/1', ritmoLibre(), json({ meta: { user_pass: 'x' } }))).toMatchObject({ que: 'bloquea', regla: 'clave' });
+  });
+});
+
+describe('ronda 3: a traves de la puerta', () => {
+  it('descargas bloqueadas: `_method=HEAD` y `_METHOD=HEAD` no pasan, ni por ruta ni por la respuesta', async () => {
+    const m = await montar();
+    await m.reglas({ descargas: 'bloquear' }, { plantilla: 'wordpress' });
+    expect((await m.pedir('/wp-admin/export.php?download=true&_method=HEAD')).estado).toBe(403);
+    expect((await m.pedir('/wp-admin/export.php?download=true&_METHOD=HEAD')).estado).toBe(403);
+    expect((await m.pedir('/wp-admin/export.php', { metodo: 'POST', cuerpo: '_method=HEAD&download=true', tipo: FORM })).estado).toBe(403);
+    expect(m.vio('/wp-admin/export.php')).toBe(0);
+    // el adjunto de la respuesta, con `_method=HEAD` en la consulta de un GET
+    const r = await m.pedir('/respaldo?_method=HEAD');
+    expect(r.estado).toBe(403);
+    expect(r.texto).not.toContain('CONTENIDO');
+    expect(lineasRegistro(m.registro).filter((l) => l.regla === 'descarga').map((l) => l.estado)).toEqual([403, 403, 403, 403]);
+  });
+
+  it('una aprobacion de GET no sirve para un POST disfrazado de GET, ni al reves', async () => {
+    const m = await montar();
+    await m.reglas({}, { plantilla: 'wordpress' });
+    expect((await m.pedir('/wp-json/wp/v2/users/me')).estado).toBe(404);
+    m.agente.respuestaRuta = 'rechazada';
+    const cuerpo = JSON.stringify({ email: 'otro@ejemplo.com', roles: ['administrator'] });
+    expect((await m.pedir('/wp-json/wp/v2/users/me?_METHOD=GET', { metodo: 'POST', cuerpo, tipo: 'application/json' })).estado).toBe(403);
+    expect((await m.pedir('/wp-json/wp/v2/users/me?_method=GET', { metodo: 'POST', cuerpo, tipo: 'application/json' })).estado).toBe(403);
+    // `_method` en el cuerpo de un POST no cambia que es un POST
+    expect((await m.pedir('/wp-json/wp/v2/users/me', { metodo: 'POST', cuerpo: '_method=GET&email=x', tipo: FORM })).estado).toBe(403);
+    expect((await m.pedir('/wp-json/wp/v2/users/me', { metodo: 'POST', cuerpo: JSON.stringify({ _method: 'GET', email: 'x' }), tipo: 'application/json' })).estado).toBe(403);
+    expect(m.agente.rutas.map((x) => [x.metodo, x.ruta])).toEqual([
+      ['GET', '/wp-json/wp/v2/users/me'],
+      ['POST', '/wp-json/wp/v2/users/me'],
+      ['POST', '/wp-json/wp/v2/users/me?_method=GET'],
+      ['POST', '/wp-json/wp/v2/users/me?_method=GET'],
+      ['POST', '/wp-json/wp/v2/users/me?_method=GET'],
+    ]);
+    // al reves: con una de POST vigente, un GET con `_method=POST` tambien pide
+    m.agente.respuestaRuta = true;
+    expect((await m.pedir('/wp-json/wp/v2/users/1', { metodo: 'POST', cuerpo: 'x=1', tipo: FORM })).estado).toBe(404);
+    m.agente.respuestaRuta = 'rechazada';
+    expect((await m.pedir('/wp-json/wp/v2/users/1?_method=POST')).estado).toBe(403);
+    expect(m.agente.rutas.slice(5).map((x) => [x.metodo, x.ruta])).toEqual([
+      ['POST', '/wp-json/wp/v2/users/1'],
+      ['GET', '/wp-json/wp/v2/users/1?_method=POST'],
+    ]);
+    expect(m.vio('/wp-json/wp/v2/users/me')).toBe(1);
+  });
+
+  it('un JSON legitimo con `page`, `action` objeto o null pasa; el formulario sigue enrutando', async () => {
+    const m = await montar();
+    await m.reglas({}, { plantilla: 'wordpress' });
+    for (const o of [{ title: 'x', meta: { page: 2 } }, { action: { a: 1 } }, { x: { action: null } }]) {
+      expect((await m.pedir('/wp-json/wp/v2/posts/1', { metodo: 'POST', cuerpo: JSON.stringify(o), tipo: 'application/json' })).estado, JSON.stringify(o)).toBe(404);
+    }
+    expect(m.vio('/wp-json/wp/v2/posts/1')).toBe(3);
+    expect(lineasRegistro(m.registro).filter((l) => l.estado === 400).length).toBe(0);
+    m.agente.respuestaRuta = 'rechazada';
+    expect((await m.pedir('/wp-admin/admin-ajax.php', { metodo: 'POST', cuerpo: 'action=install-plugin', tipo: FORM })).estado).toBe(403);
+    expect(m.agente.rutas.map((x) => x.ruta)).toEqual(['/wp-admin/admin-ajax.php?action=install-plugin']);
   });
 });

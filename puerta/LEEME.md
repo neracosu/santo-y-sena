@@ -195,68 +195,85 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
   `;parámetros`, con `.`, `..` (también `%2e`, `..;x`) y `//` resueltos y el `%XX` normalizado) **más** `?k=v` por
   cada parámetro de enrutamiento de la plantilla presente (`INCLUIDAS[plantilla].parametrosDeRuta`: en WordPress
   `rest_route`, `action` y `page`; en cPanel y WHM `cpanel_jsonapi_module`, `cpanel_jsonapi_func`,
-  `cpanel_jsonapi_apiversion` y `api.version`), ordenados por nombre, decodificados y normalizados, tomados de la
-  consulta y, en un formulario, del cuerpo inspeccionado. Ningún otro parámetro de la consulta entra. Da 400
-  (regla `ruta`), y no se reenvía nada, un parámetro de enrutamiento repetido con valores distintos (en la consulta,
-  en el cuerpo o uno en cada uno: PHP toma el último y el dueño no debe aprobar una ruta ambigua), uno en forma de
-  arreglo (`action[]=`) o uno cuyo valor pase de 200 bytes (no se recorta: lo que siga al byte 200 no se vería). UAPI (`/execute/Modulo/funcion`) y la API 1 de WHM (`/json-api/funcion`) llevan
-  el módulo y la función en el camino, que ya se mira. Una ruta con `%2F`, `%5C`, `%00`, un `%` mal formado o
-  controles da 400 (Apache, delante, también rechaza `%2F`). Las palabras se buscan en minúsculas en el camino
-  decodificado, con sus `;parámetros` y decodificado dos veces, y en cada `k=v` de enrutamiento (también con el
-  valor decodificado y, si es una ruta, resuelto). Se reenvía el camino normalizado con la consulta original.
+  `cpanel_jsonapi_apiversion` y `api.version`) y, si cambia el método, `_method=` con el método efectivo (ver
+  «Método efectivo»), ordenados por nombre, decodificados y normalizados. Los parámetros de enrutamiento se toman de
+  la consulta y, en un formulario (urlencoded o multipart), del cuerpo inspeccionado; **nunca de las claves de un
+  cuerpo JSON**, porque PHP no enruta por ellas (`rest_route` sale de `$_GET`, `action` de `$_REQUEST`,
+  `cpanel_jsonapi_*` de la consulta o del formulario): un JSON con `"page": 2` o un `"action"` objeto o null pasa
+  como cualquier otro. Una API que enrutara por una clave de JSON no tendría su ruta canónica completa; ninguna
+  plantilla incluida lo hace. Ningún otro parámetro de la consulta entra. Da 400 (regla `ruta`), y no se reenvía
+  nada, un parámetro de enrutamiento repetido con valores distintos (en la consulta, en el cuerpo o uno en cada uno:
+  PHP toma el último y el dueño no debe aprobar una ruta ambigua), uno en forma de arreglo (`action[]=`) o uno cuyo
+  valor pase de 200 bytes (no se recorta: lo que siga al byte 200 no se vería). UAPI (`/execute/Modulo/funcion`) y
+  la API 1 de WHM (`/json-api/funcion`) llevan el módulo y la función en el camino, que ya se mira. Una ruta con
+  `%2F`, `%5C`, `%00`, un `%` mal formado o controles da 400 (Apache, delante, también rechaza `%2F`). Las palabras
+  se buscan en minúsculas en el camino decodificado, con sus `;parámetros` y decodificado dos veces, y en cada `k=v`
+  de enrutamiento (también con el valor decodificado y, si es una ruta, resuelto). Se reenvía el camino normalizado
+  con la consulta original.
 - **Nombres de parámetro** (`nombrePhp`): todo nombre que se compara (`_method`, los de enrutamiento y los de clave)
   se lee, ya decodificado, como lo registra PHP 8 (`php_register_variable_ex`): se corta en el primer NUL, se quitan
   los espacios iniciales y ` ` y `.` pasan a `_` hasta el primer `[`; con un `]` después es un arreglo y cuenta el
   nombre base (lo anterior al `[`); sin `]`, el `[` pasa a `_` y, en el resto, ` `, `.` y `[` también. Así
-  `+_method`, `%20_method`, `rest[route` y `+action` son `_method`, `rest_route` y `action`. Se compara en
-  minúsculas (PHP distingue mayúsculas: es más estricto). Los nombres de clave se prueban crudos y así.
-- **Método efectivo:** cada decisión, la llave de la aprobación y lo que ve el dueño usan el valor de `_method` (en
-  la consulta, o en un campo de formulario o JSON dentro de lo inspeccionado) si viene, o el método real. Un
-  `_method` que no sea GET, HEAD, POST, PUT, PATCH o DELETE, varios distintos o `_method[...]` dan 400 (regla
-  `metodo`). En un sistema con reglas se quitan siempre `X-HTTP-Method-Override`, `X-HTTP-Method` y
-  `X-Method-Override` antes de reenviar (HTTP y WebSocket). El WebSocket no tiene método efectivo: es un GET.
+  `+_method`, `%20_method`, `rest[route` y `+action` son `_method`, `rest_route` y `action`. `_method` se compara
+  con su capitalización exacta, como PHP: `_METHOD` o `_Method` son otro parámetro y no cambian el método efectivo.
+  Los de enrutamiento se comparan en minúsculas: la ruta canónica lleva también un `REST_ROUTE` que PHP no enruta
+  (una aprobación de más), pero nunca pierde uno que sí. Los nombres de clave se prueban crudos y así.
+- **Método efectivo:** es el valor de `_method` (en la consulta, o en un campo de formulario o JSON dentro de lo
+  inspeccionado) si viene, o el método real. La puerta no sabe si el sistema real le hace caso a `_method`, así que
+  cada regla se decide con **lo más restrictivo de los dos**: se dispara si la dispara cualquiera de ellos, y una
+  exención por método vale solo si los dos la cumplen (`HEAD` en descargas, `OPTIONS` en todo). Así,
+  `GET …/export.php?download=true&_method=HEAD` con las descargas bloqueadas no pasa, y un `_method` en el cuerpo de
+  un POST no cambia que es un POST para las reglas. Cuando los dos difieren, la llave de la aprobación y lo que ve el
+  dueño los llevan a los dos: el método real y `_method=efectivo` en la ruta canónica
+  (`POST /wp-json/wp/v2/users/me?_method=GET`); una aprobación dada para GET no sirve para un POST disfrazado de
+  GET, ni al revés. El costo: alguna aprobación de más en los sistemas que sí usan `_method`. Un `_method` que no
+  sea GET, HEAD, POST, PUT, PATCH o DELETE, varios distintos o `_method[...]` dan 400 (regla `metodo`). En un
+  sistema con reglas se quitan siempre `X-HTTP-Method-Override`, `X-HTTP-Method` y `X-Method-Override` antes de
+  reenviar (HTTP y WebSocket): el sistema real nunca las ve, así que no cambian el método. El WebSocket no tiene
+  método efectivo: es un GET.
 - **Ritmo:** `reglas.ritmoPorMin` peticiones (y aperturas de WebSocket) por persona y sistema en el último minuto,
   ventana deslizante; las rechazadas no cuentan. La siguiente da 429 («Vas demasiado rápido…») y un
   `aviso('ritmo')` al agente, a lo sumo uno cada 10 minutos por persona y sistema.
-- **Campo de clave:** se bloquea (403, «… cambiar la clave o el correo no se puede desde la puerta») todo envío
-  cuyo cuerpo lleve un campo con nombre de clave (`NOMBRE_DE_CLAVE = /pass|pwd|clave|contrase/i`, sobre nombres,
-  nunca valores), con cualquier método, y toda petición (también GET y HEAD) con un parámetro así en la consulta.
-  Nombres decodificados como los leería el sistema: urlencoded (`+`, `%XX`, separadores `&` y `;`), multipart
-  (`name=` con o sin comillas, escapes, `name*=` de RFC 5987, cabeceras plegadas, en cualquier capitalización, y
-  además toda cabecera `Content-Disposition` suelta) y JSON (claves a cualquier profundidad, con `\uXXXX`, también
-  un JSON cortado). Cada nombre se prueba crudo, decodificado y decodificado dos veces, y cada forma también como la
-  registra PHP. El `Content-Type` se corta como lo corta PHP: sin importar mayúsculas, en `;`, `,` o espacio; con varias cabeceras `Content-Type` o un valor
-  unido con comas, se inspecciona bajo cada candidato. La frontera multipart se toma de **cada** aparición de
-  `boundary` (también dentro de otra palabra, como `xboundary=`, porque PHP toma la primera subcadena), hasta `,`/`;`
-  y también hasta `;` solo. Para que la inspección (síncrona) tenga un costo acotado, un `Content-Type` que sume más
-  de 1 KiB o dé más de 8 fronteras distintas recibe 400 (regla `clave`) y no se reenvía nada. Un tipo que no se reconoce (XML, GraphQL, `text/plain`, sin tipo, uno inventado) se lee
-  con las tres sintaxis (en urlencoded solo cuentan los pares con `=`); solo los binarios conocidos
-  (`application/octet-stream`, `zip`, `gzip`, `pdf`, `image/*`, `audio/*`, `video/*`, `font/*`…) pasan sin mirar.
-  Se eligió leer en vez de rechazar con 415 porque rompe menos sistemas reales: un 415 tumbaría todo XML-RPC, SOAP
-  o GraphQL, y la lectura solo bloquea si aparece un nombre de clave. Los cuerpos en trozos (`chunked`) se leen
-  igual. La inspección retiene hasta **256 KiB** antes de abrir la conexión al sistema real; después, lo leído
-  vuelve al flujo y el resto sigue con contrapresión. Un cuerpo con `Content-Encoding` (comprimido) de un tipo
-  inspeccionable no se puede revisar: 415. Más de 60 s sin recibir bytes mientras se leen esos 256 KiB: 408.
-- **Rutas sensibles** (salvo un `OPTIONS` sin `_method`, la consulta previa de CORS): las palabras genéricas
-  (`password`, `passwd`, `security`, `2fa`, `twofactor`, `email`, `api-token`, `api_token`, `users/new`,
-  `user-new`), las de `INCLUIDAS[plantilla]` y `reglas.sensibles`, sobre la ruta canónica. La petición espera
-  abierta (hasta 60 s) a `Autoridad.ruta(persona, sistema, método efectivo, ruta canónica, clase)`; aprobada, se
-  reenvía **exactamente ese camino** (más la consulta original), y esa misma combinación (con la clase) pasa sin
-  preguntar durante 10 minutos. Rechazada o sin respuesta: 403 «Quien administra … no aprobó esta acción.»; con la
-  bóveda cerrada, su página. Mientras espera, el cuerpo no va al sistema real: en memoria queda a lo sumo lo leído
-  para la inspección (256 KiB) y el resto se queda en el socket de la persona por contrapresión. Dos peticiones
-  iguales a la vez comparten un solo pedido al agente, pero **cada petición cuenta**: una persona puede tener hasta
-  8 peticiones esperando (la novena, 429) y la puerta entera hasta 64 (la siguiente, 503 «La puerta está
-  ocupada»). Los cuerpos retenidos para la inspección suman a lo sumo **16 MiB** en toda la puerta; lo que no cabe
-  recibe ese 503 (regla `clave` en el registro). Una página propia de la puerta nunca retiene el cuerpo: lo leído se suelta al responderla. Un
-  `cortar` o la persona que se va abortan la espera al instante; la suspensión (90 s sin sincronizar) la aborta a
-  lo sumo en un segundo con la página de la suspensión. Después no se reenvía nada; un corte borra además las
-  aprobaciones vigentes de esa persona, y un cambio del sistema las de ese sistema. HTTP y WebSocket usan la misma
-  espera (`aprobarRuta`).
-- **Descargas** (`reglas.descargas`): una respuesta con `Content-Disposition: attachment`, o una ruta de descarga
-  de la plantilla (`backup`, `download`, …). `permitir` pasa; `bloquear` da 403 «Las descargas de … están
-  bloqueadas.» y no sale ni un byte del archivo (la respuesta del sistema se descarta sin leer); `pedir` espera la
-  aprobación (clase `descarga`) con la respuesta del sistema retenida sin leer.
+- **Campo de clave:** se bloquea (403, «… cambiar la clave o el correo no se puede desde la puerta») todo envío cuyo
+  cuerpo lleve un campo con nombre de clave (`NOMBRE_DE_CLAVE = /pass|pwd|clave|contrase/i`, sobre nombres, nunca
+  valores), con cualquier método, y toda petición (también GET y HEAD) con un parámetro así en la consulta. Nombres
+  decodificados como los leería el sistema: urlencoded (`+`, `%XX`, separadores `&` y `;`), multipart (`name=` con o sin
+  comillas, escapes, `name*=` de RFC 5987, cabeceras plegadas, en cualquier capitalización, y además toda cabecera
+  `Content-Disposition` suelta) y JSON (claves a cualquier profundidad, con `\uXXXX`, también un JSON cortado). Cada
+  nombre se prueba crudo, decodificado y decodificado dos veces, y cada forma también como la registra PHP. El
+  `Content-Type` se corta como lo corta PHP: sin importar mayúsculas, en `;`, `,` o espacio; con varias cabeceras
+  `Content-Type` o un valor unido con comas, se inspecciona bajo cada candidato. La frontera multipart se toma de
+  **cada** aparición de `boundary` (también dentro de otra palabra, como `xboundary=`, porque PHP toma la primera
+  subcadena), hasta `,`/`;` y también hasta `;` solo. Para que la inspección (síncrona) tenga un costo acotado, un
+  `Content-Type` que sume más de 1 KiB o dé más de 8 fronteras distintas recibe 400 (regla `clave`) y no se reenvía
+  nada. Un tipo que no se reconoce (XML, GraphQL, `text/plain`, sin tipo, uno inventado) se lee con las tres sintaxis
+  (en urlencoded solo cuentan los pares con `=`); solo los binarios conocidos (`application/octet-stream`, `zip`,
+  `gzip`, `pdf`, `image/*`, `audio/*`, `video/*`, `font/*`…) pasan sin mirar. Se eligió leer en vez de rechazar con 415
+  porque rompe menos sistemas reales: un 415 tumbaría todo XML-RPC, SOAP o GraphQL, y la lectura solo bloquea si aparece
+  un nombre de clave. Los cuerpos en trozos (`chunked`) se leen igual. La inspección retiene hasta **256 KiB** antes de
+  abrir la conexión al sistema real; después, lo leído vuelve al flujo y el resto sigue con contrapresión. Un cuerpo con
+  `Content-Encoding` (comprimido) de un tipo inspeccionable no se puede revisar: 415. Más de 60 s sin recibir bytes
+  mientras se leen esos 256 KiB: 408.
+- **Rutas sensibles** (salvo un `OPTIONS` sin otro `_method`, la consulta previa de CORS): las palabras genéricas
+  (`password`, `passwd`, `security`, `2fa`, `twofactor`, `email`, `api-token`, `api_token`, `users/new`, `user-new`),
+  las de `INCLUIDAS[plantilla]` y `reglas.sensibles`, sobre la ruta canónica. La petición espera abierta (hasta 60 s) a
+  `Autoridad.ruta(persona, sistema, método real, ruta canónica, clase)`; aprobada, se reenvía **exactamente ese camino**
+  (más la consulta original), y esa misma combinación (con la clase) pasa sin preguntar durante 10 minutos. Rechazada o
+  sin respuesta: 403 «Quien administra … no aprobó esta acción.»; con la bóveda cerrada, su página. Mientras espera, el
+  cuerpo no va al sistema real: en memoria queda a lo sumo lo leído para la inspección (256 KiB) y el resto se queda en
+  el socket de la persona por contrapresión. Dos peticiones iguales a la vez comparten un solo pedido al agente, pero
+  **cada petición cuenta**: una persona puede tener hasta 8 peticiones esperando (la novena, 429) y la puerta entera
+  hasta 64 (la siguiente, 503 «La puerta está ocupada»). Los cuerpos retenidos para la inspección suman a lo sumo **16
+  MiB** en toda la puerta; lo que no cabe recibe ese 503 (regla `clave` en el registro). Una página propia de la puerta
+  nunca retiene el cuerpo: lo leído se suelta al responderla. Un `cortar` o la persona que se va abortan la espera al
+  instante; la suspensión (90 s sin sincronizar) la aborta a lo sumo en un segundo con la página de la suspensión.
+  Después no se reenvía nada; un corte borra además las aprobaciones vigentes de esa persona, y un cambio del sistema
+  las de ese sistema. HTTP y WebSocket usan la misma espera (`aprobarRuta`).
+- **Descargas** (`reglas.descargas`): una respuesta con `Content-Disposition: attachment`, o una ruta de descarga de la
+  plantilla (`backup`, `download`, …). `permitir` pasa; `bloquear` da 403 «Las descargas de … están bloqueadas.» y no
+  sale ni un byte del archivo (la respuesta del sistema se descarta sin leer); `pedir` espera la aprobación (clase
+  `descarga`) con la respuesta del sistema retenida sin leer. Un `HEAD` queda exento solo si no trae otro `_method` (ver
+  «Método efectivo»).
 - **Registro:** la línea de una petición en la que intervino una regla lleva `regla` (`clave`, `sensible`,
   `descarga`, `ritmo`, `ruta` o `metodo`), también si la aprobación llegó. Nunca el cuerpo, los valores de la
   consulta ni las cabeceras.

@@ -469,7 +469,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     }
     // un flujo de eventos se pide sin compresion: el sistema no debe acumular trozos para comprimirlos
     if (/text\/event-stream/i.test(String(req.headers.accept ?? '')) || r.ajustes.sinComprimir(sistema.id)) cabeceras['accept-encoding'] = 'identity';
-    // con reglas, el metodo que decidio es el efectivo (`_method`): ninguna cabecera lo cambia en el sistema real
+    // con reglas se decidio con el metodo real y el de `_method`: ninguna cabecera cambia el metodo en el sistema real
     if (g) for (const h of CABECERAS_DE_METODO) delete cabeceras[h];
     return request(urlReal, {
       method: metodo as Dispatcher.HttpMethod,

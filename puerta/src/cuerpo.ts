@@ -130,8 +130,11 @@ export function hayNombreDeClave(nombres: string[]): boolean {
   });
 }
 
-/** Un campo con su valor decodificado; `valor` null: no es un texto (un archivo, un objeto JSON, uno sin valor leido). */
-export type Par = { nombre: string; valor: string | null };
+/**
+ * Un campo con su valor decodificado; `valor` null: no es un texto (un archivo, un objeto JSON, uno sin valor leido).
+ * `json`: es una clave de un cuerpo JSON (PHP no la registra: no enruta, reglas.ts).
+ */
+export type Par = { nombre: string; valor: string | null; json?: true };
 
 /** Lo leido de un cuerpo: todos los nombres (crudos) y los pares nombre/valor ya decodificados. */
 export interface Campos {
@@ -324,7 +327,7 @@ export function leerCampos(tipo: Tipo, primeros: Buffer): Campos {
   if (formatos.has('urlencoded')) sumar(c, leerUrlencoded(texto));
   if (formatos.has('multipart') || formatos.has('adivinar')) sumar(c, leerMultipart(cuerpo, tipo));
   if (formatos.has('json') || formatos.has('adivinar')) {
-    const p = paresJson(texto);
+    const p = paresJson(texto).map((x): Par => ({ ...x, json: true }));
     sumar(c, { nombres: p.map((x) => x.nombre), pares: p });
   }
   // un texto libre no es un formulario: en urlencoded adivinado cuentan solo los pares con `=`
