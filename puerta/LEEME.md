@@ -139,6 +139,20 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   cookie.
 - `bin/puerta-prueba.mjs` carga `dist/` (`npm run construir`) y el calce construido.
 
+## Huecos conocidos de la entrega 1
+
+- **Chromium sin sandbox:** el Chromium de la entrada corre con `--no-sandbox` y con el mismo usuario del
+  sistema operativo que la puerta, que tiene en memoria todos los frascos y pide las claves. Un fallo del
+  motor explotado por la página de entrada de un sistema comprometido llegaría a las sesiones de los demás.
+  La separación (un usuario aparte para Chromium, o su sandbox de espacios de nombres si el VPS lo permite)
+  llega con la instalación de la entrega 2; mientras tanto, solo cuentas desechables.
+- **El vale no se ata al navegador que lo pidió:** quien tenga un vale propio puede hacer que otra persona lo
+  canjee y trabaje, sin saberlo, en la sesión del primero. Lo resuelve el protocolo de la entrega 2.
+- **Cookies con `Domain=<dominio de la puerta>`:** una cookie que el JavaScript de un sistema ponga con el
+  dominio de la puerta llega a los hosts de los demás sistemas, y `sincronizar` la acepta como valor nuevo de
+  una cookie legible homónima; también permite llenar de cookies a los demás («bomba de cookies»). Es la
+  consecuencia aceptada de dejar fuera la Public Suffix List para el dominio de la puerta.
+
 ## Pendiente para la entrega 2
 
 - Al salir o al revocar, la puerta vacía el frasco pero **no cierra la sesión en el sistema real**: una cookie
