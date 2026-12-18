@@ -455,7 +455,28 @@ describe('agregar un sistema', () => {
         return {};
       },
     };
-    await expect(PN.agregarSistema(tel, { ...FORM }, [])).rejects.toThrow('La clave quedó guardada, pero el sistema no se creó: Rechazaste');
+    const e = await PN.agregarSistema(tel, { ...FORM }, []).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(PN.ErrorAMedias);
+    expect((e as Error).message).toBe('La clave de «Panel de Ana» quedó guardada, pero el sistema no se creó: Rechazaste la solicitud en el teléfono.');
+    // lo que hace falta para «Terminar» no lleva la clave
+    expect(JSON.stringify((e as PN.ErrorAMedias).sistema)).not.toContain('Cl4ve-Secreta');
+    expect((e as PN.ErrorAMedias).sistema).toMatchObject({ id: 'panel-de-ana', alias: 'web-panel-de-ana' });
+  });
+
+  it('«Terminar» repite solo el pedido del sistema, con el mismo sistema armado', async () => {
+    const llamadas: Array<{ op: string; args: Record<string, unknown> }> = [];
+    let n = 0;
+    const tel = {
+      pedirPanel: async (op: string, args: Record<string, unknown> = {}) => {
+        llamadas.push({ op, args });
+        if (++n === 2) throw new ErrorTelefono('Venció sin respuesta.');
+        return {};
+      },
+    };
+    const e = (await PN.agregarSistema(tel, { ...FORM }, []).catch((x: unknown) => x)) as PN.ErrorAMedias;
+    expect(await PN.terminarSistema(tel, e.sistema)).toEqual({ nombre: 'Panel de Ana' });
+    expect(llamadas.map((l) => l.op)).toEqual(['agregar-web', 'pedir', 'pedir']);
+    expect(llamadas[2]!.args).toEqual(llamadas[1]!.args);
   });
 });
 
@@ -493,6 +514,52 @@ describe('pantallas del panel', () => {
     const vista = JSON.stringify(todos(raiz).map((e) => [e.attrs, e.value, e.textContent]));
     expect(vista).not.toContain('Cl4ve-Secreta');
     expect(vista).not.toContain('JBSWY3DPEHPK3PXP');
+  }));
+
+  it('un fallo del agente al agregar queda fijo en el formulario y en Sistemas, con «Terminar» si la clave ya quedo', conDom(async () => {
+    const terminados: number[] = [];
+    let descartado = false;
+    const falla: PP.FallaAgregar = {
+      texto: 'La clave de «Tienda» quedó guardada, pero el sistema no se creó: Rechazaste la solicitud en el teléfono.',
+      alTerminar: async () => void terminados.push(1),
+      alDescartar: () => void (descartado = true),
+    };
+    const form = ena(PP.pantallaSistemaNuevo({ validar: () => undefined, alEnviar: async () => undefined, alVolver: () => undefined, falla }));
+    const resumen = PN.leerResumen(RESUMEN)!;
+    const lista = ena(PP.pantallaSistemas({ resumen, mensaje: null, alAgregar: () => undefined, alProbar: async () => undefined, alEnsenar: async () => undefined, alQuitar: async () => undefined, alVolver: () => undefined, falla }));
+    for (const r of [form, lista]) {
+      const aviso = todos(r).find((e) => e.attrs.class === 'alerta' && e.textContent === falla.texto);
+      expect(aviso).toBeDefined();
+      expect(aviso!.hidden).toBeFalsy();
+      await botonCon(r, 'Terminar de crear el sistema')!.click();
+    }
+    expect(terminados).toEqual([1, 1]);
+    await botonCon(form, 'Descartar este aviso')!.click();
+    expect(descartado).toBe(true);
+    // sin la clave guardada no hay «Terminar»: solo el motivo
+    const sinClave = ena(PP.pantallaSistemaNuevo({ validar: () => undefined, alEnviar: async () => undefined, alVolver: () => undefined, falla: { ...falla, texto: 'Rechazaste la solicitud en el teléfono.', alTerminar: null } }));
+    expect(botonCon(sinClave, 'Terminar de crear el sistema')).toBeUndefined();
+    expect(sinClave.textContent).toContain('Rechazaste la solicitud en el teléfono.');
+  }));
+
+  it('con la boveda bloqueada, Equipo, Sistemas y Hoy dicen como abrirla (el comando real) y que cortar sigue', conDom(async () => {
+    const { AYUDA } = await import('../../local/src/cli/ayuda.js');
+    expect(AYUDA).toContain('santo desbloquear [--frase]');
+    expect(PP.AYUDA_BOVEDA).toContain('/usr/local/bin/santo desbloquear');
+    expect(PP.AYUDA_BOVEDA).toContain('«Cortar ahora» en Equipo sigue funcionando');
+    const msj = 'La bóveda está bloqueada';
+    const pantallas = [
+      PP.pantallaEquipo({ resumen: null, mensaje: msj, cache: null, alInvitar: async () => undefined, alAbrirPersona: () => undefined, alCortar: async () => undefined, alVolver: () => undefined }),
+      PP.pantallaSistemas({ resumen: null, mensaje: msj, alAgregar: () => undefined, alProbar: async () => undefined, alEnsenar: async () => undefined, alQuitar: async () => undefined, alVolver: () => undefined }),
+      PP.pantallaHoy({ resumen: null, mensaje: msj, alDar: async () => undefined, alVolver: () => undefined }),
+    ];
+    for (const r of pantallas) {
+      expect(ena(r).textContent).toContain(msj);
+      expect(ena(r).textContent).toContain(PP.AYUDA_BOVEDA);
+    }
+    // otro motivo no trae la ayuda de la boveda
+    const otra = ena(PP.pantallaSistemas({ resumen: null, mensaje: 'El servidor no respondió.', alAgregar: () => undefined, alProbar: async () => undefined, alEnsenar: async () => undefined, alQuitar: async () => undefined, alVolver: () => undefined }));
+    expect(otra.textContent).not.toContain(PP.AYUDA_BOVEDA);
   }));
 
   it('si el formulario no es valido, no se envia y la clave escrita no se pierde', conDom(async () => {

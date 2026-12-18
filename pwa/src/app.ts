@@ -4,10 +4,10 @@ import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_PUERTA } from './aviso.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
-import { ErrorMiembro, Miembro, sePuedeReintentar, type ParaTelefono } from './miembro.js';
+import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
-  agregarSistema, armarSistemaNuevo, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
-  leerRegistro, leerSalud, pedirAprobacion, sistemaConReceta, textoSalud, type CampoVisto, type FilaVista, type Resumen,
+  agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
+  leerRegistro, leerSalud, pedirAprobacion, sistemaConReceta, textoSalud, type CampoVisto, type FilaVista, type Resumen, type SistemaGuardado,
 } from './panel.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
@@ -30,7 +30,8 @@ type Vista =
   | { v: 'sin-equipo' }
   | { v: 'invalido-miembro' }
   | { v: 'alta-miembro'; invitacion: { idInv: Uint8Array; secreto: Uint8Array; pkAgente: Uint8Array; dominio: string } }
-  | { v: 'codigo-miembro'; codigo: string }
+  | { v: 'codigo-miembro'; codigo: string; vencida?: boolean }
+  | { v: 'alta-vencida'; texto: string }
   | { v: 'miembro' }
   | { v: 'entrada'; id: string; p: ParaTelefono }
   | { v: 'resultado'; ok: boolean; texto: string }
@@ -150,6 +151,42 @@ const pedirYVolver = (pedido: string, trabajo: () => Promise<unknown>, listo: st
 
 const PEDIDO_APROBAR = 'Te pedí la aprobación. Ábrela en Solicitudes y aprueba con tu huella.';
 
+// El ultimo «Agregar un sistema» que fallo: su motivo queda fijo en «Sistemas» y en el formulario hasta que se termine,
+// se vuelva a intentar o se descarte. `sistema` (sin secretos) si la clave ya quedo guardada.
+let fallaAgregar: { texto: string; sistema: SistemaGuardado | null } | null = null;
+
+function agregarEnSegundoPlano(trabajo: () => Promise<{ nombre: string }>): () => Promise<void> {
+  return pedirYVolver(
+    PEDIDO_APROBAR,
+    async () => {
+      fallaAgregar = null;
+      try {
+        return await trabajo();
+      } catch (e) {
+        fallaAgregar = { texto: propio(e).message, sistema: e instanceof ErrorAMedias ? e.sistema : null };
+        // el motivo se lee en el formulario, fijo: si nadie esta en otra cosa, se vuelve a el
+        if ((vista.v === 'inicio' || vista.v === 'sistemas') && !edicion.editado()) ir({ v: 'sistema-nuevo' });
+        throw e;
+      }
+    },
+    'Listo: el sistema quedó agregado.',
+  );
+}
+
+function vistaFallaAgregar(): PP.FallaAgregar | undefined {
+  const f = fallaAgregar;
+  if (!f) return undefined;
+  const sistema = f.sistema;
+  return {
+    texto: f.texto,
+    alTerminar: sistema === null ? null : agregarEnSegundoPlano(() => terminarSistema(tel, sistema)),
+    alDescartar: () => {
+      fallaAgregar = null;
+      void pintar();
+    },
+  };
+}
+
 const cortarPersona = accion(async (id: string, nombre: string) => {
   await cortarAhora(tel, id);
   P.avisar(`Corté el acceso de ${neutralizar(nombre)}.`);
@@ -179,8 +216,9 @@ async function sondearAlta(): Promise<void> {
           return await inicioSegunFase();
         }
         if (e === 'vencida') {
-          P.avisar('La invitación venció o no fue aprobada. Pide una nueva.');
-          return await inicioSegunFase();
+          // con el alta guardada se puede volver a pedir la misma; si no, la invitacion ya no sirve
+          const codigo = (await miembro.fase()) === 'vencida' ? await miembro.codigoPendiente() : null;
+          return ir(codigo !== null ? { v: 'codigo-miembro', codigo, vencida: true } : { v: 'alta-vencida', texto: TEXTO_ALTA_VENCIDA });
         }
       } catch {
         // sin red o la puerta ocupada: se reintenta
@@ -390,6 +428,7 @@ async function pintar(): Promise<void> {
         alQuitar: (s) =>
           pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'sistema', { accion: 'quitar', id: s.id, nombre: s.nombre }), 'Listo: el sistema se quitó.')(),
         alVolver: () => ir({ v: 'inicio' }),
+        falla: vistaFallaAgregar(),
       });
       break;
     }
@@ -398,9 +437,9 @@ async function pintar(): Promise<void> {
       const existentes = resumen?.sistemas ?? [];
       n = PP.pantallaSistemaNuevo({
         validar: (f) => void armarSistemaNuevo(f, existentes),
-        alEnviar: (f) =>
-          pedirYVolver(PEDIDO_APROBAR, () => agregarSistema(tel, f, existentes), 'Listo: el sistema quedó agregado.')(),
+        alEnviar: (f) => agregarEnSegundoPlano(() => agregarSistema(tel, f, existentes))(),
         alVolver: () => ir({ v: 'sistemas' }),
+        falla: vistaFallaAgregar(),
       });
       break;
     }
@@ -466,14 +505,41 @@ async function pintar(): Promise<void> {
       n = M.pantallaAltaMiembro({
         dominio: v.invitacion.dominio,
         alCrear: accion(async () => {
-          const { codigo } = await miembro.darseDeAlta(v.invitacion);
-          ir({ v: 'codigo-miembro', codigo });
-          void sondearAlta();
+          try {
+            const { codigo } = await miembro.darseDeAlta(v.invitacion);
+            ir({ v: 'codigo-miembro', codigo });
+            void sondearAlta();
+          } catch (e) {
+            // la invitacion ya no sirve (o el enlace ya se uso): se explica, sin otra llave
+            if (e instanceof ErrorMiembro && e.motivo === 'alta-vencida') return ir({ v: 'alta-vencida', texto: e.message });
+            throw e;
+          }
         }),
       });
       break;
     case 'codigo-miembro':
-      n = M.pantallaCodigoMiembro(v.codigo);
+      n = M.pantallaCodigoMiembro(
+        v.codigo,
+        v.vencida
+          ? {
+            texto: TEXTO_ALTA_SIN_CONFIRMAR,
+            alVolverAPedir: accion(async () => {
+              try {
+                await miembro.volverAPedir();
+              } catch (e) {
+                if (e instanceof ErrorMiembro && e.motivo === 'alta-vencida') return ir({ v: 'alta-vencida', texto: e.message });
+                throw e;
+              }
+              if ((await miembro.fase()) === 'listo') return ir({ v: 'miembro' });
+              ir({ v: 'codigo-miembro', codigo: v.codigo });
+              void sondearAlta();
+            }),
+          }
+          : undefined,
+      );
+      break;
+    case 'alta-vencida':
+      n = M.pantallaAltaVencida(v.texto);
       break;
     case 'miembro': {
       const dom = await miembro.dominio();
@@ -611,6 +677,8 @@ async function iniciar(): Promise<void> {
     if (f === 'nuevo' && mf === 'esperando') {
       ir({ v: 'codigo-miembro', codigo: (await miembro.codigoPendiente()) ?? '' });
       void sondearAlta();
+    } else if (f === 'nuevo' && mf === 'vencida') {
+      ir({ v: 'codigo-miembro', codigo: (await miembro.codigoPendiente()) ?? '', vencida: true });
     } else if (f === 'nuevo' && mf === 'listo') ir({ v: 'miembro' });
     else ir(f === 'nuevo' ? { v: 'sin-enlace' } : f === 'esperando-ktel' ? { v: 'esperando' } : f === 'falta-huella' ? { v: 'falta-huella' } : { v: 'inicio' });
     if (f === 'listo' && 'Notification' in window && Notification.permission === 'granted') {

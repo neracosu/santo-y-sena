@@ -109,7 +109,7 @@ export function pantallaEquipo(o: {
   const partes: Array<HTMLElement | null> = [volverA(o.alVolver), el('p', { class: 'eti' }, 'Equipo'), el('h1', {}, 'Tu equipo')];
 
   if (o.resumen === null) {
-    partes.push(el('p', { class: 'alerta', role: 'alert' }, o.mensaje === null ? 'No se pudo leer el equipo.' : n(o.mensaje)));
+    partes.push(...porQueNoHay(o.mensaje, 'No se pudo leer el equipo.'));
     const personas = o.cache?.personas ?? [];
     if (personas.length > 0) {
       partes.push(
@@ -282,7 +282,41 @@ export function pantallaPersona(o: {
   );
 }
 
+// ---------- boveda bloqueada ----------
+
+/** Lo que el agente dice cuando la boveda esta bloqueada (local/src/puerta/panel.ts, BOVEDA_BLOQUEADA). */
+const MENSAJE_BOVEDA = 'La bóveda está bloqueada';
+
+/** Que hacer con la boveda bloqueada: desde el telefono no se abre (decision abierta), y cortar sigue funcionando. */
+export const AYUDA_BOVEDA =
+  'La bóveda se abre en la computadora del servidor: entra por SSH y escribe /usr/local/bin/santo desbloquear (lo apruebas aquí con tu huella, o con su frase si agregas --frase). ' +
+  'También se abre si apruebas «Abrir la bóveda» cuando alguien de tu equipo intenta entrar. Mientras tanto, «Cortar ahora» en Equipo sigue funcionando.';
+
+/** El aviso de por que no hay datos; con la boveda bloqueada, ademas, que hacer. */
+function porQueNoHay(mensaje: string | null, porDefecto: string): HTMLElement[] {
+  const partes = [el('p', { class: 'alerta', role: 'alert' }, mensaje === null ? porDefecto : n(mensaje))];
+  if (mensaje !== null && mensaje.startsWith(MENSAJE_BOVEDA)) partes.push(el('p', { class: 'nota ayuda-boveda' }, AYUDA_BOVEDA));
+  return partes;
+}
+
 // ---------- sistemas ----------
+
+/**
+ * Lo que fallo la ultima vez que se agrego un sistema, fijo en pantalla (no un aviso que se va): el motivo que dio el
+ * agente y, si la clave ya quedo guardada, «Terminar», que crea solo el sistema.
+ */
+export type FallaAgregar = { texto: string; alTerminar: (() => Promise<void>) | null; alDescartar: () => void };
+
+function cajaFallaAgregar(f: FallaAgregar | undefined, err: HTMLElement): HTMLElement | null {
+  if (!f) return null;
+  return el(
+    'div',
+    { class: 'caja falla-agregar' },
+    el('p', { class: 'alerta', role: 'alert' }, n(f.texto)),
+    f.alTerminar === null ? null : boton('Terminar de crear el sistema', 'btn btn-chico', f.alTerminar, err),
+    volverA(() => f.alDescartar(), 'Descartar este aviso'),
+  );
+}
 
 function etiquetaSalud(s: SistemaVista): HTMLElement {
   const t = textoSalud(s.salud);
@@ -303,11 +337,12 @@ export function pantallaSistemas(o: {
   alEnsenar: (id: string) => Promise<void>;
   alQuitar: (s: SistemaVista) => Promise<void>;
   alVolver: () => void;
+  falla?: FallaAgregar;
 }): HTMLElement {
   const err = cajaError();
-  const partes: Array<HTMLElement | null> = [volverA(o.alVolver), el('p', { class: 'eti' }, 'Sistemas'), el('h1', {}, 'Sistemas')];
+  const partes: Array<HTMLElement | null> = [volverA(o.alVolver), el('p', { class: 'eti' }, 'Sistemas'), el('h1', {}, 'Sistemas'), cajaFallaAgregar(o.falla, err)];
   if (o.resumen === null) {
-    partes.push(el('p', { class: 'alerta', role: 'alert' }, o.mensaje === null ? 'No se pudo leer la lista de sistemas.' : n(o.mensaje)));
+    partes.push(...porQueNoHay(o.mensaje, 'No se pudo leer la lista de sistemas.'));
     return el('section', { class: 'botones' }, ...partes);
   }
   if (o.resumen.sistemas.length === 0) partes.push(el('p', { class: 'vacio' }, 'Todavía no hay sistemas.'));
@@ -336,6 +371,7 @@ export function pantallaSistemaNuevo(o: {
   validar: (f: FormSistema) => void;
   alEnviar: (f: FormSistema) => Promise<void>;
   alVolver: () => void;
+  falla?: FallaAgregar;
 }): HTMLElement {
   const err = cajaError();
   const nombre = campoTexto('Nombre del sistema', { maxlength: '64', class: 'campo-nombre' });
@@ -374,6 +410,7 @@ export function pantallaSistemaNuevo(o: {
     el('p', { class: 'eti' }, 'Sistemas'),
     el('h1', {}, 'Agregar un sistema'),
     el('p', { class: 'lede' }, 'La clave viaja sellada hasta tu servidor y no se queda en este teléfono. Te pediré tu huella dos veces: una para guardar la clave y otra para crear el sistema.'),
+    cajaFallaAgregar(o.falla, err),
     nombre.caja,
     inicio.caja,
     usuario.caja,
@@ -447,7 +484,7 @@ export function pantallaHoy(o: {
   const err = cajaError();
   const partes: Array<HTMLElement | null> = [volverA(o.alVolver), el('p', { class: 'eti' }, 'Hoy'), el('h1', {}, 'Permiso de hoy')];
   if (o.resumen === null) {
-    partes.push(el('p', { class: 'alerta', role: 'alert' }, o.mensaje === null ? 'No se pudo leer el permiso de hoy.' : n(o.mensaje)));
+    partes.push(...porQueNoHay(o.mensaje, 'No se pudo leer el permiso de hoy.'));
     return el('section', { class: 'botones' }, ...partes);
   }
   const r = o.resumen;
@@ -496,7 +533,7 @@ export function pantallaRegistro(o: {
     sistema.control.value = o.sistema;
     partes.push(persona.caja, sistema.caja, err, boton('Ver', 'btn btn-b', () => o.alFiltrar(persona.control.value, sistema.control.value), err));
   }
-  if (o.mensaje !== null) partes.push(el('p', { class: 'alerta', role: 'alert' }, n(o.mensaje)));
+  if (o.mensaje !== null) partes.push(...porQueNoHay(o.mensaje, ''));
   if (o.filas !== null) {
     partes.push(
       o.filas.length === 0

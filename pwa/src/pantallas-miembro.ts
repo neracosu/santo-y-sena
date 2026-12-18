@@ -43,16 +43,30 @@ export function pantallaAltaMiembro(o: { dominio: string; alCrear: () => Promise
   );
 }
 
-export function pantallaCodigoMiembro(codigo: string): HTMLElement {
+/**
+ * El codigo del alta. Sin `alVolverAPedir`, se espera la confirmacion; con el, la solicitud vencio sin respuesta y se
+ * puede volver a pedir la misma alta (sin crear otra llave): `texto` dice por que.
+ */
+export function pantallaCodigoMiembro(codigo: string, vencida?: { texto: string; alVolverAPedir: () => Promise<void> }): HTMLElement {
+  const err = cajaError();
   return el(
     'section',
     { class: 'botones' },
     el('p', { class: 'eti' }, 'Equipo'),
     el('h1', {}, 'Dile este código a quien te invitó'),
     el('p', { class: 'codigo', 'aria-label': `Código ${codigo.split('').join(' ')}` }, codigo),
-    el('p', { class: 'espera' }, 'Esperando que lo confirme…'),
-    el('p', { class: 'nota' }, 'Esa persona compara el código con el que ve y lo aprueba con su huella.'),
+    ...(vencida
+      ? [el('p', { class: 'alerta', role: 'status' }, vencida.texto), err, boton('Volver a pedir', 'btn', vencida.alVolverAPedir, err)]
+      : [
+        el('p', { class: 'espera' }, 'Esperando que lo confirme…'),
+        el('p', { class: 'nota' }, 'Esa persona compara el código con el que ve y lo aprueba con su huella.'),
+      ]),
   );
+}
+
+/** El alta ya no sirve (vencio la invitacion, la rechazaron o el enlace ya se uso): pedir otra invitacion. */
+export function pantallaAltaVencida(texto: string): HTMLElement {
+  return el('section', {}, el('p', { class: 'eti' }, 'Equipo'), el('h1', {}, 'La invitación ya no sirve'), el('p', { class: 'lede' }, texto));
 }
 
 /** Seccion del miembro: sola (si el telefono no es de un dueno) o al pie del inicio del dueno. */

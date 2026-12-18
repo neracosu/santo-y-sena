@@ -115,7 +115,7 @@ describe('alta', () => {
     expect(x.vistos.some((v) => v.includes('/api/buzon'))).toBe(false);
   });
 
-  it('revisarAlta: esperando, lista (queda como miembro) y vencida (se descarta)', async () => {
+  it('revisarAlta: esperando, lista (queda como miembro) y vencida (se conserva para volver a pedirla)', async () => {
     const x = await conPuerta();
     const agente = await hpkeNuevo();
     const base = { idInv: new Uint8Array(16).fill(1), secreto: new Uint8Array(32).fill(2), pkAgente: agente.publica, dominio: DOMINIO };
@@ -123,8 +123,9 @@ describe('alta', () => {
     expect(await x.miembro.revisarAlta()).toBe('esperando');
     x.m.agente.altaEstado = async () => 'vencida';
     expect(await x.miembro.revisarAlta()).toBe('vencida');
-    expect(await x.miembro.fase()).toBe('nuevo');
+    expect(await x.miembro.fase()).toBe('vencida');
     await x.miembro.darseDeAlta(base);
+    expect(x.cred.registro.creates.length).toBe(1);
     x.m.agente.altaEstado = async () => 'lista';
     expect(await x.miembro.revisarAlta()).toBe('lista');
     expect(await x.miembro.fase()).toBe('listo');
@@ -134,6 +135,71 @@ describe('alta', () => {
     expect(g.dominio).toBe(DOMINIO);
     expect(typeof g.creado).toBe('number');
     expect(await x.almacen.leer('miembroAlta')).toBeUndefined();
+  });
+
+  it('vencida sin confirmar: «Volver a pedir» reenvia la MISMA alta sellada, sin otra llave, y queda lista', async () => {
+    const x = await conPuerta();
+    const agente = await hpkeNuevo();
+    const base = { idInv: new Uint8Array(16).fill(3), secreto: new Uint8Array(32).fill(4), pkAgente: agente.publica, dominio: DOMINIO };
+    const recibidas: string[] = [];
+    const alta = x.m.agente.alta.bind(x.m.agente);
+    x.m.agente.alta = async (a) => {
+      recibidas.push(JSON.stringify(a));
+      return alta(a);
+    };
+    const { codigo } = await x.miembro.darseDeAlta(base);
+    x.m.agente.altaEstado = async () => 'vencida';
+    expect(await x.miembro.revisarAlta()).toBe('vencida');
+    expect(await x.miembro.codigoPendiente()).toBe(codigo);
+    // el secreto de la invitacion no se guarda: solo el sello para el agente
+    expect(JSON.stringify(await x.almacen.leer('miembroAlta'))).not.toContain(b64u(base.secreto));
+    x.m.agente.altaEstado = async () => 'esperando';
+    await x.miembro.volverAPedir();
+    expect(await x.miembro.fase()).toBe('esperando');
+    expect(recibidas).toHaveLength(2);
+    expect(recibidas[1]).toBe(recibidas[0]);
+    expect(x.cred.registro.creates.length).toBe(1);
+    x.m.agente.altaEstado = async () => 'lista';
+    expect(await x.miembro.revisarAlta()).toBe('lista');
+    expect(await x.miembro.fase()).toBe('listo');
+  });
+
+  it('la invitacion ya no sirve: texto propio del alta (no de una entrada) y reabrir el enlace no crea otra llave', async () => {
+    const { TEXTO_ALTA_VENCIDA } = await import('../src/miembro.js');
+    expect(TEXTO_ALTA_VENCIDA).toBe('La invitación venció sin que te confirmaran. Pide a quien te invitó una invitación nueva.');
+    const x = await conPuerta();
+    const agente = await hpkeNuevo();
+    const base = { idInv: new Uint8Array(16).fill(5), secreto: new Uint8Array(32).fill(6), pkAgente: agente.publica, dominio: DOMINIO };
+    x.m.agente.alta = async () => 'vencida';
+    for (let i = 0; i < 2; i++) {
+      const e = await x.miembro.darseDeAlta(base).catch((y: unknown) => y);
+      expect(e).toBeInstanceOf(Error);
+      expect((e as Error).message).toBe(TEXTO_ALTA_VENCIDA);
+      expect((e as Error).message).not.toContain('código');
+    }
+    expect(x.cred.registro.creates.length).toBe(1);
+    expect(await x.miembro.fase()).toBe('nuevo');
+    expect(await x.miembro.codigoPendiente()).toBeNull();
+    // volver a pedir una que vencio y que la puerta ya no acepta: la misma explicacion, y queda muerta
+    const y = await conPuerta();
+    await y.miembro.darseDeAlta(base);
+    y.m.agente.altaEstado = async () => 'vencida';
+    expect(await y.miembro.revisarAlta()).toBe('vencida');
+    y.m.agente.alta = async () => 'vencida';
+    await expect(y.miembro.volverAPedir()).rejects.toThrow(TEXTO_ALTA_VENCIDA);
+    expect(await y.miembro.fase()).toBe('nuevo');
+    await expect(y.miembro.darseDeAlta(base)).rejects.toThrow(TEXTO_ALTA_VENCIDA);
+    expect(y.cred.registro.creates.length).toBe(1);
+  });
+
+  it('el mismo enlace otra vez mientras se espera: el mismo codigo y ninguna llave nueva', async () => {
+    const x = await conPuerta();
+    const agente = await hpkeNuevo();
+    const base = { idInv: new Uint8Array(16).fill(8), secreto: new Uint8Array(32).fill(8), pkAgente: agente.publica, dominio: DOMINIO };
+    const a = await x.miembro.darseDeAlta(base);
+    const b = await x.miembro.darseDeAlta(base);
+    expect(b.codigo).toBe(a.codigo);
+    expect(x.cred.registro.creates.length).toBe(1);
   });
 
   it('rechaza entradas mal formadas sin hablar con la puerta ni crear la passkey', async () => {

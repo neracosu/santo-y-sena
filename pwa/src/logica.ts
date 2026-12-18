@@ -364,7 +364,7 @@ function textoPuerta(tipo: 'persona' | 'sistema' | 'jornada' | 'ruta-web', d: Re
         return {
           titulo: `Quitar el sistema «${neutralizar(d.nombre)}»`,
           lineas: [['Id', d.id]],
-          nota: 'Se borra el sistema y todas las personas lo pierden.',
+          nota: 'Se borra el sistema y todas las personas lo pierden. Su clave guardada también se borra si ningún otro sistema la usa.',
           entendida: true,
         };
       }
@@ -448,6 +448,8 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
           ['Tipo', texto(d, 'tipo')],
           ['Destino', texto(d, 'destino')],
         ],
+        // el agente reemplaza una credencial web del mismo nombre que ningun sistema usa (Ruling 50): se dice
+        ...(d.reemplaza === true ? { nota: 'Ya había una clave con ese nombre que ningún sistema usa: al aprobar, se reemplaza por esta.' } : {}),
         entendida: true,
       };
     case 'generar':

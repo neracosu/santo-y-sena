@@ -342,12 +342,28 @@ export async function agregarSistema(tel: ConPanel, f: FormSistema, existentes: 
   f.clave = '';
   f.totp = '';
   await paso1;
-  try {
-    await tel.pedirPanel('pedir', { tipo: 'sistema', detalle: { accion: 'guardar', sistema: n.sistema } }, { esperaMs: ESPERA_APROBACION_MS });
-  } catch (e) {
-    throw new ErrorPanel(`La clave quedó guardada, pero el sistema no se creó: ${e instanceof Error ? e.message : 'falló'}`);
+  return terminarSistema(tel, n.sistema);
+}
+
+/**
+ * La credencial quedo guardada y el sistema no: `sistema` (sin secretos) basta para terminar con «Terminar», que repite
+ * solo el segundo pedido. Volver a agregarlo con el mismo nombre tambien sirve: el agente reemplaza la credencial que
+ * ningun sistema usa (Ruling 50).
+ */
+export class ErrorAMedias extends ErrorPanel {
+  constructor(readonly sistema: SistemaGuardado, motivo: string) {
+    super(`La clave de «${neutralizar(sistema.nombre)}» quedó guardada, pero el sistema no se creó: ${motivo}`);
   }
-  return { nombre: n.sistema.nombre };
+}
+
+/** El segundo paso de «Agregar un sistema»: crear el sistema que usa la credencial ya guardada. */
+export async function terminarSistema(tel: ConPanel, sistema: SistemaGuardado): Promise<{ nombre: string }> {
+  try {
+    await tel.pedirPanel('pedir', { tipo: 'sistema', detalle: { accion: 'guardar', sistema } }, { esperaMs: ESPERA_APROBACION_MS });
+  } catch (e) {
+    throw new ErrorAMedias(sistema, e instanceof Error ? e.message : 'falló');
+  }
+  return { nombre: sistema.nombre };
 }
 
 /** Cortar no pide huella: solo quita. */

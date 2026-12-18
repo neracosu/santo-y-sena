@@ -16,7 +16,31 @@ export const CLAVES_MIEMBRO = [CLAVE, CLAVE_ALTA] as const;
 const ID_ENTRADA = /^[A-Za-z0-9_-]{22}$/;
 
 type DatosMiembro = { version: 1; credId: string; dominio: string; creado: number };
-type AltaPendiente = { version: 1; idInv: string; dominio: string; credId: string; codigo: string; creado: number };
+/**
+ * El alta de este telefono mientras no quede lista. `enc` y `ct` son el alta sellada para el agente (no llevan el
+ * secreto de la invitacion): con ellos la MISMA alta se puede volver a pedir si la solicitud vencio (13.4), sin crear
+ * otra llave. `estado`: `esperando` (se sondea), `vencida` (se puede volver a pedir) o `muerta` (la invitacion ya no
+ * sirve: se recuerda para que reabrir ese enlace no cree otra llave).
+ */
+type AltaPendiente = {
+  version: 1; idInv: string; dominio: string; credId: string; codigo: string; creado: number;
+  enc?: string; ct?: string; estado?: 'esperando' | 'vencida' | 'muerta';
+};
+
+/** Textos propios del alta (no los de una entrada). */
+export const TEXTO_ALTA_VENCIDA = 'La invitación venció sin que te confirmaran. Pide a quien te invitó una invitación nueva.';
+export const TEXTO_ALTA_SIN_CONFIRMAR = 'No te confirmaron a tiempo. Avísale a quien te invitó (que tenga la bóveda abierta) y toca «Volver a pedir».';
+const TEXTO_ALTA_FIRMA = 'Esta invitación no sirve para este teléfono. Pide a quien te invitó una invitación nueva.';
+const TEXTO_ALTA_BOVEDA = 'La bóveda de tu equipo está bloqueada. Avísale a quien te invitó y vuelve a intentarlo.';
+
+// un fallo de la puerta al recibir el alta, con el texto del alta
+function errorDeAlta(e: unknown): unknown {
+  if (!(e instanceof ErrorMiembro)) return e;
+  if (e.motivo === 'vencida' || e.motivo === 'desconocida' || e.motivo === 'resuelta') return new ErrorMiembro('alta-vencida', TEXTO_ALTA_VENCIDA);
+  if (e.motivo === 'firma') return new ErrorMiembro('alta-vencida', TEXTO_ALTA_FIRMA);
+  if (e.motivo === 'boveda') return new ErrorMiembro('boveda', TEXTO_ALTA_BOVEDA);
+  return e;
+}
 
 export type Dependencias = {
   almacen: Almacen;
@@ -58,9 +82,11 @@ export class Miembro {
     return g;
   }
 
-  async fase(): Promise<'nuevo' | 'esperando' | 'listo'> {
+  async fase(): Promise<'nuevo' | 'esperando' | 'vencida' | 'listo'> {
     if (await this.datos()) return 'listo';
-    return (await this.pendiente()) ? 'esperando' : 'nuevo';
+    const p = await this.pendiente();
+    if (!p || p.estado === 'muerta') return 'nuevo';
+    return p.estado === 'vencida' ? 'vencida' : 'esperando';
   }
 
   /** Dominio de la puerta de este miembro (el de la invitacion), o null si todavia no lo es. */
@@ -68,9 +94,10 @@ export class Miembro {
     return (await this.datos())?.dominio ?? null;
   }
 
-  /** El codigo de 6 digitos de un alta que espera al dueno, o null. */
+  /** El codigo de 6 digitos de un alta que espera al dueno (o que se puede volver a pedir), o null. */
   async codigoPendiente(): Promise<string | null> {
-    return (await this.pendiente())?.codigo ?? null;
+    const p = await this.pendiente();
+    return p && p.estado !== 'muerta' ? p.codigo : null;
   }
 
   /** Alta (13.4 paso 2): passkey sin PRF, sello para el agente y aviso a la puerta. Devuelve el codigo de 6 digitos. */
@@ -80,28 +107,70 @@ export class Miembro {
       throw new ErrorMiembro('invalido', 'Este enlace no es válido.');
     }
     if (await this.datos()) throw new ErrorMiembro('ya-es', 'Este teléfono ya es de un equipo.');
+    // el mismo enlace otra vez: nunca otra llave. Se sigue esperando, se vuelve a pedir la misma alta o se explica
+    const previa = await this.pendiente();
+    if (previa && previa.idInv === b64u(e.idInv)) {
+      if (previa.estado === 'muerta') throw new ErrorMiembro('alta-vencida', TEXTO_ALTA_VENCIDA);
+      if (previa.estado === 'vencida') await this.volverAPedir();
+      return { codigo: previa.codigo };
+    }
+    const cliente = new ClientePuerta(e.dominio, this.d.fetch);
     const fecha = new Date(this.reloj()).toLocaleDateString('es-VE');
     const pk = await crearPasskeySinPrf(this.d.credenciales, { userId: azar(16), nombre: `Santo y Seña, equipo (${fecha})`, challenge: azar(32) });
     const mac = macAlta(e.secreto, e.idInv, pk.spki, pk.credId);
     const codigo = codigoAlta(e.secreto, e.idInv, pk.spki, pk.credId);
     const { enc, ct } = await sellarAlta(e.pkAgente, { idInv: e.idInv, spki: pk.spki, credId: pk.credId, mac, dominio: e.dominio });
-    await new ClientePuerta(e.dominio, this.d.fetch).alta({ inv: b64u(e.idInv), enc: b64u(enc), ct: b64u(ct) });
-    const p: AltaPendiente = { version: 1, idInv: b64u(e.idInv), dominio: e.dominio, credId: b64u(pk.credId), codigo, creado: this.reloj() };
+    const p: AltaPendiente = {
+      version: 1, idInv: b64u(e.idInv), dominio: e.dominio, credId: b64u(pk.credId), codigo, creado: this.reloj(), enc: b64u(enc), ct: b64u(ct), estado: 'esperando',
+    };
+    try {
+      await cliente.alta({ inv: p.idInv, enc: p.enc!, ct: p.ct! });
+    } catch (x) {
+      // la llave ya existe: el alta se recuerda (vencida) para volver a pedirla sin crear otra, o (muerta) para explicarlo
+      const propio = errorDeAlta(x);
+      const muerta = propio instanceof ErrorMiembro && propio.motivo === 'alta-vencida';
+      await this.d.almacen.guardar(CLAVE_ALTA, { ...p, estado: muerta ? 'muerta' : 'vencida' });
+      throw propio;
+    }
     await this.d.almacen.guardar(CLAVE_ALTA, p);
     return { codigo };
   }
 
-  /** Pregunta a la puerta si el dueno ya aprobo (13.4 paso 4). Con `lista` queda como miembro; con `vencida` se descarta. */
+  /**
+   * Vuelve a mandar la MISMA alta (13.4: la misma transcripcion puede reenviarse si la solicitud vencio), sin crear otra
+   * llave. Si la puerta dice que la invitacion ya no sirve, el alta queda muerta y se explica.
+   */
+  async volverAPedir(): Promise<void> {
+    const p = await this.pendiente();
+    if (!p || p.estado === 'muerta' || p.enc === undefined || p.ct === undefined) throw new ErrorMiembro('alta-vencida', TEXTO_ALTA_VENCIDA);
+    try {
+      await new ClientePuerta(p.dominio, this.d.fetch).alta({ inv: p.idInv, enc: p.enc, ct: p.ct });
+    } catch (x) {
+      const propio = errorDeAlta(x);
+      if (propio instanceof ErrorMiembro && propio.motivo === 'alta-vencida') {
+        // `resuelta`: quiza ya la aprobaron; lo dice el sondeo
+        if (x instanceof ErrorMiembro && x.motivo === 'resuelta' && (await this.revisarAlta()) === 'lista') return;
+        await this.d.almacen.guardar(CLAVE_ALTA, { ...p, estado: 'muerta' });
+      }
+      throw propio;
+    }
+    await this.d.almacen.guardar(CLAVE_ALTA, { ...p, estado: 'esperando' });
+  }
+
+  /**
+   * Pregunta a la puerta si el dueno ya aprobo (13.4 paso 4). Con `lista` queda como miembro. Con `vencida` el alta se
+   * conserva para volver a pedirla (`volverAPedir`) si se guardo sellada; si no, queda muerta.
+   */
   async revisarAlta(): Promise<'esperando' | 'lista' | 'vencida'> {
     const p = await this.pendiente();
-    if (!p) return (await this.datos()) ? 'lista' : 'vencida';
+    if (!p || p.estado === 'muerta') return (await this.datos()) ? 'lista' : 'vencida';
     const estado = await new ClientePuerta(p.dominio, this.d.fetch).altaEstado(p.idInv);
     if (estado === 'lista') {
       const g: DatosMiembro = { version: 1, credId: p.credId, dominio: p.dominio, creado: this.reloj() };
       await this.d.almacen.guardar(CLAVE, g);
       await this.d.almacen.borrar(CLAVE_ALTA);
     } else if (estado === 'vencida') {
-      await this.d.almacen.borrar(CLAVE_ALTA);
+      await this.d.almacen.guardar(CLAVE_ALTA, { ...p, estado: p.enc !== undefined && p.ct !== undefined ? 'vencida' : 'muerta' });
     }
     return estado;
   }

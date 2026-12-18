@@ -90,6 +90,12 @@ describe('textos de las solicitudes', () => {
       'Usar «prod-db» (mysql · micuenta_x@localhost)',
     );
     expect(textoSolicitud(sol('agregar', { alias: 'x', tipo: 'mysql', destino: 'micuenta_x@localhost' })).titulo).toBe('Guardar «x»');
+    expect(textoSolicitud(sol('agregar', { alias: 'x', tipo: 'mysql', destino: 'micuenta_x@localhost' })).nota).toBeUndefined();
+    // Ruling 50: reemplazar una credencial web sin uso se dice antes de la huella
+    expect(textoSolicitud(sol('agregar', { alias: 'web-x', tipo: 'web', destino: 'https://x.test/', reemplaza: true })).nota).toBe(
+      'Ya había una clave con ese nombre que ningún sistema usa: al aprobar, se reemplaza por esta.',
+    );
+    expect(textoSolicitud(sol('sistema', { accion: 'quitar', id: 'tienda', nombre: 'Tienda' })).nota).toContain('Su clave guardada también se borra si ningún otro sistema la usa.');
     expect(
       textoSolicitud(sol('generar', { admin: 'cpanel', usuario: 'micuenta_y', base: 'micuenta_z', permisos: 'SELECT' })).titulo,
     ).toBe('Crear el usuario MySQL «micuenta_y» con SELECT en «micuenta_z»');
