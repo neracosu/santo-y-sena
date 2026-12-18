@@ -1116,6 +1116,7 @@ acepta por `/run/santo/agente.sock`, y ninguna operación de la 1a ni de la 1b s
 | `puerta.ruta` | `{idPersona, idSistema, metodo, ruta, clase}` | `{}` tras la aprobación (espera hasta 60 s); motivos `rechazada`, `sin-respuesta` y `boveda` |
 | `puerta.aviso` | `{clase, idPersona?, idSistema?}` | `{}` |
 | `puerta.resultado` | `{n, datos}` | `{}` (la respuesta a un evento que trae `n`) |
+| `puerta.vigentes` | — | `{personas: [{id, sistemas: [idSistema], cortada}] \| null, cortadas: [idPersona], todas}`; solo ids; `personas` es `null` con la bóveda bloqueada; `todas` si `cortadas.json` no se pudo leer |
 | `puerta.escuchar` | — | flujo de eventos: `{t:'config'}`, `{t:'cortar', idPersona, idSistema?}`, `{t:'bloqueada'}`, `{t:'registro', n, filtro}`, `{t:'campos', n, inicio}`, `{t:'probar', n, idSistema}` |
 
 - `puerta.clave {idSistema, n}` es la clave para una prueba de entrada, sin persona ni jornada: `n` es el de un evento
@@ -1126,6 +1127,12 @@ acepta por `/run/santo/agente.sock`, y ninguna operación de la 1a ni de la 1b s
 - Un `puerta.clave` sin jornada crea, una sola vez y sujeta a la antifatiga, una solicitud `jornada` con todos los
   sistemas que tengan alguna persona, y responde `jornada` sin esperar. Cada `puerta.clave` aceptada anota una fila
   en el registro del agente (`uso: 'web'`, `origen: 'puerta'`).
+- Un evento que se emite sin una escucha viva se pierde. Por eso la puerta pide `puerta.vigentes` en cada conexión de
+  `puerta.escuchar` y cada 30 s, y cierra pases, sesiones, WebSocket y respuestas en vuelo de toda persona cortada, que
+  ya no existe o que ya no tiene ese sistema. Las cortadas viven fuera de la bóveda (§13.1) y salen también con ella
+  bloqueada: cortar no la necesita (§13.3), y lo demás que quita acceso exige abrirla. Si la puerta lleva más de 90 s
+  sin una sincronización buena (`hola`, `sistemas` cuando se puede, y `vigentes`), no sirve ninguna petición con pase
+  (503, «No pudimos hablar con la bóveda»), sin cerrar las sesiones, hasta la siguiente sincronización buena.
 - Con la bóveda bloqueada nadie entra a un sistema nuevo; las sesiones reales vivas siguen hasta vencer.
 
 ### 13.8 Lo que ve la puerta y lo que no cubre

@@ -161,10 +161,11 @@ describe('Sesiones', () => {
     const ses = crear({ entradas, fuente: f });
     const s = await ses.de('ana', sis());
     expect(llamadas[0]!.c).toBe(clave);
-    // llevaClave reconoce la clave sin guardarla (solo HMAC con una llave al azar)
-    expect(Object.keys(s).sort()).toEqual(['compartida', 'entrada', 'frasco', 'llegada', 'llevaClave', 'ua']);
-    expect(s.llevaClave('x clave-secreta y')).toBe(true);
-    expect(s.llevaClave('nada que ver')).toBe(false);
+    // la huella reconoce la clave sin guardarla (hash rodante y HMAC con una llave al azar)
+    expect(Object.keys(s).sort()).toEqual(['compartida', 'entrada', 'frasco', 'huella', 'llegada', 'ua']);
+    expect(s.huella.lleva('x clave-secreta y')).toBe(true);
+    expect(s.huella.lleva('nada que ver')).toBe(false);
+    expect(s.huella.tachar('a clave-secreta b', '[oculto]')).toBe('a [oculto] b');
     expect(JSON.stringify(s)).not.toMatch(/usuario-secreto|clave-secreta/);
     ses.marcarCaida('ana', 'panel');
     await ses.de('ana', sis());

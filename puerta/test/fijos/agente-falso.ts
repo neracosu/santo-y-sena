@@ -11,7 +11,7 @@ import {
 } from '@santo-y-sena/nucleo/puerta';
 import {
   ErrorAutoridad, lectorDeLineas, type AsercionPuerta, type Autoridad, type ClaseAviso, type EventoPuerta,
-  type ParaTelefono, type PedidoPuerta, type ResultadoEntradaPuerta,
+  type ParaTelefono, type PedidoPuerta, type ResultadoEntradaPuerta, type Vigentes,
 } from '../../src/agente.js';
 import type { Clave } from '../../src/tipos.js';
 
@@ -63,6 +63,8 @@ export class AgenteFalso implements Autoridad {
   abierta = true;
   /** si se pone, toda puerta.clave lo devuelve como motivo */
   falloClave: string | null = null;
+  /** si se pone, puerta.vigentes lo devuelve como motivo (un agente viejo, por ejemplo) */
+  vigentesFalla: string | null = null;
   /** respuesta de puerta.ruta */
   respuestaRuta: true | string = true;
   readonly avisos: Array<{ clase: ClaseAviso; idPersona?: string; idSistema?: string }> = [];
@@ -117,6 +119,10 @@ export class AgenteFalso implements Autoridad {
 
   cortar(idPersona: string, idSistema?: string): void {
     if (idSistema === undefined) this.cortadas.add(idPersona);
+    else {
+      const p = this.personas.get(idPersona);
+      if (p) p.sistemas = p.sistemas.filter((x) => x !== idSistema);
+    }
     this.emitir({ t: 'cortar', idPersona, ...(idSistema !== undefined ? { idSistema } : {}) });
   }
 
@@ -322,6 +328,18 @@ export class AgenteFalso implements Autoridad {
     return { cerrar: () => void this.oyentes.delete(alEvento) };
   }
 
+  async vigentes(): Promise<Vigentes> {
+    this.contar('puerta.vigentes');
+    if (this.vigentesFalla !== null) rechazo(this.vigentesFalla);
+    return {
+      personas: this.abierta
+        ? [...this.personas.values()].map((p) => ({ id: p.id, sistemas: [...p.sistemas], cortada: this.cortadas.has(p.id) }))
+        : null,
+      cortadas: [...this.cortadas],
+      todas: false,
+    };
+  }
+
   async resultado(n: string, datos: unknown): Promise<void> {
     this.contar('puerta.resultado');
     this.resultados.push({ n, datos });
@@ -375,13 +393,15 @@ async function operar(a: AgenteFalso, p: PedidoPuerta): Promise<unknown> {
     case 'puerta.resultado':
       await a.resultado(p.n, p.datos);
       return {};
+    case 'puerta.vigentes':
+      return a.vigentes();
     default:
       throw new Error('op');
   }
 }
 
 /** Expone el agente falso por un socket Unix en `ruta` (una carpeta temporal de la prueba). */
-export async function servir(a: AgenteFalso, ruta: string): Promise<AgentePorSocket> {
+export async function servir(a: AgenteFalso, ruta: string, alPedido?: (m: unknown) => void): Promise<AgentePorSocket> {
   rmSync(ruta, { force: true });
   const conexiones = new Set<Socket>();
   const escuchas = new Set<Socket>();
@@ -398,6 +418,7 @@ export async function servir(a: AgenteFalso, ruta: string): Promise<AgentePorSoc
       (m) => {
         if (atendido) return;
         atendido = true;
+        alPedido?.(m);
         const p = m as PedidoPuerta;
         if (p.op === 'puerta.escuchar') {
           // una sola escucha a la vez, como el agente

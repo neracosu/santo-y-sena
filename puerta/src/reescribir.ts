@@ -2,6 +2,7 @@ import { pipeline, Transform, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from 'node:zlib';
 import { HTMLRewriter } from 'html-rewriter-wasm';
+import type { Huella, Tramo } from './entrada/fuga.js';
 import { traducirTexto, type Mapa } from './traducir.js';
 
 // Reescritura en flujo de los cuerpos de texto que vienen del sistema real.
@@ -23,6 +24,8 @@ export interface OpcionesReescritor {
   hallazgos?: Hallazgos;
   origenReal?: string; // origen real del sistema: da el esquema de las URL sin esquema (//host)
   tachar?: string[]; // valores de las cookies HttpOnly del frasco: no deben llegar a la persona en un cuerpo
+  huella?: Huella; // huella de la clave (vista latin1): cada forma de la clave se tacha del cuerpo
+  soloTachar?: boolean; // sin reescribir aunque sea un tipo reescribible (un 206, un flujo de eventos)
 }
 
 const TIPOS_TEXTO = new Set([
@@ -154,14 +157,20 @@ class Sustituidor {
 export const TACHADO = '[oculto]';
 const LARGO_MINIMO_SECRETO = 16;
 
-// Quita del texto los valores de las cookies HttpOnly (literal y en forma encodeURIComponent), aunque
-// lleguen partidos entre trozos: retiene a lo sumo (largo del secreto mas largo - 1) caracteres.
+// Quita del texto los valores de las cookies HttpOnly (literal y en forma encodeURIComponent) y, con la huella de
+// la sesion, cada forma de la clave del sistema y de la semilla TOTP, aunque lleguen partidos entre trozos: retiene a
+// lo sumo (largo del secreto mas largo - 1) caracteres. Ningun secreto cruza un salto de linea, asi que lo que esta
+// antes del ultimo \n sale en el acto (un flujo de eventos no se demora).
 class Tachador {
   private resto = '';
   private readonly re: RegExp | null;
   private readonly retener: number;
+  private readonly saltoLibre: boolean;
 
-  constructor(secretos: string[]) {
+  constructor(
+    secretos: string[],
+    private readonly huella?: Huella,
+  ) {
     const formas = new Set<string>();
     for (const v of secretos) {
       if (v.length < LARGO_MINIMO_SECRETO) continue;
@@ -171,19 +180,34 @@ class Tachador {
     // en latin1 (un caracter por byte): un valor fuera de ASCII se busca por sus bytes UTF-8
     const lista = [...formas].map((f) => Buffer.from(f, 'utf8').toString('latin1')).sort((a, b) => b.length - a.length);
     this.re = lista.length === 0 ? null : new RegExp(lista.map((f) => f.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|'), 'g');
-    this.retener = lista.length === 0 ? 0 : lista[0]!.length - 1;
+    if (huella?.vacia()) this.huella = undefined;
+    const maximo = Math.max(lista[0]?.length ?? 0, this.huella?.maximo ?? 0);
+    this.retener = maximo === 0 ? 0 : maximo - 1;
+    this.saltoLibre = !lista.some((f) => f.includes('\n')) && !this.huella?.conSalto;
+  }
+
+  activo(): boolean {
+    return this.re !== null || this.huella !== undefined;
   }
 
   empujar(texto: string, fin: boolean): string {
-    if (this.re === null) return texto;
+    if (!this.activo()) return texto;
     const s = this.resto + texto;
-    const limite = fin ? s.length : Math.max(0, s.length - this.retener);
+    let limite = fin ? s.length : Math.max(0, s.length - this.retener);
+    if (!fin && this.saltoLibre) limite = Math.max(limite, s.lastIndexOf('\n') + 1);
+    const tramos: Tramo[] = [];
+    if (this.re) {
+      this.re.lastIndex = 0;
+      for (let m = this.re.exec(s); m !== null && m.index < limite; m = this.re.exec(s)) tramos.push({ i: m.index, largo: m[0].length });
+    }
+    if (this.huella) for (const t of this.huella.tramos(s)) if (t.i < limite) tramos.push(t);
+    tramos.sort((a, b) => a.i - b.i || b.largo - a.largo);
     let salida = '';
     let desde = 0;
-    this.re.lastIndex = 0;
-    for (let m = this.re.exec(s); m !== null && m.index < limite; m = this.re.exec(s)) {
-      salida += s.slice(desde, m.index) + TACHADO;
-      desde = m.index + m[0].length;
+    for (const t of tramos) {
+      if (t.i < desde) continue;
+      salida += s.slice(desde, t.i) + TACHADO;
+      desde = t.i + t.largo;
     }
     // lo que empieza antes del limite y no es un secreto ya no puede serlo: sale; el resto se retiene
     const corte = Math.max(limite, desde);
@@ -231,7 +255,7 @@ class Reescritura extends Transform {
   constructor(base: string, private readonly fabrica: Fabrica | undefined, private readonly o: OpcionesReescritor, soloTachar = false) {
     super();
     this.sust = soloTachar ? null : new Sustituidor(o.mapa);
-    this.tach = new Tachador(o.tachar ?? []);
+    this.tach = new Tachador(o.tachar ?? [], o.huella);
     this.html = !soloTachar && base === 'text/html';
     if (this.html) this.armarHtml();
   }
@@ -424,16 +448,22 @@ class Reescritura extends Transform {
   }
 }
 
+/** ¿sabe la puerta deshacer esta Content-Encoding? (sin codificacion tambien cuenta) */
+export function codificacionConocida(codificacion: string | undefined): boolean {
+  return descompresor(codificacion) !== null;
+}
+
 /**
  * Devuelve null si el cuerpo pasa intacto (binario, tipo desconocido o compresion desconocida). Un `text/*` que no se
- * reescribe (text/plain, por ejemplo) o una respuesta sin Content-Type, con secretos que tachar, pasan solo por el
- * tachado: una pagina de depuracion que imprime la peticion no muestra la sesion real.
+ * reescribe (text/plain, un flujo de eventos), una respuesta sin Content-Type o lo que llega con `soloTachar`, con
+ * secretos que tachar, pasan solo por el tachado: una pagina de depuracion que imprime la peticion no muestra la
+ * sesion real ni la clave.
  */
 export function reescritor(o: OpcionesReescritor): Transform | null {
   const base = (o.tipo ?? '').split(';')[0]!.trim().toLowerCase();
-  const reescribible = esTextoReescribible(base);
-  const hayQueTachar = (o.tachar ?? []).some((x) => x.length >= LARGO_MINIMO_SECRETO);
-  if (!reescribible && !(hayQueTachar && (base === '' || base.startsWith('text/')))) return null;
+  const reescribible = !o.soloTachar && esTextoReescribible(base);
+  const hayQueTachar = (o.tachar ?? []).some((x) => x.length >= LARGO_MINIMO_SECRETO) || (o.huella !== undefined && !o.huella.vacia());
+  if (!reescribible && !(hayQueTachar && (o.soloTachar || base === '' || base.startsWith('text/')))) return null;
   const descomp = descompresor(o.codificacion);
   if (descomp === null) return null;
   return new Reescritura(base, descomp, o, !reescribible);

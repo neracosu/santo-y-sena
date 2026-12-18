@@ -43,6 +43,9 @@ interface Real {
   url: string;
   vistos: Vista[];
   ws: Set<Socket>;
+  // flujos de eventos abiertos y cuantos cerro la puerta del lado del sistema real
+  sse: Set<IncomingMessage>;
+  sseCerrados: number;
   cerrar(): Promise<void>;
 }
 
@@ -50,6 +53,8 @@ async function sistemaReal(): Promise<Real> {
   const vistos: Vista[] = [];
   const sesiones = new Set<string>();
   const ws = new Set<Socket>();
+  const sse = new Set<IncomingMessage>();
+  const real = { sseCerrados: 0 };
   const cookieDe = (req: IncomingMessage, n: string): string | undefined =>
     (req.headers.cookie ?? '').split(';').map((x) => x.trim()).find((x) => x.startsWith(`${n}=`))?.slice(n.length + 1);
   const srv: Server = createServer((req, res) => {
@@ -81,6 +86,43 @@ async function sistemaReal(): Promise<Real> {
       } else res.writeHead(200, { 'content-type': 'text/plain' });
       return void res.end(eco);
     }
+    if (ruta === '/sse') {
+      // la sesion real y la clave, cada una partida entre dos trozos; despues queda abierto
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const partir = (x: string, dato: string): void => {
+        const i = Math.floor(x.length / 2);
+        res.write(`data: ${dato}=${x.slice(0, i)}`);
+        setTimeout(() => res.write(`${x.slice(i)} fin\n\n`), 30);
+      };
+      partir(s, 'sesion');
+      setTimeout(() => partir(CLAVE, 'clave'), 80);
+      sse.add(req);
+      req.socket.once('close', () => {
+        sse.delete(req);
+        real.sseCerrados++;
+      });
+      return;
+    }
+    if (ruta === '/plano-flujo') {
+      // text/plain en trozos, con la clave partida (un eco tardio, despues de entrar)
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write(`antes ${CLAVE.slice(0, 7)}`);
+      setTimeout(() => res.end(`${CLAVE.slice(7)} y ${encodeURIComponent(CLAVE)} despues`), 30);
+      return;
+    }
+    if (ruta === '/raro') {
+      // una codificacion que la puerta no sabe abrir: no puede revisar el cuerpo
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'x-raro' });
+      return void res.end(eco);
+    }
+    if (ruta === '/eco-clave') {
+      res.writeHead(200, { 'content-type': 'application/json', 'x-eco': `u=${USUARIO}&p=${CLAVE}` });
+      return void res.end(JSON.stringify({ clave: CLAVE }));
+    }
+    if (ruta === '/ir-con-clave') {
+      res.writeHead(302, { location: `/destino?p=${encodeURIComponent(CLAVE)}` });
+      return void res.end();
+    }
     if (ruta === '/poner-clave') {
       const basica = Buffer.from(`${USUARIO}:${CLAVE}`).toString('base64');
       res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': [`auth=Basic ${basica}; Path=/`, 'visible=hola-legible; Path=/'] });
@@ -103,9 +145,14 @@ async function sistemaReal(): Promise<Real> {
     url,
     vistos,
     ws,
+    sse,
+    get sseCerrados() {
+      return real.sseCerrados;
+    },
     cerrar: () =>
       new Promise<void>((r) => {
         for (const s of ws) s.destroy();
+        for (const q of sse) q.socket.destroy();
         srv.close(() => r());
         srv.closeAllConnections();
       }),
@@ -182,7 +229,7 @@ async function montar(extra: Partial<OpcionesPuerta> = {}, o: { sinSistema?: boo
     registro: join(dir, 'registro.jsonl'),
     entradas,
     reloj: () => reloj.t,
-    soloPruebas: { permitirInternos: true, reintentoBovedaMs: 100 },
+    soloPruebas: { permitirInternos: true, resincronizarMs: 100 },
     ...extra,
   });
   const http = new Agent({ keepAliveTimeout: 1000 });
@@ -411,9 +458,13 @@ describe('puerta con autoridad: sistemas dinamicos', () => {
     expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
     expect(m.puerta.sesiones.activas()).toBe(2);
 
+    const pasesAntes = m.puerta.pases.tamano().pases;
     m.agente.quitarSistema('b');
     await hasta(() => m.puerta.origenes.sistema('b') === undefined);
     expect(m.puerta.sesiones.activas()).toBe(1);
+    // el pase de b se revoco de verdad: queda solo el de a
+    expect(m.puerta.pases.tamano().pases).toBe(pasesAntes - 1);
+    expect(m.puerta.pases.pares()).toEqual([[m.persona, 'a']]);
     expect((await c.pedir(`https://${hb}/`)).estado).toBe(404);
     expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
   });
@@ -455,7 +506,7 @@ describe('puerta con autoridad: sistemas dinamicos', () => {
     asegurarCalce();
     const p = await crearPuerta({
       dominio: DOMINIO, puerto: 0, secreto: randomBytes(32), autoridad: autoridadPorSocket(s.ruta), chromium: '/no', dirCalce: DIR_CALCE,
-      registro: join(dir, 'r.jsonl'), entradas, soloPruebas: { reintentoBovedaMs: 50 },
+      registro: join(dir, 'r.jsonl'), entradas, soloPruebas: { resincronizarMs: 50 },
     });
     try {
       expect(p.origenes.ids()).toEqual([]);
@@ -625,5 +676,215 @@ describe('heredado de la entrega 1 (final-rereview)', () => {
     expect(sc.join('\n')).not.toContain(Buffer.from(`${USUARIO}:${CLAVE}`).toString('base64'));
     await c.pedir(`https://${h}/eco-plano`);
     expect(String(m.reales[0]!.vistos.at(-1)!.cabeceras.cookie)).toContain('auth=Basic');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Ronda de arreglos 1 de la Task 7
+
+/** Un pedido con la sesion de `c` que no espera el final: lee el cuerpo a medida que llega. */
+async function abrirFlujo(m: Montaje, c: Cliente, h: string, ruta: string) {
+  const jar = c.cookies.get(h)!;
+  const r = await request(`http://127.0.0.1:${m.puerta.puerto}${ruta}`, {
+    headers: { host: h, cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), 'x-forwarded-for': IP },
+  });
+  let texto = '';
+  const fin = (async () => {
+    try {
+      for await (const t of r.body) texto += (t as Buffer).toString('latin1');
+      return 'fin';
+    } catch {
+      return 'cortado';
+    }
+  })();
+  return { r, fin, texto: () => texto };
+}
+
+describe('ronda 1: cortes perdidos, vigentes y falla cerrada', () => {
+  it('un corte mientras escuchar estaba caido se aplica al reconectar (puerta.vigentes), y ese vale ya no se canjea', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    // un vale de antes del corte, sin canjear
+    m.agente.darEntrada(m.persona, IP);
+    const vf = m.agente.firmarVale({ host: h, idPersona: m.persona, idSistema: 'a', ip: IP, tope: m.reloj.t + 3600_000 });
+
+    await m.socket.cerrar();
+    m.agente.cortar(m.persona); // nadie escucha: el evento se pierde
+    expect(m.puerta.sesiones.activas()).toBe(1);
+    const antes = m.agente.cuenta('puerta.vigentes');
+    m.socket = await servir(m.agente, m.ruta);
+    await hasta(() => m.agente.cuenta('puerta.vigentes') > antes && m.puerta.sesiones.activas() === 0);
+    expect(m.puerta.pases.tamano().pases).toBe(0);
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(401);
+    const c2 = m.cliente();
+    const r = await c2.pedir(`https://${h}/__puerta/canjear?vf=${vf}&volver=%2F`);
+    expect(r.estado).not.toBe(302);
+    expect(c2.cookie(h, PASE)).toBeUndefined();
+  });
+
+  it('vigentes cierra a quien ya no existe o ya no tiene el sistema, y deja al resto', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const otra = idPersonaAlAzar();
+    m.agente.ponerPersona({ id: otra, nombre: 'Beto', sistemas: ['a'] });
+    const c2 = m.cliente('198.51.100.30');
+    await m.entrar(c2, 'a', { persona: otra, ip: '198.51.100.30' });
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    // sin evento: la persona deja de existir (Ana) y Beto sigue
+    m.agente.personas.delete(m.persona);
+    await hasta(() => m.puerta.sesiones.activas() === 1);
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(401);
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
+    // y Beto pierde el sistema
+    m.agente.personas.get(otra)!.sistemas = [];
+    await hasta(() => m.puerta.sesiones.activas() === 0);
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(401);
+  });
+
+  it('sin agente mas de 90 s: toda peticion con pase da 503 sin cerrar la sesion; al volver se sirve de nuevo', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    const w = await abrirWs(m.puerta.puerto, h, { cookie: `${PASE}=${c.cookie(h, PASE)}`, ip: IP });
+    expect(w.estado).toBe(101);
+
+    await m.socket.cerrar();
+    m.reloj.t += 89_000;
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    m.reloj.t += 2_000;
+    const vistos = m.reales[0]!.vistos.length;
+    const r = await c.pedir(`https://${h}/`);
+    expect(r.estado).toBe(503);
+    expect(r.texto).toContain('No pudimos hablar con la bóveda. Intenta de nuevo en un momento.');
+    // no llego al sistema real, y un WebSocket nuevo tampoco se abre
+    expect(m.reales[0]!.vistos.length).toBe(vistos);
+    expect((await abrirWs(m.puerta.puerto, h, { cookie: `${PASE}=${c.cookie(h, PASE)}`, ip: IP })).estado).toBe(503);
+    // la sesion se guarda
+    expect(m.puerta.sesiones.activas()).toBe(1);
+
+    m.socket = await servir(m.agente, m.ruta);
+    await hasta(async () => (await c.pedir(`https://${h}/`)).estado === 200);
+    expect(m.puerta.sesiones.activas()).toBe(1);
+  });
+
+  it('con la boveda bloqueada mas de 90 s (vigentes da boveda): 503 de bóveda cerrada; al abrirla se sirve', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    m.agente.vigentesFalla = 'boveda';
+    const antes = m.agente.cuenta('puerta.vigentes');
+    await hasta(() => m.agente.cuenta('puerta.vigentes') > antes + 1);
+    m.reloj.t += 91_000;
+    const r = await c.pedir(`https://${h}/`);
+    expect(r.estado).toBe(503);
+    expect(r.texto).toContain('Sistema a');
+    expect(r.texto).not.toContain('No pudimos hablar con la bóveda. Intenta');
+    m.agente.vigentesFalla = null;
+    await hasta(async () => (await c.pedir(`https://${h}/`)).estado === 200);
+  });
+
+  it('un SistemaGuardado malformado se salta solo, con un mensaje fijo; los demas se registran', async () => {
+    const m = await montar();
+    const errores: string[] = [];
+    const original = console.error;
+    console.error = (...x: unknown[]) => void errores.push(x.map(String).join(' '));
+    try {
+      const realB = await sistemaReal();
+      m.reales.push(realB);
+      m.agente.sistemasGuardados.push({ id: 'roto', nombre: 'Roto', inicio: 'https://x.ejemplo.com/', alias: 'secreto-raro', permitidos: 'no-es-lista' } as never);
+      m.agente.ponerSistema(sistemaGuardado('b', `${realB.url}/`), { usuario: USUARIO, clave: CLAVE });
+      await hasta(() => m.puerta.origenes.sistema('b') !== undefined);
+    } finally {
+      console.error = original;
+    }
+    expect(m.puerta.origenes.sistema('a')).toBeDefined();
+    expect(m.puerta.origenes.sistema('roto')).toBeUndefined();
+    expect(errores).toContain('puerta: un sistema del agente no tiene la forma esperada; se salta');
+    expect(errores.join('\n')).not.toContain('secreto-raro');
+  });
+});
+
+describe('ronda 1: respuestas en vuelo y tachado en flujo', () => {
+  it('un SSE abierto: tacha la sesion y la clave partidas entre trozos; un corte lo termina en menos de 1 s y cierra la conexion al sistema real', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const f = await abrirFlujo(m, c, h, '/sse');
+    expect(f.r.statusCode).toBe(200);
+    await hasta(() => (f.texto().match(/fin/g) ?? []).length === 2);
+    expect(f.texto()).toContain('data: sesion=[oculto] fin');
+    expect(f.texto()).toContain('data: clave=[oculto] fin');
+    expect(f.texto()).not.toMatch(/ok-[0-9a-f]{4}/);
+    expect(f.texto()).not.toContain(CLAVE.slice(0, 10));
+    expect(m.puerta.contexto.enVuelo.total()).toBe(1);
+    expect(m.reales[0]!.sse.size).toBe(1);
+
+    const t0 = Date.now();
+    m.agente.cortar(m.persona);
+    expect(await f.fin).toBe('cortado');
+    expect(Date.now() - t0).toBeLessThan(1000);
+    await hasta(() => m.reales[0]!.sseCerrados === 1, 1000);
+    expect(m.puerta.contexto.enVuelo.total()).toBe(0);
+  });
+
+  it('un cambio de inicio del sistema tambien termina lo que esta en vuelo', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const f = await abrirFlujo(m, c, h, '/sse');
+    await hasta(() => m.reales[0]!.sse.size === 1);
+    const g = m.agente.sistemasGuardados.find((x) => x.id === 'a')!;
+    m.agente.ponerSistema({ ...g, inicio: `${g.inicio}otro/` }, { usuario: USUARIO, clave: CLAVE });
+    expect(await f.fin).toBe('cortado');
+    await hasta(() => m.reales[0]!.sseCerrados === 1, 1000);
+  });
+
+  it('un text/plain en trozos con un eco tardio de la clave (literal y codificada) sale tachado', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const r = await c.pedir(`https://${h}/plano-flujo`);
+    expect(r.estado).toBe(200);
+    expect(r.texto).toBe('antes [oculto] y [oculto] despues');
+  });
+
+  it('la clave en una cabecera, en un cuerpo JSON o en una Location se tacha', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const r = await c.pedir(`https://${h}/eco-clave`);
+    expect(r.cabeceras['x-eco']).toBe('u=ana&p=[oculto]');
+    expect(r.texto).not.toContain(CLAVE);
+    const ir = await c.pedir(`https://${h}/ir-con-clave`);
+    expect(JSON.stringify(ir.cabeceras)).not.toContain(encodeURIComponent(CLAVE));
+    expect(JSON.stringify(ir.cabeceras)).not.toContain(CLAVE);
+  });
+
+  it('con algo que tachar, una Content-Encoding que la puerta no sabe abrir da su 502 fijo y no reenvia el cuerpo', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const r = await c.pedir(`https://${h}/raro`);
+    expect(r.estado).toBe(502);
+    expect(r.cabeceras['content-encoding']).toBeUndefined();
+    expect(r.texto).not.toMatch(/ok-[0-9a-f]{32}/);
+    expect(r.texto).toContain('Sistema a');
+    // y al sistema real se le pidio solo lo que la puerta sabe abrir
+    expect(m.reales[0]!.vistos.at(-1)!.cabeceras['accept-encoding']).toBe('gzip, br');
   });
 });

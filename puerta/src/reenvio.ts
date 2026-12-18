@@ -10,7 +10,7 @@ import type { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, type Pases } from './pases.js';
 import { rutaParaRegistro, type LineaRegistro } from './registro.js';
-import { reescritor, type Hallazgos } from './reescribir.js';
+import { codificacionConocida, reescritor, TACHADO, type Hallazgos } from './reescribir.js';
 import { ErrorEntrada, pareceCaida, type Sesion, type Sesiones } from './sesiones.js';
 import { mapaDe } from './traducir.js';
 import type { Sistema } from './tipos.js';
@@ -24,7 +24,43 @@ export interface Acceso {
   pase: string; // valor del pase ya verificado (para reemitir su Set-Cookie)
 }
 
+// Respuestas en vuelo (SSE, long-poll, descargas) por persona y sistema: un corte las aborta, no solo los pases.
+export class EnVuelo {
+  private readonly vivas = new Map<() => void, { persona: string; idSistema: string }>();
+
+  // devuelve la funcion que la saca del registro
+  registrar(persona: string, idSistema: string, abortar: () => void): () => void {
+    this.vivas.set(abortar, { persona, idSistema });
+    return () => void this.vivas.delete(abortar);
+  }
+
+  cerrar(f: { persona?: string; idSistema?: string }): number {
+    let n = 0;
+    for (const [abortar, d] of [...this.vivas]) {
+      if (f.persona !== undefined && d.persona !== f.persona) continue;
+      if (f.idSistema !== undefined && d.idSistema !== f.idSistema) continue;
+      this.vivas.delete(abortar);
+      try {
+        abortar();
+      } catch {
+        // se corta igual
+      }
+      n++;
+    }
+    return n;
+  }
+
+  pares(): Array<[string, string]> {
+    return [...this.vivas.values()].map((d) => [d.persona, d.idSistema] as [string, string]);
+  }
+
+  total(): number {
+    return this.vivas.size;
+  }
+}
+
 export interface Reenvio {
+  enVuelo: EnVuelo;
   origenes: Origenes;
   pases: Pases;
   sesiones: Sesiones;
@@ -235,6 +271,12 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   res.once('close', () => {
     if (!res.writableFinished) corte.abort();
   });
+  // y si cortan a la persona (o quitan el sistema) mientras la respuesta sigue abierta, se corta todo
+  const soltarVuelo = r.enVuelo.registrar(persona, sistema.id, () => {
+    corte.abort();
+    res.destroy();
+  });
+  res.once('close', soltarVuelo);
 
   // una sesion marcada caida por una señal (campo de clave, pulso) vuelve a entrar aqui: pasa por el techo
   if (r.sesiones.porReentrar(persona, sistema.id) && !r.puedeReentrar(persona, sistema.id)) return pagina(paginas.entradaFallida(sistema.nombre));
@@ -300,7 +342,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   const leer = (s: Sesion, resp: Dispatcher.ResponseData): { setCookie: string[]; caida: boolean } => {
     const setCookie = lineas(resp.headers['set-cookie']);
     const perdio = s.frasco.perdioSesion(setCookie); // antes de guardar
-    s.frasco.guardar(setCookie, urlReal, s.llevaClave);
+    s.frasco.guardar(setCookie, urlReal, (v) => s.huella.lleva(v));
     const loc = resp.headers.location;
     const caida = pareceCaida({ estado: resp.statusCode, location: typeof loc === 'string' ? loc : null, perdioSesion: perdio }, s);
     return { setCookie, caida };
@@ -368,6 +410,9 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
 
   const nonce = randomBytes(16).toString('base64');
   const { cabeceras, fuera } = haciaPersona(resp.headers, { mapa, nonceCalce: nonce, origenReal });
+  // ninguna cabecera lleva a la persona la sesion real ni la clave (un eco en una cabecera, una Location con la clave)
+  const secretos = sesion.frasco.secretos();
+  tacharCabeceras(cabeceras, secretos, sesion);
   const cookies = [paseRenovado, ...cookiesParaNavegador(sesion, urlReal, req.headers.cookie, leido.setCookie)];
 
   // la pagina de «quiere llevarte» reemplaza una redireccion o una recarga hacia fuera; en otra respuesta
@@ -384,18 +429,27 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // la salida HTML pasa despues por la sustitucion de origenes: con '/' como \u002f ninguna forma de un
   // origen (literal, escapada, codificada ni //host) aparece en el config y los `real` llegan intactos al calce
   const config = JSON.stringify({ pares: mapa.pares() }).replace(/\//g, '\\u002f');
-  // un 206 es un trozo: reescribirlo romperia su content-range; va intacto
-  // un flujo de eventos (SSE) nunca se reescribe ni se retiene: cada trozo sale en cuanto llega
+  // un 206 es un trozo: reescribirlo romperia su content-range; solo se tacha
+  // un flujo de eventos (SSE) nunca se reescribe: solo se tacha, y lo de antes de cada salto de linea sale en el acto
   const eventos = /^\s*text\/event-stream\s*(;|$)/i.test(str(resp.headers['content-type']) ?? '');
-  const rw = resp.statusCode === 206 || eventos ? null : reescritor({
+  const codificacion = str(resp.headers['content-encoding']);
+  const hayQueTachar = secretos.length > 0 || !sesion.huella.bytes.vacia();
+  // con algo que tachar, un cuerpo que la puerta no sabe descomprimir no sale (no se puede revisar)
+  if (hayQueTachar && !sinCuerpo && !codificacionConocida(codificacion)) {
+    descartar(resp.body);
+    return pagina(paginas.sistemaCaido(sistema.nombre, 502));
+  }
+  const rw = reescritor({
     tipo: str(resp.headers['content-type']),
-    codificacion: str(resp.headers['content-encoding']),
+    codificacion,
     mapa,
     calce: { src: r.calce, nonce, config },
     hallazgos,
     origenReal,
-    // una pagina del sistema que repita la peticion (phpinfo, depuracion) no muestra la sesion real
-    tachar: sesion.frasco.secretos(),
+    // una pagina del sistema que repita la peticion (phpinfo, depuracion) o la clave no muestra ni una ni otra
+    tachar: secretos,
+    huella: sesion.huella.bytes,
+    ...(resp.statusCode === 206 || eventos ? { soloTachar: true } : {}),
   });
   if (rw === null) {
     // cuerpo intacto: se conservan su codificacion y su largo
@@ -464,6 +518,17 @@ export function trasladar(ruta: string, vieja: Sesion, nueva: Sesion): string | 
     }
   }
   return cambio ? segs.join('/') + (q < 0 ? '' : ruta.slice(q)) : null;
+}
+
+// Cambia por [oculto] los valores de las cookies HttpOnly y las formas de la clave en las cabeceras que salen.
+function tacharCabeceras(cab: Record<string, string | string[]>, secretos: string[], sesion: Sesion): void {
+  const largos = secretos.filter((x) => x.length >= 16);
+  const uno = (v: string): string => {
+    let t = sesion.huella.tachar(v, TACHADO);
+    for (const x of largos) t = t.split(x).join(TACHADO).split(encodeURIComponent(x)).join(TACHADO);
+    return t;
+  };
+  for (const [k, v] of Object.entries(cab)) cab[k] = Array.isArray(v) ? v.map(uno) : uno(v);
 }
 
 // Descarta un cuerpo sin leerlo (undici emite RequestAbortedError al destruirlo a medias).

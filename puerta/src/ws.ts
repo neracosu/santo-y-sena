@@ -66,6 +66,11 @@ export class ConexionesWs {
     for (const s of [...this.vivas.keys()]) s.destroy();
   }
 
+  // (persona, sistema) de cada WebSocket vivo
+  pares(): Array<[string, string]> {
+    return [...this.vivas.values()].map((d) => [d.persona, d.idSistema] as [string, string]);
+  }
+
   // Cierra los WebSocket de una persona (todos o solo los de un sistema); sin persona, los de un sistema.
   cerrar(f: { persona?: string; idSistema?: string }): number {
     let n = 0;
@@ -162,6 +167,8 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     if (req.method !== 'GET' || String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket') return rechazar(socket, 400);
     const acceso = autenticar(ctx, req);
     if (!acceso) return rechazar(socket, 401);
+    // sin saber hace rato quien sigue adentro, no se abre nada (503)
+    if (ctx.suspendida(acceso.sistema.nombre)) return rechazar(socket, 503);
     const { persona, sistema, origenReal } = acceso;
 
     // registro: una linea al abrir (o al rechazar un upgrade ya autenticado) y otra al cerrar
@@ -220,7 +227,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     if (socket.destroyed) return void sock.destroy();
 
     // las cookies del 101 van al frasco, nunca a la persona
-    sesion.frasco.guardar(pares.filter(([k]) => k === 'set-cookie').map(([, v]) => v), urlReal, sesion.llevaClave);
+    sesion.frasco.guardar(pares.filter(([k]) => k === 'set-cookie').map(([, v]) => v), urlReal, (v) => sesion.huella.lleva(v));
     const respuesta = ['HTTP/1.1 101 Switching Protocols', 'upgrade: websocket', 'connection: Upgrade'];
     for (const [k, v] of pares) if (COPIADAS.has(k) && !/[\r\n]/.test(v)) respuesta.push(`${k}: ${v}`);
 
@@ -254,6 +261,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
       try {
         // sin efectos: un socket ocioso no da vida al pase; vence a los 15 min y entonces se cierra
         if (!ctx.pases.vigente(acceso.pase, acceso.host, acceso.ip) || !ctx.sesiones.vigente(persona, sistema.id, sesion)) return cierra();
+        if (ctx.suspendida(sistema.nombre)) return cierra();
         if (bytes !== renovadoEn) {
           renovadoEn = bytes;
           if (!ctx.pases.verificar(acceso.pase, acceso.host, acceso.ip)) cierra();

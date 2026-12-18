@@ -8,12 +8,12 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { Dispatcher } from 'undici';
 import { abrirVale, type SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
-import { ErrorAutoridad, type Autoridad, type EventoPuerta } from './agente.js';
+import { ErrorAutoridad, type Autoridad, type EventoPuerta, type Vigentes } from './agente.js';
 import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, Pases } from './pases.js';
-import { entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
+import { EnVuelo, entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro, type LineaRegistro } from './registro.js';
 import { canonica, direccionesPropias, inicioInadmisible, salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
@@ -42,11 +42,15 @@ export interface OpcionesPuerta {
   entradas?: Pick<Entradas, 'entrar' | 'cerrar'>; // solo para pruebas: otra forma de entrar
   reverificarMs?: number; // cada cuanto un WebSocket vivo revisa su pase y su sesion (60 s por defecto)
   // SOLO PARA PRUEBAS: los sistemas del agente se registran con permitirInternos (sistemas de mentira en 127.0.0.1)
-  // y otra espera para volver a pedir los sistemas con la boveda bloqueada (30 s)
-  soloPruebas?: { permitirInternos?: boolean; reintentoBovedaMs?: number };
+  // y otra espera entre sincronizaciones periodicas con el agente (30 s)
+  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number };
 }
 
-const REINTENTO_BOVEDA_MS = 30_000;
+const RESINCRONIZAR_MS = 30_000;
+// sin una sincronizacion buena en este tiempo, nada con pase se sirve (falla cerrado)
+const SIN_SINCRONIZAR_MS = 90_000;
+// un corte por evento vale hasta el proximo vigentes, y al menos lo que vive un vale
+const CORTE_RECORDADO_MS = 120_000;
 
 /** El Sistema de la entrega 1 a partir del registro del agente; `permitirInternos` solo lo pone una prueba. */
 export function sistemaDeGuardado(g: SistemaGuardado, permitirInternos = false): Sistema {
@@ -67,6 +71,8 @@ export interface ContextoPuerta {
   sesiones: Sesiones;
   opciones: OpcionesPuerta;
   ws: ConexionesWs; // WebSockets vivos (tope por persona y cierre al apagar)
+  enVuelo: EnVuelo; // respuestas HTTP abiertas por persona y sistema (un corte las aborta)
+  suspendida(nombre: string): paginas.Pagina | null; // 503 si la autoridad lleva mas de 90 s sin sincronizar
   salida(s: Sistema): Dispatcher; // salida hacia el sistema real (con sus reglas de SSRF y certificado)
   anotar(l: LineaRegistro): void; // una linea en el registro (peticiones, WebSocket, canjes, entradas, salidas)
   puedeReentrar(persona: string, idSistema: string): boolean; // techo de reentradas (cuenta la que autoriza)
@@ -244,23 +250,75 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     return true;
   };
 
-  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), salida, anotar, puedeReentrar };
-
   // ---- la autoridad del agente (13.7) ----
   let pkVales: Uint8Array | null = null;
   let apagada = false;
-  let reintento: NodeJS.Timeout | null = null;
+  let periodico: NodeJS.Timeout | null = null;
+  // la ultima sincronizacion buena (hola, sistemas cuando se puede y vigentes) y por que fallo la ultima
+  let ultimaBuena = reloj();
+  let ultimoFallo: 'boveda' | 'sin-autoridad' = 'sin-autoridad';
+  // quien sigue adentro, segun el ultimo puerta.vigentes (null: todavia no se sabe)
+  let vigentes: { personas: Map<string, { sistemas: Set<string>; cortada: boolean }> | null; cortadas: Set<string>; todas: boolean } | null = null;
+  // cortes recibidos por evento, hasta que un vigentes posterior los confirme: «persona\0» o «persona\0sistema»
+  const cortesRecientes = new Map<string, { hasta: number; n: number }>();
+  let nCorte = 0;
 
-  // Corta a una persona (en un sistema o en todos): pases, vales, sesiones reales y WebSocket.
+  // Sin una sincronizacion buena en los ultimos 90 s no se sirve nada con pase (las sesiones se guardan).
+  const suspendida = (nombre: string): paginas.Pagina | null => {
+    if (!autoridad || reloj() - ultimaBuena <= SIN_SINCRONIZAR_MS) return null;
+    return ultimoFallo === 'boveda' ? paginas.bovedaCerrada(nombre) : paginas.sinAutoridad();
+  };
+
+  // ¿se sabe que esa persona esta cortada (en todo o en ese sistema)? Un vale firmado de ella no se canjea.
+  const sabidaCortada = (persona: string, idSistema: string): boolean => {
+    const t = reloj();
+    for (const k of [`${persona}\u0000`, `${persona}\u0000${idSistema}`]) {
+      const c = cortesRecientes.get(k);
+      if (c !== undefined && t <= c.hasta) return true;
+    }
+    if (!vigentes) return false;
+    return vigentes.todas || vigentes.cortadas.has(persona) || vigentes.personas?.get(persona)?.cortada === true;
+  };
+
+  // ¿sigue esa persona adentro de ese sistema ('' = portal), segun el ultimo vigentes?
+  const admitida = (persona: string, idSistema: string): boolean => {
+    if (sabidaCortada(persona, idSistema)) return false;
+    if (!vigentes || vigentes.personas === null) return true; // boveda bloqueada: solo se saben las cortadas
+    const p = vigentes.personas.get(persona);
+    return !!p && (idSistema === '' || p.sistemas.has(idSistema));
+  };
+
+  // (persona, sistema) de todo lo abierto: pases, sesiones, WebSocket y respuestas en vuelo
+  const abiertos = (): Set<string> => {
+    const r = new Set<string>();
+    for (const [p, id] of [...pases.pares(), ...sesiones.pares(), ...contexto.ws.pares(), ...contexto.enVuelo.pares()]) r.add(`${p}\u0000${id}`);
+    return r;
+  };
+
+  const contexto: ContextoPuerta = {
+    origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
+  };
+
+  // Corta a una persona (en un sistema o en todos): pases, vales, sesiones reales, WebSocket y respuestas en vuelo.
   const cortar = (persona: string, idSistema?: string): void => {
     pases.revocar(persona, idSistema);
     sesiones.cerrar(persona, idSistema);
-    contexto.ws.cerrar({ persona, ...(idSistema !== undefined ? { idSistema } : {}) });
+    const f = { persona, ...(idSistema !== undefined ? { idSistema } : {}) };
+    contexto.ws.cerrar(f);
+    contexto.enVuelo.cerrar(f);
     evento('corte', persona, idSistema ?? '');
   };
 
-  // La lista nueva de sistemas: los quitados cierran sus pases y sesiones; un cambio de inicio o alias cierra
-  // las sesiones (siguen con el login viejo) y toda salida de un sistema cambiado se rehace.
+  // Todo lo que esta abierto por un sistema: pases, sesiones, WebSocket y respuestas en vuelo.
+  const cerrarSistema = (id: string): void => {
+    pases.revocarSistema(id);
+    sesiones.cerrarSistema(id);
+    contexto.ws.cerrar({ idSistema: id });
+    contexto.enVuelo.cerrar({ idSistema: id });
+  };
+
+  // La lista nueva de sistemas: los quitados cierran todo lo suyo; un cambio de inicio o alias cierra las sesiones
+  // (siguen con el login viejo) y lo que esta en vuelo, y toda salida de un sistema cambiado se rehace.
   const aplicarSistemas = (lista: Sistema[]): void => {
     const antes = new Map(origenes.ids().map((id) => [id, origenes.sistema(id)!]));
     origenes.reemplazar(lista);
@@ -268,55 +326,97 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     for (const [id, viejo] of antes) {
       const nuevo = ahora.get(id);
       if (!nuevo) {
-        pases.revocarSistema(id);
-        sesiones.cerrarSistema(id);
-        contexto.ws.cerrar({ idSistema: id });
+        cerrarSistema(id);
         soltarSalida(id);
         evento('corte', '', id);
         continue;
       }
       if (JSON.stringify(viejo) !== JSON.stringify(nuevo)) soltarSalida(id, true);
-      if (viejo.inicio !== nuevo.inicio || viejo.alias !== nuevo.alias) sesiones.cerrarSistema(id);
+      if (viejo.inicio !== nuevo.inicio || viejo.alias !== nuevo.alias) {
+        sesiones.cerrarSistema(id);
+        contexto.ws.cerrar({ idSistema: id });
+        contexto.enVuelo.cerrar({ idSistema: id });
+      }
     }
   };
 
-  // Una pasada: hola (pkVales) y sistemas. Con la boveda bloqueada se queda con lo que tenia y vuelve a pedir;
-  // sin agente se queda con lo que tenia (escuchar vuelve a llamar al reconectar).
+  // Lo que dice puerta.vigentes: se corta todo (persona, sistema) abierto que ya no esta admitido. Una persona
+  // cortada se corta siempre; una que falta (o le falta el sistema) solo si ya estaba abierta antes de pedir
+  // vigentes (`previos`): una entrada que llego mientras tanto puede ser mas nueva que la respuesta.
+  const aplicarVigentes = (v: Vigentes, previos: Set<string>, nAntes: number): void => {
+    vigentes = {
+      personas: v.personas === null ? null : new Map(v.personas.map((p) => [p.id, { sistemas: new Set(p.sistemas), cortada: p.cortada }])),
+      cortadas: new Set(v.cortadas),
+      todas: v.todas,
+    };
+    // un vigentes ya refleja los cortes que llegaron antes de pedirlo (no los que llegaron mientras tanto)
+    for (const [k, c] of [...cortesRecientes]) if (c.n <= nAntes || reloj() > c.hasta) cortesRecientes.delete(k);
+    for (const k of abiertos()) {
+      const [p, id] = k.split('\u0000') as [string, string];
+      if (sabidaCortada(p, id) || (previos.has(k) && !admitida(p, id))) cortar(p, id);
+    }
+  };
+
+  // Un SistemaGuardado con la forma minima para convertirlo; si no, se salta solo ese.
+  const conForma = (g: unknown): g is SistemaGuardado => {
+    if (typeof g !== 'object' || g === null) return false;
+    const x = g as Record<string, unknown>;
+    return (
+      typeof x.id === 'string' && /^[a-z0-9-]{1,32}$/.test(x.id) && typeof x.nombre === 'string' && typeof x.inicio === 'string' &&
+      typeof x.alias === 'string' && Array.isArray(x.permitidos) && x.permitidos.every((p: unknown) => typeof p === 'string')
+    );
+  };
+
+  // Una pasada: hola (pkVales), sistemas (con la boveda bloqueada se queda la lista de antes) y vigentes. Buena si
+  // vigentes respondio; si no, se queda con lo que tenia (escuchar y el reloj de 30 s vuelven a llamar).
   const unaSincronizacion = async (a: Autoridad): Promise<void> => {
     try {
       pkVales = (await a.hola(dominio)).pkVales;
     } catch {
       // sin hola se conserva la pkVales de antes
     }
-    let guardados: SistemaGuardado[];
+    let guardados: unknown[] | null = null;
     try {
       guardados = await a.sistemas();
     } catch (e) {
-      if (e instanceof ErrorAutoridad && e.motivo === 'boveda' && !apagada && !reintento) {
-        reintento = setTimeout(() => {
-          reintento = null;
-          void sincronizar();
-        }, o.soloPruebas?.reintentoBovedaMs ?? REINTENTO_BOVEDA_MS);
-        reintento.unref();
+      if (!(e instanceof ErrorAutoridad && e.motivo === 'boveda')) {
+        ultimoFallo = 'sin-autoridad';
+        return;
       }
+    }
+    if (apagada) return;
+    if (guardados !== null) {
+      const lista: Sistema[] = [];
+      const vistos = new Set<string>();
+      for (const g of guardados) {
+        if (!conForma(g)) {
+          console.error('puerta: un sistema del agente no tiene la forma esperada; se salta');
+          continue;
+        }
+        if (vistos.has(g.id)) continue;
+        const s = sistemaDeGuardado(g, o.soloPruebas?.permitirInternos === true);
+        // un sistema que apunta a este servidor no se registra aunque lo mande el agente
+        if (inicioInadmisible(s, propiasCanonicas) !== null) {
+          console.error(`puerta: el sistema «${g.id}» del agente no se registra (destino no permitido)`);
+          continue;
+        }
+        vistos.add(s.id);
+        lista.push(s);
+      }
+      aplicarSistemas(lista);
+    }
+    let v: Vigentes;
+    const previos = abiertos();
+    const nAntes = nCorte;
+    try {
+      v = await a.vigentes();
+    } catch (e) {
+      ultimoFallo = e instanceof ErrorAutoridad && e.motivo === 'boveda' ? 'boveda' : 'sin-autoridad';
       return;
     }
     if (apagada) return;
-    const lista: Sistema[] = [];
-    const vistos = new Set<string>();
-    for (const g of guardados) {
-      if (typeof g !== 'object' || g === null || typeof g.id !== 'string' || vistos.has(g.id)) continue;
-      const s = sistemaDeGuardado(g, o.soloPruebas?.permitirInternos === true);
-      // un sistema que apunta a este servidor no se registra aunque lo mande el agente
-      if (typeof s.inicio !== 'string' || typeof s.alias !== 'string' || !Array.isArray(s.permitidos) || inicioInadmisible(s, propiasCanonicas) !== null) {
-        console.error(`puerta: el sistema «${/^[a-z0-9-]{1,32}$/.test(g.id) ? g.id : '?'}» del agente no se registra (destino no permitido)`);
-        continue;
-      }
-      if (!/^[a-z0-9-]{1,32}$/.test(s.id)) continue;
-      vistos.add(s.id);
-      lista.push(s);
-    }
-    aplicarSistemas(lista);
+    aplicarVigentes(v, previos, nAntes);
+    ultimaBuena = reloj();
   };
 
   // de a una; lo que llega mientras corre una pasada pide otra al terminar
@@ -331,7 +431,9 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     sincronizando = (async () => {
       do {
         otraVez = false;
-        await unaSincronizacion(autoridad).catch(() => undefined);
+        await unaSincronizacion(autoridad).catch(() => {
+          ultimoFallo = 'sin-autoridad';
+        });
       } while (otraVez && !apagada);
     })().finally(() => {
       sincronizando = null;
@@ -345,6 +447,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         void sincronizar();
         return;
       case 'cortar':
+        // recordado hasta el proximo vigentes: un vale firmado antes del corte ya no se canjea
+        cortesRecientes.set(`${e.idPersona}\u0000${e.idSistema ?? ''}`, { hasta: reloj() + CORTE_RECORDADO_MS, n: ++nCorte });
         cortar(e.idPersona, e.idSistema);
         return;
       case 'bloqueada':
@@ -360,6 +464,9 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   if (autoridad) {
     await sincronizar();
     escucha = autoridad.escuchar(alEvento, () => void sincronizar());
+    // cada 30 s: los sistemas (si la boveda estaba bloqueada) y vigentes (los cortes que se perdieron)
+    periodico = setInterval(() => void sincronizar(), o.soloPruebas?.resincronizarMs ?? RESINCRONIZAR_MS);
+    periodico.unref();
   }
 
   // espera tras una reentrada inutil: 60 s, se duplica hasta 15 min; se borra con una reentrada util
@@ -408,7 +515,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       let pase: string | null;
       if (vf !== null) {
         const v = autoridad && pkVales ? abrirVale(pkVales, vf) : null;
-        pase = v ? pases.canjearFirmado(v, host, ip, sistema.id) : null;
+        pase = v ? pases.canjearFirmado(v, host, ip, sistema.id, (p, id) => !sabidaCortada(p, id)) : null;
       } else {
         pase = pases.canjear(url.searchParams.get('vale') ?? '', host, ip);
       }
@@ -568,6 +675,12 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       req.resume();
       return enviar(res, paginas.sinPase(destino.sistema.nombre));
     }
+    // sin saber hace rato quien sigue adentro, no se sirve (la sesion queda guardada)
+    const pausa = suspendida(destino.sistema.nombre);
+    if (pausa) {
+      req.resume();
+      return enviar(res, pausa);
+    }
     void reenviar(
       {
         ...contexto,
@@ -613,7 +726,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       cerrada ??= (async () => {
         apagada = true;
         escucha?.cerrar();
-        if (reintento) clearTimeout(reintento);
+        if (periodico) clearInterval(periodico);
         await sincronizando?.catch(() => undefined);
         contexto.ws.destruirTodas();
         await new Promise<void>((res) => {

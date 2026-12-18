@@ -25,10 +25,15 @@ Estado: entrega 1 en construcción. Reglas y valores del pase, el vale y los sub
 - **Tachado:** en los cuerpos de texto se cambian por `[oculto]` los valores de las cookies `HttpOnly` del
   frasco (de 16 o más caracteres; literal y en forma `encodeURIComponent`), aunque lleguen partidos entre
   trozos, para que una página del sistema que repita la petición (un `phpinfo()`, una página de depuración)
-  no muestre la sesión real. Los `text/*` que no se reescriben (`text/plain`, por ejemplo) y las respuestas sin
-  `Content-Type` pasan solo por el tachado. Con cookies `HttpOnly` en el frasco no se reenvían `Range` ni
-  `If-Range`: el sistema responde el 200 entero, que se tacha. Límites: no se tachan los cuerpos que pasan
-  intactos (binarios, compresión desconocida, SSE) ni otras codificaciones del valor (base64, entidades HTML).
+  no muestre la sesión real. Lo mismo, durante toda la sesión, con cada forma de la clave del sistema y de la
+  semilla TOTP (de 6 o más caracteres; ver «huella» más abajo), en los cuerpos de texto y en las cabeceras que
+  salen (`Location`, `Refresh`, un eco en cualquier cabecera). Los `text/*` que no se reescriben (`text/plain`,
+  un flujo de eventos), los 206 y las respuestas sin `Content-Type` pasan solo por el tachado; un SSE no se
+  demora: sale todo lo de antes del último salto de línea de cada trozo. Con algo que tachar, una
+  `Content-Encoding` que la puerta no sabe abrir da su 502 fijo y el cuerpo no se reenvía (al sistema se le
+  pide solo `gzip, br`). Con cookies `HttpOnly` en el frasco no se reenvían `Range` ni `If-Range`: el sistema
+  responde el 200 entero, que se tacha. Límites: no se tachan los cuerpos binarios (imágenes, `octet-stream`),
+  los mensajes de WebSocket ni otras codificaciones del valor (base64 de la cookie, entidades HTML, `\uXXXX`).
 - Límite conocido: una racha de más de ~1 KB de caracteres de URL sin ningún separador no es texto
   normal; ahí se corta por ventana y un origen que justo la cruce podría quedar sin traducir.
 
@@ -64,7 +69,9 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   llegada la lleva (literal, codificada o en base64, sola o como `usuario:clave`) en la consulta o el
   fragmento, se quitan; si la lleva la ruta, la entrada es `rechazada`. Una cookie legible que la lleve queda
   en el frasco como `HttpOnly` (el sistema la recibe, el navegador no); lo mismo si el sistema la pone después
-  de la entrada (la sesión guarda solo HMAC de las formas de la clave, con una llave al azar, para reconocerla).
+  de la entrada. La sesión no guarda la clave: guarda su «huella» (`huellaDeClave`): por cada forma, un hash
+  rodante con base al azar (filtro) y un HMAC con una llave al azar de la sesión (confirmación). Con eso se
+  reconoce y se tacha la clave en cookies, cabeceras y cuerpos en flujo, sin poder reconstruirla.
   La receta no guarda un formulario cuya dirección la lleve.
 - Las redirecciones del navegador se siguen a mano: 301/302/303 pasan a GET sin cuerpo; 307/308 solo
   conservan el cuerpo dentro del mismo origen.
@@ -147,13 +154,22 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 
 - Con `autoridad` en las opciones (`autoridadPorSocket(ruta)`, el socket de la puerta del agente, spec 13.7), los
   sistemas, las claves y los vales firmados salen del agente; sin ella todo sigue como en la entrega 1. Al
-  arrancar, y en cada reconexión de `puerta.escuchar` (1 s, doblando hasta 30 s), la puerta pide `puerta.hola`
-  (la `pkVales`) y `puerta.sistemas`. `{t:'config'}` vuelve a pedir la lista: los sistemas nuevos se atienden sin
-  reiniciar y los quitados cierran sus pases, sesiones y WebSocket. `{t:'cortar'}` hace lo mismo con una persona
-  (en un sistema o en todos); `{t:'bloqueada'}` no cierra nada. Con la bóveda bloqueada, la puerta se queda con la
-  lista que tenía y la vuelve a pedir cada 30 s.
+  arrancar, en cada reconexión de `puerta.escuchar` (1 s, doblando hasta 30 s) y cada 30 s, la puerta pide
+  `puerta.hola` (la `pkVales`), `puerta.sistemas` y `puerta.vigentes`. `{t:'config'}` vuelve a pedir todo: los
+  sistemas nuevos se atienden sin reiniciar y los quitados cierran sus pases, sesiones, WebSocket y respuestas en
+  vuelo (SSE, long-poll, descargas). `{t:'cortar'}` hace lo mismo con una persona (en un sistema o en todos), y un
+  vale firmado de esa persona ya no se canjea; `{t:'bloqueada'}` no cierra nada. Un corte que se emitió con la
+  escucha caída lo trae `puerta.vigentes` (solo ids: quién existe, qué sistemas tiene y quién está cortado) y se
+  aplica igual. Con la bóveda bloqueada, la puerta se queda con la lista que tenía.
+- Falla cerrada: si pasan más de 90 s sin una sincronización buena (agente caído, o `vigentes` da `boveda`), toda
+  petición con pase y todo WebSocket nuevo dan 503 («No pudimos hablar con la bóveda» o «bóveda cerrada»), sin
+  llegar al sistema real; las sesiones se guardan y se vuelve a servir tras la siguiente sincronización buena.
+- Un `SistemaGuardado` malformado se salta solo (con un mensaje fijo en el error estándar, sin su contenido).
 - La clave se pide por persona y sistema (`puerta.clave`); su motivo de rechazo elige la página: bóveda cerrada,
-  falta el permiso de hoy o «No pudimos hablar con la bóveda» (503). Con el agente caído, las sesiones vivas siguen.
+  falta el permiso de hoy o «No pudimos hablar con la bóveda» (503). Con el agente caído, las sesiones vivas siguen
+  hasta los 90 s de la falla cerrada.
+- `test/contrato.test.ts` valida cada pedido que puede mandar el cliente contra el esquema real del agente
+  (`zPedidoPuerta` de `local/src/puerta/socket.ts`).
 - `/__puerta/canjear?vf=…` acepta el vale firmado (13.6): firma con `pkVales`, sin vencer, del host, de la IP y del
   sistema de ese host, un solo uso (se recuerda hasta que vence; un intento con firma buena lo gasta). El pase nace
   con el tope del vale.

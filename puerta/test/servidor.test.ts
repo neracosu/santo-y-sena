@@ -1030,13 +1030,14 @@ describe('servidor: la persona se va a medias', () => {
     expect(lineas.some((l) => l.startsWith('buena=1'))).toBe(true);
   });
 
-  it('206 de un tipo reescribible: se entrega intacto, con su content-range y su largo', async () => {
+  it('206 de un tipo reescribible: no se reescribe, con su content-range; pasa solo por el tachado (sin content-length)', async () => {
     const r = await c.pedir(`https://${H}/parcial`, { cabeceras: { range: 'bytes=100-' } });
     const cuerpo = `<a href="${url}/x">parte</a>`;
     expect(r.estado).toBe(206);
     expect(r.texto).toBe(cuerpo);
     expect(r.cabeceras['content-range']).toBe(`bytes 100-${99 + cuerpo.length}/5000`);
-    expect(r.cabeceras['content-length']).toBe(String(cuerpo.length));
+    // la clave de la sesion se tacha tambien de un trozo: el largo puede cambiar, asi que no se promete
+    expect(r.cabeceras['content-length']).toBeUndefined();
   });
 
   it('Location de fuera en una respuesta que no redirige: se quita y el cuerpo llega', async () => {

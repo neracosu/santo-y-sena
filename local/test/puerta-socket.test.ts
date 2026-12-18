@@ -616,6 +616,44 @@ describe('clave', () => {
   });
 });
 
+describe('vigentes', () => {
+  type Vigentes = { personas: Array<{ id: string; sistemas: string[]; cortada: boolean }> | null; cortadas: string[]; todas: boolean };
+  it('solo ids: personas con sus sistemas y si estan cortadas; con la boveda bloqueada, solo las cortadas', async () => {
+    const ana = await persona({ sistemas: ['uno'] });
+    const beto = await persona({ nombre: 'Beto', sistemas: [] });
+    await A().cortar(beto.id);
+    const v = datos<Vigentes>(await rp({ op: 'puerta.vigentes' }));
+    expect(v.todas).toBe(false);
+    expect(v.cortadas).toEqual([beto.id]);
+    expect(v.personas).toEqual(expect.arrayContaining([
+      { id: ana.id, sistemas: ['uno'], cortada: false },
+      { id: beto.id, sistemas: [], cortada: true },
+    ]));
+    expect(v.personas!.length).toBe(2);
+    // ni nombres, ni credId, ni spki
+    const texto = JSON.stringify(v);
+    expect(texto).not.toContain('Ana');
+    expect(texto).not.toContain(b64u(ana.m.credId));
+    await op({ op: 'bloquear' });
+    // cortar no necesita la boveda (13.3) y la puerta tiene que poder enterarse aun bloqueada
+    const ana2 = ana.id;
+    await A().cortar(ana2);
+    const b = datos<Vigentes>(await rp({ op: 'puerta.vigentes' }));
+    expect(b.personas).toBeNull();
+    expect(new Set(b.cortadas)).toEqual(new Set([beto.id, ana2]));
+    // un campo de mas es «Pedido inválido»
+    expect(motivo(await rp({ op: 'puerta.vigentes', x: 1 }))).toBe(undefined);
+  });
+
+  it('con cortadas.json ilegible: todas cortadas', async () => {
+    writeFileSync(r.cortadas!, '{roto', { mode: 0o600 });
+    await agente!.cerrar();
+    await crearAgente();
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect(datos<Vigentes>(await rp({ op: 'puerta.vigentes' })).todas).toBe(true);
+  });
+});
+
 describe('ruta', () => {
   it('una ruta sensible la aprueba el dueño y despues pasa sin preguntar', async () => {
     const { id } = await persona({ sistemas: ['uno'] });

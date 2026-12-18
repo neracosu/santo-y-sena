@@ -122,9 +122,10 @@ export class Pases {
   /**
    * Canje de un vale firmado por el agente (13.6), ya verificado con pkVales por quien llama. El pase nace con el
    * tope del vale y atado a su IP. El vale queda gastado en todo intento sin vencer, valga o no: otro host, otra IP
-   * u otro sistema lo consumen igual. `idSistema` es el sistema del host donde se canjea.
+   * u otro sistema lo consumen igual. `idSistema` es el sistema del host donde se canjea. `admitida` dice si la
+   * puerta sabe que esa persona sigue adentro en ese sistema (no cortada, existe, lo tiene).
    */
-  canjearFirmado(v: ValeFirmado, host: string, ip: string, idSistema: string): string | null {
+  canjearFirmado(v: ValeFirmado, host: string, ip: string, idSistema: string, admitida: (idPersona: string, idSistema: string) => boolean = () => true): string | null {
     this.barridoPerezoso();
     const ahora = this.reloj();
     if (ahora > v.vence) return null;
@@ -136,7 +137,7 @@ export class Pases {
     }
     this.firmados.set(id, v.vence);
     if (v.host !== host || v.ip !== ip || v.idSistema !== idSistema) return null;
-    if (!/^[A-Za-z0-9_-]{11}$/.test(v.idPersona)) return null;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(v.idPersona) || !admitida(v.idPersona, idSistema)) return null;
     const tope = Math.min(v.tope, ahora + this.jornadaMs);
     if (ahora > tope) return null;
     if (this.pases.size >= TOPE_PASES) {
@@ -201,6 +202,12 @@ export class Pases {
       }
     }
     return cerrados;
+  }
+
+  // (persona, sistema) de cada pase vivo
+  pares(): Array<[string, string]> {
+    const ahora = this.reloj();
+    return [...this.pases.values()].filter((p) => ahora <= p.vence && ahora <= p.tope).map((p) => [p.persona, p.idSistema] as [string, string]);
   }
 
   // Cierra los pases y vales de todas las personas en un sistema (el sistema se quito).

@@ -55,7 +55,8 @@ export type PedidoPuerta =
   | { op: 'puerta.alta'; inv: string; enc: string; ct: string }
   | { op: 'puerta.alta-estado'; inv: string }
   | { op: 'puerta.clave'; idSistema: string; idPersona: string }
-  | { op: 'puerta.ruta'; idPersona: string; idSistema: string; metodo: string; ruta: string; clase: 'sensible' | 'descarga' };
+  | { op: 'puerta.ruta'; idPersona: string; idSistema: string; metodo: string; ruta: string; clase: 'sensible' | 'descarga' }
+  | { op: 'puerta.vigentes' };
 
 /**
  * `motivo` (opcional) dice por que no se obtuvo la aprobacion del telefono: la CLI lo usa para ofrecer

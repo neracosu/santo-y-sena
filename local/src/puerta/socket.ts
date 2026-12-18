@@ -107,6 +107,7 @@ export const zPedidoPuerta = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('puerta.aviso'), clase: z.enum(CLASES_AVISO), idPersona: zIdPersona.optional(), idSistema: zIdSistema.optional() }),
   z.strictObject({ op: z.literal('puerta.resultado'), n: zN, datos: z.unknown() }),
   z.strictObject({ op: z.literal('puerta.escuchar') }),
+  z.strictObject({ op: z.literal('puerta.vigentes') }),
 ]);
 type PedidoValido = z.infer<typeof zPedidoPuerta>;
 
@@ -312,7 +313,29 @@ export class ServicioPuerta {
       case 'puerta.escuchar':
         // lo atiende atender() antes de llegar aqui
         return falla(PEDIDO_INVALIDO);
+      case 'puerta.vigentes':
+        return ok(await this.vigentes());
     }
+  }
+
+  /**
+   * Quien sigue adentro (13.7), para que la puerta aplique los cortes que se perdio mientras no escuchaba. Solo ids.
+   * Las cortadas viven fuera de la boveda y salen siempre; las personas y sus sistemas solo con la boveda abierta
+   * (con ella bloqueada nada sube de privilegio, y quitar una persona o un sistema exige abrirla).
+   */
+  private async vigentes(): Promise<{
+    personas: Array<{ id: string; sistemas: string[]; cortada: boolean }> | null; cortadas: string[]; todas: boolean;
+  }> {
+    const c = this.o.autoridad.listaCortadas();
+    let personas: Array<{ id: string; sistemas: string[]; cortada: boolean }> | null = null;
+    if (this.o.abierta()) {
+      try {
+        personas = (await this.registros()).personas.map((p) => ({ id: p.id, sistemas: [...p.sistemas], cortada: this.o.autoridad.cortada(p.id) }));
+      } catch {
+        personas = null;
+      }
+    }
+    return { personas, cortadas: c.ids, todas: c.todas };
   }
 
   // ---- el flujo de eventos hacia la puerta (13.7) ----

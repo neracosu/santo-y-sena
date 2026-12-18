@@ -43,6 +43,16 @@ export type EventoPuerta =
   | { t: 'campos'; n: string; inicio: string }
   | { t: 'probar'; n: string; idSistema: string };
 
+/**
+ * `puerta.vigentes` (13.7): quien sigue adentro, solo ids. `personas` es null con la boveda bloqueada (solo se saben
+ * las cortadas, que viven fuera de ella); `todas` si cortadas.json no se pudo leer (todos cortados).
+ */
+export type Vigentes = {
+  personas: Array<{ id: string; sistemas: string[]; cortada: boolean }> | null;
+  cortadas: string[];
+  todas: boolean;
+};
+
 /** Pedidos del socket de la puerta: copia de `PedidoPuerta` de local/src/protocolo.ts, con los que este no trae. */
 export type PedidoPuerta =
   | { op: 'puerta.hola'; dominio: string }
@@ -58,7 +68,8 @@ export type PedidoPuerta =
   | { op: 'puerta.ruta'; idPersona: string; idSistema: string; metodo: string; ruta: string; clase: 'sensible' | 'descarga' }
   | { op: 'puerta.aviso'; clase: ClaseAviso; idPersona?: string; idSistema?: string }
   | { op: 'puerta.resultado'; n: string; datos: unknown }
-  | { op: 'puerta.escuchar' };
+  | { op: 'puerta.escuchar' }
+  | { op: 'puerta.vigentes' };
 
 export type RespuestaAgente =
   | { t: 'respuesta'; ok: true; datos?: unknown }
@@ -102,6 +113,8 @@ export interface Autoridad {
    */
   escuchar(alEvento: (e: EventoPuerta) => void, alConectar?: () => void): { cerrar(): void };
   resultado(n: string, datos: unknown): Promise<void>;
+  /** quien sigue adentro (para los cortes que se perdieron sin escucha) */
+  vigentes(): Promise<Vigentes>;
 }
 
 // ---- cliente NDJSON ----
@@ -343,6 +356,20 @@ export function autoridadPorSocket(ruta: string, o: OpcionesSocket = {}): Autori
     },
     async resultado(n, datos) {
       datosDe(await pedir({ op: 'puerta.resultado', n, datos }));
+    },
+    async vigentes() {
+      const d = await pedirDatos({ op: 'puerta.vigentes' });
+      const ids = (x: unknown): x is string[] => Array.isArray(x) && x.every((y) => typeof y === 'string');
+      if (!ids(d.cortadas) || typeof d.todas !== 'boolean') throw new ErrorAutoridad(INVALIDO);
+      let personas: Vigentes['personas'] = null;
+      if (d.personas !== null) {
+        if (!Array.isArray(d.personas)) throw new ErrorAutoridad(INVALIDO);
+        personas = d.personas.map((p: unknown) => {
+          if (!esObjeto(p) || typeof p.id !== 'string' || !ids(p.sistemas) || typeof p.cortada !== 'boolean') throw new ErrorAutoridad(INVALIDO);
+          return { id: p.id, sistemas: [...p.sistemas], cortada: p.cortada };
+        });
+      }
+      return { personas, cortadas: [...d.cortadas], todas: d.todas };
     },
   };
 }

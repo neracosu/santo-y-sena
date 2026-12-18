@@ -188,6 +188,11 @@ export class Autoridad {
     return this.ilegible || this.cortadas.has(idPersona);
   }
 
+  /** Los ids cortados (cortadas.json, fuera de la boveda) y si estan todos cortados por un archivo ilegible. */
+  listaCortadas(): { ids: string[]; todas: boolean } {
+    return { ids: [...this.cortadas], todas: this.ilegible };
+  }
+
   /** Corta a una persona: no cuesta huella. Persiste y avisa a la puerta. */
   async cortar(idPersona: string): Promise<void> {
     const nuevas = new Set(this.cortadas).add(idPersona);
