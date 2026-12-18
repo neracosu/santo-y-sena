@@ -25,8 +25,10 @@ Estado: entrega 1 en construcción. Reglas y valores del pase, el vale y los sub
 - **Tachado:** en los cuerpos de texto se cambian por `[oculto]` los valores de las cookies `HttpOnly` del
   frasco (de 16 o más caracteres; literal y en forma `encodeURIComponent`), aunque lleguen partidos entre
   trozos, para que una página del sistema que repita la petición (un `phpinfo()`, una página de depuración)
-  no muestre la sesión real. Límites: no se tachan los cuerpos que pasan intactos (binarios, compresión
-  desconocida, 206, SSE) ni otras codificaciones del valor (base64, entidades HTML).
+  no muestre la sesión real. Los `text/*` que no se reescriben (`text/plain`, por ejemplo) y las respuestas sin
+  `Content-Type` pasan solo por el tachado. Con cookies `HttpOnly` en el frasco no se reenvían `Range` ni
+  `If-Range`: el sistema responde el 200 entero, que se tacha. Límites: no se tachan los cuerpos que pasan
+  intactos (binarios, compresión desconocida, SSE) ni otras codificaciones del valor (base64, entidades HTML).
 - Límite conocido: una racha de más de ~1 KB de caracteres de URL sin ningún separador no es texto
   normal; ahí se corta por ventana y un origen que justo la cruce podría quedar sin traducir.
 
@@ -61,8 +63,9 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 - La clave no sale por la llegada ni por una cookie legible (`src/entrada/fuga.ts`): si la dirección de
   llegada la lleva (literal, codificada o en base64, sola o como `usuario:clave`) en la consulta o el
   fragmento, se quitan; si la lleva la ruta, la entrada es `rechazada`. Una cookie legible que la lleve queda
-  en el frasco como `HttpOnly` (el sistema la recibe, el navegador no). La receta no guarda un formulario
-  cuya dirección la lleve.
+  en el frasco como `HttpOnly` (el sistema la recibe, el navegador no); lo mismo si el sistema la pone después
+  de la entrada (la sesión guarda solo HMAC de las formas de la clave, con una llave al azar, para reconocerla).
+  La receta no guarda un formulario cuya dirección la lleve.
 - Las redirecciones del navegador se siguen a mano: 301/302/303 pasan a GET sin cuerpo; 307/308 solo
   conservan el cuerpo dentro del mismo origen.
 - Tras una entrada `rechazada`, `Sesiones` no vuelve a intentar por 60 s (se duplica con cada rechazo
@@ -103,7 +106,8 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   `Origin` (si viene, decide él) o su `Referer` es de un host del mismo sistema, o si es una navegación de primer
   nivel (`GET`, `navigate`, `document`). Si no, 403, sin excepción por tipo de recurso: una página con
   `Referrer-Policy: no-referrer` que cargue imágenes o estilos de su propio hermano los verá rechazados. Un
-  `Origin` ajeno no se traduce al origen real: se quita.
+  `Origin` ajeno no se traduce al origen real: se quita. Tampoco un `Referer` que no sea de un host del mismo
+  sistema: no se manda ninguno.
 - `req.url` que empieza por `//` o lleva `\`: 400. `CONNECT` no se atiende (Node cierra la conexión).
 - Un 206 se entrega sin reescribir (su `content-range` debe seguir valiendo).
 - Una salida (`logout`, `salir`, … en la ruta, o en los parámetros `action`, `_task` o `route`, como
@@ -138,6 +142,26 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   (`ok` o el motivo fijo del fallo) y por cada salida. Nunca la consulta, cabeceras, cuerpos, la clave ni una
   cookie.
 - `bin/puerta-prueba.mjs` carga `dist/` (`npm run construir`) y el calce construido.
+
+## Con el agente (entrega 2, `src/agente.ts`)
+
+- Con `autoridad` en las opciones (`autoridadPorSocket(ruta)`, el socket de la puerta del agente, spec 13.7), los
+  sistemas, las claves y los vales firmados salen del agente; sin ella todo sigue como en la entrega 1. Al
+  arrancar, y en cada reconexión de `puerta.escuchar` (1 s, doblando hasta 30 s), la puerta pide `puerta.hola`
+  (la `pkVales`) y `puerta.sistemas`. `{t:'config'}` vuelve a pedir la lista: los sistemas nuevos se atienden sin
+  reiniciar y los quitados cierran sus pases, sesiones y WebSocket. `{t:'cortar'}` hace lo mismo con una persona
+  (en un sistema o en todos); `{t:'bloqueada'}` no cierra nada. Con la bóveda bloqueada, la puerta se queda con la
+  lista que tenía y la vuelve a pedir cada 30 s.
+- La clave se pide por persona y sistema (`puerta.clave`); su motivo de rechazo elige la página: bóveda cerrada,
+  falta el permiso de hoy o «No pudimos hablar con la bóveda» (503). Con el agente caído, las sesiones vivas siguen.
+- `/__puerta/canjear?vf=…` acepta el vale firmado (13.6): firma con `pkVales`, sin vencer, del host, de la IP y del
+  sistema de ese host, un solo uso (se recuerda hasta que vence; un intento con firma buena lo gasta). El pase nace
+  con el tope del vale.
+- Un sistema del agente pasa por el mismo control que uno fijo (`inicioInadmisible`): `https`, sin usuario, sin
+  los puertos 2083, 2087 y 2096, y sin apuntar a este servidor (localhost, IP interna o una de sus direcciones,
+  tomadas de sus interfaces al arrancar). Al conectar se vuelve a revisar con la IP resuelta, y los puertos 2083,
+  2087 y 2096 se rechazan también con `permitirInternos`. `permitirInternos` nunca viene del agente: solo la
+  opción `soloPruebas` lo pone.
 
 ## Huecos conocidos de la entrega 1
 

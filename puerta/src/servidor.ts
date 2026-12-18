@@ -7,13 +7,15 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { Dispatcher } from 'undici';
+import { abrirVale, type SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
+import { ErrorAutoridad, type Autoridad, type EventoPuerta } from './agente.js';
 import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, Pases } from './pases.js';
 import { entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro, type LineaRegistro } from './registro.js';
-import { salidaPara, type Tiempos } from './salida.js';
+import { canonica, direccionesPropias, inicioInadmisible, salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
 import { atenderUpgrade, ConexionesWs } from './ws.js';
 import type { FuenteDeClaves, Sistema } from './tipos.js';
@@ -24,8 +26,12 @@ export interface OpcionesPuerta {
   dominio: string;
   puerto: number;
   secreto: Uint8Array;
-  sistemas: Sistema[];
-  fuente: FuenteDeClaves;
+  // sin `autoridad`: los sistemas y la fuente de claves fijos de la entrega 1 (obligatorios)
+  sistemas?: Sistema[];
+  fuente?: FuenteDeClaves;
+  // con ella (13.7): los sistemas, las claves y los vales firmados salen del agente
+  autoridad?: Autoridad;
+  propias?: string[]; // direcciones de este servidor; por defecto, las de sus interfaces al arrancar
   chromium: string;
   dirCalce: string;
   registro: string; // ruta del JSONL
@@ -35,6 +41,24 @@ export interface OpcionesPuerta {
   tiempos?: Tiempos; // hacia el sistema real: 10 s / 60 s / 120 s por defecto
   entradas?: Pick<Entradas, 'entrar' | 'cerrar'>; // solo para pruebas: otra forma de entrar
   reverificarMs?: number; // cada cuanto un WebSocket vivo revisa su pase y su sesion (60 s por defecto)
+  // SOLO PARA PRUEBAS: los sistemas del agente se registran con permitirInternos (sistemas de mentira en 127.0.0.1)
+  // y otra espera para volver a pedir los sistemas con la boveda bloqueada (30 s)
+  soloPruebas?: { permitirInternos?: boolean; reintentoBovedaMs?: number };
+}
+
+const REINTENTO_BOVEDA_MS = 30_000;
+
+/** El Sistema de la entrega 1 a partir del registro del agente; `permitirInternos` solo lo pone una prueba. */
+export function sistemaDeGuardado(g: SistemaGuardado, permitirInternos = false): Sistema {
+  return {
+    id: g.id,
+    nombre: g.nombre,
+    inicio: g.inicio,
+    alias: g.alias,
+    permitidos: [...g.permitidos],
+    ...(permitirInternos ? { permitirInternos: true } : {}),
+    guardado: g,
+  };
 }
 
 export interface ContextoPuerta {
@@ -162,24 +186,44 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   const esquema = o.esquema ?? 'https';
   const reloj = o.reloj ?? Date.now;
   const dominio = o.dominio.toLowerCase();
-  // sin permitirInternos la entrada solo va por https (la clave nunca viaja en claro, ESPECIFICACION 12.7.2)
-  for (const s of o.sistemas) {
-    if (!s.permitirInternos && !/^https:/i.test(s.inicio)) throw new Error(`El sistema «${s.id}» debe empezar en https`);
+  const autoridad = o.autoridad;
+  if (autoridad && o.sistemas && o.sistemas.length > 0) throw new Error('Con la autoridad del agente, los sistemas salen del agente');
+  if (!autoridad && (!o.sistemas || !o.fuente)) throw new Error('Sin la autoridad del agente hacen falta los sistemas y la fuente de claves');
+  // las direcciones de este servidor se toman al arrancar: ningun sistema puede apuntar a ellas
+  const delServidor = o.propias ?? direccionesPropias();
+  const propiasCanonicas = new Set(delServidor.map(canonica));
+  // el mismo control para los sistemas fijos y los del agente: https (la clave nunca viaja en claro,
+  // ESPECIFICACION 12.7.2), sin los puertos de cPanel/WHM/webmail y sin apuntar a este servidor
+  for (const s of o.sistemas ?? []) {
+    const mal = inicioInadmisible(s, propiasCanonicas);
+    if (mal !== null) throw new Error(`El sistema «${s.id}» ${mal}`);
   }
   const calce = leerCalce(o.dirCalce);
-  const origenes = new Origenes(dominio, o.secreto, o.sistemas);
+  const origenes = new Origenes(dominio, o.secreto, o.sistemas ?? []);
   const pases = new Pases({ reloj });
-  const entradas = o.entradas ?? new Entradas({ chromium: o.chromium, ...(o.resolver ? { resolver: o.resolver } : {}) });
+  const entradas = o.entradas ?? new Entradas({ chromium: o.chromium, propias: delServidor, ...(o.resolver ? { resolver: o.resolver } : {}) });
   const registro = new Registro(o.registro);
   const anotar = (l: LineaRegistro): void => registro.anotar(l);
-  const sesiones = new Sesiones({ entradas, fuente: o.fuente, reloj, anotar });
+  // con la autoridad, la clave es de una persona en un sistema y la da el agente (puerta.clave)
+  const fuente: FuenteDeClaves = autoridad
+    ? {
+        obtener: (_alias, c) => (c ? autoridad.clave(c.idSistema, c.persona) : Promise.reject(new ErrorAutoridad('sin-acceso'))),
+      }
+    : o.fuente!;
+  const sesiones = new Sesiones({ entradas, fuente, reloj, anotar });
   const reportes = new Map<string, number>();
 
   const salidas = new Map<string, Dispatcher>();
   const salida = (s: Sistema): Dispatcher => {
     let d = salidas.get(s.id);
-    if (!d) salidas.set(s.id, (d = salidaPara(s, o.resolver, o.tiempos)));
+    if (!d) salidas.set(s.id, (d = salidaPara(s, o.resolver, o.tiempos, delServidor)));
     return d;
+  };
+  // `suave`: lo que esta en vuelo termina (un sistema cambiado); si no, se corta (un sistema quitado)
+  const soltarSalida = (id: string, suave = false): void => {
+    const d = salidas.get(id);
+    salidas.delete(id);
+    void (suave ? d?.close() : d?.destroy())?.catch(() => undefined);
   };
   const evento = (e: NonNullable<LineaRegistro['evento']>, persona: string, idSistema: string, estado = 0, motivo?: LineaRegistro['motivo']): void =>
     anotar({ t: new Date(reloj()).toISOString(), persona, sistema: idSistema, metodo: '', ruta: '', estado, bytes: 0, ms: 0, evento: e, ...(motivo ? { motivo } : {}) });
@@ -201,6 +245,122 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   };
 
   const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), salida, anotar, puedeReentrar };
+
+  // ---- la autoridad del agente (13.7) ----
+  let pkVales: Uint8Array | null = null;
+  let apagada = false;
+  let reintento: NodeJS.Timeout | null = null;
+
+  // Corta a una persona (en un sistema o en todos): pases, vales, sesiones reales y WebSocket.
+  const cortar = (persona: string, idSistema?: string): void => {
+    pases.revocar(persona, idSistema);
+    sesiones.cerrar(persona, idSistema);
+    contexto.ws.cerrar({ persona, ...(idSistema !== undefined ? { idSistema } : {}) });
+    evento('corte', persona, idSistema ?? '');
+  };
+
+  // La lista nueva de sistemas: los quitados cierran sus pases y sesiones; un cambio de inicio o alias cierra
+  // las sesiones (siguen con el login viejo) y toda salida de un sistema cambiado se rehace.
+  const aplicarSistemas = (lista: Sistema[]): void => {
+    const antes = new Map(origenes.ids().map((id) => [id, origenes.sistema(id)!]));
+    origenes.reemplazar(lista);
+    const ahora = new Map(lista.map((s) => [s.id, s]));
+    for (const [id, viejo] of antes) {
+      const nuevo = ahora.get(id);
+      if (!nuevo) {
+        pases.revocarSistema(id);
+        sesiones.cerrarSistema(id);
+        contexto.ws.cerrar({ idSistema: id });
+        soltarSalida(id);
+        evento('corte', '', id);
+        continue;
+      }
+      if (JSON.stringify(viejo) !== JSON.stringify(nuevo)) soltarSalida(id, true);
+      if (viejo.inicio !== nuevo.inicio || viejo.alias !== nuevo.alias) sesiones.cerrarSistema(id);
+    }
+  };
+
+  // Una pasada: hola (pkVales) y sistemas. Con la boveda bloqueada se queda con lo que tenia y vuelve a pedir;
+  // sin agente se queda con lo que tenia (escuchar vuelve a llamar al reconectar).
+  const unaSincronizacion = async (a: Autoridad): Promise<void> => {
+    try {
+      pkVales = (await a.hola(dominio)).pkVales;
+    } catch {
+      // sin hola se conserva la pkVales de antes
+    }
+    let guardados: SistemaGuardado[];
+    try {
+      guardados = await a.sistemas();
+    } catch (e) {
+      if (e instanceof ErrorAutoridad && e.motivo === 'boveda' && !apagada && !reintento) {
+        reintento = setTimeout(() => {
+          reintento = null;
+          void sincronizar();
+        }, o.soloPruebas?.reintentoBovedaMs ?? REINTENTO_BOVEDA_MS);
+        reintento.unref();
+      }
+      return;
+    }
+    if (apagada) return;
+    const lista: Sistema[] = [];
+    const vistos = new Set<string>();
+    for (const g of guardados) {
+      if (typeof g !== 'object' || g === null || typeof g.id !== 'string' || vistos.has(g.id)) continue;
+      const s = sistemaDeGuardado(g, o.soloPruebas?.permitirInternos === true);
+      // un sistema que apunta a este servidor no se registra aunque lo mande el agente
+      if (typeof s.inicio !== 'string' || typeof s.alias !== 'string' || !Array.isArray(s.permitidos) || inicioInadmisible(s, propiasCanonicas) !== null) {
+        console.error(`puerta: el sistema «${/^[a-z0-9-]{1,32}$/.test(g.id) ? g.id : '?'}» del agente no se registra (destino no permitido)`);
+        continue;
+      }
+      if (!/^[a-z0-9-]{1,32}$/.test(s.id)) continue;
+      vistos.add(s.id);
+      lista.push(s);
+    }
+    aplicarSistemas(lista);
+  };
+
+  // de a una; lo que llega mientras corre una pasada pide otra al terminar
+  let sincronizando: Promise<void> | null = null;
+  let otraVez = false;
+  const sincronizar = (): Promise<void> => {
+    if (!autoridad || apagada) return Promise.resolve();
+    if (sincronizando) {
+      otraVez = true;
+      return sincronizando;
+    }
+    sincronizando = (async () => {
+      do {
+        otraVez = false;
+        await unaSincronizacion(autoridad).catch(() => undefined);
+      } while (otraVez && !apagada);
+    })().finally(() => {
+      sincronizando = null;
+    });
+    return sincronizando;
+  };
+
+  const alEvento = (e: EventoPuerta): void => {
+    switch (e.t) {
+      case 'config':
+        void sincronizar();
+        return;
+      case 'cortar':
+        cortar(e.idPersona, e.idSistema);
+        return;
+      case 'bloqueada':
+        // con la boveda bloqueada nadie entra a un sistema nuevo; las sesiones vivas siguen hasta vencer
+        return;
+      default:
+        // registro, campos y probar los atienden tareas posteriores; sin respuesta, el agente da «no respondio»
+        return;
+    }
+  };
+
+  let escucha: { cerrar(): void } | null = null;
+  if (autoridad) {
+    await sincronizar();
+    escucha = autoridad.escuchar(alEvento, () => void sincronizar());
+  }
 
   // espera tras una reentrada inutil: 60 s, se duplica hasta 15 min; se borra con una reentrada util
   const esperas = new Map<string, { hasta: number; ms: number }>();
@@ -243,7 +403,15 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       const volver = crudoVolver === null ? null : volverLocal(crudoVolver);
       if (crudoVolver !== null && volver === null) return enviar(res, paginas.peticionMala());
       const ip = ipDe(req);
-      const pase = pases.canjear(url.searchParams.get('vale') ?? '', host, ip);
+      // `vf`: el vale firmado del agente (13.6), solo con la autoridad; `vale`: el aleatorio de la entrega 1 y del salto
+      const vf = url.searchParams.get('vf');
+      let pase: string | null;
+      if (vf !== null) {
+        const v = autoridad && pkVales ? abrirVale(pkVales, vf) : null;
+        pase = v ? pases.canjearFirmado(v, host, ip, sistema.id) : null;
+      } else {
+        pase = pases.canjear(url.searchParams.get('vale') ?? '', host, ip);
+      }
       const v = pase ? pases.verificar(pase, host, ip) : null;
       if (!pase || !v) {
         evento('canje', '', sistema.id, 401, 'vale-invalido');
@@ -443,6 +611,10 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     reportes: () => new Map(reportes),
     cerrar() {
       cerrada ??= (async () => {
+        apagada = true;
+        escucha?.cerrar();
+        if (reintento) clearTimeout(reintento);
+        await sincronizando?.catch(() => undefined);
         contexto.ws.destruirTodas();
         await new Promise<void>((res) => {
           servidor.close(() => res());

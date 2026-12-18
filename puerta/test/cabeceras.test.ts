@@ -58,10 +58,10 @@ describe('haciaReal', () => {
     expect(r).not.toHaveProperty('cookie');
   });
 
-  it('un Origin ajeno no se convierte en el origen real: se quita (I5); el Referer ajeno cae al origen real', () => {
+  it('un Origin ajeno no se convierte en el origen real: se quita (I5); el Referer ajeno tambien se quita', () => {
     const r = haciaReal({ origin: 'https://otro.net', referer: 'https://otro.net/x' }, ctx);
     expect(r).not.toHaveProperty('origin');
-    expect(r.referer).toBe(`${REAL}/`);
+    expect(r).not.toHaveProperty('referer');
   });
 
   it('Origin null pasa como null', () => {

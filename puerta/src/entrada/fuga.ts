@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { CookieExportada } from '../frasco.js';
 import type { Clave } from '../tipos.js';
 
@@ -50,4 +51,39 @@ export function llegadaSinClave(llegada: string, c: Clave): string | null {
 // el navegador nunca.
 export function cookiesSinClave(cookies: CookieExportada[], c: Clave): CookieExportada[] {
   return cookies.map((k) => (!k.httpOnly && contieneClave(k.value, c) ? { ...k, httpOnly: true } : k));
+}
+
+// Lo mas largo que se revisa (una cookie no pasa de 4 KiB en un navegador).
+const TOPE_DETECTOR = 4096;
+
+/**
+ * Detector de la clave para despues de la entrada, cuando la clave ya no esta: guarda solo HMAC (con una llave al
+ * azar de esta sesion) de cada forma de la clave y su largo, y busca en el texto cada subcadena de esos largos.
+ * Asi una cookie legible que el sistema pone despues con la clave adentro se puede reconocer sin guardar la clave.
+ */
+export function detectorDeClave(c: Clave): (texto: string) => boolean {
+  const llave = randomBytes(32);
+  const mac = (t: string): Buffer => createHmac('sha256', llave).update(t, 'utf8').digest();
+  const porLargo = new Map<number, Buffer[]>();
+  for (const f of formas(c)) {
+    const l = porLargo.get(f.length) ?? [];
+    l.push(mac(f));
+    porLargo.set(f.length, l);
+  }
+  const en = (t: string): boolean => {
+    for (const [largo, macs] of porLargo) {
+      for (let i = 0; i + largo <= t.length; i++) {
+        const m = mac(t.slice(i, i + largo));
+        if (macs.some((x) => timingSafeEqual(x, m))) return true;
+      }
+    }
+    return false;
+  };
+  return (texto: string): boolean => {
+    if (porLargo.size === 0 || texto.length === 0) return false;
+    // lo que no se puede revisar entero cuenta como que la lleva (falla cerrado)
+    if (texto.length > TOPE_DETECTOR) return true;
+    const d = decodificado(texto);
+    return en(texto) || (d !== texto && en(d));
+  };
 }

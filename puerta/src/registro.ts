@@ -4,12 +4,13 @@ import { closeSync, fchmodSync, openSync, writeSync } from 'node:fs';
 // Nunca lleva consulta, cabeceras ni cuerpos: solo quien, a que sistema, que ruta (recortada) y cuanto.
 
 // Lineas que no son una peticion reenviada: WebSocket (al abrir, o al rechazarlo ya autenticado, y al cerrar),
-// canje de un vale, entrada al sistema real y salida. Sin `evento`, la linea es una peticion.
-export type EventoRegistro = 'ws-abre' | 'ws-cierra' | 'canje' | 'entrada' | 'salida';
+// canje de un vale, entrada al sistema real, salida y corte (el agente corto a la persona o quito el sistema).
+// Sin `evento`, la linea es una peticion.
+export type EventoRegistro = 'ws-abre' | 'ws-cierra' | 'canje' | 'entrada' | 'salida' | 'corte';
 // Motivos fijos (nunca una clave, una cookie ni el texto de un error): el de la entrada o el del canje.
 export type MotivoRegistro = 'ok' | 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' | 'claves' | 'cerrada' | 'vale-invalido';
 
-const EVENTOS = new Set<string>(['ws-abre', 'ws-cierra', 'canje', 'entrada', 'salida']);
+const EVENTOS = new Set<string>(['ws-abre', 'ws-cierra', 'canje', 'entrada', 'salida', 'corte']);
 const MOTIVOS = new Set<string>(['ok', 'sin-campos', 'rechazada', 'tiempo', 'navegador', 'claves', 'cerrada', 'vale-invalido']);
 
 export interface LineaRegistro {

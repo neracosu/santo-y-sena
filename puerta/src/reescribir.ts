@@ -217,7 +217,7 @@ function etiquetaCalce(c: { src: string; nonce: string; config: string }): strin
 const ATRIBUTOS_URL = ['href', 'src', 'action', 'formaction', 'srcset', 'data'];
 
 class Reescritura extends Transform {
-  private readonly sust: Sustituidor;
+  private readonly sust: Sustituidor | null; // null: solo se tacha (texto que no se reescribe)
   private readonly tach: Tachador;
   private readonly html: boolean;
   private rw: HTMLRewriter | undefined;
@@ -228,11 +228,11 @@ class Reescritura extends Transform {
   private listo: Promise<void> | undefined;
   private inicio: Buffer = Buffer.alloc(0); // primeros bytes mientras se decide el descompresor
 
-  constructor(base: string, private readonly fabrica: Fabrica | undefined, private readonly o: OpcionesReescritor) {
+  constructor(base: string, private readonly fabrica: Fabrica | undefined, private readonly o: OpcionesReescritor, soloTachar = false) {
     super();
-    this.sust = new Sustituidor(o.mapa);
+    this.sust = soloTachar ? null : new Sustituidor(o.mapa);
     this.tach = new Tachador(o.tachar ?? []);
-    this.html = base === 'text/html';
+    this.html = !soloTachar && base === 'text/html';
     if (this.html) this.armarHtml();
   }
 
@@ -280,7 +280,7 @@ class Reescritura extends Transform {
     }
     const relativas = new RegExp(String.raw`(?:^|[\s,;=])\/\/(${HOST}(?::\d{1,5})?)`, 'g');
     const descubrirRelativas = (valor: string) => {
-      for (const m of valor.matchAll(relativas)) this.sust.descubrirOrigen(`${esquemaBase}//${m[1]!.toLowerCase()}`);
+      for (const m of valor.matchAll(relativas)) this.sust?.descubrirOrigen(`${esquemaBase}//${m[1]!.toLowerCase()}`);
     };
     for (const a of ATRIBUTOS_URL) {
       rw.on(`[${a}]`, {
@@ -341,7 +341,8 @@ class Reescritura extends Transform {
     } else {
       texto = trozo.toString('latin1');
     }
-    await this.emitir(this.sust.empujar(this.tach.empujar(texto, false), false));
+    const t = this.tach.empujar(texto, false);
+    await this.emitir(this.sust ? this.sust.empujar(t, false) : t);
   }
 
   private async terminar(): Promise<void> {
@@ -354,7 +355,8 @@ class Reescritura extends Transform {
       texto = this.salidaHtml + this.decodificador.end();
       this.salidaHtml = '';
     }
-    await this.emitir(this.sust.empujar(this.tach.empujar(texto, true), true));
+    const t = this.tach.empujar(texto, true);
+    await this.emitir(this.sust ? this.sust.empujar(t, true) : t);
   }
 
   // Empuja la salida y, si el lector esta lleno, espera a que lea (contrapresion hasta el descompresor)
@@ -422,11 +424,17 @@ class Reescritura extends Transform {
   }
 }
 
-/** Devuelve null si el cuerpo pasa intacto (binario, tipo desconocido o compresion desconocida). */
+/**
+ * Devuelve null si el cuerpo pasa intacto (binario, tipo desconocido o compresion desconocida). Un `text/*` que no se
+ * reescribe (text/plain, por ejemplo) o una respuesta sin Content-Type, con secretos que tachar, pasan solo por el
+ * tachado: una pagina de depuracion que imprime la peticion no muestra la sesion real.
+ */
 export function reescritor(o: OpcionesReescritor): Transform | null {
   const base = (o.tipo ?? '').split(';')[0]!.trim().toLowerCase();
-  if (!esTextoReescribible(base)) return null;
+  const reescribible = esTextoReescribible(base);
+  const hayQueTachar = (o.tachar ?? []).some((x) => x.length >= LARGO_MINIMO_SECRETO);
+  if (!reescribible && !(hayQueTachar && (base === '' || base.startsWith('text/')))) return null;
   const descomp = descompresor(o.codificacion);
   if (descomp === null) return null;
-  return new Reescritura(base, descomp, o);
+  return new Reescritura(base, descomp, o, !reescribible);
 }

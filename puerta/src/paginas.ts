@@ -102,6 +102,25 @@ export const prohibido = (nombre: string): Pagina => ({
   ),
 });
 
+// Con la autoridad del agente (13.7): la clave no salio porque la boveda esta cerrada, falta la jornada o no hay agente.
+export const bovedaCerrada = (nombre: string): Pagina => ({
+  estado: 503,
+  html: documento('Santo y Seña', `<h1>La bóveda está cerrada. Avisa a quien administra ${escapar(nombre)}.</h1>`),
+});
+
+export const faltaJornada = (nombre: string): Pagina => ({
+  estado: 503,
+  html: documento(
+    'Santo y Seña',
+    `<h1>Falta el permiso de hoy para ${escapar(nombre)}. Ya se lo pedimos a quien lo administra; intenta de nuevo en un momento.</h1>`,
+  ),
+});
+
+export const sinAutoridad = (): Pagina => ({
+  estado: 503,
+  html: documento('Santo y Seña', '<h1>No pudimos hablar con la bóveda. Intenta de nuevo en un momento.</h1>'),
+});
+
 export const errorInterno = (): Pagina => ({
   estado: 500,
   html: documento('Santo y Seña', '<h1>Algo falló en la puerta. Intenta de nuevo en un momento.</h1>'),

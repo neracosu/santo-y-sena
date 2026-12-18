@@ -61,11 +61,14 @@ export class Frasco {
     return [...this.jars.values()].flatMap((j) => j.serializeSync().cookies.map((c) => Cookie.fromJSON(c)).filter((c): c is Cookie => c !== null));
   }
 
-  guardar(setCookie: string[], urlReal: string): void {
+  // `llevaClave`: reconoce la clave del sistema en un valor; una cookie legible que la lleve queda HttpOnly en el
+  // frasco (el sistema la sigue recibiendo, el navegador nunca), como en la entrada.
+  guardar(setCookie: string[], urlReal: string, llevaClave?: (valor: string) => boolean): void {
     const j = this.jar(puertoDe(urlReal));
     for (const linea of setCookie) {
       const c = Cookie.parse(linea, { loose: true });
       if (!c || !c.key || c.key === PASE) continue;
+      if (!c.httpOnly && llevaClave?.(c.value)) c.httpOnly = true;
       j.setCookieSync(c, urlReal, { ignoreError: true });
     }
   }
@@ -163,6 +166,12 @@ export class Frasco {
   secretos(): string[] {
     const ahora = new Date();
     return [...new Set(this.todas().filter((c) => c.httpOnly && c.value.length >= 16 && c.TTL(ahora.getTime()) > 0).map((c) => c.value))];
+  }
+
+  // true si hay alguna cookie HttpOnly viva en cualquier puerto (la sesion real que no debe salir en un cuerpo)
+  tieneHttpOnly(): boolean {
+    const ahora = Date.now();
+    return this.todas().some((c) => c.httpOnly && c.TTL(ahora) > 0);
   }
 
   vaciar(): void {

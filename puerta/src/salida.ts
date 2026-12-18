@@ -86,6 +86,47 @@ export function canonica(ip: string): string {
   return b.map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+// Puertos de cPanel, WHM y webmail: los de este servidor nunca se tocan, y no hay forma de distinguir los de otro
+// detras de un mismo nombre; el agente tampoco acepta un `inicio` con ellos.
+export const PUERTOS_PROHIBIDOS = new Set(['2083', '2087', '2096']);
+
+export function puertoProhibido(puerto: string | number): boolean {
+  return PUERTOS_PROHIBIDOS.has(String(puerto));
+}
+
+// Puerto efectivo de lo que pide undici (443 u 80 si no lo dice).
+function puertoEfectivo(protocolo: string, puerto: string | number | undefined): string {
+  const p = puerto === undefined || puerto === '' ? '' : String(puerto);
+  return p !== '' ? p : protocolo === 'https:' || protocolo === 'wss:' ? '443' : '80';
+}
+
+/**
+ * ¿Se puede registrar este sistema? Lo mismo para los de la configuracion fija y para los que manda el agente:
+ * `inicio` https sin usuario, sin los puertos prohibidos y, sin `permitirInternos`, que no apunte a este servidor
+ * (localhost, una IP interna o una de sus direcciones). Los nombres se revisan otra vez al conectar (salidaPara y
+ * la ruta vigilada de Chromium), con la IP ya resuelta. null si sirve; si no, el motivo (sin datos del sistema).
+ */
+export function inicioInadmisible(s: Sistema, propias: Set<string>): string | null {
+  let u: URL;
+  try {
+    u = new URL(s.inicio);
+  } catch {
+    return 'inicio ilegible';
+  }
+  if (u.protocol !== 'https:' && !(s.permitirInternos && u.protocol === 'http:')) return 'debe empezar en https';
+  if (u.username !== '' || u.password !== '') return 'inicio con usuario';
+  if (puertoProhibido(puertoEfectivo(u.protocol, u.port))) return 'puerto prohibido';
+  if (s.permitirInternos) return null;
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (h === '' || h === 'localhost' || h.endsWith('.localhost')) return 'apunta a este servidor';
+  if (isIP(h) !== 0 && (esInterna(h) || propias.has(canonica(h)))) return 'apunta a este servidor';
+  for (const p of s.permitidos ?? []) {
+    const d = p.toLowerCase().replace(/^\[|\]$/g, '');
+    if (d === 'localhost' || d.endsWith('.localhost') || (isIP(d) !== 0 && (esInterna(d) || propias.has(canonica(d))))) return 'apunta a este servidor';
+  }
+  return null;
+}
+
 export function direccionesPropias(): string[] {
   return Object.values(networkInterfaces()).flatMap((l) => (l ?? []).map((i) => i.address));
 }
@@ -131,6 +172,8 @@ export function salidaPara(
     void (async () => {
       const nombre = opts.hostname.replace(/^\[|\]$/g, '');
       if (!s.permitirInternos && opts.protocol !== 'https:') throw new ErrorDestino();
+      // cPanel, WHM y webmail: nunca, ni con permitirInternos
+      if (puertoProhibido(puertoEfectivo(opts.protocol, opts.port))) throw new ErrorDestino();
       const direcciones = isIP(nombre) !== 0 ? [nombre] : await resolverConTope(resolver, nombre, conexionMs);
       if (!s.permitirInternos) verificarDestinos(direcciones, propiasCanonicas);
       else if (direcciones.length === 0) throw new ErrorDestino();

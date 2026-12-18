@@ -1,0 +1,629 @@
+// La puerta como cliente del agente (13.6, 13.7): el cliente NDJSON, los sistemas dinamicos, el vale firmado, los
+// cortes y las paginas de la autoridad. El agente es test/fijos/agente-falso.ts servido por un socket propio.
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer as crearSocket, type AddressInfo, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { firmaNueva } from '@santo-y-sena/nucleo/primitivas';
+import { request } from 'undici';
+import { afterEach, describe, expect, it } from 'vitest';
+import { autoridadPorSocket, ErrorAutoridad, type EventoPuerta } from '../src/agente.js';
+import type { ResultadoEntrada } from '../src/entrada/navegador.js';
+import { salidaPara } from '../src/salida.js';
+import { crearPuerta, type OpcionesPuerta } from '../src/servidor.js';
+import type { Sistema } from '../src/tipos.js';
+import { AgenteFalso, idPersonaAlAzar, servir, sistemaGuardado, type AgentePorSocket } from './fijos/agente-falso.js';
+import { abrirWs, asegurarCalce, Cliente, DIR_CALCE, DOMINIO, type Puerta } from './ayuda.js';
+import { Agent } from 'undici';
+
+const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const USUARIO = 'ana';
+const CLAVE = 'clave-de-prueba-larga-1234';
+const IP = '203.0.113.7';
+const PASE = '__Host-sys-pase';
+const espera = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+async function hasta(f: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
+  const fin = Date.now() + ms;
+  while (!(await f())) {
+    if (Date.now() > fin) throw new Error('no se cumplio a tiempo');
+    await espera(20);
+  }
+}
+
+// ---- un sistema real de mentira, sin navegador: /entrar da la sesion HttpOnly ----
+
+interface Vista {
+  ruta: string;
+  cabeceras: IncomingMessage['headers'];
+}
+interface Real {
+  url: string;
+  vistos: Vista[];
+  ws: Set<Socket>;
+  cerrar(): Promise<void>;
+}
+
+async function sistemaReal(): Promise<Real> {
+  const vistos: Vista[] = [];
+  const sesiones = new Set<string>();
+  const ws = new Set<Socket>();
+  const cookieDe = (req: IncomingMessage, n: string): string | undefined =>
+    (req.headers.cookie ?? '').split(';').map((x) => x.trim()).find((x) => x.startsWith(`${n}=`))?.slice(n.length + 1);
+  const srv: Server = createServer((req, res) => {
+    const ruta = new URL(req.url ?? '/', 'http://x').pathname;
+    vistos.push({ ruta: req.url ?? '/', cabeceras: req.headers });
+    if (ruta === '/entrar') {
+      const s = `ok-${randomBytes(16).toString('hex')}`;
+      sesiones.add(s);
+      res.writeHead(302, { location: '/', 'set-cookie': `sesion=${s}; HttpOnly; Path=/` });
+      return void res.end();
+    }
+    const s = cookieDe(req, 'sesion');
+    if (!s || !sesiones.has(s)) {
+      res.writeHead(401, { 'content-type': 'text/html' });
+      return void res.end('<h1>fuera</h1>');
+    }
+    const eco = `cookie=${req.headers.cookie ?? ''}`;
+    if (ruta === '/eco-plano') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      return void res.end(eco);
+    }
+    if (ruta === '/eco-sin-tipo') {
+      res.writeHead(200);
+      return void res.end(eco);
+    }
+    if (ruta === '/rango') {
+      if (req.headers.range) {
+        res.writeHead(206, { 'content-type': 'text/plain', 'content-range': `bytes 0-${eco.length - 1}/${eco.length}` });
+      } else res.writeHead(200, { 'content-type': 'text/plain' });
+      return void res.end(eco);
+    }
+    if (ruta === '/poner-clave') {
+      const basica = Buffer.from(`${USUARIO}:${CLAVE}`).toString('base64');
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': [`auth=Basic ${basica}; Path=/`, 'visible=hola-legible; Path=/'] });
+      return void res.end('<p>puesta</p>');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><p>adentro</p>');
+  });
+  srv.on('upgrade', (req: IncomingMessage, sock: Socket) => {
+    const clave = String(req.headers['sec-websocket-key'] ?? '');
+    const acepta = createHash('sha1').update(clave + GUID).digest('base64');
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acepta}\r\n\r\n`);
+    ws.add(sock);
+    sock.on('error', () => undefined);
+    sock.once('close', () => ws.delete(sock));
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+  const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  return {
+    url,
+    vistos,
+    ws,
+    cerrar: () =>
+      new Promise<void>((r) => {
+        for (const s of ws) s.destroy();
+        srv.close(() => r());
+        srv.closeAllConnections();
+      }),
+  };
+}
+
+// entrada sin navegador: /entrar pone la cookie de sesion; solo con la clave buena
+const entradas = {
+  claves: [] as string[],
+  async entrar(s: Sistema, c: { usuario: string; clave: string }): Promise<ResultadoEntrada> {
+    this.claves.push(c.clave);
+    if (c.clave !== CLAVE) return { ok: false, motivo: 'rechazada' };
+    const base = new URL(s.inicio).origin;
+    const r = await request(`${base}/entrar`);
+    await r.body.dump();
+    const [name, value] = String(r.headers['set-cookie']).split(';')[0]!.split('=') as [string, string];
+    return {
+      ok: true,
+      cookies: [{ name, value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false }],
+      ua: 'UA-prueba',
+      llegada: `${base}/`,
+      receta: null,
+      entrada: `${base}/entrar`,
+    };
+  },
+  async cerrar() {},
+};
+
+// ---- montaje: agente falso por socket, una puerta con autoridad y un sistema `a` ----
+
+interface Montaje {
+  agente: AgenteFalso;
+  socket: AgentePorSocket;
+  ruta: string;
+  puerta: Puerta;
+  reales: Real[];
+  persona: string;
+  reloj: { t: number };
+  host(id: string): string;
+  cliente(ip?: string): Cliente;
+  // vale firmado para la persona, ya con su entrada aprobada en el agente; devuelve la respuesta del canje
+  entrar(c: Cliente, id: string, o?: { persona?: string; ip?: string; host?: string }): Promise<{ estado: number; pase: string | undefined }>;
+  cerrar(): Promise<void>;
+}
+
+const abiertos: Montaje[] = [];
+afterEach(async () => {
+  for (const m of abiertos.splice(0)) await m.cerrar();
+});
+
+async function montar(extra: Partial<OpcionesPuerta> = {}, o: { sinSistema?: boolean } = {}): Promise<Montaje> {
+  asegurarCalce();
+  const dir = mkdtempSync(join(tmpdir(), 'puerta-agente-'));
+  const reloj = { t: Date.now() };
+  const agente = new AgenteFalso(() => reloj.t);
+  const ruta = join(dir, 'puerta.sock');
+  const socket = await servir(agente, ruta);
+  const reales: Real[] = [];
+  const persona = idPersonaAlAzar();
+  agente.ponerPersona({ id: persona, nombre: 'Ana', sistemas: ['a'] });
+  if (!o.sinSistema) {
+    const real = await sistemaReal();
+    reales.push(real);
+    agente.ponerSistema(sistemaGuardado('a', `${real.url}/`), { usuario: USUARIO, clave: CLAVE });
+    agente.jornada.add('a');
+  }
+  const puerta = await crearPuerta({
+    dominio: DOMINIO,
+    puerto: 0,
+    secreto: randomBytes(32),
+    autoridad: autoridadPorSocket(ruta, { reconexionMinMs: 50, reconexionMaxMs: 200 }),
+    chromium: '/no',
+    dirCalce: DIR_CALCE,
+    registro: join(dir, 'registro.jsonl'),
+    entradas,
+    reloj: () => reloj.t,
+    soloPruebas: { permitirInternos: true, reintentoBovedaMs: 100 },
+    ...extra,
+  });
+  const http = new Agent({ keepAliveTimeout: 1000 });
+  let sock = socket;
+  const m: Montaje = {
+    agente,
+    get socket() {
+      return sock;
+    },
+    set socket(s) {
+      sock = s;
+    },
+    ruta,
+    puerta,
+    reales,
+    persona,
+    reloj,
+    host(id) {
+      const s = puerta.origenes.sistema(id)!;
+      return puerta.origenes.hostDe(id, new URL(s.inicio).origin)!;
+    },
+    cliente: (ip = IP) => new Cliente(puerta.puerto, http, ip),
+    async entrar(c, id, x = {}) {
+      const p = x.persona ?? persona;
+      const ip = x.ip ?? IP;
+      agente.darEntrada(p, ip);
+      const vf = agente.firmarVale({ host: x.host ?? m.host(id), idPersona: p, idSistema: id, ip, tope: reloj.t + 8 * 3600_000 });
+      const h = x.host ?? m.host(id);
+      const r = await c.pedir(`https://${h}/__puerta/canjear?vf=${vf}&volver=%2F`);
+      return { estado: r.estado, pase: c.cookie(h, PASE) };
+    },
+    async cerrar() {
+      await http.close();
+      await puerta.cerrar();
+      await sock.cerrar();
+      for (const r of reales) await r.cerrar();
+    },
+  };
+  abiertos.push(m);
+  return m;
+}
+
+// ---------------------------------------------------------------------------------------------
+
+describe('autoridadPorSocket: el cliente NDJSON', () => {
+  it('hola, sistemas y los motivos de rechazo del agente; sin socket, sin-autoridad', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'puerta-agente-'));
+    const a = new AgenteFalso();
+    a.ponerSistema(sistemaGuardado('a', 'https://panel.ejemplo.com/'), { usuario: 'u', clave: 'c' });
+    const s = await servir(a, join(dir, 'p.sock'));
+    try {
+      const au = autoridadPorSocket(s.ruta);
+      const h = await au.hola('puerta.test');
+      expect([...h.pkVales]).toEqual([...a.pkVales]);
+      expect(a.dominios).toEqual(['puerta.test']);
+      expect((await au.sistemas()).map((x) => x.id)).toEqual(['a']);
+      // sin entrada viva: sin-acceso, con el motivo fijo del agente
+      await expect(au.clave('a', idPersonaAlAzar())).rejects.toMatchObject({ motivo: 'sin-acceso' });
+      a.abierta = false;
+      await expect(au.sistemas()).rejects.toMatchObject({ motivo: 'boveda' });
+    } finally {
+      await s.cerrar();
+    }
+    const caida = autoridadPorSocket(join(dir, 'p.sock'));
+    const e = await caida.sistemas().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ErrorAutoridad);
+    expect((e as ErrorAutoridad).motivo).toBe('sin-autoridad');
+  });
+
+  it('una linea de mas de 1 MiB o que no es JSON corta el pedido (sin-autoridad); nunca un texto del agente', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'puerta-agente-'));
+    let respuesta = '';
+    const srv = crearSocket((s) => {
+      s.on('error', () => undefined);
+      s.once('data', () => s.end(respuesta));
+    });
+    const ruta = join(dir, 'raro.sock');
+    await new Promise<void>((r) => srv.listen(ruta, () => r()));
+    try {
+      const au = autoridadPorSocket(ruta);
+      respuesta = JSON.stringify({ t: 'respuesta', ok: true, datos: { x: 'a'.repeat(1024 * 1024 + 10) } }) + '\n';
+      await expect(au.sistemas()).rejects.toMatchObject({ motivo: 'sin-autoridad' });
+      respuesta = '{no es json\n';
+      await expect(au.sistemas()).rejects.toMatchObject({ motivo: 'sin-autoridad' });
+      // un motivo que no tiene la forma fija no se usa: se queda en `invalido`
+      respuesta = JSON.stringify({ t: 'respuesta', ok: false, mensaje: 'texto del agente', motivo: 'Texto <raro>' }) + '\n';
+      const e = (await au.sistemas().catch((x: unknown) => x)) as ErrorAutoridad;
+      expect(e.motivo).toBe('invalido');
+      expect(e.message).not.toContain('texto del agente');
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it('puerta.clave con n: la clave de una prueba que emitio el agente, de un solo uso', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'puerta-agente-'));
+    const a = new AgenteFalso();
+    a.ponerSistema(sistemaGuardado('a', 'https://panel.ejemplo.com/'), { usuario: 'u', clave: 'c' });
+    const s = await servir(a, join(dir, 'p.sock'));
+    try {
+      const au = autoridadPorSocket(s.ruta);
+      const vistos: EventoPuerta[] = [];
+      const h = au.escuchar((e) => vistos.push(e));
+      await hasta(() => s.escuchas() === 1);
+      const n = a.probar('a');
+      await hasta(() => vistos.length === 1);
+      expect(vistos[0]).toEqual({ t: 'probar', n, idSistema: 'a' });
+      expect(typeof n).toBe('string');
+      expect(await au.claveDePrueba('a', n)).toEqual({ usuario: 'u', clave: 'c' });
+      await expect(au.claveDePrueba('a', n)).rejects.toMatchObject({ motivo: 'sin-acceso' });
+      await au.resultado(n, { ok: true });
+      expect(a.resultados).toEqual([{ n, datos: { ok: true } }]);
+      h.cerrar();
+    } finally {
+      await s.cerrar();
+    }
+  });
+
+  it('escuchar reconecta sola (1 s doblando hasta 30 s, aqui acortado) y avisa cada conexion', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'puerta-agente-'));
+    const ruta = join(dir, 'p.sock');
+    const a = new AgenteFalso();
+    let s = await servir(a, ruta);
+    const au = autoridadPorSocket(ruta, { reconexionMinMs: 30, reconexionMaxMs: 120 });
+    let conexiones = 0;
+    const vistos: EventoPuerta[] = [];
+    const h = au.escuchar((e) => vistos.push(e), () => conexiones++);
+    try {
+      await hasta(() => conexiones === 1 && s.escuchas() === 1);
+      a.emitir({ t: 'config' });
+      await hasta(() => vistos.length === 1);
+      await s.cerrar();
+      await espera(300); // varios intentos fallidos
+      s = await servir(a, ruta);
+      await hasta(() => conexiones === 2 && s.escuchas() === 1);
+      a.emitir({ t: 'cortar', idPersona: 'xxxxxxxxxxx' });
+      await hasta(() => vistos.length === 2);
+      expect(vistos[1]).toEqual({ t: 'cortar', idPersona: 'xxxxxxxxxxx' });
+    } finally {
+      h.cerrar();
+      await s.cerrar();
+    }
+    await espera(200);
+    expect(conexiones).toBe(2); // cerrada no vuelve a conectar
+  });
+});
+
+describe('puerta con autoridad: vale firmado (13.6)', () => {
+  it('un vf bueno da un pase con el tope del vale, atado a la IP', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    m.agente.darEntrada(m.persona, IP);
+    const tope = m.reloj.t + 120_000;
+    const vf = m.agente.firmarVale({ host: h, idPersona: m.persona, idSistema: 'a', ip: IP, tope });
+    const r = await c.pedir(`https://${h}/__puerta/canjear?vf=${vf}&volver=%2F`);
+    expect(r.estado).toBe(302);
+    expect((await c.pedir(`https://${h}/`)).texto).toContain('adentro');
+    // otra IP con la misma cookie: no
+    const otra = m.cliente('198.51.100.20');
+    otra.cookies.set(h, new Map([[PASE, c.cookie(h, PASE)!]]));
+    expect((await otra.pedir(`https://${h}/`)).estado).toBe(401);
+    // el pase muere en el tope del vale, aunque se renueve con el uso
+    m.reloj.t += 60_000;
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    m.reloj.t += 61_000;
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(401);
+  });
+
+  it('el mismo vf otra vez, otra IP, otro host, vencido, otra firma o de otro sistema: 401', async () => {
+    const m = await montar();
+    const realB = await sistemaReal();
+    m.reales.push(realB);
+    m.agente.ponerSistema(sistemaGuardado('b', `${realB.url}/`), { usuario: USUARIO, clave: CLAVE });
+    await hasta(() => m.puerta.origenes.sistema('b') !== undefined);
+    const ha = m.host('a');
+    const hb = m.host('b');
+    const tope = m.reloj.t + 3600_000;
+    const firmar = (x: Partial<{ host: string; idSistema: string; ip: string; vence: number }> = {}, privada?: Uint8Array): string =>
+      m.agente.firmarVale({ host: ha, idPersona: m.persona, idSistema: 'a', ip: IP, tope, ...x }, privada);
+    const canje = async (vf: string, host = ha, ip = IP): Promise<number> =>
+      (await m.cliente(ip).pedir(`https://${host}/__puerta/canjear?vf=${encodeURIComponent(vf)}`)).estado;
+
+    const bueno = firmar();
+    expect(await canje(bueno)).toBe(204);
+    expect(await canje(bueno)).toBe(401); // un solo uso
+    // presentado desde otra IP: no vale, y queda gastado
+    const otraIp = firmar();
+    expect(await canje(otraIp, ha, '198.51.100.20')).toBe(401);
+    expect(await canje(otraIp)).toBe(401);
+    // en otro host (el de b): no, y queda gastado
+    const otroHost = firmar();
+    expect(await canje(otroHost, hb)).toBe(401);
+    expect(await canje(otroHost)).toBe(401);
+    // vencido
+    expect(await canje(firmar({ vence: m.reloj.t - 1 }))).toBe(401);
+    // firmado con otra clave
+    expect(await canje(firmar({}, firmaNueva().privada))).toBe(401);
+    // de sistema a, firmado para el host de b
+    expect(await canje(firmar({ host: hb }), hb)).toBe(401);
+    // el vale aleatorio de la entrega 1 sigue sirviendo con la autoridad
+    const vale = m.puerta.pases.crearVale(m.persona, 'a', ha);
+    expect((await m.cliente().pedir(`https://${ha}/__puerta/canjear?vale=${vale}`)).estado).toBe(204);
+  });
+});
+
+describe('puerta con autoridad: sistemas dinamicos', () => {
+  it('{t:config} con un sistema nuevo lo vuelve alcanzable sin reiniciar; uno quitado cierra sus pases y sesiones', async () => {
+    const m = await montar();
+    const realB = await sistemaReal();
+    m.reales.push(realB);
+    expect(m.puerta.origenes.sistema('b')).toBeUndefined();
+    m.agente.personas.get(m.persona)!.sistemas.push('b');
+    m.agente.jornada.add('b');
+    m.agente.ponerSistema(sistemaGuardado('b', `${realB.url}/`), { usuario: USUARIO, clave: CLAVE });
+    await hasta(() => m.puerta.origenes.sistema('b') !== undefined);
+    const s = m.puerta.origenes.sistema('b')!;
+    expect(s.guardado?.reglas.ritmoPorMin).toBe(600);
+    expect(s.permitirInternos).toBe(true); // solo por soloPruebas
+    const c = m.cliente();
+    const hb = m.host('b');
+    expect((await m.entrar(c, 'b')).estado).toBe(302);
+    expect((await c.pedir(`https://${hb}/`)).texto).toContain('adentro');
+    // tambien una sesion en a, que no se toca
+    expect((await m.entrar(c, 'a')).estado).toBe(302);
+    expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
+    expect(m.puerta.sesiones.activas()).toBe(2);
+
+    m.agente.quitarSistema('b');
+    await hasta(() => m.puerta.origenes.sistema('b') === undefined);
+    expect(m.puerta.sesiones.activas()).toBe(1);
+    expect((await c.pedir(`https://${hb}/`)).estado).toBe(404);
+    expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
+  });
+
+  it('un sistema del agente que apunta a este servidor no se registra (loopback, privada, IP propia, puertos 2083/2087/2096)', async () => {
+    const m = await montar({ soloPruebas: { permitirInternos: false }, propias: ['93.184.216.34', '127.0.0.1'] }, { sinSistema: true });
+    const malos = [
+      'https://127.0.0.1/', 'https://localhost/', 'https://cpanel.localhost/', 'https://10.1.2.3/', 'https://[::1]/',
+      'https://169.254.169.254/', 'https://93.184.216.34/', 'https://panel.ejemplo.com:2083/', 'https://panel.ejemplo.com:2087/',
+      'https://panel.ejemplo.com:2096/', 'http://panel.ejemplo.com/',
+    ];
+    malos.forEach((inicio, i) => m.agente.ponerSistema(sistemaGuardado(`malo-${i}`, inicio), { usuario: 'u', clave: 'c' }));
+    m.agente.ponerSistema(sistemaGuardado('bueno', 'https://93.184.216.35/'), { usuario: 'u', clave: 'c' });
+    await hasta(() => m.puerta.origenes.sistema('bueno') !== undefined);
+    expect(m.puerta.origenes.ids()).toEqual(['bueno']);
+  });
+
+  it('los puertos 2083, 2087 y 2096 se rechazan tambien en la configuracion fija y al conectar, aun con permitirInternos', async () => {
+    const { crearPuerta: crear } = await import('../src/servidor.js');
+    const dir = mkdtempSync(join(tmpdir(), 'puerta-'));
+    const base = { dominio: DOMINIO, puerto: 0, secreto: new Uint8Array(32), fuente: { obtener: async () => ({ usuario: 'u', clave: 'c' }) }, chromium: '/no', dirCalce: DIR_CALCE, registro: join(dir, 'r.jsonl') };
+    await expect(crear({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'https://panel.ejemplo.com:2087/', alias: 'x' }] })).rejects.toThrow(/puerto/);
+    await expect(crear({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'https://127.0.0.1/', alias: 'x' }] })).rejects.toThrow(/servidor/);
+    const s: Sistema = { id: 'x', nombre: 'X', inicio: 'http://127.0.0.1:2083/', alias: 'x', permitirInternos: true };
+    const d = salidaPara(s);
+    try {
+      await expect(request('http://127.0.0.1:2083/', { dispatcher: d })).rejects.toThrow(/Destino no permitido/);
+    } finally {
+      await d.destroy();
+    }
+  });
+
+  it('con la boveda bloqueada al arrancar no hay sistemas; vuelve a pedirlos y aparecen al abrirse', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'puerta-agente-'));
+    const a = new AgenteFalso();
+    a.ponerSistema(sistemaGuardado('a', 'https://panel.ejemplo.com/'), { usuario: 'u', clave: 'c' });
+    a.abierta = false;
+    const s = await servir(a, join(dir, 'p.sock'));
+    asegurarCalce();
+    const p = await crearPuerta({
+      dominio: DOMINIO, puerto: 0, secreto: randomBytes(32), autoridad: autoridadPorSocket(s.ruta), chromium: '/no', dirCalce: DIR_CALCE,
+      registro: join(dir, 'r.jsonl'), entradas, soloPruebas: { reintentoBovedaMs: 50 },
+    });
+    try {
+      expect(p.origenes.ids()).toEqual([]);
+      a.abierta = true;
+      await hasta(() => p.origenes.sistema('a') !== undefined);
+    } finally {
+      await p.cerrar();
+      await s.cerrar();
+    }
+  });
+});
+
+describe('puerta con autoridad: cortes y bloqueo', () => {
+  it('{t:cortar, idPersona} cierra pases, sesiones y WebSocket de esa persona; la siguiente peticion da 401 en menos de 5 s', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    const { pase } = await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    // otra persona en el mismo sistema no se toca
+    const otra = idPersonaAlAzar();
+    m.agente.ponerPersona({ id: otra, nombre: 'Beto', sistemas: ['a'] });
+    const c2 = m.cliente('198.51.100.30');
+    await m.entrar(c2, 'a', { persona: otra, ip: '198.51.100.30' });
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
+    const w = await abrirWs(m.puerta.puerto, h, { cookie: `${PASE}=${pase}`, ip: IP });
+    expect(w.estado).toBe(101);
+    expect(m.puerta.contexto.ws.total()).toBe(1);
+
+    const t0 = Date.now();
+    m.agente.cortar(m.persona);
+    await w.cerrado;
+    await hasta(async () => (await c.pedir(`https://${h}/`)).estado === 401);
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(m.puerta.contexto.ws.total()).toBe(0);
+    expect(m.puerta.sesiones.activas()).toBe(1);
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
+  });
+
+  it('{t:bloqueada} no cierra ninguna sesion viva', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
+    m.agente.bloquear();
+    await espera(150);
+    expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
+    expect(m.puerta.sesiones.activas()).toBe(1);
+  });
+});
+
+describe('puerta con autoridad: paginas de la clave', () => {
+  it('clave lanza boveda en una reentrada: bovedaCerrada (503) con un solo pedido de clave; jornada: faltaJornada', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    expect(m.agente.cuenta('puerta.clave')).toBe(1);
+
+    m.agente.falloClave = 'boveda';
+    m.puerta.sesiones.marcarCaida(m.persona, 'a');
+    let r = await c.pedir(`https://${h}/`);
+    expect(r.estado).toBe(503);
+    expect(r.texto).toContain('La bóveda está cerrada. Avisa a quien administra Sistema a.');
+    expect(m.agente.cuenta('puerta.clave')).toBe(2);
+
+    m.agente.falloClave = 'jornada';
+    r = await c.pedir(`https://${h}/`);
+    expect(r.estado).toBe(503);
+    expect(r.texto).toContain('Falta el permiso de hoy para Sistema a. Ya se lo pedimos a quien lo administra; intenta de nuevo en un momento.');
+    expect(m.agente.cuenta('puerta.clave')).toBe(3);
+    // la pagina nunca lleva la clave ni el texto del agente
+    expect(r.texto).not.toContain(CLAVE);
+  });
+
+  it('sin jornada en una entrada nueva: faltaJornada, y la clave nunca llega al navegador', async () => {
+    const m = await montar();
+    m.agente.jornada.clear();
+    const c = m.cliente();
+    await m.entrar(c, 'a');
+    const intentos = entradas.claves.length;
+    const r = await c.pedir(`https://${m.host('a')}/`);
+    expect(r.estado).toBe(503);
+    expect(r.texto).toContain('Falta el permiso de hoy para Sistema a.');
+    // sin clave no se intenta entrar al sistema real
+    expect(entradas.claves.length).toBe(intentos);
+    expect(m.agente.cuenta('puerta.clave')).toBe(1);
+  });
+
+  it('con el socket caido las sesiones vivas siguen; una entrada nueva da sinAutoridad; al volver, escuchar reconecta y pide sistemas', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    const otra = idPersonaAlAzar();
+    m.agente.ponerPersona({ id: otra, nombre: 'Beto', sistemas: ['a'] });
+
+    await m.socket.cerrar();
+    // la viva sigue
+    expect((await c.pedir(`https://${h}/`)).texto).toContain('adentro');
+    // la nueva: el vale firmado se canjea (pkVales en memoria), pero sin agente no hay clave
+    const c2 = m.cliente('198.51.100.30');
+    expect((await m.entrar(c2, 'a', { persona: otra, ip: '198.51.100.30' })).estado).toBe(302);
+    const r = await c2.pedir(`https://${h}/`);
+    expect(r.estado).toBe(503);
+    expect(r.texto).toContain('No pudimos hablar con la bóveda. Intenta de nuevo en un momento.');
+
+    const antes = m.agente.cuenta('puerta.sistemas');
+    m.socket = await servir(m.agente, m.ruta);
+    await hasta(() => m.agente.cuenta('puerta.sistemas') > antes && m.socket.escuchas() === 1);
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
+  });
+});
+
+describe('heredado de la entrega 1 (final-rereview)', () => {
+  it('(a) con cookies HttpOnly en el frasco no se reenvian Range ni If-Range: el sistema da el 200 entero, que se tacha', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const r = await c.pedir(`https://${h}/rango`, { cabeceras: { range: 'bytes=0-', 'if-range': '"x"' } });
+    expect(r.estado).toBe(200);
+    const visto = m.reales[0]!.vistos.at(-1)!;
+    expect(visto.cabeceras.range).toBeUndefined();
+    expect(visto.cabeceras['if-range']).toBeUndefined();
+    expect(r.texto).toContain('sesion=[oculto]');
+    expect(r.texto).not.toMatch(/ok-[0-9a-f]{32}/);
+  });
+
+  it('(b) se tachan las cookies HttpOnly en text/plain y en respuestas sin Content-Type', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    for (const ruta of ['/eco-plano', '/eco-sin-tipo']) {
+      const r = await c.pedir(`https://${h}${ruta}`);
+      expect(r.estado).toBe(200);
+      expect(r.texto).toContain('sesion=[oculto]');
+      expect(r.texto).not.toMatch(/ok-[0-9a-f]{32}/);
+    }
+  });
+
+  it('(c) un Referer que no es de un host del mismo sistema no llega al sistema real', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    await c.pedir(`https://${h}/x`, { cabeceras: { referer: `https://p-0000000000.${DOMINIO}/de-otro` } });
+    expect(m.reales[0]!.vistos.at(-1)!.cabeceras.referer).toBeUndefined();
+    await c.pedir(`https://${h}/x`, { cabeceras: { referer: 'https://fuera.ejemplo/pagina' } });
+    expect(m.reales[0]!.vistos.at(-1)!.cabeceras.referer).toBeUndefined();
+    await c.pedir(`https://${h}/x`, { cabeceras: { referer: `https://${h}/de-aqui` } });
+    expect(m.reales[0]!.vistos.at(-1)!.cabeceras.referer).toBe(`${m.reales[0]!.url}/de-aqui`);
+  });
+
+  it('(d) una cookie legible con la clave puesta despues de la entrada no llega al navegador; el sistema la sigue recibiendo', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const r = await c.pedir(`https://${h}/poner-clave`);
+    const sc = ([] as string[]).concat(r.cabeceras['set-cookie'] ?? []);
+    expect(sc.some((x) => x.startsWith('visible=hola-legible'))).toBe(true);
+    expect(sc.some((x) => x.startsWith('auth='))).toBe(false);
+    expect(sc.join('\n')).not.toContain(Buffer.from(`${USUARIO}:${CLAVE}`).toString('base64'));
+    await c.pedir(`https://${h}/eco-plano`);
+    expect(String(m.reales[0]!.vistos.at(-1)!.cabeceras.cookie)).toContain('auth=Basic');
+  });
+});

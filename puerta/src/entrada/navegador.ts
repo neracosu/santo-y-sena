@@ -4,7 +4,7 @@ import { chromium as playwright, type BrowserContext, type BrowserServer, type E
 import { Secret, TOTP } from 'otpauth';
 import { puertoDe, type CookieExportada } from '../frasco.js';
 import { hostPermitido } from '../origenes.js';
-import { canonica, direccionesPropias, verificarDestinos } from '../salida.js';
+import { canonica, direccionesPropias, puertoProhibido, verificarDestinos } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
 import { buscarCampos } from './campos.js';
 import { contieneClave, cookiesSinClave, llegadaSinClave } from './fuga.js';
@@ -237,10 +237,12 @@ export class Entradas {
         const u = new URL(route.request().url());
         if (!esquemaPermitido(s, u, this.o.httpSinInternos)) return await route.abort('blockedbyclient');
         if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return await route.continue();
+        // cPanel, WHM y webmail: nunca, ni con permitirInternos (ni en un salto, abajo)
+        if (puertoProhibido(puertoDe(u.href))) return await route.abort('blockedbyclient');
         if (s.permitirInternos) return await route.continue();
         // solo el dominio del sistema y los `permitidos`: un tercero no se resuelve ni se pide
         // (cierra la revinculacion de DNS hacia direcciones internas desde dominios ajenos)
-        const ok = async (h: URL): Promise<boolean> => hostPermitido(s, h.hostname) && (await permitido(h.hostname));
+        const ok = async (h: URL): Promise<boolean> => !puertoProhibido(puertoDe(h.href)) && hostPermitido(s, h.hostname) && (await permitido(h.hostname));
         if (!(await ok(u))) return await route.abort('blockedbyclient');
         // Chromium no vuelve a enrutar las redirecciones que sigue solo: aqui se piden sin seguirlas
         // y cada destino se revisa antes de que el navegador lo toque.

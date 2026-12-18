@@ -57,17 +57,42 @@ export class Origenes {
     sistemas: Sistema[],
   ) {
     this.dominio = dominio.toLowerCase();
+    this.reemplazar(sistemas);
+  }
+
+  /**
+   * Cambia la lista de sistemas (la manda el agente con cada `config`). Los hosts de los sistemas que siguen se
+   * conservan (los marcadores y los pases siguen valiendo) salvo los de un dominio que el sistema ya no permite;
+   * los de los sistemas quitados desaparecen. Lanza, sin cambiar nada, con un id invalido o repetido.
+   */
+  reemplazar(sistemas: Sistema[]): void {
+    const nuevos = new Map<string, Sistema>();
     for (const s of sistemas) {
       if (!/^[a-z0-9-]{1,32}$/.test(s.id)) throw new Error(`Identificador de sistema inválido: «${s.id}»`);
-      if (this.porId.has(s.id)) throw new Error(`Identificador de sistema repetido: «${s.id}»`);
+      if (nuevos.has(s.id)) throw new Error(`Identificador de sistema repetido: «${s.id}»`);
+      nuevos.set(s.id, s);
+    }
+    this.porId.clear();
+    this.permitidos.clear();
+    for (const s of nuevos.values()) {
       this.porId.set(s.id, s);
       this.permitidos.set(s.id, dominiosDe(s));
+    }
+    for (const [host, e] of [...this.porHost]) {
+      const s = nuevos.get(e.sistema.id);
+      const o = hostDeOrigen(e.origenReal);
+      if (!s || !o || !this.permitidos.get(s.id)!.has(dominioDe(o.host))) this.porHost.delete(host);
+      else e.sistema = s;
     }
     // el origen de inicio queda registrado de entrada: un marcador sobrevive a un reinicio
     for (const s of this.porId.values()) {
       const inicio = hostDeOrigen(s.inicio);
       if (inicio) this.hostDe(s.id, inicio.origen);
     }
+  }
+
+  ids(): string[] {
+    return [...this.porId.keys()];
   }
 
   hostDe(idSistema: string, origenReal: string): string | null {

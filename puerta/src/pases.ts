@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Vale as ValeFirmado } from '@santo-y-sena/nucleo/puerta';
 
 // Pases y vales de la puerta: todo el estado de autenticacion del proxy, solo en memoria.
 // El navegador nunca recibe la sesion del sistema real; recibe un pase corto y revocable
@@ -48,6 +49,8 @@ export class Pases {
   private readonly jornadaMs: number;
   private readonly vales = new Map<string, Vale>();
   private readonly pases = new Map<string, Pase>();
+  // idVale (hex) de los vales firmados ya presentados -> su vence: un solo uso (13.6)
+  private readonly firmados = new Map<string, number>();
   private ultimoBarrido: number;
 
   constructor(o: { reloj?: () => number; duraMs?: number; jornadaMs?: number } = {}) {
@@ -116,6 +119,36 @@ export class Pases {
     return valor;
   }
 
+  /**
+   * Canje de un vale firmado por el agente (13.6), ya verificado con pkVales por quien llama. El pase nace con el
+   * tope del vale y atado a su IP. El vale queda gastado en todo intento sin vencer, valga o no: otro host, otra IP
+   * u otro sistema lo consumen igual. `idSistema` es el sistema del host donde se canjea.
+   */
+  canjearFirmado(v: ValeFirmado, host: string, ip: string, idSistema: string): string | null {
+    this.barridoPerezoso();
+    const ahora = this.reloj();
+    if (ahora > v.vence) return null;
+    const id = Buffer.from(v.id).toString('hex');
+    if (this.firmados.has(id)) return null;
+    if (this.firmados.size >= TOPE_VALES) {
+      this.barrer();
+      if (this.firmados.size >= TOPE_VALES) return null; // falla cerrado
+    }
+    this.firmados.set(id, v.vence);
+    if (v.host !== host || v.ip !== ip || v.idSistema !== idSistema) return null;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(v.idPersona)) return null;
+    const tope = Math.min(v.tope, ahora + this.jornadaMs);
+    if (ahora > tope) return null;
+    if (this.pases.size >= TOPE_PASES) {
+      this.barrer();
+      if (this.pases.size >= TOPE_PASES) return null;
+    }
+    const valor = aleatorio();
+    const ph = huella(valor);
+    this.pases.set(clave(ph), { hash: ph, persona: v.idPersona, idSistema, host, ip, vence: Math.min(ahora + this.duraMs, tope), tope });
+    return valor;
+  }
+
   // Valida y renueva. Otra IP o otro host dan null sin renovar ni revocar.
   verificar(
     pase: string | undefined,
@@ -170,6 +203,19 @@ export class Pases {
     return cerrados;
   }
 
+  // Cierra los pases y vales de todas las personas en un sistema (el sistema se quito).
+  revocarSistema(idSistema: string): number {
+    let cerrados = 0;
+    for (const [k, p] of this.pases) {
+      if (p.idSistema === idSistema) {
+        this.pases.delete(k);
+        cerrados++;
+      }
+    }
+    for (const [k, v] of this.vales) if (v.idSistema === idSistema) this.vales.delete(k);
+    return cerrados;
+  }
+
   cabeceraSetCookie(pase: string): string {
     const seg = Math.floor(this.duraMs / 1000);
     return `${COOKIE_PASE}=${pase}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${seg}`;
@@ -185,6 +231,7 @@ export class Pases {
     this.ultimoBarrido = ahora;
     for (const [k, v] of this.vales) if (ahora > v.vence) this.vales.delete(k);
     for (const [k, p] of this.pases) if (ahora > p.vence || ahora > p.tope) this.pases.delete(k);
+    for (const [k, vence] of this.firmados) if (ahora > vence) this.firmados.delete(k);
   }
 
   tamano(): { pases: number; vales: number } {

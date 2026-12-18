@@ -6,7 +6,7 @@ import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream';
 import type { Dispatcher } from 'undici';
 import { haciaReal } from './cabeceras.js';
-import { origenDelSistema } from './reenvio.js';
+import { origenDelSistema, paginaDeFallo } from './reenvio.js';
 import { rutaParaRegistro } from './registro.js';
 import { autenticar, hostDe, prefijoReservado, type ContextoPuerta } from './servidor.js';
 import { mapaDe } from './traducir.js';
@@ -39,16 +39,17 @@ function rechazar(socket: Duplex, estado: number): void {
 // Cuenta y guarda los sockets de WebSocket vivos: tope por persona y cierre ordenado al apagar.
 export class ConexionesWs {
   private readonly porPersona = new Map<string, number>();
-  private readonly vivas = new Set<Duplex>();
+  // cada socket vivo con su persona y su sistema (para cortar a una persona o quitar un sistema)
+  private readonly vivas = new Map<Duplex, { persona: string; idSistema: string }>();
   private cerrada = false;
 
   // null si la persona ya tiene el tope o la puerta se esta cerrando; si no, la funcion que libera el cupo.
-  reservar(persona: string, socket: Duplex): (() => void) | null {
+  reservar(persona: string, socket: Duplex, idSistema = ''): (() => void) | null {
     if (this.cerrada) return null;
     const n = this.porPersona.get(persona) ?? 0;
     if (n >= TOPE_POR_PERSONA) return null;
     this.porPersona.set(persona, n + 1);
-    this.vivas.add(socket);
+    this.vivas.set(socket, { persona, idSistema });
     let libre = false;
     return () => {
       if (libre) return;
@@ -62,7 +63,19 @@ export class ConexionesWs {
 
   destruirTodas(): void {
     this.cerrada = true;
-    for (const s of [...this.vivas]) s.destroy();
+    for (const s of [...this.vivas.keys()]) s.destroy();
+  }
+
+  // Cierra los WebSocket de una persona (todos o solo los de un sistema); sin persona, los de un sistema.
+  cerrar(f: { persona?: string; idSistema?: string }): number {
+    let n = 0;
+    for (const [s, d] of [...this.vivas]) {
+      if (f.persona !== undefined && d.persona !== f.persona) continue;
+      if (f.idSistema !== undefined && d.idSistema !== f.idSistema) continue;
+      s.destroy();
+      n++;
+    }
+    return n;
   }
 
   total(): number {
@@ -170,7 +183,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     const origin = req.headers.origin;
     if (typeof origin !== 'string' || !origenDelSistema({ origenes: ctx.origenes, esquema }, origin, sistema.id)) return negar(403);
 
-    liberar = ctx.ws.reservar(persona, socket);
+    liberar = ctx.ws.reservar(persona, socket, sistema.id);
     if (!liberar) return negar(429);
     const soltar = liberar;
     socket.once('close', soltar);
@@ -180,8 +193,9 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     let sesion;
     try {
       sesion = await ctx.sesiones.de(persona, sistema);
-    } catch {
-      return negar(502);
+    } catch (e) {
+      // la boveda cerrada, la jornada que falta o el agente caido dan 503, como su pagina en HTTP
+      return negar(paginaDeFallo(e, sistema.nombre).estado === 503 ? 503 : 502);
     }
     if (socket.destroyed) return;
 
@@ -206,7 +220,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     if (socket.destroyed) return void sock.destroy();
 
     // las cookies del 101 van al frasco, nunca a la persona
-    sesion.frasco.guardar(pares.filter(([k]) => k === 'set-cookie').map(([, v]) => v), urlReal);
+    sesion.frasco.guardar(pares.filter(([k]) => k === 'set-cookie').map(([, v]) => v), urlReal, sesion.llevaClave);
     const respuesta = ['HTTP/1.1 101 Switching Protocols', 'upgrade: websocket', 'connection: Upgrade'];
     for (const [k, v] of pares) if (COPIADAS.has(k) && !/[\r\n]/.test(v)) respuesta.push(`${k}: ${v}`);
 

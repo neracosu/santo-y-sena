@@ -11,7 +11,7 @@ import * as paginas from './paginas.js';
 import { COOKIE_PASE, type Pases } from './pases.js';
 import { rutaParaRegistro, type LineaRegistro } from './registro.js';
 import { reescritor, type Hallazgos } from './reescribir.js';
-import { pareceCaida, type Sesion, type Sesiones } from './sesiones.js';
+import { ErrorEntrada, pareceCaida, type Sesion, type Sesiones } from './sesiones.js';
 import { mapaDe } from './traducir.js';
 import type { Sistema } from './tipos.js';
 
@@ -117,6 +117,17 @@ export function entreSitiosPermitido(
     }
   }
   return req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
+}
+
+// Pagina para una entrada al sistema real que fallo: con la autoridad del agente, el motivo de la clave decide
+// (boveda cerrada, falta la jornada, agente caido); cualquier otro fallo es el texto fijo de siempre.
+export function paginaDeFallo(e: unknown, nombre: string): paginas.Pagina {
+  if (e instanceof ErrorEntrada && e.motivo === 'claves') {
+    if (e.autoridad === 'boveda') return paginas.bovedaCerrada(nombre);
+    if (e.autoridad === 'jornada') return paginas.faltaJornada(nombre);
+    if (e.autoridad === 'sin-autoridad') return paginas.sinAutoridad();
+  }
+  return paginas.entradaFallida(nombre);
 }
 
 const sinConsulta = (url: string): string => {
@@ -231,10 +242,10 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   let sesion: Sesion;
   try {
     sesion = await r.sesiones.de(persona, sistema);
-  } catch {
-    // ErrorEntrada u otro: la persona solo ve el texto fijo, nunca el motivo ni la pila
+  } catch (e) {
+    // ErrorEntrada u otro: la persona solo ve una pagina fija, nunca el motivo ni la pila
     if (res.destroyed) return;
-    return pagina(paginas.entradaFallida(sistema.nombre));
+    return pagina(paginaDeFallo(e, sistema.nombre));
   }
   if (res.destroyed) return;
 
@@ -269,6 +280,11 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     s.frasco.sincronizar(req.headers.cookie, urlReal);
     const cabeceras = haciaReal(req.headers, { mapa, origenReal, ua: s.ua, cookie: s.frasco.cabecera(urlReal) });
     delete cabeceras.expect; // Node ya respondio el 100-continue; undici no lo acepta
+    // un 206 sale sin tachar (es un trozo): con la sesion real en el frasco, nada de rangos; el sistema da el 200 entero
+    if (s.frasco.tieneHttpOnly()) {
+      delete cabeceras.range;
+      delete cabeceras['if-range'];
+    }
     // un flujo de eventos se pide sin compresion: el sistema no debe acumular trozos para comprimirlos
     if (/text\/event-stream/i.test(String(req.headers.accept ?? ''))) cabeceras['accept-encoding'] = 'identity';
     return request(urlReal, {
@@ -284,7 +300,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   const leer = (s: Sesion, resp: Dispatcher.ResponseData): { setCookie: string[]; caida: boolean } => {
     const setCookie = lineas(resp.headers['set-cookie']);
     const perdio = s.frasco.perdioSesion(setCookie); // antes de guardar
-    s.frasco.guardar(setCookie, urlReal);
+    s.frasco.guardar(setCookie, urlReal, s.llevaClave);
     const loc = resp.headers.location;
     const caida = pareceCaida({ estado: resp.statusCode, location: typeof loc === 'string' ? loc : null, perdioSesion: perdio }, s);
     return { setCookie, caida };
@@ -323,9 +339,9 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     }
     try {
       sesion = await r.sesiones.de(persona, sistema);
-    } catch {
+    } catch (e) {
       if (res.destroyed) return;
-      return pagina(paginas.entradaFallida(sistema.nombre));
+      return pagina(paginaDeFallo(e, sistema.nombre));
     }
     if (res.destroyed) return;
     // lo que no se puede repetir (POST, PUT, ... o con cuerpo) no se manda dos veces

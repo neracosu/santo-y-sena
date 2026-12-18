@@ -10,6 +10,7 @@
     "construir": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
+    "@santo-y-sena/nucleo": "file:../nucleo",
     "html-rewriter-wasm": "0.4.1",
     "otpauth": "9.6.0",
     "playwright-core": "1.63.0",

@@ -32,7 +32,9 @@ export function haciaReal(
     if (real !== null) sal.origin = real;
   }
   if (cab.referer !== undefined) {
-    sal.referer = ctx.mapa.aReal(unir(cab.referer)) ?? `${ctx.origenReal}/`;
+    // un Referer de otro sistema (o de fuera) no se convierte en el del sistema real: se quita, como el Origin
+    const real = ctx.mapa.aReal(unir(cab.referer));
+    if (real !== null) sal.referer = real;
   }
   if (ctx.cookie !== '') sal.cookie = ctx.cookie;
   sal['user-agent'] = ctx.ua;

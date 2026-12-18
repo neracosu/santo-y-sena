@@ -1,5 +1,6 @@
 import { request } from 'undici';
 import type { Entradas, ResultadoEntrada } from './entrada/navegador.js';
+import { detectorDeClave } from './entrada/fuga.js';
 import { repetir as repetirReal, type Receta } from './entrada/receta.js';
 import { Frasco } from './frasco.js';
 import type { LineaRegistro } from './registro.js';
@@ -18,11 +19,24 @@ const MENSAJES: Record<MotivoEntrada, string> = {
 };
 
 // El mensaje es fijo por motivo: nunca lleva la clave, el usuario ni la direccion con su query.
+// Con `claves`, `autoridad` trae el motivo del agente (boveda, jornada, sin-acceso, sin-autoridad) para elegir la pagina.
 export class ErrorEntrada extends Error {
-  constructor(readonly motivo: MotivoEntrada) {
+  constructor(
+    readonly motivo: MotivoEntrada,
+    readonly autoridad?: string,
+  ) {
     super(MENSAJES[motivo]);
     this.name = 'ErrorEntrada';
   }
+}
+
+// Motivo fijo de un fallo de la fuente de claves (el de ErrorAutoridad), sin importar su texto.
+function motivoDeFuente(e: unknown): string | undefined {
+  if (e instanceof Error && e.name === 'ErrorAutoridad') {
+    const m = (e as Error & { motivo?: unknown }).motivo;
+    return typeof m === 'string' ? m : undefined;
+  }
+  return undefined;
 }
 
 export interface Sesion {
@@ -33,6 +47,9 @@ export interface Sesion {
   // la llegada comparte ruta con la entrada (Roundcube, phpMyAdmin, paneles index.php): las señales de caida
   // por ruta (Location a la entrada, atajo, campo de clave) no sirven; quedan el 401, el borrado de la cookie y el pulso
   compartida: boolean;
+  // reconoce la clave del sistema en un valor sin guardarla (solo HMAC): una cookie legible que la lleve, puesta
+  // despues de la entrada, queda HttpOnly en el frasco
+  llevaClave: (valor: string) => boolean;
 }
 
 const sinConsulta = (url: string): string => {
@@ -141,7 +158,7 @@ export class Sesiones {
       }
     };
     try {
-      const sesion = await this.entrar(c, s);
+      const sesion = await this.entrar(persona, c, s);
       linea('ok');
       return sesion;
     } catch (e) {
@@ -150,17 +167,19 @@ export class Sesiones {
     }
   }
 
-  private async entrar(c: Casilla, s: Sistema): Promise<Sesion> {
+  private async entrar(persona: string, c: Casilla, s: Sistema): Promise<Sesion> {
     if (c.cerrada) throw new ErrorEntrada('cerrada'); // cerrada mientras esperaba su turno: ni clave ni login
     let r: ResultadoEntrada | null = null;
+    let llevaClave: (valor: string) => boolean = () => false;
     {
       // la clave vive solo en este bloque: no se guarda en la sesion ni en la receta
       let clave;
       try {
-        clave = await this.fuente.obtener(s.alias);
-      } catch {
-        throw new ErrorEntrada('claves');
+        clave = await this.fuente.obtener(s.alias, { persona, idSistema: s.id });
+      } catch (e) {
+        throw new ErrorEntrada('claves', motivoDeFuente(e));
       }
+      llevaClave = detectorDeClave(clave);
       if (c.receta) {
         r = await this.repetir(c.receta, clave, s, c.sesion?.ua).catch((): ResultadoEntrada => ({ ok: false, motivo: 'rechazada' }));
         if (!r.ok) {
@@ -184,7 +203,7 @@ export class Sesiones {
     frasco.importar(r.cookies, r.llegada);
     if (r.receta) c.receta = r.receta;
     const entrada = r.entrada ?? c.sesion?.entrada ?? sinConsulta(s.inicio);
-    const sesion: Sesion = { frasco, ua: r.ua, llegada: r.llegada, entrada, compartida: sinConsulta(r.llegada) === sinConsulta(entrada) };
+    const sesion: Sesion = { frasco, ua: r.ua, llegada: r.llegada, entrada, compartida: sinConsulta(r.llegada) === sinConsulta(entrada), llevaClave };
     c.sesion = sesion;
     c.caida = false;
     return sesion;
@@ -224,6 +243,14 @@ export class Sesiones {
           if (this.viejas.get(k) === pendiente) this.viejas.delete(k);
         });
       }
+    }
+  }
+
+  // Cierra las sesiones de todas las personas en un sistema (el sistema se quito).
+  cerrarSistema(idSistema: string): void {
+    for (const k of [...this.casillas.keys()]) {
+      const [p, id] = k.split('\u0000');
+      if (id === idSistema) this.cerrar(p!, idSistema);
     }
   }
 
@@ -268,7 +295,7 @@ export class Sesiones {
       const sc = res.headers['set-cookie'];
       const lineas = Array.isArray(sc) ? sc : sc ? [sc] : [];
       const perdio = sesion.frasco.perdioSesion(lineas); // antes de guardar
-      sesion.frasco.guardar(lineas, sesion.llegada);
+      sesion.frasco.guardar(lineas, sesion.llegada, sesion.llevaClave);
       const loc = res.headers['location'];
       if (c.sesion === sesion && pareceCaida({ estado: res.statusCode, location: typeof loc === 'string' ? loc : null, perdioSesion: perdio }, sesion)) {
         c.caida = true;
