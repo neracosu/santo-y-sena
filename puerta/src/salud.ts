@@ -106,7 +106,9 @@ const TOPE_CUERPO = 512 * 1024;
 const REDIRECCIONES = 3;
 const PLAZO_NAVEGAR_MS = 20_000;
 // enlaces que cambian algo, salen o bajan archivos: la prueba nunca los sigue
-const PELIGROSOS = /(log-?out|log-?off|sign-?out|salir|cerrar|desconect|exit|delete|borrar|eliminar|remove|destroy|\.(zip|gz|tar|pdf|exe|png|jpe?g|gif|svg|ico|css|js|mp[34]|csv|xlsx?))/i;
+// unica fuente de esta expresion: campana/pasos.mjs (un .mjs no importa un .ts) guarda una copia y
+// test/campana.test.ts comprueba que sean iguales
+export const PELIGROSOS = /(log-?out|log-?off|sign-?out|salir|cerrar|desconect|exit|delete|borrar|eliminar|remove|destroy|\.(zip|gz|tar|pdf|exe|png|jpe?g|gif|svg|ico|css|js|mp[34]|csv|xlsx?))/i;
 
 const NOTAS_ENTRADA: Record<string, string> = {
   'sin-campos': 'No pudo entrar: no se encontró el formulario de entrada.',

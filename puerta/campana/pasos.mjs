@@ -14,7 +14,8 @@
 
 export const PANTALLAS = 10;
 const ESPERA_CORTA_MS = 15_000;
-const PELIGROSOS = /(log-?out|log-?off|sign-?out|salir|cerrar|desconect|exit|delete|borrar|eliminar|remove|destroy|\.(zip|gz|tar|pdf|exe|png|jpe?g|gif|svg|ico|css|js|mp[34]|csv|xlsx?))/i;
+// copia de PELIGROSOS de src/salud.ts (un .mjs no importa un .ts); test/campana.test.ts comprueba que sean iguales
+export const PELIGROSOS = /(log-?out|log-?off|sign-?out|salir|cerrar|desconect|exit|delete|borrar|eliminar|remove|destroy|\.(zip|gz|tar|pdf|exe|png|jpe?g|gif|svg|ico|css|js|mp[34]|csv|xlsx?))/i;
 
 const ok = (nota) => ({ ok: true, nota });
 const mal = (nota) => ({ ok: false, nota });
@@ -90,8 +91,8 @@ export async function navego10(page, sistema) {
       }
       if (errores.includes('real')) return mal('Una petición salió directo al sistema real.');
       if (errores.length > 0) return mal('Una pantalla dio un error de página.');
-      if (abiertas < PANTALLAS && abiertas < 1) return mal('No se pudo abrir ninguna pantalla.');
-      return ok(abiertas >= PANTALLAS ? `Navegó ${PANTALLAS} pantallas.` : `Navegó ${abiertas} pantallas (no hay más enlaces).`);
+      if (abiertas < 1) return mal('No se pudo abrir ninguna pantalla.');
+      return ok(abiertas >= PANTALLAS ? `Navegó ${PANTALLAS} pantallas.` : `Navegó ${abiertas} de ${PANTALLAS} pantallas (no hay más enlaces).`);
     } finally {
       page.off('pageerror', alError);
       page.off('request', alPedir);

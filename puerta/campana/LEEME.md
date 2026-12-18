@@ -5,6 +5,11 @@ sistemas de mentira (`test/campana.test.ts`).
 
 ## Dónde se corre (importante)
 
+- **La campaña no acepta `permitirInternos` en su archivo de configuración** (ni en el de nivel superior ni en un
+  sistema): si aparece, se rechaza con un mensaje claro y no corre nada (salida 2). Esa opción, que deja conectar a
+  direcciones internas y usar `http`, existe solo como argumento programático de `correrCampana(cfg, deps, opciones)`,
+  que usan las pruebas contra sistemas de mentira en 127.0.0.1. La campaña es para un servidor aparte y nunca debe poder
+  apuntar a este VPS.
 - **Solo contra el servidor de pruebas aparte de Neri**, con cuentas desechables.
 - **Nunca contra este VPS**: ni cPanel (2083), ni WHM (2087), ni webmail (2096), ni ninguno de los sitios que viven
   aquí. La puerta se niega a apuntar a este servidor, pero la regla es más simple: la campaña no se lanza desde aquí
@@ -60,11 +65,17 @@ abrió); guardó un cambio (un `POST` de formulario que responde 2xx o 3xx); sub
 reentrada por receta; mediana de milisegundos que la puerta agrega por petición (contra la misma petición directa, con la
 cookie real); `rss` de la puerta en reposo, con 1 y con 10 sesiones simuladas navegando.
 
-Se imprime una tabla con una fila por sistema y se guarda en `salida` (más un `.json` al lado). Las notas y la tabla
+Cada sistema corre aislado: si uno no deja entrar o falla en cualquier paso, su fila sale con sus controles en `FALLA`,
+sus medidas en `-` y una nota, los demás sistemas se miden igual, la tabla se escribe siempre y el código de salida del
+script es 1 (0 si todos se midieron). Un `navego10` con menos de 10 pantallas se ve como `ok (7 de 10)`.
+
+Se imprime una tabla con una fila por sistema y se guarda en `salida` (más un `.json` al lado; si `salida` ya termina en `.json`, las filas van a `<nombre>.filas.json` para no pisar la tabla). Las notas y la tabla
 nunca llevan claves, cookies ni direcciones con vale.
 
-Límites de las medidas: el `rss` es el del proceso de la campaña (la puerta va dentro; el cliente de Playwright pesa
-poco), una cota por arriba; la memoria del navegador suma el `rss` de todos sus procesos, así que cuenta dos veces las
+Límites de las medidas: el `rss` (reposo, con 1 y con 10 sesiones) es el **`rss` absoluto del proceso de la campaña**,
+no un delta: incluye Node, los módulos cargados y el cliente de Playwright, además de la puerta (que va dentro). Por eso
+la columna dice «RSS reposo» y es el valor que se compara con el umbral de ≤ 150 MB; sobrestima un poco la puerta sola,
+nunca la subestima. «Cada persona activa ≤ 5 MB más» sale de restar `RSS 1 ses.` a `RSS 10 ses.` y dividir entre 9. La memoria del navegador suma el `rss` de todos sus procesos, así que cuenta dos veces las
 páginas compartidas. «Reentrada por receta» mide la petición que provoca una reentrada: si pasa de unos segundos es que
 no había receta y entró con Chromium otra vez.
 

@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { firmaNueva } from '@santo-y-sena/nucleo/primitivas';
 import { request } from 'undici';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { autoridadPorSocket, ErrorAutoridad, type EventoPuerta } from '../src/agente.js';
 import type { ResultadoEntrada } from '../src/entrada/navegador.js';
 import { salidaPara } from '../src/salida.js';
 import { crearPuerta, type OpcionesPuerta } from '../src/servidor.js';
+import { Vigia } from '../src/salud.js';
 import type { Sistema } from '../src/tipos.js';
 import { AgenteFalso, idPersonaAlAzar, servir, sistemaGuardado, type AgentePorSocket } from './fijos/agente-falso.js';
 import { Entradas } from '../src/entrada/navegador.js';
@@ -1191,7 +1192,7 @@ describe('Task 12: la prueba de salud con el evento probar', () => {
 
   it('de bien a mal manda un solo aviso salud; de mal a mal no manda otro', async () => {
     const m = await conEscucha(await montar());
-    const bien = m.agente.probar('a');
+    m.agente.probar('a');
     await hasta(() => m.agente.resultados.length === 1);
     expect(m.agente.resultados[0]!.datos).toMatchObject({ ok: true });
     // el sistema cambio la clave: la entrada es rechazada
@@ -1205,7 +1206,19 @@ describe('Task 12: la prueba de salud con el evento probar', () => {
     await hasta(() => m.agente.resultados.length === 3);
     await espera(100);
     expect(saludes(m)).toHaveLength(1);
-    expect(bien).not.toBe('');
+    expect(m.agente.resultados[2]!.datos).toEqual({ ok: false, nota: 'No pudo entrar: el sistema no aceptó la clave.' });
+  });
+
+  it('cada sincronizacion buena le da la jornada al Vigia con los sistemas guardados', async () => {
+    const espia = vi.spyOn(Vigia.prototype, 'alTenerJornada');
+    try {
+      const m = await conEscucha(await montar());
+      await hasta(() => espia.mock.calls.length >= 1);
+      expect(espia.mock.calls[0]![0].map((x) => x.id)).toEqual(['a']);
+      expect(m.agente.cuenta('puerta.clave')).toBe(0);
+    } finally {
+      espia.mockRestore();
+    }
   });
 
   it('con la entrada de prueba de Chromium (entrarDePrueba) se usa ese cupo en vez de entrar', async () => {
