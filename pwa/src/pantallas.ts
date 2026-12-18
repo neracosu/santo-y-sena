@@ -17,6 +17,21 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
+/**
+ * Sabe si quien usa la pantalla ya toco algun campo (input o change burbujean hasta `raiz`). La app lo usa para no
+ * repintar una vista con un formulario a medio escribir cuando llega un evento: repintar borraria lo escrito, y una
+ * clave escrita no se guarda en ningun otro sitio. `limpiar` se llama al mostrar una vista nueva.
+ */
+export function vigilarEdicion(raiz: Pick<HTMLElement, 'addEventListener'>): { editado(): boolean; limpiar(): void } {
+  let tocado = false;
+  const marcar = (): void => {
+    tocado = true;
+  };
+  raiz.addEventListener('input', marcar);
+  raiz.addEventListener('change', marcar);
+  return { editado: () => tocado, limpiar: () => void (tocado = false) };
+}
+
 /** Boton que se deshabilita mientras corre su accion y muestra el error, si lo hay, debajo. */
 export function boton(texto: string, clase: string, accion: () => Promise<void> | void, errores?: HTMLElement): HTMLButtonElement {
   const b = el('button', { type: 'button', class: clase }, texto);

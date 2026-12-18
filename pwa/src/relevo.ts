@@ -77,9 +77,21 @@ export class ClienteRelevo {
   async recibir(espera: number, senal?: AbortSignal): Promise<unknown[]> {
     const ruta = `/api/buzon/${this.o.buzon}/mensajes`;
     const firma = await this.firmado('GET', ruta, new Uint8Array(0));
-    const r = await this.pedir(ruta, { method: 'GET', headers: { 'x-santo-firma': firma }, signal: senal }, `?espera=${espera}`);
-    if (r.status !== 200) throw new ErrorRelevo(r.status);
-    const j = (await r.json()) as { mensajes?: Array<{ cuerpo?: unknown }> };
+    // la lectura entrega y vacia el buzon: cancelarla solo vale mientras no llegaron los encabezados; si ya llegaron,
+    // el cuerpo se termina de leer (cancelarlo a medias perderia mensajes que el relevo ya borro)
+    const interno = new AbortController();
+    const cancelar = (): void => interno.abort();
+    if (senal?.aborted) cancelar();
+    senal?.addEventListener('abort', cancelar);
+    let j: { mensajes?: Array<{ cuerpo?: unknown }> };
+    try {
+      const r = await this.pedir(ruta, { method: 'GET', headers: { 'x-santo-firma': firma }, signal: interno.signal }, `?espera=${espera}`);
+      senal?.removeEventListener('abort', cancelar);
+      if (r.status !== 200) throw new ErrorRelevo(r.status);
+      j = (await r.json()) as { mensajes?: Array<{ cuerpo?: unknown }> };
+    } finally {
+      senal?.removeEventListener('abort', cancelar);
+    }
     return Array.isArray(j.mensajes) ? j.mensajes.map((m) => m.cuerpo) : [];
   }
 

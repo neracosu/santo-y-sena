@@ -77,6 +77,23 @@ export function seccionPanel(o: { alIr: (d: DestinoPanel) => void }): HTMLElemen
 
 // ---------- equipo ----------
 
+/**
+ * "Cortar ahora" con una confirmacion de un toque ("Cortar a {nombre} ahora?": Cortar / Cancelar), sin huella:
+ * cortar es bajar privilegios y devolver el acceso si cuesta huella, asi que un toque accidental no debe bastar.
+ */
+function botonCortar(nombre: string, clase: string, alCortar: () => Promise<void>, err: HTMLElement): HTMLElement {
+  const caja = el('div', { class: 'cortar' });
+  const inicial = (): void => caja.replaceChildren(boton('Cortar ahora', clase, preguntar));
+  const preguntar = (): void =>
+    caja.replaceChildren(
+      el('p', { class: 'alerta', role: 'alert' }, `¿Cortar a ${n(nombre)} ahora?`),
+      boton('Cortar', clase, alCortar, err),
+      boton('Cancelar', 'btn btn-b', inicial),
+    );
+  inicial();
+  return caja;
+}
+
 export function pantallaEquipo(o: {
   resumen: Resumen | null;
   /** por que no hay resumen (la boveda bloqueada, sin respuesta...) */
@@ -88,7 +105,7 @@ export function pantallaEquipo(o: {
   alVolver: () => void;
 }): HTMLElement {
   const err = cajaError();
-  const cortar = (id: string, nombre: string) => boton('Cortar ahora', 'btn btn-r btn-chico', () => o.alCortar(id, nombre), err);
+  const cortar = (id: string, nombre: string) => botonCortar(nombre, 'btn btn-r btn-chico', () => o.alCortar(id, nombre), err);
   const partes: Array<HTMLElement | null> = [volverA(o.alVolver), el('p', { class: 'eti' }, 'Equipo'), el('h1', {}, 'Tu equipo')];
 
   if (o.resumen === null) {
@@ -260,7 +277,7 @@ export function pantallaPersona(o: {
     el('p', { class: 'nota' }, `Ahora: ${textoHorario(p.horario)}. ${textoDuracion(p.maxMinutos)}.`),
     err,
     boton(p.cortada ? 'Devolver el acceso' : 'Guardar los cambios', 'btn', () => o.alGuardar(leer()), err),
-    p.cortada ? null : boton('Cortar ahora', 'btn btn-r', o.alCortar, err),
+    p.cortada ? null : botonCortar(p.nombre, 'btn btn-r', o.alCortar, err),
     boton('Quitar', 'btn btn-r', o.alQuitar, err),
   );
 }
@@ -313,7 +330,7 @@ export function pantallaSistemas(o: {
   return el('section', { class: 'botones' }, ...partes);
 }
 
-/** El formulario de «Agregar un sistema». La clave y el TOTP se vacian apenas se envian. */
+/** El formulario de "Agregar un sistema". La clave y el TOTP se vacian apenas se envian. */
 export function pantallaSistemaNuevo(o: {
   /** revisa el formulario sin enviar nada; lanza con el motivo */
   validar: (f: FormSistema) => void;
@@ -381,7 +398,7 @@ export function pantallaSistemaNuevo(o: {
   );
 }
 
-/** «Enseñar la entrada»: el dueno elige, de lo que la puerta vio, el campo de cada cosa. Todo se muestra como texto. */
+/** "Ensenar la entrada": el dueno elige, de lo que la puerta vio, el campo de cada cosa. Todo se muestra como texto. */
 export function pantallaEnsenar(o: {
   sistema: SistemaVista;
   campos: CampoVisto[];
@@ -412,6 +429,8 @@ export function pantallaEnsenar(o: {
     err,
     boton('Guardar la entrada', 'btn', async () => {
       if (usuario.control.value === '' || clave.control.value === '' || btn.control.value === '') throw new Error('Elige el campo del usuario, el de la clave y el botón.');
+      const distintos = [usuario.control.value, clave.control.value, totp.control.value].filter((x) => x !== '');
+      if (new Set(distintos).size !== distintos.length) throw new Error('El usuario, la clave y el código TOTP tienen que ser campos distintos. Elige un campo diferente para cada uno.');
       await o.alElegir({ usuario: usuario.control.value, clave: clave.control.value, boton: btn.control.value, totp: totp.control.value === '' ? null : totp.control.value });
     }, err),
   );
@@ -476,9 +495,8 @@ export function pantallaRegistro(o: {
     persona.control.value = o.persona;
     sistema.control.value = o.sistema;
     partes.push(persona.caja, sistema.caja, err, boton('Ver', 'btn btn-b', () => o.alFiltrar(persona.control.value, sistema.control.value), err));
-  } else if (o.mensaje !== null) {
-    partes.push(el('p', { class: 'alerta', role: 'alert' }, n(o.mensaje)));
   }
+  if (o.mensaje !== null) partes.push(el('p', { class: 'alerta', role: 'alert' }, n(o.mensaje)));
   if (o.filas !== null) {
     partes.push(
       o.filas.length === 0

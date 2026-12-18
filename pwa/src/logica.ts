@@ -296,7 +296,7 @@ export function horarioOk(h: unknown): h is { dias: number[]; desde: string; has
   return typeof desde === 'string' && typeof hasta === 'string' && RE_HORA.test(desde) && RE_HORA.test(hasta) && desde !== hasta;
 }
 
-/** «lun, mar de 08:00 a 18:00» o «Sin horario». Texto de cosas ya validadas. */
+/** "lun, mar de 08:00 a 18:00" o "Sin horario". Texto de cosas ya validadas. */
 export function textoHorario(h: { dias: number[]; desde: string; hasta: string } | null): string {
   if (h === null) return 'Sin horario';
   return `${[...h.dias].sort((x, y) => x - y).map((d) => DIAS[d] ?? '?').join(', ')} de ${h.desde} a ${h.hasta}`;

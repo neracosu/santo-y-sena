@@ -1,4 +1,4 @@
-// Pantallas del modo miembro (spec 13.4 y 13.5). Solo DOM con textContent: el nombre del sistema, el «desde» y cualquier
+// Pantallas del modo miembro (spec 13.4 y 13.5). Solo DOM con textContent: el nombre del sistema, el "desde" y cualquier
 // texto que venga de la puerta se muestran como texto, nunca como HTML. Sin estilos en linea.
 import { neutralizar } from './logica.js';
 import { boton, el } from './pantallas.js';

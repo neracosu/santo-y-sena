@@ -6,7 +6,7 @@ import { AVISO_PUERTA } from './aviso.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, type ParaTelefono } from './miembro.js';
 import {
-  agregarSistema, armarSistemaNuevo, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
+  agregarSistema, armarSistemaNuevo, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
   leerRegistro, leerSalud, pedirAprobacion, sistemaConReceta, textoSalud, type CampoVisto, type FilaVista, type Resumen,
 } from './panel.js';
 import { ErrorPasskey } from './passkey.js';
@@ -49,6 +49,7 @@ const tel = new Telefono({ almacen, credenciales: navigator.credentials });
 const miembro = new Miembro({ almacen, credenciales: navigator.credentials });
 const raiz = document.getElementById('app')!;
 let vista: Vista = { v: 'sin-enlace' };
+const edicion = P.vigilarEdicion(raiz);
 
 const GENERICO = 'Algo salió mal. Vuelve a intentar.';
 
@@ -137,7 +138,7 @@ function enSegundoPlano(pedido: string, trabajo: Promise<unknown>, listo: string
     () => P.avisar(listo),
     (e) => P.avisar(propio(e).message),
   ).finally(() => {
-    if (VISTAS_PANEL.includes(vista.v)) void pintar();
+    if (VISTAS_PANEL.includes(vista.v)) repintarSiLibre();
   });
 }
 
@@ -152,7 +153,7 @@ const PEDIDO_APROBAR = 'Te pedí la aprobación. Ábrela en Solicitudes y aprueb
 const cortarPersona = accion(async (id: string, nombre: string) => {
   await cortarAhora(tel, id);
   P.avisar(`Corté el acceso de ${neutralizar(nombre)}.`);
-  if (VISTAS_PANEL.includes(vista.v)) void pintar();
+  if (VISTAS_PANEL.includes(vista.v)) repintarSiLibre();
 });
 
 /** Adonde se vuelve despues de una entrada o un olvido: lo que corresponda a lo que este telefono es. */
@@ -193,7 +194,13 @@ async function sondearAlta(): Promise<void> {
 
 function ir(v: Vista): void {
   vista = v;
+  edicion.limpiar();
   void pintar();
+}
+
+/** Repinta por algo que paso fuera de la pantalla (un evento, el fin de una operacion), salvo que haya un formulario a medio escribir. */
+function repintarSiLibre(): void {
+  if (!edicion.editado()) void pintar();
 }
 
 async function pintar(): Promise<void> {
@@ -369,7 +376,7 @@ async function pintar(): Promise<void> {
         alAgregar: () => ir({ v: 'sistema-nuevo' }),
         alProbar: accion(async (id: string) => {
           const salud = leerSalud(await tel.pedirPanel('probar', { idSistema: id }, { esperaMs: ESPERA_NAVEGADOR_MS }));
-          if (!salud) throw new ErrorPanel('El servidor mandó algo que este teléfono no entiende.');
+          if (!salud) throw new ErrorPanel(NO_ENTIENDE_RESPUESTA);
           const t = textoSalud(salud);
           P.avisar(`Prueba: ${t.etiqueta}${t.nota === '' ? '' : `. ${t.nota}`}`);
           if (vista.v === 'sistemas') void pintar();
@@ -430,9 +437,11 @@ async function pintar(): Promise<void> {
       let filas: FilaVista[] | null = null;
       let falla = mensaje;
       try {
-        filas = leerRegistro(
+        const r = leerRegistro(
           await tel.pedirPanel('registro', { limite: 50, ...(v.persona !== '' ? { persona: v.persona } : {}), ...(v.sistema !== '' ? { sistema: v.sistema } : {}) }),
         );
+        if (r.mensaje === null) filas = r.filas;
+        else falla = r.mensaje;
       } catch (e) {
         falla = propio(e).message;
       }
@@ -496,7 +505,10 @@ async function pintar(): Promise<void> {
       n = M.pantallaResultado({ ok: v.ok, texto: v.texto, alVolver: () => void inicioSegunFase() });
       break;
   }
-  if (vista === v) raiz.replaceChildren(n);
+  if (vista === v) {
+    edicion.limpiar();
+    raiz.replaceChildren(n);
+  }
 }
 
 async function alEventos(ev: Evento[]): Promise<void> {
@@ -509,8 +521,11 @@ async function alEventos(ev: Evento[]): Promise<void> {
       return ir({ v: 'inicio' });
     }
   }
-  if (vista.v === 'inicio') await pintar();
+  if (vista.v === 'inicio') repintarSiLibre();
 }
+
+// lo que lee pedirPanel por su cuenta llega a la app por el mismo camino que el sondeo
+tel.alRecibirEventos((ev) => void alEventos(ev));
 
 // ---------- sondeo del buzon ----------
 
@@ -542,7 +557,7 @@ async function bucle(): Promise<void> {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    void pintar();
+    repintarSiLibre();
     void bucle();
     void sondearAlta();
   } else {

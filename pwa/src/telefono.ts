@@ -94,6 +94,9 @@ export class ErrorTelefono extends Error {
   }
 }
 
+/** pausa entre lecturas del buzon tras un fallo de red mientras se espera un r-panel */
+const PAUSA_REINTENTO_MS = 500;
+
 export class Telefono {
   private readonly reloj: () => number;
   /** llavePrf en memoria solo durante el emparejamiento (para abrir K_tel sin otra huella). */
@@ -105,6 +108,8 @@ export class Telefono {
   private tsMemoria = 0;
   private envioPanel: Promise<unknown> = Promise.resolve();
   private readonly esperasPanel = new Map<number, (r: RespuestaPanel) => void>();
+  /** quienes pintan la app: reciben los eventos de las lecturas que hace `pedirPanel` por su cuenta */
+  private readonly oyentes = new Set<(ev: Evento[]) => void>();
 
   constructor(private readonly d: Dependencias) {
     this.reloj = d.reloj ?? (() => Date.now());
@@ -613,11 +618,23 @@ export class Telefono {
     });
     const fin = this.reloj() + esperaMs;
     try {
-      // quien tambien lee el buzon (la app) puede recibir el r-panel antes: da igual, ambos pasan por procesar
+      // lee el buzon hasta que llegue el r-panel o venza el plazo; lo demas que caiga en esas lecturas
+      // (solicitud, resuelta, generada, aviso) se reparte a quien pinta la app, igual que en la lectura normal
       while (res === undefined) {
         const resto = fin - this.reloj();
         if (resto <= 0) break;
-        await Promise.race([this.recibir(Math.min(25, Math.max(1, Math.ceil(resto / 1000)))), respuesta]);
+        const ctl = new AbortController();
+        const lectura = this.recibir(Math.min(25, Math.max(1, Math.ceil(resto / 1000))), ctl.signal).then(
+          (ev) => ({ ev, falla: false }),
+          () => ({ ev: [] as Evento[], falla: true }),
+        );
+        await Promise.race([lectura, respuesta]);
+        // ya no hace falta leer: se cancela la lectura suelta y se espera a que termine
+        if (res !== undefined) ctl.abort();
+        const l = await lectura;
+        if (l.ev.length > 0) this.emitir(l.ev);
+        // un fallo de red no aborta un pedido que ya se envio: se reintenta hasta el plazo
+        if (l.falla && res === undefined) await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(PAUSA_REINTENTO_MS, fin - this.reloj()))));
       }
     } finally {
       this.esperasPanel.delete(ts);
@@ -626,6 +643,22 @@ export class Telefono {
     if (!r) throw new ErrorTelefono(MENSAJE_SIN_RESPUESTA);
     if (!r.ok) throw new ErrorTelefono(neutralizar(r.mensaje));
     return r.datos;
+  }
+
+  /** Quien pinta la app se suscribe aqui para recibir los eventos que `pedirPanel` lee del buzon. Devuelve como darse de baja. */
+  alRecibirEventos(f: (ev: Evento[]) => void): () => void {
+    this.oyentes.add(f);
+    return () => void this.oyentes.delete(f);
+  }
+
+  private emitir(ev: Evento[]): void {
+    for (const f of this.oyentes) {
+      try {
+        f(ev);
+      } catch {
+        // un oyente que falla no debe tumbar el pedido
+      }
+    }
   }
 
   /** Avisos de la puerta recibidos (13.3), del mas nuevo al mas viejo. */

@@ -9,7 +9,7 @@ export class ErrorPanel extends Error {
   }
 }
 
-export const NO_ENTIENDE_RESPUESTA = 'El servidor mandó algo que este teléfono no entiende.';
+export const NO_ENTIENDE_RESPUESTA = 'El servidor contestó algo que este teléfono no entiende';
 /** una solicitud que espera la huella del dueno vive 5 minutos (11.5) */
 export const ESPERA_APROBACION_MS = 5 * 60_000 + 15_000;
 /** `campos` y `probar` abren un navegador en la puerta: el agente espera hasta 60 s */
@@ -38,8 +38,11 @@ export function leerRPanel(texto: string): { ts: number; res: RespuestaPanel } |
   }
   if (!esObj(v) || v.t !== 'r-panel' || !Number.isSafeInteger(v.ts) || (v.ts as number) < 0 || typeof v.ok !== 'boolean') return null;
   const claves = Object.keys(v).sort().join(',');
-  if (v.ok) return claves === 'datos,ok,t,ts' ? { ts: v.ts as number, res: { ok: true, datos: v.datos } } : null;
-  if (claves !== 'mensaje,ok,t,ts' || !esTxt(v.mensaje, 1, 500)) return null;
+  // con ts y ok legibles pero el resto fuera de forma (sin `datos`, claves de mas, mensaje ilegible): es la respuesta a
+  // ese pedido, y se muestra como error legible en vez de dejarlo esperando
+  const ilegible = { ts: v.ts as number, res: { ok: false, mensaje: NO_ENTIENDE_RESPUESTA } as RespuestaPanel };
+  if (v.ok) return claves === 'datos,ok,t,ts' ? { ts: v.ts as number, res: { ok: true, datos: v.datos } } : ilegible;
+  if (claves !== 'mensaje,ok,t,ts' || !esTxt(v.mensaje, 1, 500)) return ilegible;
   return { ts: v.ts as number, res: { ok: false, mensaje: v.mensaje } };
 }
 
@@ -107,7 +110,7 @@ export function leerSalud(x: unknown): Salud | null {
   return { ok: x.ok, hora: x.hora, nota: x.nota };
 }
 
-/** Lo que dice la salud de un sistema. Una nota (por ejemplo «No se prueba sola») se muestra tal cual, no se resume en «bien». */
+/** Lo que dice la salud de un sistema. Una nota (por ejemplo "No se prueba sola") se muestra tal cual, no se resume en "bien". */
 export function textoSalud(s: Salud | null): { estado: 'sin' | 'bien' | 'nota' | 'falla'; etiqueta: string; nota: string; cuando: string } {
   if (s === null) return { estado: 'sin', etiqueta: 'Sin probar', nota: '', cuando: '' };
   const cuando = hora(Date.parse(s.hora));
@@ -183,17 +186,25 @@ function horaDeFila(x: unknown): string {
   return corto(x, 40);
 }
 
-/** Las ultimas 50 filas del registro de la puerta. Cada campo es texto: nada se interpreta. */
-export function leerRegistro(datos: unknown): FilaVista[] {
-  const filas = Array.isArray(datos) ? datos : esObj(datos) && Array.isArray(datos.filas) ? datos.filas : null;
-  if (!filas) throw new ErrorPanel(NO_ENTIENDE_RESPUESTA);
-  const salida: FilaVista[] = [];
-  for (const f of filas.slice(0, MAX_FILAS_REGISTRO)) {
-    if (!esObj(f)) continue;
-    const partes = [f.evento, f.metodo, f.ruta, f.estado, f.motivo, f.regla].map((p) => corto(p)).filter((p) => p !== '');
-    salida.push({ hora: horaDeFila(f.t ?? f.hora), persona: corto(f.persona, 64), sistema: corto(f.sistema, 64), detalle: partes.join(' · ') });
+/**
+ * La respuesta a `registro` (13.7): `{ok: true, filas}` o `{ok: false, mensaje, filas: []}`. Cada fila es la que escribe
+ * puerta/src/registro.ts: {t, persona, sistema, metodo, ruta, estado, bytes, ms, evento?, motivo?, regla?}. Todo se lee
+ * como texto; si la puerta no pudo leer el registro, `mensaje` sale como texto y no hay filas.
+ */
+export function leerRegistro(datos: unknown): { filas: FilaVista[]; mensaje: string | null } {
+  if (!esObj(datos) || !Array.isArray(datos.filas) || typeof datos.ok !== 'boolean') throw new ErrorPanel(NO_ENTIENDE_RESPUESTA);
+  if (!datos.ok) {
+    return { filas: [], mensaje: typeof datos.mensaje === 'string' && datos.mensaje !== '' ? neutralizar(datos.mensaje).slice(0, 200) : NO_ENTIENDE_RESPUESTA };
   }
-  return salida;
+  const salida: FilaVista[] = [];
+  for (const f of datos.filas.slice(0, MAX_FILAS_REGISTRO)) {
+    if (!esObj(f)) continue;
+    // `estado` 0 es el de las filas de evento (entrada, salida...): no dice nada
+    const estado = f.estado === 0 ? '' : f.estado;
+    const partes = [f.evento, f.metodo, f.ruta, estado, f.motivo, f.regla].map((p) => corto(p)).filter((p) => p !== '');
+    salida.push({ hora: horaDeFila(f.t), persona: corto(f.persona, 64), sistema: corto(f.sistema, 64), detalle: partes.join(' · ') });
+  }
+  return { filas: salida, mensaje: null };
 }
 
 // ---------- campos (Ensenar la entrada) ----------
@@ -266,7 +277,7 @@ export function idDeNombre(nombre: string, usados: string[]): string {
 
 export type SistemaNuevo = { alias: string; web: Record<string, unknown>; sistema: SistemaGuardado };
 
-/** Valida el formulario de «Agregar un sistema» y arma las dos cosas: la credencial web y el sistema. */
+/** Valida el formulario de "Agregar un sistema" y arma las dos cosas: la credencial web y el sistema. */
 export function armarSistemaNuevo(f: FormSistema, existentes: Array<{ id: string; alias?: string }>): SistemaNuevo {
   const nombre = f.nombre.trim();
   if (nombre.length < 1 || nombre.length > 64) throw new ErrorPanel('Escribe un nombre de 1 a 64 caracteres.');
@@ -349,7 +360,7 @@ export function pedirAprobacion(tel: ConPanel, tipo: 'persona' | 'sistema' | 'jo
   return tel.pedirPanel('pedir', { tipo, detalle }, { esperaMs: ESPERA_APROBACION_MS });
 }
 
-/** «Ensenar la entrada»: el sistema con la receta que el dueno eligio de la lista de campos. */
+/** "Ensenar la entrada": el sistema con la receta que el dueno eligio de la lista de campos. */
 export function sistemaConReceta(s: SistemaVista, r: Receta): SistemaGuardado {
   const { salud: _salud, ...resto } = s;
   return { ...resto, receta: r };

@@ -41,6 +41,13 @@ function sistemaDe(id: string, nombre: string, extra: Record<string, unknown> = 
   };
 }
 
+async function dejarSolicitud(agente: Awaited<ReturnType<typeof emparejados>>['agente'], j: Record<string, unknown>): Promise<void> {
+  const creada = Date.now();
+  const s: Solicitud = { id: azar(16), tipo: 'permiso' as TipoSolicitud, detalle: JSON.stringify({ alias: 'a', tipo: 'mysql', destino: 'd' }), quien: 'mcp@vps1', pkEfimera: new Uint8Array(0), creada, vence: creada + 300_000 };
+  const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo('solicitud'), vacio, codificarSolicitud(s));
+  await agente.dejar(j.buzonTel as string, { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) });
+}
+
 describe('pedirPanel contra el relevo real y un agente simulado', () => {
   it('firma con la llave de lectura, sella para el agente y devuelve los datos del r-panel con su ts', async () => {
     const { agente, tel, j, cred } = await emparejados(base);
@@ -103,6 +110,77 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
     await ag.responder({ t: 'r-panel', ts: m2.ts, ok: true, datos: JSON.parse(m2.cuerpo).op });
     await ag.responder({ t: 'r-panel', ts: m1.ts, ok: true, datos: JSON.parse(m1.cuerpo).op });
     expect([await a, await b]).toEqual(['resumen', 'registro']);
+  });
+
+  it('lo que llega al buzon mientras se espera el r-panel (solicitud, aviso) se entrega a la app, y el pedido sigue', async () => {
+    const { agente, tel, j } = await emparejados(base);
+    const ag = panelDelAgente(agente, j);
+    const eventos: Array<{ t: string }> = [];
+    tel.alRecibirEventos((ev) => void eventos.push(...ev));
+    const p = tel.pedirPanel('resumen');
+    const m = await ag.esperar();
+    const hora = new Date().toISOString();
+    await ag.aviso({ t: 'aviso', clase: 'ritmo', persona: 'Ana', sistema: 'Panel', hora });
+    await dejarSolicitud(agente, j);
+    await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: RESUMEN });
+    expect(await p).toEqual(RESUMEN);
+    expect(eventos.map((e) => e.t).sort()).toEqual(['aviso', 'solicitud']);
+    expect(await tel.avisosPuerta()).toHaveLength(1);
+    expect(await tel.solicitudes()).toHaveLength(1);
+    // lo que llego despues de resolver lo lee la lectura normal, no se perdio nada
+    expect(await tel.recibir(0)).toEqual([]);
+  });
+
+  it('un fallo de red en la lectura no aborta un pedido ya enviado: se reintenta y llega el r-panel', async () => {
+    let lecturas = 0;
+    let activo = false;
+    const fallando: typeof fetch = (url, init) => {
+      if (activo && (init?.method ?? 'GET') === 'GET' && String(url).includes('/mensajes') && ++lecturas <= 2) return Promise.reject(new TypeError('red caida'));
+      return fetch(url, init);
+    };
+    const { agente, tel, j } = await emparejados(base, { fetch: fallando });
+    const ag = panelDelAgente(agente, j);
+    activo = true;
+    const p = tel.pedirPanel('resumen');
+    const m = await ag.esperar();
+    await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: ['tras el fallo'] });
+    expect(await p).toEqual(['tras el fallo']);
+    expect(lecturas).toBeGreaterThan(2);
+  });
+
+  it('al resolver o vencer no queda ninguna lectura del buzon corriendo', async () => {
+    let vivas = 0;
+    let abiertas = 0;
+    const espia: typeof fetch = (url, init) => {
+      if ((init?.method ?? 'GET') !== 'GET' || !String(url).includes('/mensajes')) return fetch(url, init);
+      vivas++;
+      abiertas++;
+      return fetch(url, init).finally(() => void vivas--);
+    };
+    const { agente, tel, j } = await emparejados(base, { fetch: espia, esperaPanelMs: 1500 });
+    const ag = panelDelAgente(agente, j);
+    const p = tel.pedirPanel('resumen');
+    const m = await ag.esperar();
+    await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: 1 });
+    await p;
+    expect(abiertas).toBeGreaterThan(0);
+    expect(vivas).toBe(0);
+    // y al vencer
+    await expect(tel.pedirPanel('resumen')).rejects.toThrow('El servidor no respondió');
+    expect(vivas).toBe(0);
+  });
+
+  it('un r-panel sin datos o de forma inesperada es un error legible, no una espera hasta el plazo', async () => {
+    const { agente, tel, j } = await emparejados(base);
+    const ag = panelDelAgente(agente, j);
+    for (const raro of [{ t: 'r-panel', ok: true }, { t: 'r-panel', ok: true, datos: 1, extra: 1 }, { t: 'r-panel', ok: false }]) {
+      const p = tel.pedirPanel('resumen');
+      const m = await ag.esperar();
+      await ag.responder({ ...raro, ts: m.ts });
+      const e = await p.catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ErrorTelefono);
+      expect((e as Error).message).toBe('El servidor contestó algo que este teléfono no entiende');
+    }
   });
 
   it('un cuerpo con «op» propio o demasiado grande se rechaza antes de sellar', async () => {
@@ -293,16 +371,21 @@ describe('lo que manda el agente se lee con cuidado', () => {
     await expect(PN.cargarResumen({ ...tel, pedirPanel: async () => 5 })).rejects.toThrow('no entiende');
   });
 
-  it('el registro: ultimas 50 filas, todo como texto neutralizado, con las dos formas de respuesta', () => {
-    const fila = (i: number) => ({ t: '2026-12-17T10:00:00.000Z', persona: `Ana\u202E${i}`, sistema: 'Panel', metodo: 'GET', ruta: '/a', estado: 200, evento: i === 0 ? 'entrada' : undefined, motivo: 'ok' });
+  it('el registro: la forma real de la puerta ({ok, filas}), 50 filas, todo como texto neutralizado, y su mensaje si no pudo leer', () => {
+    const fila = (i: number) => ({ t: '2026-12-17T10:00:00.000Z', persona: `Ana\u202E${i}`, sistema: 'panel', metodo: 'GET', ruta: '/a', estado: 200, bytes: 10, ms: 3, regla: i === 0 ? 'sensible' : undefined });
     const filas = Array.from({ length: 80 }, (_, i) => fila(i));
-    const a = PN.leerRegistro({ filas });
-    const b = PN.leerRegistro(filas);
-    expect(a).toHaveLength(50);
-    expect(b).toEqual(a);
-    expect(a[0]!.persona).toBe('Ana\uFFFD0');
-    expect(a[0]!.detalle).toBe('entrada · GET · /a · 200 · ok');
+    const a = PN.leerRegistro({ ok: true, filas });
+    expect(a.mensaje).toBeNull();
+    expect(a.filas).toHaveLength(50);
+    expect(a.filas[0]!.persona).toBe('Ana\uFFFD0');
+    expect(a.filas[0]!.detalle).toBe('GET · /a · 200 · sensible');
+    // una fila de evento: estado 0 y metodo/ruta vacios no meten ruido
+    const ev = PN.leerRegistro({ ok: true, filas: [{ t: '2026-12-17T10:00:00.000Z', persona: 'p', sistema: 's', metodo: '', ruta: '', estado: 0, bytes: 0, ms: 5, evento: 'entrada', motivo: 'rechazada' }] });
+    expect(ev.filas[0]!.detalle).toBe('entrada · rechazada');
+    expect(PN.leerRegistro({ ok: false, mensaje: 'No se pudo leer el registro de la puerta.\u202E', filas: [] })).toEqual({ filas: [], mensaje: 'No se pudo leer el registro de la puerta.\uFFFD' });
     expect(() => PN.leerRegistro('nada')).toThrow('no entiende');
+    expect(() => PN.leerRegistro([fila(1)])).toThrow('no entiende');
+    expect(() => PN.leerRegistro({ ok: true })).toThrow('no entiende');
   });
 
   it('los campos: se descarta un selector con caracteres enganosos y un mensaje de la puerta sale como texto', () => {
@@ -438,7 +521,7 @@ describe('pantallas del panel', () => {
     })!;
     const equipo = ena(PP.pantallaEquipo({ resumen, mensaje: null, cache: null, alInvitar: async () => undefined, alAbrirPersona: () => undefined, alCortar: async () => undefined, alVolver: () => undefined }));
     const sistemas = ena(PP.pantallaSistemas({ resumen, mensaje: null, alAgregar: () => undefined, alProbar: async () => undefined, alEnsenar: async () => undefined, alQuitar: async () => undefined, alVolver: () => undefined }));
-    const reg = ena(PP.pantallaRegistro({ resumen, mensaje: null, filas: PN.leerRegistro([{ t: 1, persona: feo, ruta: feo }]), persona: '', sistema: '', alFiltrar: async () => undefined, alVolver: () => undefined }));
+    const reg = ena(PP.pantallaRegistro({ resumen, mensaje: null, filas: PN.leerRegistro({ ok: true, filas: [{ t: 1, persona: feo, ruta: feo }] }).filas, persona: '', sistema: '', alFiltrar: async () => undefined, alVolver: () => undefined }));
     const avisos = ena(PP.seccionAvisos({ avisos: [{ clase: 'ritmo', persona: feo, sistema: feo, hora: new Date().toISOString(), recibido: 1 }], alDescartar: async () => undefined })!);
     for (const r of [equipo, sistemas, reg, avisos]) {
       expect(todos(r).filter((e) => e.tag === 'img' || e.tag === 'script')).toEqual([]);
@@ -455,8 +538,27 @@ describe('pantallas del panel', () => {
     }));
     expect(raiz.textContent).toContain('La bóveda está bloqueada');
     await botonCon(raiz, 'Cortar ahora')!.click();
+    expect(cortes).toEqual([]);
+    expect(raiz.textContent).toContain('¿Cortar a Ana ahora?');
+    await botonCon(raiz, 'Cortar')!.click();
     expect(cortes).toEqual(['AAAAAAAAAAA']);
     expect(botonCon(raiz, 'Invitar a alguien')).toBeUndefined();
+  }));
+
+  it('«Cortar ahora» pide una confirmacion de un toque (Cortar / Cancelar), sin huella, tambien en la persona', conDom(async () => {
+    const resumen = PN.leerResumen(RESUMEN)!;
+    const cortes: number[] = [];
+    const raiz = ena(PP.pantallaPersona({ p: resumen.personas[0]!, sistemas: resumen.sistemas, alGuardar: async () => undefined, alCortar: async () => void cortes.push(1), alQuitar: async () => undefined, alVolver: () => undefined }));
+    await botonCon(raiz, 'Cortar ahora')!.click();
+    expect(cortes).toEqual([]);
+    expect(raiz.textContent).toContain('¿Cortar a Ana ahora?');
+    expect(botonCon(raiz, 'Cortar ahora')).toBeUndefined();
+    await botonCon(raiz, 'Cancelar')!.click();
+    expect(cortes).toEqual([]);
+    expect(raiz.textContent).not.toContain('¿Cortar a');
+    await botonCon(raiz, 'Cortar ahora')!.click();
+    await botonCon(raiz, 'Cortar')!.click();
+    expect(cortes).toEqual([1]);
   }));
 
   it('invitar: muestra el enlace y «Compartir» (navigator.share) o, si no hay, «Copiar»', conDom(async () => {
@@ -503,6 +605,35 @@ describe('pantallas del panel', () => {
     expect(recetas).toEqual([{ usuario: '#u', clave: '#c', boton: '#b', totp: null }]);
     expect(PN.sistemaConReceta(sistema, recetas[0]!)).toMatchObject({ id: 'panel', receta: recetas[0] });
     expect(PN.sistemaConReceta(sistema, recetas[0]!)).not.toHaveProperty('salud');
+  }));
+
+  it('ensenar la entrada: usuario, clave y TOTP no pueden ser el mismo campo (se valida antes de enviar)', conDom(async () => {
+    const campos = PN.leerCampos({ ok: true, campos: [{ selector: '#u', clase: 'texto', etiqueta: 'Usuario' }, { selector: '#t', clase: 'texto', etiqueta: 'Codigo' }, { selector: '#c', clase: 'clave', etiqueta: 'Clave' }, { selector: '#b', clase: 'boton', etiqueta: 'Entrar' }] });
+    const sistema = PN.leerResumen(RESUMEN)!.sistemas[0]!;
+    const recetas: PN.Receta[] = [];
+    const raiz = ena(PP.pantallaEnsenar({ sistema, campos, alElegir: async (r) => void recetas.push(r), alVolver: () => undefined }));
+    conClase(raiz, 'campo-usuario').value = '#u';
+    conClase(raiz, 'campo-clave').value = '#c';
+    conClase(raiz, 'campo-boton').value = '#b';
+    conClase(raiz, 'campo-totp').value = '#u';
+    await botonCon(raiz, 'Guardar la entrada')!.click();
+    expect(recetas).toEqual([]);
+    expect(conClase(raiz, 'alerta').textContent).toContain('tienen que ser campos distintos');
+    conClase(raiz, 'campo-totp').value = '#t';
+    await botonCon(raiz, 'Guardar la entrada')!.click();
+    expect(recetas).toEqual([{ usuario: '#u', clave: '#c', boton: '#b', totp: '#t' }]);
+  }));
+
+  it('un formulario a medio escribir se nota (input o change) y deja de notarse al limpiar: la app no lo repinta', conDom(async () => {
+    const raiz = new Elemento('div');
+    const v = P.vigilarEdicion(raiz as unknown as HTMLElement);
+    expect(v.editado()).toBe(false);
+    for (const f of raiz.oyentes.input ?? []) f();
+    expect(v.editado()).toBe(true);
+    v.limpiar();
+    expect(v.editado()).toBe(false);
+    for (const f of raiz.oyentes.change ?? []) f();
+    expect(v.editado()).toBe(true);
   }));
 
   it('hoy: muestra la jornada vigente y da el permiso con los sistemas elegidos', conDom(async () => {
