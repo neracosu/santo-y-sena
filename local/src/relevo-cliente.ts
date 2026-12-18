@@ -129,6 +129,25 @@ export function bytesFirmaRelevo(metodo: string, ruta: string, ts: number, cuerp
 
 const MARGEN_SONDEO_MS = 15_000;
 const LIMITE_PEDIDO_MS = 15_000;
+/**
+ * Esperas entre reintentos cuando el relevo rechaza un deposito por tope (429): el agente comparte el tope de 30
+ * depositos por minuto y por IP del relevo. Cuatro reintentos, 65 s en total: pasa una ventana de un minuto.
+ */
+export const REINTENTOS_TOPE_MS: readonly number[] = [5_000, 10_000, 20_000, 30_000];
+
+const dormir = (ms: number, senal?: AbortSignal): Promise<void> =>
+  new Promise((res, rej) => {
+    if (senal?.aborted) return rej(senal.reason);
+    const t = setTimeout(() => {
+      senal?.removeEventListener('abort', alAbortar);
+      res();
+    }, ms);
+    const alAbortar = (): void => {
+      clearTimeout(t);
+      rej(senal!.reason);
+    };
+    senal?.addEventListener('abort', alAbortar, { once: true });
+  });
 
 export class ClienteRelevo {
   private ultimoTs = 0;
@@ -138,6 +157,7 @@ export class ClienteRelevo {
     url: string,
     private readonly ident: Dispositivo,
     private readonly reloj: () => number = Date.now,
+    private readonly reintentosTope: readonly number[] = REINTENTOS_TOPE_MS,
   ) {
     this.url = url.replace(/\/+$/, '');
   }
@@ -184,17 +204,31 @@ export class ClienteRelevo {
     if (r.status !== 201) throw new ErrorRelevo(r.status);
   }
 
-  /** Deja un mensaje en el buzon de otro (no lleva firma). */
+  /**
+   * Deja un mensaje en el buzon de otro (no lleva firma). Si el relevo lo rechaza por tope (429), reintenta con espera
+   * creciente (`REINTENTOS_TOPE_MS`) en vez de perderlo; si al final no pudo, deja una linea fija en el registro del
+   * servicio (nunca el buzon ni el mensaje) y lanza como siempre.
+   */
   async mandar(buzon: string, cuerpo: object, senal?: AbortSignal): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(buzon)) throw new ErrorRelevo(400);
-    const r = await this.pedido(
-      `/api/buzon/${buzon}/mensajes`,
-      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cuerpo }) },
-      LIMITE_PEDIDO_MS,
-      senal,
-    );
-    await r.body?.cancel();
-    if (r.status !== 202) throw new ErrorRelevo(r.status);
+    const texto = JSON.stringify({ cuerpo });
+    for (let intento = 0; ; intento++) {
+      const r = await this.pedido(
+        `/api/buzon/${buzon}/mensajes`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: texto },
+        LIMITE_PEDIDO_MS,
+        senal,
+      );
+      await r.body?.cancel();
+      if (r.status === 202) return;
+      if (r.status !== 429) throw new ErrorRelevo(r.status);
+      const espera = this.reintentosTope[intento];
+      if (espera === undefined) {
+        console.error('agente: el relevo rechazó un mensaje por tope y no se pudo entregar tras reintentar');
+        throw new ErrorRelevo(r.status);
+      }
+      await dormir(espera, senal);
+    }
   }
 
   /** Sondeo largo del buzon propio: hasta `esperaS` segundos si no hay nada. Devuelve los cuerpos en orden. */

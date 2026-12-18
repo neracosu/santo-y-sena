@@ -21,6 +21,8 @@ export type Evento =
   | { t: 'probar'; n: string; idSistema: string };
 
 export type TipoPuerta = 'persona' | 'sistema' | 'jornada' | 'ruta-web';
+/** La clase de una ruta que espera al dueño: abrirla (sensible) o descargar de ella. */
+export type ClaseRuta = 'sensible' | 'descarga';
 
 export const MAX_PERSONAS = 64;
 export const MAX_SISTEMAS = 32;
@@ -99,7 +101,7 @@ export function objetivoDe(tipo: TipoPuerta | 'desbloquear', d: Record<string, u
   else if (tipo === 'persona' || (tipo === 'sistema' && d.accion === 'quitar')) o = String(d.id ?? '');
   else if (tipo === 'sistema') o = String((d.sistema as { id?: unknown } | undefined)?.id ?? '');
   else if (tipo === 'jornada') o = Array.isArray(d.sistemas) ? d.sistemas.join(',') : '';
-  else if (tipo === 'ruta-web') o = [d.idPersona, d.idSistema, d.metodo, d.ruta].join(':');
+  else if (tipo === 'ruta-web') o = [d.idPersona, d.idSistema, d.metodo, d.ruta, d.clase].join(':');
   else if (tipo === 'desbloquear') o = Array.isArray(d.jornada) ? d.jornada.join(',') : '';
   return `puerta:${tipo}:${o === '' ? '-' : o}`.slice(0, 200);
 }
@@ -193,26 +195,35 @@ export class Autoridad {
     return { ids: [...this.cortadas], todas: this.ilegible };
   }
 
-  /** Corta a una persona: no cuesta huella. Persiste y avisa a la puerta. */
-  async cortar(idPersona: string): Promise<void> {
+  /**
+   * Corta a una persona: no cuesta huella. Persiste y avisa a la puerta. Con cortadas.json ilegible (Ruling 49) no se
+   * reescribe ni se baja la bandera: todos siguen cortados, y `todas` lo dice. Bajar privilegios nunca devuelve el
+   * acceso a nadie: eso solo lo hace un `cambiar` aprobado con huella.
+   */
+  async cortar(idPersona: string): Promise<{ todas: boolean }> {
     const nuevas = new Set(this.cortadas).add(idPersona);
     // en memoria queda cortada aunque el disco falle
     this.cortadas = nuevas;
+    if (this.ilegible) {
+      this.emitir({ t: 'cortar', idPersona });
+      return { todas: true };
+    }
     await this.escribirCortadas(nuevas);
-    this.ilegible = false;
     this.emitir({ t: 'cortar', idPersona });
+    return { todas: false };
   }
 
   private escribirCortadas(set: Set<string>): Promise<void> {
     return escribirAtomico600(this.o.rutaCortadas, new TextEncoder().encode(JSON.stringify([...set]) + '\n'));
   }
 
-  private static claveRuta(idPersona: string, idSistema: string, metodo: string, ruta: string): string {
-    return JSON.stringify([idPersona, idSistema, metodo, ruta]);
+  // la clase va en la llave: una aprobacion de abrir (sensible) no sirve para descargar ni al reves (13.2)
+  private static claveRuta(idPersona: string, idSistema: string, metodo: string, ruta: string, clase: ClaseRuta): string {
+    return JSON.stringify([idPersona, idSistema, metodo, ruta, clase]);
   }
 
-  rutaPermitida(idPersona: string, idSistema: string, metodo: string, ruta: string): boolean {
-    const k = Autoridad.claveRuta(idPersona, idSistema, metodo, ruta);
+  rutaPermitida(idPersona: string, idSistema: string, metodo: string, ruta: string, clase: ClaseRuta): boolean {
+    const k = Autoridad.claveRuta(idPersona, idSistema, metodo, ruta, clase);
     const r = this.rutas.get(k);
     if (r === undefined) return false;
     if (this.o.reloj() >= r.vence) {
@@ -279,7 +290,7 @@ export class Autoridad {
           const idS = detalle.idSistema as string;
           if (!(c.personas ?? []).some((p) => p.id === idP)) return `No existe la persona «${detalle.persona as string}»`;
           if (!(c.sistemas ?? []).some((s) => s.id === idS)) return `No existe el sistema «${detalle.sistema as string}»`;
-          this.rutas.set(Autoridad.claveRuta(idP, idS, detalle.metodo as string, detalle.ruta as string), {
+          this.rutas.set(Autoridad.claveRuta(idP, idS, detalle.metodo as string, detalle.ruta as string, detalle.clase as ClaseRuta), {
             vence: this.o.reloj() + VIGENCIA_RUTA_MS, idPersona: idP, idSistema: idS,
           });
           return true;
@@ -329,10 +340,13 @@ export class Autoridad {
     await this.o.guardar({ ...c, personas: lista }, c);
     const quitados = antes.sistemas.filter((x) => !nuevos.includes(x));
     this.soltarRutas((r) => r.idPersona === antes.id && quitados.includes(r.idSistema));
-    // levantar el corte (13.2): solo se olvida en memoria si el disco lo acepta; si no, sigue cortada (lado seguro)
+    // levantar el corte (13.2): solo se olvida en memoria si el disco lo acepta; si no, sigue cortada (lado seguro).
+    // Con cortadas.json ilegible (Ruling 49) el archivo nuevo deja cortadas a TODAS las demas personas conocidas: un
+    // archivo dañado nunca devuelve el acceso a quien no se nombro
     let falloCorte = false;
     if (this.ilegible || this.cortadas.has(antes.id)) {
       const resto = new Set(this.cortadas);
+      if (this.ilegible) for (const p of personas) resto.add(p.id);
       resto.delete(antes.id);
       try {
         try {

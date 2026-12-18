@@ -387,16 +387,18 @@ describe('jornada y rutas', () => {
     await A().aplicar('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '111111' }, ALTA(1));
     const [ana] = await A().personas();
     const d = { persona: 'Ana', idPersona: ana!.id, sistema: 'Sistema uno', idSistema: 'uno', metodo: 'POST', ruta: '/cpsess1/borrar', clase: 'sensible' };
-    expect(A().rutaPermitida(ana!.id, 'uno', 'POST', '/cpsess1/borrar')).toBe(false);
+    expect(A().rutaPermitida(ana!.id, 'uno', 'POST', '/cpsess1/borrar', 'sensible')).toBe(false);
     expect((await ciclo('ruta-web', d)).res.ok).toBe(true);
     const t0 = ahora - (ENTRE_ALIAS_MS + 1); // el ciclo avanzo el reloj despues de aprobar
-    const val = () => A().rutaPermitida(ana!.id, 'uno', 'POST', '/cpsess1/borrar');
+    const val = () => A().rutaPermitida(ana!.id, 'uno', 'POST', '/cpsess1/borrar', 'sensible');
     expect(val()).toBe(true);
     ahora = t0 + 600_000 - 1;
     expect(val()).toBe(true);
     // otra combinacion no pasa
-    expect(A().rutaPermitida(ana!.id, 'uno', 'GET', '/cpsess1/borrar')).toBe(false);
-    expect(A().rutaPermitida(ana!.id, 'uno', 'POST', '/otra')).toBe(false);
+    expect(A().rutaPermitida(ana!.id, 'uno', 'GET', '/cpsess1/borrar', 'sensible')).toBe(false);
+    expect(A().rutaPermitida(ana!.id, 'uno', 'POST', '/otra', 'sensible')).toBe(false);
+    // aprobar abrir no sirve para descargar (la clase va en la llave)
+    expect(A().rutaPermitida(ana!.id, 'uno', 'POST', '/cpsess1/borrar', 'descarga')).toBe(false);
     ahora = t0 + 600_000;
     expect(val()).toBe(false);
     // y bloquear la borra aunque no haya vencido
@@ -437,7 +439,7 @@ describe('rechazos y detalle invalido', () => {
     expect(res.ok).toBe(false);
     expect(await contenido()).toEqual(antes);
     expect(A().jornada()).toEqual([]);
-    expect(A().rutaPermitida(ana!.id, 'uno', 'GET', '/x')).toBe(false);
+    expect(A().rutaPermitida(ana!.id, 'uno', 'GET', '/x', 'descarga')).toBe(false);
     expect(eventos).toEqual([]);
   });
 
@@ -518,7 +520,7 @@ describe('lo mostrado es lo aplicado', () => {
     const d = { persona: 'Ana', idPersona: ana.id, sistema: 'Sistema uno', idSistema: 'uno', metodo: 'GET', ruta: '/x', clase: 'descarga', [campo]: nombre };
     expect(await agente!.solicitarPuerta({ tipo: 'ruta-web', detalle: d, quien: 'panel@Prueba' })).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
     expect(await A().aplicar('ruta-web', d)).toBe('La solicitud no es válida.');
-    expect(A().rutaPermitida(ana.id, 'uno', 'GET', '/x')).toBe(false);
+    expect(A().rutaPermitida(ana.id, 'uno', 'GET', '/x', 'descarga')).toBe(false);
   });
 
   it('confirmar sin datos se rechaza antes del telefono y no cambia nada', async () => {
@@ -566,10 +568,10 @@ describe('reemplazo de sistema, rutas y cortes', () => {
     await A().aplicar('ruta-web', ruta(p1));
     await A().aplicar('ruta-web', ruta(p2));
     expect(await A().aplicar('persona', { accion: 'quitar', id: p1!.id, nombre: 'P1' })).toBe(true);
-    expect(A().rutaPermitida(p1!.id, 'uno', 'GET', '/x')).toBe(false);
-    expect(A().rutaPermitida(p2!.id, 'uno', 'GET', '/x')).toBe(true);
+    expect(A().rutaPermitida(p1!.id, 'uno', 'GET', '/x', 'descarga')).toBe(false);
+    expect(A().rutaPermitida(p2!.id, 'uno', 'GET', '/x', 'descarga')).toBe(true);
     expect(await A().aplicar('sistema', { accion: 'quitar', id: 'uno', nombre: 'Sistema uno' })).toBe(true);
-    expect(A().rutaPermitida(p2!.id, 'uno', 'GET', '/x')).toBe(false);
+    expect(A().rutaPermitida(p2!.id, 'uno', 'GET', '/x', 'descarga')).toBe(false);
   });
 
   it('cortadas.json corrupto o ilegible: todos cortados hasta reescribirlo; sin archivo: nadie', async () => {
@@ -578,20 +580,34 @@ describe('reemplazo de sistema, rutas y cortes', () => {
     await reiniciar({ abrir: false });
     expect(A().cortada('AAAAAAAAAAA')).toBe(true);
     expect(A().cortada('ZZZZZZZZZZZ')).toBe(true);
-    await A().cortar('BBBBBBBBBBB');
-    expect(A().cortada('AAAAAAAAAAA')).toBe(false);
+    // cortar a alguien no devuelve el acceso a los demas (Ruling 49): la bandera sigue, el archivo no se toca y lo dice
+    eventos.length = 0;
+    agente!.alEventoPuerta((e) => eventos.push(e));
+    expect(await A().cortar('BBBBBBBBBBB')).toEqual({ todas: true });
+    expect(eventos).toEqual([{ t: 'cortar', idPersona: 'BBBBBBBBBBB' }]);
+    expect(A().cortada('AAAAAAAAAAA')).toBe(true);
     expect(A().cortada('BBBBBBBBBBB')).toBe(true);
+    expect(A().listaCortadas().todas).toBe(true);
+    expect(readFileSync(join(dir, 'cortadas.json'), 'utf8')).toBe('{no es json');
   });
 
-  it('cambiar levanta el corte aun con el archivo ilegible', async () => {
+  it('cambiar levanta el corte aun con el archivo ilegible, solo a esa persona: las demas conocidas quedan cortadas', async () => {
     await A().aplicar('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '111111' }, ALTA(1));
-    const [ana] = await A().personas();
+    await A().aplicar('persona', { accion: 'confirmar', nombre: 'Beto', codigo: '111111' }, ALTA(2));
+    const [ana, beto] = await A().personas();
     await agente!.cerrar();
     writeFileSync(join(dir, 'cortadas.json'), '[1,2', { mode: 0o600 });
     await crearAgente();
     expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
     expect(A().cortada(ana!.id)).toBe(true);
     expect(await A().aplicar('persona', { accion: 'cambiar', id: ana!.id, nombre: 'Ana', sistemas: [], horario: null, maxMinutos: null })).toBe(true);
+    expect(A().cortada(ana!.id)).toBe(false);
+    expect(A().cortada(beto!.id)).toBe(true);
+    expect(A().listaCortadas()).toEqual({ ids: [beto!.id], todas: false });
+    expect(JSON.parse(readFileSync(join(dir, 'cortadas.json'), 'utf8'))).toEqual([beto!.id]);
+    // y sigue asi tras reiniciar
+    await reiniciar({ abrir: false });
+    expect(A().cortada(beto!.id)).toBe(true);
     expect(A().cortada(ana!.id)).toBe(false);
   });
 

@@ -21,6 +21,7 @@ import {
   type Entrada,
   type Contenido,
   type Tipo,
+  type SistemaGuardado,
 } from './boveda.js';
 import { ESPERANDO_TELEFONO, lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
@@ -467,6 +468,8 @@ export class Agente {
       },
       avisar: (a) => this.panel.aviso(a),
       alCambiarEscucha: () => {
+        // con la puerta escuchando y telefonos emparejados se escucha el buzon aunque la boveda este bloqueada (13.3)
+        this.telefonos();
         this.asegurarEscucha();
         this.soltarEscucha();
       },
@@ -487,7 +490,8 @@ export class Agente {
       },
       autoridad: this.puerta,
       puerta: this.servicioPuerta,
-      solicitar: (p) => this.solicitarPuerta(p),
+      // lo pedido desde el panel espera lo que dice el telefono (la solicitud vive 5 minutos)
+      solicitar: (p) => this.solicitarPuerta({ ...p, esperaMs: VIGENCIA_LOCAL_MS }),
       agregarWeb: (entrada, quien) => this.agregarWebDelPanel(entrada, quien),
       anotar: (f) => this.anotarAprobacion(f),
     });
@@ -528,6 +532,8 @@ export class Agente {
       }
     }
     this.servidor = srv;
+    // la cuenta de telefonos nace en 0: sin leerla, tras un reinicio con la boveda bloqueada el buzon no se escucharia
+    this.telefonos();
     this.temporizador = setInterval(() => {
       this.revisar();
       // la prueba diaria de la entrada de cada sistema (13.3)
@@ -895,7 +901,7 @@ export class Agente {
    * Agrega una entrada sin frase, con la DK en memoria. Solo con la boveda desbloqueada.
    * No es una operacion del socket: la llama el agente tras una aprobacion en el telefono.
    */
-  agregarAprobado(entrada: Entrada, generacion = this.generacion): Promise<Respuesta> {
+  agregarAprobado(entrada: Entrada, generacion = this.generacion, reemplazarWeb = false): Promise<Respuesta> {
     return this.enSerie(async () => {
       this.revisar();
       if (!this.entradas || !this.dk || generacion !== this.generacion) return falla(MENSAJE_BLOQUEADA);
@@ -912,17 +918,21 @@ export class Agente {
         }
         // si se bloqueo mientras se leia, no se guarda en una boveda que la persona cerro
         if (generacion !== this.generacion) return falla(BLOQUEADA_A_MITAD);
-        return await this.guardarNueva(dk, contenido, v.data as Entrada);
+        return await this.guardarNueva(dk, contenido, v.data as Entrada, reemplazarWeb);
       } finally {
         dk.fill(0);
       }
     });
   }
 
-  // Agrega la entrada al contenido leido, guarda con DK y, si esta desbloqueada, la suma a memoria.
-  private async guardarNueva(dk: Uint8Array, c: Contenido, entrada: Entrada): Promise<Respuesta> {
-    if (c.entradas.some((e) => e.alias === entrada.alias)) {
-      return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
+  // Agrega la entrada al contenido leido, guarda con DK y, si esta desbloqueada, la suma a memoria. Con `reemplazarWeb`
+  // (lo aprobado lo decia) una credencial web del mismo alias que ningun sistema usa se reemplaza; se vuelve a mirar aqui.
+  private async guardarNueva(dk: Uint8Array, c: Contenido, entrada: Entrada, reemplazarWeb = false): Promise<Respuesta> {
+    const i = c.entradas.findIndex((e) => e.alias === entrada.alias);
+    if (i >= 0) {
+      const libre = reemplazarWeb && entrada.tipo === 'web' && c.entradas[i]!.tipo === 'web' && !(c.sistemas ?? []).some((x) => x.alias === entrada.alias);
+      if (!libre) return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
+      c.entradas.splice(i, 1);
     }
     c.entradas.push(entrada);
     try {
@@ -931,11 +941,45 @@ export class Agente {
       return falla('No se pudo guardar la bóveda.');
     }
     if (this.entradas) {
+      this.olvidarDeMemoria(entrada.alias);
       this.entradas.push(this.aMemoria(entrada));
       this.ultimoUso = this.ahora();
       this.permisos.delete(entrada.alias);
     }
     return ok();
+  }
+
+  // Saca de memoria una credencial (con su secreto en cero), si estaba.
+  private olvidarDeMemoria(alias: string): void {
+    if (!this.entradas) return;
+    const j = this.entradas.findIndex((e) => e.alias === alias);
+    if (j < 0) return;
+    this.abortarUsos(alias);
+    this.entradas[j]!.secreto.fill(0);
+    this.entradas.splice(j, 1);
+  }
+
+  /**
+   * Tras quitar un sistema (aprobado): quita su credencial web si ningun otro sistema la usa (Ruling 50). Corre dentro
+   * de la serie de quien lo llama. Un fallo no deshace lo aprobado: la credencial queda y se puede reemplazar despues.
+   */
+  private async quitarWebSinUso(alias: string, generacion: number): Promise<void> {
+    if (!this.dk || generacion !== this.generacion) return;
+    const dk = this.dk.slice();
+    try {
+      const c = await abrirConDk(this.r.boveda, dk);
+      if (generacion !== this.generacion) return;
+      const i = c.entradas.findIndex((e) => e.alias === alias);
+      if (i < 0 || c.entradas[i]!.tipo !== 'web' || (c.sistemas ?? []).some((x) => x.alias === alias)) return;
+      c.entradas.splice(i, 1);
+      await guardarConDk(this.r.boveda, dk, c);
+      if (this.permisos.delete(alias)) this.avisarEstado();
+      this.olvidarDeMemoria(alias);
+    } catch {
+      console.error('agente: no se pudo quitar la credencial del sistema quitado');
+    } finally {
+      dk.fill(0);
+    }
   }
 
   private async quitar(frase: string, alias: string): Promise<Respuesta> {
@@ -1393,7 +1437,8 @@ export class Agente {
         return true;
       }
       case 'agregar': {
-        const r = await this.agregarAprobado(v.datos as Entrada, generacion);
+        // lo aprobado manda: solo reemplaza si el detalle que vio el dueño lo decia
+        const r = await this.agregarAprobado(v.datos as Entrada, generacion, v.detalle.reemplaza === true);
         return r.ok ? true : r.mensaje;
       }
       case 'generar':
@@ -1405,8 +1450,15 @@ export class Agente {
         return this.enSerie(async () => {
           this.revisar();
           if (!this.entradas || !this.dk || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
+          // quitar un sistema quita tambien su credencial web si ningun otro sistema la usa (Ruling 50)
+          const quitado = v.tipo === 'sistema' && v.detalle.accion === 'quitar'
+            ? (await this.puerta.sistemas().catch((): SistemaGuardado[] => [])).find((x) => x.id === v.detalle.id)?.alias
+            : undefined;
           const r = await this.puerta.aplicar(v.tipo as TipoPuerta, v.detalle, v.datos);
-          if (r === true) this.ultimoUso = this.ahora();
+          if (r === true) {
+            this.ultimoUso = this.ahora();
+            if (quitado !== undefined) await this.quitarWebSinUso(quitado, generacion);
+          }
           return r;
         });
     }
@@ -1503,7 +1555,8 @@ export class Agente {
   async agregarWebDelPanel(entrada: Entrada, quien: string): Promise<Respuesta> {
     const v = zEntrada.safeParse(entrada);
     if (!v.success || v.data.tipo !== 'web') return falla(PEDIDO_INVALIDO);
-    return this.agregarConTelefono(v.data as Entrada, new AbortController().signal, () => {}, quien);
+    // desde el panel, una credencial web con el mismo alias que ningun sistema usa se puede reemplazar (Ruling 50)
+    return this.agregarConTelefono(v.data as Entrada, new AbortController().signal, () => {}, quien, true);
   }
 
   /** Invitaciones que esperan su alta, el dominio que declaro la puerta y si hay una conexion `puerta.escuchar` viva. */
@@ -1591,17 +1644,29 @@ export class Agente {
   }
 
   private async agregarConTelefono(
-    entrada: Entrada, senal: AbortSignal, avisar: () => void, quien: string = quienPide('cli'),
+    entrada: Entrada, senal: AbortSignal, avisar: () => void, quien: string = quienPide('cli'), reemplazarWeb = false,
   ): Promise<Respuesta> {
     this.revisar();
     if (!this.entradas || !this.dk) return falla('La bóveda está bloqueada; para guardar sin frase tiene que estar abierta.', 'bloqueada');
     if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
-    if (this.entradas.some((e) => e.alias === entrada.alias)) {
-      return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
+    let reemplaza = false;
+    const previa = this.entradas.find((e) => e.alias === entrada.alias);
+    if (previa) {
+      if (!reemplazarWeb) return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
+      let usada: boolean;
+      try {
+        usada = (await this.puerta.sistemas()).some((x) => x.alias === entrada.alias);
+      } catch {
+        return falla('No se pudo leer la bóveda.');
+      }
+      if (previa.tipo !== 'web' || entrada.tipo !== 'web' || usada) {
+        return falla(`Ya existe una credencial «${entrada.alias}» que está en uso; ponle otro nombre al sistema.`);
+      }
+      reemplaza = true;
     }
     avisar();
-    // nunca el valor de la credencial en el detalle (11.5)
-    const detalle = { alias: entrada.alias, tipo: entrada.tipo, destino: recortar(destino(entrada), TOPE_DESTINO) };
+    // nunca el valor de la credencial en el detalle (11.5); si reemplaza una web sin uso, el detalle lo dice
+    const detalle = { alias: entrada.alias, tipo: entrada.tipo, destino: recortar(destino(entrada), TOPE_DESTINO), ...(reemplaza ? { reemplaza: true } : {}) };
     // la persona esta en su terminal: espera lo que vive la solicitud
     const r = await this.aprob.pedir('agregar', detalle, quien, VIGENCIA_LOCAL_MS, senal, {
       alias: entrada.alias,

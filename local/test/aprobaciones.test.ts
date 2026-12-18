@@ -1027,6 +1027,58 @@ describe('CLI y MCP mientras se espera al telefono', () => {
   });
 });
 
+describe('cliente del relevo: tope de depositos (429)', () => {
+  const servidorCon = async (estados: number[]) => {
+    const { createServer } = await import('node:http');
+    const vistos: string[] = [];
+    const srv = createServer((req, res) => {
+      let b = '';
+      req.on('data', (t) => (b += t));
+      req.on('end', () => {
+        vistos.push(b);
+        res.writeHead(estados.shift() ?? 202);
+        res.end();
+      });
+    });
+    await new Promise<void>((res) => srv.listen(0, '127.0.0.1', () => res()));
+    return { url: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, vistos, cerrar: () => new Promise<void>((res) => srv.close(() => res())) };
+  };
+  const disp = { buzon: 'x', firma: { publica: new Uint8Array(32), privada: new Uint8Array(32) } } as never;
+
+  it('reintenta con espera creciente y entrega el mismo mensaje; los reintentos de produccion estan acotados', async () => {
+    const { ClienteRelevo, REINTENTOS_TOPE_MS } = await import('../src/relevo-cliente.js');
+    expect(REINTENTOS_TOPE_MS).toEqual([5_000, 10_000, 20_000, 30_000]);
+    const s = await servidorCon([429, 429]);
+    const t0 = Date.now();
+    await new ClienteRelevo(s.url, disp, Date.now, [30, 60, 90]).mandar('b', { t: 'r-panel', ct: 'x' });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(85);
+    expect(s.vistos).toHaveLength(3);
+    expect(new Set(s.vistos).size).toBe(1);
+    await s.cerrar();
+  });
+
+  it('agotados los reintentos lanza el 429 y deja una linea fija en el registro; otro error no se reintenta', async () => {
+    const { ClienteRelevo } = await import('../src/relevo-cliente.js');
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const s = await servidorCon([429, 429, 429]);
+      const e = await new ClienteRelevo(s.url, disp, Date.now, [10, 10]).mandar('b', { t: 'aviso' }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ErrorRelevo);
+      expect((e as ErrorRelevo).estado).toBe(429);
+      expect(s.vistos).toHaveLength(3);
+      expect(errores).toHaveBeenCalledWith('agente: el relevo rechazó un mensaje por tope y no se pudo entregar tras reintentar');
+      await s.cerrar();
+      const s2 = await servidorCon([404]);
+      const e2 = await new ClienteRelevo(s2.url, disp, Date.now, [10, 10]).mandar('b', { t: 'aviso' }).catch((x: unknown) => x);
+      expect((e2 as ErrorRelevo).estado).toBe(404);
+      expect(s2.vistos).toHaveLength(1);
+      await s2.cerrar();
+    } finally {
+      errores.mockRestore();
+    }
+  });
+});
+
 describe('cliente del relevo: si un envio sin respuesta pudo haber llegado', () => {
   it('conexion rechazada: no; cortada tras mandar el pedido: si', async () => {
     const { createServer } = await import('node:http');

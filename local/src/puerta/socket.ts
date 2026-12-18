@@ -607,7 +607,7 @@ export class ServicioPuerta {
     const p = r.personas.find((x) => x.id === q.idPersona);
     const s = r.sistemas.find((x) => x.id === q.idSistema);
     if (!p || !s || !p.sistemas.includes(s.id) || this.o.autoridad.cortada(p.id)) return rechazo('rechazada');
-    if (this.o.autoridad.rutaPermitida(p.id, s.id, q.metodo, q.ruta)) return ok({});
+    if (this.o.autoridad.rutaPermitida(p.id, s.id, q.metodo, q.ruta, q.clase)) return ok({});
     const res = await this.o.solicitar({
       tipo: 'ruta-web',
       detalle: { persona: p.nombre, idPersona: p.id, sistema: s.nombre, idSistema: s.id, metodo: q.metodo, ruta: q.ruta, clase: q.clase },

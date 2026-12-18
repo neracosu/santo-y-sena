@@ -30,6 +30,7 @@ export const VENTANA_AVISO_MS = 10 * 60_000;
 const MAX_AVISOS_VENTANA = 30;
 const MAX_EN_CURSO = 8;
 export const BOVEDA_BLOQUEADA = 'La bóveda está bloqueada';
+export const CORTADAS_ILEGIBLE = 'La lista de personas cortadas no se pudo leer: todas siguen cortadas hasta que cambies a cada una con tu huella.';
 const PEDIDO_INVALIDO = 'Pedido inválido';
 const SOLICITUD_INVALIDA = 'La solicitud no es válida.';
 
@@ -252,7 +253,10 @@ export class Panel {
       }
       case 'cortar':
         // bajar privilegios no cuesta huella; con la puerta apagada igual queda en cortadas.json
-        await this.o.autoridad.cortar(p.idPersona);
+        if ((await this.o.autoridad.cortar(p.idPersona)).todas) {
+          // cortadas.json ilegible: siguen todos cortados hasta que el dueño cambie a cada persona con su huella
+          return ok({ todasCortadas: true, mensaje: CORTADAS_ILEGIBLE });
+        }
         return ok();
       case 'campos':
         if (apuntaAEsteServidor(p.inicio)) return falla(SOLICITUD_INVALIDA);

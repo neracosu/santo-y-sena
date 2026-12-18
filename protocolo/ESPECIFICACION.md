@@ -890,7 +890,7 @@ valores:
 | `sistema` | `{"accion":"guardar","sistema":<SistemaGuardado>}` | crea o reemplaza por `id`; exige que `alias` exista y sea `web` |
 | `sistema` | `{"accion":"quitar","id","nombre"}` | borra el sistema y lo quita de toda persona |
 | `jornada` | `{"sistemas":["<idSistema>",…]}` | la puerta puede pedir la clave de esos sistemas **hasta que la bóveda se bloquee** |
-| `ruta-web` | `{"persona","idPersona","sistema","idSistema","metodo","ruta","clase":"sensible"\|"descarga"}` | esa combinación de (persona, sistema, método, ruta) pasa durante **10 minutos** |
+| `ruta-web` | `{"persona","idPersona","sistema","idSistema","metodo","ruta","clase":"sensible"\|"descarga"}` | esa combinación de (persona, sistema, método, ruta, clase) pasa durante **10 minutos**: una aprobación de abrir (`sensible`) no sirve para descargar ni al revés |
 
 - La solicitud `persona`/`confirmar` solo la crea el agente, al recibir un alta válida (§13.4). El `idInv`, el `credId`
   y el `spki` de esa alta **no van en `detalle`**: el agente los guarda como datos internos de la solicitud viva, en

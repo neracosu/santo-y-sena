@@ -1,20 +1,21 @@
 // El panel del dueño (13.3), los eventos hacia la puerta (13.7) y los avisos. Agente real con sus dos sockets,
 // relevo real en un puerto al azar, el telefono de la PWA en Node y la puerta como un oyente de puerta.escuchar.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, type Socket } from 'node:net';
 import { b64u } from '@santo-y-sena/nucleo/primitivas';
 import { bytesPanel as bytesPanelNucleo, leerEnlaceMiembro } from '@santo-y-sena/nucleo/puerta';
+import { VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
 import { leerEnlace } from '../../pwa/src/logica.js';
 import { p256Nueva } from '../../pwa/src/cripto.js';
 import type { Evento, Telefono } from '../../pwa/src/telefono.js';
 import { Agente, type Ejecutores } from '../src/agente.js';
-import { opcionesArgon, type Entrada, type Persona, type SistemaGuardado } from '../src/boveda.js';
+import { abrirConFrase, opcionesArgon, type Entrada, type Persona, type SistemaGuardado } from '../src/boveda.js';
 import { enviar, lineas, pedir, pedirPuerta, type Pedido, type PedidoPuerta, type Respuesta } from '../src/protocolo.js';
 import { leerRegistro } from '../src/registro.js';
-import { bytesPanel, TOPE_TEXTO_PANEL } from '../src/puerta/panel.js';
+import { bytesPanel, CORTADAS_ILEGIBLE, TOPE_TEXTO_PANEL } from '../src/puerta/panel.js';
 import { ESPERA_REGISTRO_MS, PERIODO_SALUD_MS } from '../src/puerta/socket.js';
 import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 import { panelDe } from './fijos/panel.js';
@@ -316,6 +317,17 @@ describe('invitar y pedir', () => {
     expect((await A().sistemas()).map((s) => s.id)).toEqual(['nuevo']);
   });
 
+  it('lo pedido desde el panel espera lo que dice el telefono (5 minutos), no la espera corta de las demas', async () => {
+    const ts = await panel.enviar({ op: 'pedir', tipo: 'sistema', detalle: { accion: 'guardar', sistema: sistema('lento') } });
+    const p = await solicitudNueva(tel);
+    expect(p.solicitud.vence - p.solicitud.creada).toBe(VIGENCIA_LOCAL_MS);
+    // pasada la espera de las demas solicitudes (8 s en estas pruebas, 60 s en el servicio) sigue viva
+    await dormir(8500);
+    expect(await tel.aprobar(p.id)).toBe('ok');
+    expect((await panel.esperar(ts)).ok).toBe(true);
+    expect((await A().sistemas()).map((s) => s.id)).toEqual(['lento']);
+  });
+
   it('pedir jornada y quitar a una persona pasan por el telefono; rechazadas, el panel lo dice', async () => {
     const { id } = await persona({ sistemas: ['uno'] });
     const ts = await panel.enviar({ op: 'pedir', tipo: 'persona', detalle: { accion: 'quitar', id, nombre: 'Ana' } });
@@ -345,11 +357,62 @@ describe('agregar-web', () => {
     const todo = JSON.stringify([await panel.respuestas(), puerta.eventos, await panel.avisos()]) + readFileSync(r.registro, 'utf8') + p.solicitud.detalle;
     expect(todo).not.toContain(CLAVE_NUEVA);
     expect(todo).not.toContain('JBSWY3DPEHPK3PXP');
-    // el alias duplicado y la semilla mala se rechazan sin molestar al telefono
-    expect(await panel.pedir({ op: 'agregar-web', alias: 'nuevaweb', inicio: 'https://otra.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA })).toMatchObject({ ok: false });
+    // el alias duplicado que un sistema usa y la semilla mala se rechazan sin molestar al telefono
+    expect(await A().aplicar('sistema', { accion: 'guardar', sistema: { ...sistema('usa'), alias: 'nuevaweb' } })).toBe(true);
+    expect(await panel.pedir({ op: 'agregar-web', alias: 'nuevaweb', inicio: 'https://otra.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA }))
+      .toMatchObject({ ok: false, mensaje: 'Ya existe una credencial «nuevaweb» que está en uso; ponle otro nombre al sistema.' });
     expect(await panel.pedir({ op: 'agregar-web', alias: 'otra2', inicio: 'https://otra.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA, totp: '1234' })).toMatchObject({ ok: false });
     expect(await panel.pedir({ op: 'agregar-web', alias: 'otra3', inicio: 'http://sin-tls.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
     expect(JSON.stringify(await panel.respuestas())).not.toContain(CLAVE_NUEVA);
+  });
+});
+
+describe('agregar un sistema a medias (Ruling 50)', () => {
+  const claveDe = async (alias: string): Promise<string | undefined> => {
+    const e = (await abrirConFrase(r.boveda, FRASE)).contenido.entradas.find((x) => x.alias === alias);
+    return e === undefined ? undefined : (JSON.parse(e.secreto) as { clave: string }).clave;
+  };
+
+  it('agregar-web reemplaza una credencial web que ningun sistema usa; el detalle lo dice y sigue pidiendo la huella', async () => {
+    const ts1 = await panel.enviar({ op: 'agregar-web', alias: 'web-tienda', inicio: 'https://tienda.ejemplo.test/', usuario: 'luis', clave: 'clave-vieja-123' });
+    const p1 = await solicitudNueva(tel);
+    expect(JSON.parse(p1.solicitud.detalle)).toEqual({ alias: 'web-tienda', tipo: 'web', destino: 'https://tienda.ejemplo.test/' });
+    expect(await tel.aprobar(p1.id)).toBe('ok');
+    expect((await panel.esperar(ts1)).ok).toBe(true);
+    // el paso 2 (crear el sistema) no llego: el reintento con el mismo nombre no choca
+    ahora += 61_000;
+    const ts2 = await panel.enviar({ op: 'agregar-web', alias: 'web-tienda', inicio: 'https://tienda.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA });
+    const p2 = await solicitudNueva(tel);
+    expect(p2.solicitud.tipo).toBe('agregar');
+    expect(JSON.parse(p2.solicitud.detalle)).toEqual({ alias: 'web-tienda', tipo: 'web', destino: 'https://tienda.ejemplo.test/', reemplaza: true });
+    expect(await claveDe('web-tienda')).toBe('clave-vieja-123');
+    expect(await tel.aprobar(p2.id)).toBe('ok');
+    expect((await panel.esperar(ts2)).ok).toBe(true);
+    expect(await claveDe('web-tienda')).toBe(CLAVE_NUEVA);
+    const lista = datos<Array<{ alias: string }>>(await op({ op: 'lista' }));
+    expect(lista.filter((e) => e.alias === 'web-tienda')).toHaveLength(1);
+  });
+
+  it('quitar un sistema desde el panel quita su credencial web si ningun otro la usa', async () => {
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: { ...WEB, alias: 'web-solo' } })).ok).toBe(true);
+    for (const [id, alias] of [['solo', 'web-solo'], ['uno', 'panel'], ['dos', 'panel']]) {
+      expect(await A().aplicar('sistema', { accion: 'guardar', sistema: { ...sistema(id!), alias: alias! } })).toBe(true);
+    }
+    const quitar = async (id: string): Promise<void> => {
+      const ts = await panel.enviar({ op: 'pedir', tipo: 'sistema', detalle: { accion: 'quitar', id, nombre: `Sistema ${id}` } });
+      const p = await solicitudNueva(tel);
+      expect(await tel.aprobar(p.id)).toBe('ok');
+      expect((await panel.esperar(ts)).ok).toBe(true);
+      ahora += 61_000;
+    };
+    await quitar('solo');
+    expect(await claveDe('web-solo')).toBeUndefined();
+    expect(datos<Array<{ alias: string }>>(await op({ op: 'lista' })).some((e) => e.alias === 'web-solo')).toBe(false);
+    // la que otro sistema sigue usando se queda
+    await quitar('uno');
+    expect(await claveDe('panel')).toBe(CLAVE_WEB);
+    await quitar('dos');
+    expect(await claveDe('panel')).toBeUndefined();
   });
 });
 
@@ -718,6 +781,35 @@ describe('rondas de la revision', () => {
     // uno nuevo si pasa
     expect((await panel.pedir({ op: 'cortar', idPersona: 'CCCCCCCCCCC' })).ok).toBe(true);
     expect(agente!.autoridadPuerta.cortada('CCCCCCCCCCC')).toBe(true);
+  });
+
+  it('tras reiniciar el agente con la boveda bloqueada, el buzon se escucha: un cortar firmado llega y corta', async () => {
+    const { id } = await persona({ sistemas: ['uno'] });
+    puerta.s.destroy();
+    await agente!.cerrar();
+    await crearAgente();
+    ahora += 1000;
+    // sin desbloquear: la puerta se reconecta sola y el dueño corta desde el panel
+    const nueva = await escuchar(r.socketPuerta!);
+    abiertas.push(nueva.s);
+    await hasta(() => agente!.estadoPuerta.conectada);
+    expect(await panel.pedir({ op: 'cortar', idPersona: id })).toMatchObject({ ok: true });
+    await hasta(() => nueva.eventos.some((e) => e.t === 'cortar' && (e as { idPersona?: string }).idPersona === id));
+    expect(agente!.autoridadPuerta.cortada(id)).toBe(true);
+    expect(await panel.pedir({ op: 'resumen' })).toMatchObject({ ok: false, mensaje: 'La bóveda está bloqueada' });
+  });
+
+  it('con cortadas.json ilegible, cortar dice que todas siguen cortadas y no devuelve el acceso a nadie (Ruling 49)', async () => {
+    const { id } = await persona({ sistemas: ['uno'] });
+    puerta.s.destroy();
+    await agente!.cerrar();
+    writeFileSync(r.cortadas!, '{roto', { mode: 0o600 });
+    await crearAgente();
+    ahora += 1000;
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect(await panel.pedir({ op: 'cortar', idPersona: 'BBBBBBBBBBB' })).toMatchObject({ ok: true, datos: { todasCortadas: true, mensaje: CORTADAS_ILEGIBLE } });
+    expect(agente!.autoridadPuerta.cortada(id)).toBe(true);
+    expect(readFileSync(r.cortadas!, 'utf8')).toBe('{roto');
   });
 
   it('cortar no espera turno aunque haya 8 operaciones en curso; la novena de las demas si espera', async () => {
