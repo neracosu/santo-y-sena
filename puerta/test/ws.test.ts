@@ -505,6 +505,19 @@ describe('WebSocket y SSE por la puerta', () => {
     const visto = ctl.vistos.filter((v) => v.ruta === '/eventos').at(-1)!;
     expect(visto.cabeceras['accept-encoding']).toBe('identity');
   });
+
+  // al final del bloque: deja la sesion de 'app' caida y sin cupo de reentradas
+  it('un upgrade sobre una sesion marcada caida vuelve a entrar solo dentro del techo de 3 por minuto (I6)', async () => {
+    const estados: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      m.puerta.sesiones.marcarCaida('prueba', 'app');
+      const ws = await abrir(H);
+      estados.push(ws.estado);
+      ws.destruir();
+      await ws.cerrado;
+    }
+    expect(estados).toEqual([101, 101, 101, 502]);
+  });
 });
 
 describe('WebSocket: cierre de la puerta', () => {

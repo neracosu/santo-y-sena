@@ -175,6 +175,8 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     const soltar = liberar;
     socket.once('close', soltar);
 
+    // una sesion marcada caida (por una señal o por el pulso) vuelve a entrar aqui: pasa por el techo
+    if (ctx.sesiones.porReentrar(persona, sistema.id) && !ctx.puedeReentrar(persona, sistema.id)) return negar(502);
     let sesion;
     try {
       sesion = await ctx.sesiones.de(persona, sistema);

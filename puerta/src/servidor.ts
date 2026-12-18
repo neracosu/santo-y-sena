@@ -45,6 +45,7 @@ export interface ContextoPuerta {
   ws: ConexionesWs; // WebSockets vivos (tope por persona y cierre al apagar)
   salida(s: Sistema): Dispatcher; // salida hacia el sistema real (con sus reglas de SSRF y certificado)
   anotar(l: LineaRegistro): void; // una linea en el registro (peticiones, WebSocket, canjes, entradas, salidas)
+  puedeReentrar(persona: string, idSistema: string): boolean; // techo de reentradas (cuenta la que autoriza)
 }
 
 export type { Acceso } from './reenvio.js';
@@ -180,7 +181,6 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     if (!d) salidas.set(s.id, (d = salidaPara(s, o.resolver, o.tiempos)));
     return d;
   };
-  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), salida, anotar };
   const evento = (e: NonNullable<LineaRegistro['evento']>, persona: string, idSistema: string, estado = 0, motivo?: LineaRegistro['motivo']): void =>
     anotar({ t: new Date(reloj()).toISOString(), persona, sistema: idSistema, metodo: '', ruta: '', estado, bytes: 0, ms: 0, evento: e, ...(motivo ? { motivo } : {}) });
 
@@ -199,6 +199,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     if (reentradas.size > 10_000) for (const [x, v] of reentradas) if (v.every((t) => ahora - t >= 60_000)) reentradas.delete(x);
     return true;
   };
+
+  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), salida, anotar, puedeReentrar };
 
   // espera tras una reentrada inutil: 60 s, se duplica hasta 15 min; se borra con una reentrada util
   const esperas = new Map<string, { hasta: number; ms: number }>();
@@ -409,7 +411,6 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
           pases.revocar(persona, idSistema);
           evento('salida', persona, idSistema);
         },
-        puedeReentrar,
         restanteEspera,
         reentradaInutil,
         reentradaUtil,
