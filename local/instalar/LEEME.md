@@ -25,7 +25,7 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 | `../../relevo/instalar/santo-relevo.service` | (referencia) | La unidad del relevo (teléfono aprobador), con el mismo endurecimiento y usuario propio `santo-relevo`. Igual que la otra: va fija dentro de `instalar.sh` y una prueba exige que sean idénticas. |
 | `../../relevo/instalar/htaccess-santoysena.app` | `micuenta` (sin root) | El `.htaccess` de `~/public_html/santoysena.app/`: la redirección a https sin `www` de hoy más `/api/` y `/app/` hacia el relevo (`127.0.0.1:3050`), arriba del bloque de cPanel. `instalar.sh` no lo toca: se copia a mano. |
 | `lanzador-santo.sh` | (referencia) | El lanzador `/usr/local/bin/santo`. Igual que la unidad: va fijo dentro de `instalar.sh` y una prueba exige que sean idénticos. |
-| `desinstalar.sh` | root | Quita el servicio y el programa. Pregunta aparte antes de borrar la bóveda y el usuario. |
+| `desinstalar.sh` | root | Quita el servicio (y la puerta, si está) y el programa. Pregunta aparte antes de borrar la bóveda y el usuario. |
 
 ## Orden
 
@@ -109,6 +109,22 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
 
 Para actualizar: repetir 1 y 2 (copiando de nuevo los scripts a `/root/santo-instalar`). Si hubo
 cambios, después hay que desbloquear de nuevo.
+
+## La puerta (opcional: `--puerta <dominio>`)
+
+La puerta (`puerta/`) es un servicio nuevo que **todavía no está instalado**. Sin `--puerta`, `instalar.sh` hace
+exactamente lo de siempre y nada más (ni siquiera copia `puerta/` a `/opt/santo`). Con
+`instalar.sh [--si] --puerta <dominio> [--propias <ips>] <carpeta>` agrega, además: el usuario y el grupo
+`santo-puerta` (miembros: solo `santo` y `santo-puerta`; `micuenta` nunca), Chromium en `/opt/santo/chromium`
+(copiado del caché de Playwright y comprobado contra la suma que deja `preparar.sh`), la unidad
+`santo-puerta.service` (puerto `3060`, solo `127.0.0.1`) y `RELEVO_PUERTA=https://<dominio>` en la unidad del
+relevo. **Cambia la unidad del agente** (`SupplementaryGroups=santo-uso santo-puerta`), así que el agente se
+reinicia y la bóveda queda bloqueada: hay que desbloquearla de nuevo.
+
+Todo lo de Apache, el DNS y el certificado de la puerta es aparte, lo hace Neri con root y se explica en
+[`puerta/instalar/LEEME.md`](../../puerta/instalar/LEEME.md) (`puerta/instalar/LEEME.md`). El dominio de la
+puerta todavía no está decidido. `desinstalar.sh` quita la puerta primero, y pregunta aparte antes de borrar
+`/var/lib/santo-puerta` (ahí vive el secreto que fija los subdominios).
 
 ## El `.htaccess` de santoysena.app (relevo)
 

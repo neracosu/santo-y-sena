@@ -10,7 +10,12 @@
 # se arma aparte en /opt/santo.nuevo, se revisa y normaliza, y solo entonces reemplaza
 # /opt/santo. Nunca se hace chmod/chown a traves de un enlace.
 #
-# Uso: instalar.sh [--si] <carpeta-de-preparacion>
+# Uso: instalar.sh [--si] [--puerta <dominio> [--propias <ips>]] <carpeta-de-preparacion>
+#   --puerta <dominio>  ademas instala la puerta (santo-puerta.service, Chromium en /opt/santo/chromium) y
+#                       apunta el relevo a https://<dominio>. Sin esta opcion el script hace lo de siempre y nada mas.
+#   --propias <ips>     IP publicas propias de este servidor, separadas por comas (PUERTA_PROPIAS); hace falta
+#                       si el servidor esta tras NAT (ver puerta/instalar/LEEME.md). Solo con --puerta.
+# Apache, DNS y el certificado de la puerta NO los toca este script (ver puerta/instalar/LEEME.md).
 set -euo pipefail
 umask 022
 
@@ -34,23 +39,67 @@ RUTA_UNIDAD_RELEVO=/etc/systemd/system/$UNIDAD_RELEVO
 VAPID=$HOGAR_RELEVO/vapid.json
 URL_RELEVO=http://127.0.0.1:3050
 
+# la puerta (solo con --puerta <dominio>): usuario propio, estado propio y Chromium dentro de /opt/santo
+USUARIO_PUERTA=santo-puerta
+GRUPO_PUERTA=santo-puerta
+HOGAR_PUERTA=/var/lib/santo-puerta
+UNIDAD_PUERTA=santo-puerta.service
+RUTA_UNIDAD_PUERTA=/etc/systemd/system/$UNIDAD_PUERTA
+SOCKET_PUERTA=/run/santo/puerta.sock
+URL_PUERTA=http://127.0.0.1:3060
+CHROMIUM_VERSION=chromium-1243
+CHROMIUM_DESTINO=/opt/santo/chromium
+CHROMIUM_NUEVO=/opt/santo-chromium.nuevo
+PUERTA_DOMINIO=""
+PUERTA_PROPIAS=""
+PUERTA_BIEN=1
+
 falla() {
   echo "instalar.sh: $*" >&2
   exit 1
 }
 
+# un dominio de la puerta: minusculas, digitos, guiones y puntos (nada de /, espacios ni caracteres de shell)
+dominio_valido() {
+  local re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
+  [ "${#1}" -le 253 ] && [[ "$1" =~ $re ]] && [[ "${1##*.}" =~ ^[a-z]{2,}$ ]]
+}
+
 SI=0
 STAGING=""
-for a in "$@"; do
+while [ "$#" -gt 0 ]; do
+  a="$1"
   case "$a" in
     --si) SI=1 ;;
+    --puerta)
+      [ "$#" -ge 2 ] || falla "--puerta necesita el dominio de la puerta."
+      [ -z "$PUERTA_DOMINIO" ] || falla "--puerta se indica una sola vez."
+      PUERTA_DOMINIO="$2"
+      shift
+      ;;
+    --propias)
+      [ "$#" -ge 2 ] || falla "--propias necesita una lista de IP separadas por comas."
+      PUERTA_PROPIAS="$2"
+      shift
+      ;;
     -*) falla "opción desconocida: $a" ;;
     *) [ -z "$STAGING" ] || falla "sobra el argumento: $a"; STAGING="$a" ;;
   esac
+  shift
 done
 
 [ "$(id -u)" -eq 0 ] || falla "hay que correrlo como root."
-[ -n "$STAGING" ] || falla "uso: instalar.sh [--si] <carpeta-de-preparacion>"
+[ -n "$STAGING" ] || falla "uso: instalar.sh [--si] [--puerta <dominio> [--propias <ips>]] <carpeta-de-preparacion>"
+[ -z "$PUERTA_PROPIAS" ] || [ -n "$PUERTA_DOMINIO" ] || falla "--propias solo se usa junto con --puerta."
+if [ -n "$PUERTA_DOMINIO" ]; then
+  dominio_valido "$PUERTA_DOMINIO" ||
+    falla "el dominio de la puerta no es válido: minúsculas, dígitos, guiones y puntos, con terminación de letras y sin esquema, ruta ni puerto."
+  # lista de IP (v4 o v6) separadas por comas; la puerta las revisa de nuevo al arrancar
+  if [ -n "$PUERTA_PROPIAS" ]; then
+    [[ "$PUERTA_PROPIAS" =~ ^[0-9a-fA-F:.]+(,[0-9a-fA-F:.]+)*$ ]] ||
+      falla "--propias debe ser una lista de direcciones IP separadas por comas (solo dígitos, a-f, ':' y '.')."
+  fi
+fi
 
 # ---------- comprobaciones previas (no cambian nada) ----------
 
@@ -78,7 +127,7 @@ while :; do
 done
 
 # la unidad de systemd, fija: nunca se lee de un archivo
-unidad_fijada() {
+unidad_base() {
   cat << 'UNIDAD'
 # Servicio de santo: guarda la boveda y ejecuta los usos como el usuario santo.
 # instalar.sh lleva este mismo texto fijo (heredoc UNIDAD) y lo escribe en /etc/systemd/system/;
@@ -144,8 +193,18 @@ WantedBy=multi-user.target
 UNIDAD
 }
 
+# con --puerta el agente tambien pertenece a santo-puerta (para dejar el socket de la puerta en ese grupo);
+# sin --puerta sale tal cual el heredoc
+unidad_fijada() {
+  if [ -n "$PUERTA_DOMINIO" ]; then
+    unidad_base | sed 's/^SupplementaryGroups=santo-uso$/SupplementaryGroups=santo-uso santo-puerta/'
+  else
+    unidad_base
+  fi
+}
+
 # la unidad del relevo, fija: nunca se lee de un archivo
-unidad_relevo_fijada() {
+unidad_relevo_base() {
   cat << 'UNIDAD_RELEVO'
 # Servicio del relevo de Santo y Sena: buzones cifrados y aviso push entre el agente y el telefono.
 # instalar.sh lleva este mismo texto fijo (heredoc UNIDAD_RELEVO) y lo escribe en /etc/systemd/system/;
@@ -207,6 +266,97 @@ WantedBy=multi-user.target
 UNIDAD_RELEVO
 }
 
+# con --puerta el relevo sabe a que origen https apuntar la app (origen exacto: sin :443, sin ruta, en minusculas)
+unidad_relevo_fijada() {
+  if [ -n "$PUERTA_DOMINIO" ]; then
+    unidad_relevo_base | sed "/^Environment=RELEVO_DATOS=/a Environment=RELEVO_PUERTA=https://$PUERTA_DOMINIO"
+  else
+    unidad_relevo_base
+  fi
+}
+
+# la unidad de la puerta, fija: nunca se lee de un archivo. El dominio (y --propias) se agregan ya validados.
+if [ -n "$PUERTA_DOMINIO" ]; then
+  unidad_puerta_base() {
+    cat << 'UNIDAD_PUERTA'
+# Servicio de la puerta de Santo y Sena: proxy inverso que deja usar un sistema web sin que la clave ni la
+# cookie de sesion real lleguen al navegador. Corre como santo-puerta, sin acceso a la boveda del agente.
+# instalar.sh lleva este mismo texto fijo (heredoc UNIDAD_PUERTA) y lo escribe en /etc/systemd/system/;
+# este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
+# PUERTA_DOMINIO (y PUERTA_PROPIAS, si se pasa --propias) NO estan aqui: instalar.sh --puerta <dominio> las
+# agrega ya validadas justo despues de la linea de PUERTA_CHROMIUM.
+# Escucha solo en 127.0.0.1:3060; Apache lo expone en el dominio de la puerta y en sus subdominios.
+[Unit]
+Description=Santo y Sena: puerta (proxy de entrada a sistemas web)
+After=network-online.target santo-agente.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=santo-puerta
+Group=santo-puerta
+# santo-puerta: el agente deja /run/santo/puerta.sock en santo:santo-puerta (0660); conectar exige ese grupo
+SupplementaryGroups=santo-puerta
+Environment=HOME=/var/lib/santo-puerta NODE_ENV=production
+Environment=PUERTA_PUERTO=3060 PUERTA_SOCKET=/run/santo/puerta.sock PUERTA_ESTADO=/var/lib/santo-puerta
+Environment=PUERTA_CHROMIUM=/opt/santo/chromium/chrome-linux64/chrome PUERTA_SANDBOX=1
+# /usr/bin/node existe en este servidor (enlace a nsolid)
+ExecStart=/usr/bin/node /opt/santo/puerta/bin/puerta.mjs
+Restart=on-failure
+RestartSec=5
+
+StateDirectory=santo-puerta
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/santo-puerta
+UMask=0077
+LimitCORE=0
+# Chromium y las entradas en cola no deben poder tumbar el servidor.
+MemoryMax=1G
+TasksMax=256
+
+# Mismo endurecimiento que santo-relevo.service, mas AF_UNIX (el socket de la puerta del agente). SIN
+# RestrictNamespaces=yes: el sandbox de Chromium necesita espacios de nombres de usuario. Sin
+# MemoryDenyWriteExecute (el JIT de Node y Chromium necesitan W+X) ni ProcSubset=pid (Node lee /proc/meminfo).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_UNIX: el socket del agente. AF_NETLINK: getaddrinfo de Node lo usa para resolver nombres
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# @system-service ya trae @process y @network-io; pkey_* lo pide V8 al arrancar. Lo que quede
+# fuera falla con EPERM en vez de matar el proceso.
+SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+UNIDAD_PUERTA
+}
+
+  unidad_puerta_fijada() {
+    unidad_puerta_base | awk -v d="$PUERTA_DOMINIO" -v p="$PUERTA_PROPIAS" '
+      { print }
+      /^Environment=PUERTA_CHROMIUM=/ {
+        print "Environment=PUERTA_DOMINIO=" d
+        if (p != "") print "Environment=PUERTA_PROPIAS=" p
+      }'
+  }
+fi
+
 # el lanzador /usr/local/bin/santo, fijo: limpia el entorno antes de llamar a node (I2)
 lanzador_fijado() {
   cat << 'LANZADOR'
@@ -237,26 +387,36 @@ comprobar_usuario() {
   [ "$(id -gn "$u")" = "$u" ] || falla "el grupo principal de $u no es $u. Revísalo a mano."
 }
 
-# un grupo santo-uso existente solo puede tener a micuenta y santo
+# un grupo existente (santo-uso o santo-puerta) solo puede tener como miembros a los usuarios indicados
+# comprobar_grupo <grupo> <usuario que lo tiene de grupo principal (o "")> <miembros permitidos...>
 comprobar_grupo() {
-  local nombre clave gid miembros m primarios
+  local g="$1" principal="$2" nombre clave gid miembros m p permitido primarios
   local -a lista=()
-  IFS=: read -r nombre clave gid miembros <<< "$(getent group "$GRUPO_USO")"
-  [ "$gid" -gt 0 ] || falla "el grupo $GRUPO_USO tiene gid $gid. Revísalo a mano."
+  shift 2
+  IFS=: read -r nombre clave gid miembros <<< "$(getent group "$g")"
+  [ "$gid" -gt 0 ] || falla "el grupo $g tiene gid $gid. Revísalo a mano."
   IFS=, read -r -a lista <<< "$miembros"
   for m in "${lista[@]}"; do
-    case "$m" in
-      "$USUARIO_IA" | "$USUARIO" | "") ;;
-      *) falla "el grupo $GRUPO_USO tiene un miembro inesperado ($m); daría acceso al socket. Revísalo a mano." ;;
-    esac
+    [ -n "$m" ] || continue
+    permitido=0
+    for p in "$@"; do
+      if [ "$m" = "$p" ]; then permitido=1; fi
+    done
+    [ "$permitido" -eq 1 ] || falla "el grupo $g tiene un miembro inesperado ($m); daría acceso al socket. Revísalo a mano."
   done
   primarios="$(awk -F: -v g="$gid" '$4 == g { print $1 }' /etc/passwd)"
-  [ -z "$primarios" ] || falla "hay usuarios con $GRUPO_USO como grupo principal: $primarios. Revísalo a mano."
+  if [ -n "$principal" ]; then primarios="$(printf '%s\n' "$primarios" | grep -vx "$principal" || true)"; fi
+  [ -z "$primarios" ] || falla "hay usuarios con $g como grupo principal: $primarios. Revísalo a mano."
 }
 
 if id "$USUARIO" > /dev/null 2>&1; then comprobar_usuario "$USUARIO" "$HOGAR"; fi
 if id "$USUARIO_RELEVO" > /dev/null 2>&1; then comprobar_usuario "$USUARIO_RELEVO" "$HOGAR_RELEVO"; fi
-if getent group "$GRUPO_USO" > /dev/null; then comprobar_grupo; fi
+if getent group "$GRUPO_USO" > /dev/null; then comprobar_grupo "$GRUPO_USO" "" "$USUARIO_IA" "$USUARIO"; fi
+if [ -n "$PUERTA_DOMINIO" ]; then
+  if id "$USUARIO_PUERTA" > /dev/null 2>&1; then comprobar_usuario "$USUARIO_PUERTA" "$HOGAR_PUERTA"; fi
+  # miembros exactos: santo y santo-puerta; micuenta nunca
+  if getent group "$GRUPO_PUERTA" > /dev/null; then comprobar_grupo "$GRUPO_PUERTA" "$USUARIO_PUERTA" "$USUARIO" "$USUARIO_PUERTA"; fi
+fi
 id "$USUARIO_IA" > /dev/null 2>&1 || falla "no existe el usuario $USUARIO_IA"
 
 # la carpeta de preparacion: de micuenta (nunca de root); su contenido se revisa despues de copiarlo
@@ -269,6 +429,16 @@ for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucle
   runuser -u "$DUENO" -- test "${f%%:*}" "$STAGING/${f#*:}" ||
     falla "falta $STAGING/${f#*:}: no es una carpeta de preparación completa (corre de nuevo preparar.sh)."
 done
+if [ -n "$PUERTA_DOMINIO" ]; then
+  for f in -f:puerta/package.json -f:puerta/bin/puerta.mjs -f:puerta/dist/arranque.js -f:puerta/dist-calce/calce.js -f:puerta/dist-calce/HASH -f:puerta/chromium.sha256 -d:puerta/node_modules -f:nucleo/dist/puerta.js; do
+    runuser -u "$DUENO" -- test "${f%%:*}" "$STAGING/${f#*:}" ||
+      falla "falta $STAGING/${f#*:}: la preparación no incluye la puerta (corre de nuevo preparar.sh)."
+  done
+  HOME_IA="$(getent passwd "$USUARIO_IA" | cut -d: -f6)"
+  ORIGEN_CHROMIUM="$HOME_IA/.cache/ms-playwright/$CHROMIUM_VERSION"
+  runuser -u "$DUENO" -- test -x "$ORIGEN_CHROMIUM/chrome-linux64/chrome" ||
+    falla "falta $ORIGEN_CHROMIUM/chrome-linux64/chrome (Chromium de Playwright)."
+fi
 [ ! -L "$DESTINO" ] || falla "$DESTINO es un enlace; revísalo a mano."
 if [ -e "$ANTERIOR" ]; then
   [ -d "$DESTINO" ] || falla "existe $ANTERIOR y no $DESTINO (un cambio quedó a medias): restáuralo a mano."
@@ -278,7 +448,8 @@ fi
 TMP_UNIDAD=""
 TMP_LANZADOR=""
 TMP_UNIDAD_RELEVO=""
-trap 'rm -rf -- "$NUEVO"; [ -z "$TMP_UNIDAD" ] || rm -f -- "$TMP_UNIDAD"; [ -z "$TMP_UNIDAD_RELEVO" ] || rm -f -- "$TMP_UNIDAD_RELEVO"; [ -z "$TMP_LANZADOR" ] || rm -f -- "$TMP_LANZADOR"' EXIT
+TMP_UNIDAD_PUERTA=""
+trap 'rm -rf -- "$NUEVO" "$CHROMIUM_NUEVO"; [ -z "$TMP_UNIDAD_PUERTA" ] || rm -f -- "$TMP_UNIDAD_PUERTA"; [ -z "$TMP_UNIDAD" ] || rm -f -- "$TMP_UNIDAD"; [ -z "$TMP_UNIDAD_RELEVO" ] || rm -f -- "$TMP_UNIDAD_RELEVO"; [ -z "$TMP_LANZADOR" ] || rm -f -- "$TMP_LANZADOR"' EXIT
 
 N=0
 # paso "descripcion": la muestra y, sin --si, pide confirmacion
@@ -327,14 +498,44 @@ for u in "$USUARIO_IA" "$USUARIO"; do
     echo "Agregado $u a $GRUPO_USO."
   fi
 done
-comprobar_grupo
+comprobar_grupo "$GRUPO_USO" "" "$USUARIO_IA" "$USUARIO"
 echo "Nota: las sesiones de $USUARIO_IA ya abiertas no ven el grupo nuevo; hace falta entrar de nuevo por SSH."
+
+# ---------- la puerta, parte 1: usuario y grupo (antes de las unidades: la del agente nombra al grupo) ----------
+
+if [ -n "$PUERTA_DOMINIO" ]; then
+  paso "Usuario de sistema '$USUARIO_PUERTA' sin shell de entrada, hogar $HOGAR_PUERTA (700), y grupo '$GRUPO_PUERTA' con $USUARIO y $USUARIO_PUERTA como únicos miembros ($USUARIO_IA nunca); el agente pasa el socket de la puerta a ese grupo"
+  if id "$USUARIO_PUERTA" > /dev/null 2>&1; then
+    echo "Ya existe el usuario $USUARIO_PUERTA (comprobado: de sistema, sin shell, hogar $HOGAR_PUERTA)."
+  else
+    useradd --system --user-group --home-dir "$HOGAR_PUERTA" --no-create-home --shell /usr/sbin/nologin "$USUARIO_PUERTA"
+    echo "Creado el usuario $USUARIO_PUERTA."
+  fi
+  comprobar_usuario "$USUARIO_PUERTA" "$HOGAR_PUERTA"
+  [ ! -L "$HOGAR_PUERTA" ] || falla "$HOGAR_PUERTA es un enlace; revísalo a mano."
+  install -d -o "$USUARIO_PUERTA" -g "$USUARIO_PUERTA" -m 700 "$HOGAR_PUERTA"
+  for u in "$USUARIO" "$USUARIO_PUERTA"; do
+    if id -nG "$u" | tr ' ' '\n' | grep -qx "$GRUPO_PUERTA"; then
+      echo "$u ya está en $GRUPO_PUERTA."
+    else
+      usermod -a -G "$GRUPO_PUERTA" "$u"
+      echo "Agregado $u a $GRUPO_PUERTA."
+    fi
+  done
+  comprobar_grupo "$GRUPO_PUERTA" "$USUARIO_PUERTA" "$USUARIO" "$USUARIO_PUERTA"
+  if id -nG "$USUARIO_IA" | tr ' ' '\n' | grep -qx "$GRUPO_PUERTA"; then
+    falla "$USUARIO_IA está en $GRUPO_PUERTA y no debe (abriría el socket de la puerta). Revísalo a mano."
+  fi
+fi
 
 paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO (lleva nucleo, local, relevo y pwa/dist)"
 rm -rf -- "$NUEVO"
 mkdir -m 700 -- "$NUEVO"
 # root nunca recorre la carpeta de micuenta: la lee micuenta y root solo desempaca el flujo
-runuser -u "$DUENO" -- tar -C "$STAGING" --exclude=./.santo-staging -cf - . |
+EXCLUIR=(--exclude=./.santo-staging)
+# sin --puerta la copia es la de siempre: lo de la puerta (puerta/) no entra a /opt/santo
+if [ -z "$PUERTA_DOMINIO" ]; then EXCLUIR+=(--exclude=./puerta); fi
+runuser -u "$DUENO" -- tar -C "$STAGING" "${EXCLUIR[@]}" -cf - . |
   tar -C "$NUEVO" --no-same-owner --no-same-permissions -xf -
 
 # 1) solo archivos, carpetas y enlaces (nada de dispositivos, tuberias ni sockets)
@@ -395,6 +596,18 @@ done
   falla "local/node_modules/@santo-y-sena/nucleo no apunta a nucleo (corre de nuevo preparar.sh)."
 [ "$(realpath -m -- "$NUEVO/relevo/node_modules/@santo-y-sena/nucleo")" = "$NUEVO/nucleo" ] ||
   falla "relevo/node_modules/@santo-y-sena/nucleo no apunta a nucleo (corre de nuevo preparar.sh)."
+if [ -n "$PUERTA_DOMINIO" ]; then
+  for f in puerta/bin/puerta.mjs puerta/dist/arranque.js puerta/dist-calce/calce.js puerta/dist-calce/HASH puerta/package.json puerta/chromium.sha256 nucleo/dist/puerta.js; do
+    [ -f "$NUEVO/$f" ] && [ ! -L "$NUEVO/$f" ] || falla "falta $f en la copia (corre de nuevo preparar.sh)."
+  done
+  [ "$(realpath -m -- "$NUEVO/puerta/node_modules/@santo-y-sena/nucleo")" = "$NUEVO/nucleo" ] ||
+    falla "puerta/node_modules/@santo-y-sena/nucleo no apunta a nucleo (corre de nuevo preparar.sh)."
+  # Chromium vive dentro de /opt/santo pero no viene de la preparacion: se conserva entre actualizaciones
+  # con enlaces duros (misma particion, instantaneo) para que el reemplazo de /opt/santo no lo borre
+  if [ -d "$DESTINO/chromium" ] && [ ! -L "$DESTINO/chromium" ]; then
+    cp -al -- "$DESTINO/chromium" "$NUEVO/chromium"
+  fi
+fi
 # 5) cambiar solo si hay diferencias
 CAMBIOS=1
 if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO" "$DESTINO" > /dev/null 2>&1; then
@@ -585,6 +798,140 @@ fi
 echo "Falta que la sesión principal ponga el .htaccess de santoysena.app (relevo/instalar/htaccess-santoysena.app)."
 
 
+# ---------- la puerta, parte 2 (solo con --puerta): Chromium, unidad, relevo y comprobaciones ----------
+
+if [ -n "$PUERTA_DOMINIO" ]; then
+  paso "Comprobar que el agente quedó en el grupo $GRUPO_PUERTA y que el socket de la puerta ($SOCKET_PUERTA) es de $USUARIO:$GRUPO_PUERTA con modo 660"
+  id -nG "$USUARIO" | tr ' ' '\n' | grep -qx "$GRUPO_PUERTA" ||
+    falla "$USUARIO no está en $GRUPO_PUERTA: la unidad del agente no se aplicó. Revisa $RUTA_UNIDAD y reinicia $UNIDAD (bloquea la bóveda)."
+  for _ in $(seq 1 20); do
+    [ -S "$SOCKET_PUERTA" ] && break
+    sleep 0.5
+  done
+  ls -l "$SOCKET_PUERTA" 2> /dev/null || true
+  if [ "$(stat -c '%U:%G %a' -- "$SOCKET_PUERTA" 2> /dev/null || true)" != "$USUARIO:$GRUPO_PUERTA 660" ]; then
+    PUERTA_BIEN=0
+    echo "El socket de la puerta no es $USUARIO:$GRUPO_PUERTA 660 (el agente lo ajusta al arrancar: si la unidad no cambió, reinícialo con 'systemctl restart $UNIDAD'; eso bloquea la bóveda)." >&2
+  else
+    echo "Socket de la puerta: $USUARIO:$GRUPO_PUERTA 660."
+  fi
+
+  # suma de una carpeta: los archivos regulares por nombre y contenido (la misma funcion que usa preparar.sh)
+  suma_chromium() {
+    (cd "$1" && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+  }
+
+  paso "Chromium: copiar $ORIGEN_CHROMIUM a $CHROMIUM_DESTINO (root, 755) y comprobar su suma contra la que dejó preparar.sh"
+  ESPERADA="$(cat -- "$DESTINO/puerta/chromium.sha256")"
+  [[ "$ESPERADA" =~ ^[0-9a-f]{64}$ ]] || falla "$DESTINO/puerta/chromium.sha256 no tiene una suma válida (corre de nuevo preparar.sh)."
+  if [ -d "$CHROMIUM_DESTINO" ] && [ ! -L "$CHROMIUM_DESTINO" ] && [ "$(suma_chromium "$CHROMIUM_DESTINO")" = "$ESPERADA" ]; then
+    echo "Chromium ya está en $CHROMIUM_DESTINO con la suma esperada."
+  else
+    rm -rf -- "$CHROMIUM_NUEVO"
+    mkdir -m 700 -- "$CHROMIUM_NUEVO"
+    # root nunca recorre la carpeta de micuenta: la lee micuenta y root solo desempaca el flujo
+    runuser -u "$DUENO" -- tar -C "$ORIGEN_CHROMIUM" -cf - . |
+      tar -C "$CHROMIUM_NUEVO" --no-same-owner --no-same-permissions -xf -
+    raro="$(find "$CHROMIUM_NUEVO" ! -type f ! -type d -print -quit)"
+    [ -z "$raro" ] || falla "tipo de archivo no permitido en Chromium (solo archivos y carpetas): ${raro#"$CHROMIUM_NUEVO"/}"
+    chown -R -h root:root "$CHROMIUM_NUEVO"
+    find "$CHROMIUM_NUEVO" -type d -exec chmod 755 {} +
+    find "$CHROMIUM_NUEVO" -type f -perm /111 -exec chmod 755 {} +
+    find "$CHROMIUM_NUEVO" -type f ! -perm /111 -exec chmod 644 {} +
+    [ "$(suma_chromium "$CHROMIUM_NUEVO")" = "$ESPERADA" ] ||
+      falla "la suma de Chromium copiado no coincide con la de preparar.sh: cambió entre preparar e instalar. No se instala."
+    [ -x "$CHROMIUM_NUEVO/chrome-linux64/chrome" ] || falla "no quedó $CHROMIUM_NUEVO/chrome-linux64/chrome ejecutable."
+    rm -rf -- "$CHROMIUM_DESTINO"
+    mv -T -- "$CHROMIUM_NUEVO" "$CHROMIUM_DESTINO"
+    echo "Chromium instalado en $CHROMIUM_DESTINO."
+  fi
+
+  echo
+  CAMBIO_UNIDAD_PUERTA=0
+  if [ -f "$RUTA_UNIDAD_PUERTA" ]; then
+    if unidad_puerta_fijada | cmp -s - "$RUTA_UNIDAD_PUERTA"; then
+      echo "La unidad de la puerta instalada ya es igual a la de este instalador."
+    else
+      CAMBIO_UNIDAD_PUERTA=1
+      echo "Cambios de la unidad de la puerta respecto de la instalada:"
+      diff -u "$RUTA_UNIDAD_PUERTA" <(unidad_puerta_fijada) || true
+    fi
+  else
+    CAMBIO_UNIDAD_PUERTA=1
+    echo "Unidad de la puerta que se va a instalar:"
+    unidad_puerta_fijada
+  fi
+  paso "Instalar $RUTA_UNIDAD_PUERTA (la que va fija en este instalador, con el dominio $PUERTA_DOMINIO), systemctl daemon-reload y enable --now (si ya corría y hubo cambios, se reinicia)"
+  if [ "$CAMBIO_UNIDAD_PUERTA" -eq 1 ]; then
+    TMP_UNIDAD_PUERTA="$(mktemp)"
+    unidad_puerta_fijada > "$TMP_UNIDAD_PUERTA"
+    install -o root -g root -m 644 "$TMP_UNIDAD_PUERTA" "$RUTA_UNIDAD_PUERTA"
+    rm -f -- "$TMP_UNIDAD_PUERTA"
+    TMP_UNIDAD_PUERTA=""
+    echo "Unidad de la puerta instalada."
+  fi
+  systemctl daemon-reload
+  if systemctl is-active --quiet "$UNIDAD_PUERTA"; then
+    systemctl enable "$UNIDAD_PUERTA"
+    if [ "$CAMBIOS" -eq 1 ] || [ "$CAMBIO_UNIDAD_PUERTA" -eq 1 ]; then # puerta, nucleo, chromium o unidad
+      systemctl restart "$UNIDAD_PUERTA"
+      echo "Reiniciado $UNIDAD_PUERTA."
+    else
+      echo "$UNIDAD_PUERTA ya estaba activo y sin cambios; no se reinicia."
+    fi
+  else
+    # un puerto 3060 ocupado por otro programa haria fallar el arranque: se avisa antes
+    if command -v ss > /dev/null 2>&1 && ss -H -ltn 'sport = :3060' | grep -q .; then
+      falla "el puerto 3060 ya está en uso por otro programa; libéralo antes de arrancar $UNIDAD_PUERTA (ss -ltnp 'sport = :3060')."
+    fi
+    systemctl enable --now "$UNIDAD_PUERTA"
+  fi
+  systemctl --no-pager --lines=5 status "$UNIDAD_PUERTA" || true
+
+  paso "Comprobar que el relevo arranca con RELEVO_PUERTA=https://$PUERTA_DOMINIO (así la app habla con la puerta; el relevo ya se reinició en su paso si la unidad cambió)"
+  if grep -qx "Environment=RELEVO_PUERTA=https://$PUERTA_DOMINIO" "$RUTA_UNIDAD_RELEVO" && systemctl is-active --quiet "$UNIDAD_RELEVO"; then
+    echo "La unidad del relevo lleva RELEVO_PUERTA=https://$PUERTA_DOMINIO y el relevo está activo."
+  else
+    PUERTA_BIEN=0
+    echo "La unidad del relevo no lleva RELEVO_PUERTA=https://$PUERTA_DOMINIO o el relevo no está activo (systemctl status $UNIDAD_RELEVO)." >&2
+  fi
+
+  paso "Comprobar la puerta: /__puerta/salud por $URL_PUERTA con Host salud.$PUERTA_DOMINIO, y que $USUARIO_IA NO puede abrir $SOCKET_PUERTA"
+  PUERTA_SALUD=0
+  for _ in $(seq 1 20); do
+    if curl -fsS --max-time 3 -H "Host: salud.$PUERTA_DOMINIO" http://127.0.0.1:3060/__puerta/salud > /dev/null 2>&1; then PUERTA_SALUD=1; break; fi
+    sleep 0.5
+  done
+  if [ "$PUERTA_SALUD" -eq 1 ]; then
+    echo "La puerta responde en $URL_PUERTA/__puerta/salud (Host salud.$PUERTA_DOMINIO)."
+  else
+    PUERTA_BIEN=0
+    echo "La puerta NO respondió en $URL_PUERTA/__puerta/salud." >&2
+    echo "Diagnóstico: systemctl status $UNIDAD_PUERTA; journalctl -u $UNIDAD_PUERTA -n 50 --no-pager" >&2
+  fi
+  # micuenta (la IA) no debe poder conectar: el socket es santo:santo-puerta 660 y micuenta no esta en ese grupo
+  # (exit 0 = conecto: mal; 3 = EACCES/EPERM: bien; 4 = otro error, no concluyente: mal por prudencia)
+  if [ -S "$SOCKET_PUERTA" ]; then
+    set +e
+    runuser -u "$USUARIO_IA" -- /usr/bin/node -e '
+const s = require("node:net").connect(process.argv[1]);
+s.on("connect", () => { s.destroy(); process.exit(0); });
+s.on("error", (e) => process.exit(e.code === "EACCES" || e.code === "EPERM" ? 3 : 4));
+' "$SOCKET_PUERTA"
+    rc=$?
+    set -e
+    case "$rc" in
+      3) echo "Bien: $USUARIO_IA no puede abrir $SOCKET_PUERTA (EACCES)." ;;
+      0) PUERTA_BIEN=0; echo "MAL: $USUARIO_IA PUDO abrir $SOCKET_PUERTA. Revisa dueño, grupo y modo del socket y los grupos de $USUARIO_IA." >&2 ;;
+      *) PUERTA_BIEN=0; echo "No se pudo concluir si $USUARIO_IA abre $SOCKET_PUERTA (código $rc); revísalo a mano." >&2 ;;
+    esac
+  else
+    PUERTA_BIEN=0
+    echo "No existe $SOCKET_PUERTA: no se pudo comprobar que $USUARIO_IA no lo abre." >&2
+  fi
+  echo "Falta, con root y con el OK de Neri: dominio, DNS comodín, certificado comodín y el host virtual de Apache (puerta/instalar/LEEME.md). Este script no toca Apache."
+fi
+
 paso "Comprobar como $USUARIO_IA que 'santo estado' responde (el agente sigue vivo junto al relevo)"
 for _ in $(seq 1 20); do
   [ -S "$SOCKET" ] && break
@@ -595,6 +942,11 @@ if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
   if [ "$RELEVO_BIEN" -ne 1 ]; then
     echo
     echo "Resultado: el agente responde (santo estado bien) pero el RELEVO FALLÓ (ver arriba). La instalación no está lista."
+    exit 1
+  fi
+  if [ "$PUERTA_BIEN" -ne 1 ]; then
+    echo
+    echo "Resultado: el agente responde pero la PUERTA no quedó bien (ver arriba). La instalación no está lista."
     exit 1
   fi
   echo

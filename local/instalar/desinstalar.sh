@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # desinstalar.sh: quita santo del servidor. Se corre como root.
-# Detiene y deshabilita el agente y el relevo y borra /opt/santo, /usr/local/bin/santo y las unidades.
-# La boveda (/var/lib/santo), los datos del relevo (/var/lib/santo-relevo) y los usuarios/grupo se
-# borran solo si se confirma aparte.
+# Detiene y deshabilita la puerta (si esta), el agente y el relevo y borra /opt/santo (con el Chromium de la
+# puerta), /usr/local/bin/santo y las unidades.
+# La boveda (/var/lib/santo), los datos del relevo (/var/lib/santo-relevo), el estado de la puerta
+# (/var/lib/santo-puerta: ahi vive el secreto que fija los subdominios) y los usuarios/grupos se borran solo si
+# se confirma aparte. Apache, DNS y el certificado de la puerta no los toca (los hizo Neri con root).
 set -euo pipefail
 
 USUARIO=santo
@@ -16,6 +18,12 @@ USUARIO_RELEVO=santo-relevo
 HOGAR_RELEVO=/var/lib/santo-relevo
 UNIDAD_RELEVO=santo-relevo.service
 RUTA_UNIDAD_RELEVO=/etc/systemd/system/$UNIDAD_RELEVO
+USUARIO_PUERTA=santo-puerta
+GRUPO_PUERTA=santo-puerta
+HOGAR_PUERTA=/var/lib/santo-puerta
+UNIDAD_PUERTA=santo-puerta.service
+RUTA_UNIDAD_PUERTA=/etc/systemd/system/$UNIDAD_PUERTA
+CHROMIUM_DESTINO=/opt/santo/chromium
 
 falla() {
   echo "desinstalar.sh: $*" >&2
@@ -65,8 +73,17 @@ pregunta() {
   esac
 }
 
-echo "Se va a detener y deshabilitar $UNIDAD y $UNIDAD_RELEVO y borrar $DESTINO, $LANZADOR, $RUTA_UNIDAD y $RUTA_UNIDAD_RELEVO."
+echo "Se va a detener y deshabilitar $UNIDAD, $UNIDAD_RELEVO y (si está instalada) $UNIDAD_PUERTA y borrar $DESTINO, $LANZADOR, $RUTA_UNIDAD, $RUTA_UNIDAD_RELEVO y $RUTA_UNIDAD_PUERTA."
 pregunta "¿Seguir?" || { echo "Cancelado."; exit 1; }
+
+# lo ultimo que se instalo, lo primero que se quita
+if [ -f "$RUTA_UNIDAD_PUERTA" ]; then
+  systemctl disable --now "$UNIDAD_PUERTA" || true
+  rm -f "$RUTA_UNIDAD_PUERTA"
+  systemctl daemon-reload
+  systemctl reset-failed "$UNIDAD_PUERTA" 2> /dev/null || true
+  echo "Puerta detenida y unidad borrada."
+fi
 
 if [ -f "$RUTA_UNIDAD" ]; then
   systemctl disable --now "$UNIDAD" || true
@@ -100,6 +117,12 @@ elif [ -e "$LANZADOR" ]; then
   echo "AVISO: $LANZADOR existe y no es el lanzador de santo; no se toca."
 fi
 
+# el Chromium de la puerta vive dentro de /opt/santo; se nombra aparte para que no quede dudas
+if [ -d "$CHROMIUM_DESTINO" ] && [ ! -L "$CHROMIUM_DESTINO" ]; then
+  rm -rf -- "$CHROMIUM_DESTINO"
+  echo "Borrado $CHROMIUM_DESTINO."
+fi
+rm -rf -- /opt/santo-chromium.nuevo
 if [ -e "$DESTINO" ] || [ -L "$DESTINO" ]; then
   rm -rf -- "$DESTINO"
   echo "Borrado $DESTINO."
@@ -131,6 +154,42 @@ elif [ -d "$HOGAR_RELEVO" ]; then
     echo "Borrado $HOGAR_RELEVO."
   else
     echo "Se conserva $HOGAR_RELEVO."
+  fi
+fi
+
+echo
+if [ -L "$HOGAR_PUERTA" ]; then
+  echo "AVISO: $HOGAR_PUERTA es un enlace; no se toca."
+elif [ -d "$HOGAR_PUERTA" ]; then
+  echo "El estado de la puerta está en $HOGAR_PUERTA (el secreto que fija los subdominios y el registro)."
+  echo "Borrarlo cambia todos los subdominios de la puerta: los enlaces y favoritos viejos dejan de servir."
+  if pregunta "¿Borrar $HOGAR_PUERTA?"; then
+    rm -rf "$HOGAR_PUERTA"
+    echo "Borrado $HOGAR_PUERTA."
+  else
+    echo "Se conserva $HOGAR_PUERTA (con su secreto)."
+  fi
+fi
+
+echo
+if id "$USUARIO_PUERTA" > /dev/null 2>&1 || getent group "$GRUPO_PUERTA" > /dev/null; then
+  if pregunta "¿Borrar el usuario $USUARIO_PUERTA y el grupo $GRUPO_PUERTA?"; then
+    if id "$USUARIO_PUERTA" > /dev/null 2>&1; then
+      if es_nuestro_usuario "$USUARIO_PUERTA" "$HOGAR_PUERTA"; then
+        # santo es miembro suplementario del grupo: se le saca antes para que userdel pueda borrarlo
+        gpasswd -d "$USUARIO" "$GRUPO_PUERTA" > /dev/null 2>&1 || true
+        userdel "$USUARIO_PUERTA"
+        echo "Borrado el usuario $USUARIO_PUERTA."
+      else
+        echo "AVISO: el usuario $USUARIO_PUERTA no es el que crea instalar.sh (uid, shell u hogar distintos); no se borra. Revísalo a mano."
+      fi
+    fi
+    if getent group "$GRUPO_PUERTA" > /dev/null; then
+      groupdel "$GRUPO_PUERTA" || echo "AVISO: no se pudo borrar el grupo $GRUPO_PUERTA (¿sigue en uso?). Revísalo a mano."
+      echo "Grupo $GRUPO_PUERTA tratado."
+    fi
+  else
+    echo "Se conservan el usuario y el grupo de la puerta."
   fi
 fi
 
@@ -168,6 +227,7 @@ if id "$USUARIO_RELEVO" > /dev/null 2>&1; then
   fi
 fi
 
+echo "Si se instaló la puerta: el host virtual de Apache, el DNS comodín y el certificado de su dominio los quita Neri con root (puerta/instalar/LEEME.md); este script no los toca."
 echo "Recuerda quitar a mano las reglas /api y /app del .htaccess de santoysena.app (relevo/instalar/htaccess-santoysena.app)."
 
 if [ -f /etc/cagefs/cagefs.mp ] && grep -qx '/run/santo' /etc/cagefs/cagefs.mp; then

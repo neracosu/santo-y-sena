@@ -1,0 +1,36 @@
+# Plantilla del host virtual de la puerta de Santo y Sena. NO la instala ningun script: la copia y la
+# adapta Neri con root, cuando lo autorice (ver LEEME.md de esta carpeta). Es un host virtual / include de
+# Apache, no un .htaccess: este Apache (cPanel EA4, 2.4.x) prohibe el [P] en .htaccess.
+# Reemplazar __DOMINIO__ por el dominio de la puerta (en minusculas) y las dos rutas del certificado comodin.
+# Uno por cada VirtualHost de cPanel que corresponda (80 redirige a 443; aqui va el de 443).
+<VirtualHost *:443>
+    ServerName __DOMINIO__
+    ServerAlias *.__DOMINIO__
+
+    SSLEngine on
+    SSLCertificateFile    /RUTA/DEL/CERTIFICADO-COMODIN/fullchain.pem
+    SSLCertificateKeyFile /RUTA/DEL/CERTIFICADO-COMODIN/privkey.pem
+
+    # La puerta decide por el nombre de host (cada sistema tiene su subdominio opaco): Host intacto.
+    ProxyPreserveHost On
+    ProxyRequests Off
+
+    # ipDe (puerta/src/servidor.ts) toma la ULTIMA direccion de X-Forwarded-For cuando el par es local, y
+    # ata el pase a ella. Hay que garantizar que la ultima sea la que Apache vio de verdad: primero se borra
+    # lo que mande el cliente y luego se fija la direccion del par. Asi la cabecera trae exactamente una
+    # direccion, la de este Apache. Si hay otro proxy delante (CDN), ESA seria la IP vista: no usarlo sin revisar.
+    RequestHeader unset X-Forwarded-For
+    RequestHeader set X-Forwarded-For "%{REMOTE_ADDR}s"
+    RequestHeader set X-Forwarded-Proto "https"
+
+    # El pase y las cookies del sistema viajan tal cual: Apache no reescribe cabeceras Set-Cookie ni Location
+    # (la puerta ya escribe las cookies sin Domain), por eso aqui no hay reglas de reescritura de respuestas.
+    # upgrade=websocket: deja pasar los WebSocket de los sistemas.
+    ProxyPass / http://127.0.0.1:3060/ upgrade=websocket
+
+    # Los tiempos largos los pone la puerta (10 s de conexion, 60 s de cabeceras, 120 s sin actividad).
+    ProxyTimeout 130
+
+    ErrorLog  logs/puerta-error_log
+    CustomLog logs/puerta-access_log combined
+</VirtualHost>

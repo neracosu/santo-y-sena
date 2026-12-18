@@ -1,0 +1,65 @@
+# Servicio de la puerta de Santo y Sena: proxy inverso que deja usar un sistema web sin que la clave ni la
+# cookie de sesion real lleguen al navegador. Corre como santo-puerta, sin acceso a la boveda del agente.
+# instalar.sh lleva este mismo texto fijo (heredoc UNIDAD_PUERTA) y lo escribe en /etc/systemd/system/;
+# este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
+# PUERTA_DOMINIO (y PUERTA_PROPIAS, si se pasa --propias) NO estan aqui: instalar.sh --puerta <dominio> las
+# agrega ya validadas justo despues de la linea de PUERTA_CHROMIUM.
+# Escucha solo en 127.0.0.1:3060; Apache lo expone en el dominio de la puerta y en sus subdominios.
+[Unit]
+Description=Santo y Sena: puerta (proxy de entrada a sistemas web)
+After=network-online.target santo-agente.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=santo-puerta
+Group=santo-puerta
+# santo-puerta: el agente deja /run/santo/puerta.sock en santo:santo-puerta (0660); conectar exige ese grupo
+SupplementaryGroups=santo-puerta
+Environment=HOME=/var/lib/santo-puerta NODE_ENV=production
+Environment=PUERTA_PUERTO=3060 PUERTA_SOCKET=/run/santo/puerta.sock PUERTA_ESTADO=/var/lib/santo-puerta
+Environment=PUERTA_CHROMIUM=/opt/santo/chromium/chrome-linux64/chrome PUERTA_SANDBOX=1
+# /usr/bin/node existe en este servidor (enlace a nsolid)
+ExecStart=/usr/bin/node /opt/santo/puerta/bin/puerta.mjs
+Restart=on-failure
+RestartSec=5
+
+StateDirectory=santo-puerta
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/santo-puerta
+UMask=0077
+LimitCORE=0
+# Chromium y las entradas en cola no deben poder tumbar el servidor.
+MemoryMax=1G
+TasksMax=256
+
+# Mismo endurecimiento que santo-relevo.service, mas AF_UNIX (el socket de la puerta del agente). SIN
+# RestrictNamespaces=yes: el sandbox de Chromium necesita espacios de nombres de usuario. Sin
+# MemoryDenyWriteExecute (el JIT de Node y Chromium necesitan W+X) ni ProcSubset=pid (Node lee /proc/meminfo).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_UNIX: el socket del agente. AF_NETLINK: getaddrinfo de Node lo usa para resolver nombres
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# @system-service ya trae @process y @network-io; pkey_* lo pide V8 al arrancar. Lo que quede
+# fuera falla con EPERM en vez de matar el proceso.
+SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
