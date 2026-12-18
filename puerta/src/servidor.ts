@@ -263,12 +263,14 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         if (!destino || destino.sistema.id !== acceso.sistema.id || a === host) {
           return enviar(res, paginas.peticionMala(), { 'set-cookie': renovado });
         }
-        let vale: string;
+        // el vale del salto hereda la IP y el tope de jornada de este pase
+        let vale: string | null;
         try {
-          vale = pases.crearVale(acceso.persona, acceso.sistema.id, a);
+          vale = pases.valeDeSalto(acceso.pase, host, acceso.ip, a);
         } catch {
           return enviar(res, paginas.peticionMala(503), { 'set-cookie': renovado });
         }
+        if (vale === null) return enviar(res, paginas.sinPase(sistema.nombre));
         res.writeHead(302, {
           location: `${esquema}://${a}/__puerta/canjear?vale=${vale}`,
           'set-cookie': renovado,

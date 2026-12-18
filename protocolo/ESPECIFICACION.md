@@ -768,6 +768,10 @@ El **vale** es el medio de pasar de «la entrada fue aprobada» a «el navegador
 - vence a los **60 segundos**;
 - vale para **un solo subdominio**: canjearlo en otro falla y lo consume.
 
+El vale que la puerta emite para saltar a un origen hermano del mismo sistema (`/__puerta/salto`) lleva además la
+IP y el tope de jornada del pase que lo pidió: solo lo canjea esa IP, y el pase nuevo hereda ese tope. Saltar de un
+origen a otro no reinicia las 8 horas ni suelta la atadura a la IP.
+
 ### 12.4 Prefijo reservado
 
 Las rutas propias de la puerta cuelgan de `/__puerta/` y **nunca se reenvían** al sistema real. Una petición del

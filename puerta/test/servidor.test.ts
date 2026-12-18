@@ -765,6 +765,14 @@ describe('servidor: salto entre hermanos (appDeUnaPagina)', () => {
     expect(r.estado).toBe(403);
   });
 
+  it('el vale del salto solo lo canjea la IP del pase que lo pidio (y hereda su tope)', async () => {
+    const r = await c.pedir(`https://${H}/__puerta/salto?a=${HA}`);
+    expect(r.estado).toBe(302);
+    const ajeno = await m.cliente('198.51.100.9').pedir(String(r.cabeceras.location));
+    expect(ajeno.estado).toBe(401);
+    expect(ajeno.cabeceras['set-cookie']).toBeUndefined();
+  });
+
   it('el pase del hermano vale solo en el hermano', async () => {
     const paseApi = c.cookie(HA, PASE)!;
     const r = await m.cliente().pedir(`https://${H}/`, { cabeceras: { cookie: `${PASE}=${paseApi}` } });

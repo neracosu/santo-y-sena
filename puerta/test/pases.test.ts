@@ -238,3 +238,57 @@ describe('memoria acotada', () => {
     expect(p.tamano().vales).toBe(0);
   });
 });
+
+describe('vale de salto (hereda IP y tope del pase que lo pide)', () => {
+  it('A -> B -> A no pasa de las 8 h de la primera entrada', () => {
+    const { p, avanzar } = nuevo();
+    let pase = entrar(p);
+    let host = HOST;
+    // cada 10 min salta al otro origen: sin la herencia, cada salto daria jornada nueva
+    for (let i = 0; i < 47; i++) {
+      avanzar(10 * MIN);
+      const otro = host === HOST ? OTRO : HOST;
+      const vale = p.valeDeSalto(pase, host, IP, otro);
+      expect(vale, `salto ${i}`).not.toBeNull();
+      pase = p.canjear(vale!, otro, IP)!;
+      expect(pase, `canje ${i}`).not.toBeNull();
+      host = otro;
+    }
+    // 7 h 50 min: sigue
+    expect(p.verificar(pase, host, IP)).not.toBeNull();
+    avanzar(10 * MIN + 1);
+    expect(p.verificar(pase, host, IP)).toBeNull();
+  });
+
+  it('canjearlo desde otra IP da null y lo consume', () => {
+    const { p } = nuevo();
+    const pase = entrar(p);
+    const vale = p.valeDeSalto(pase, HOST, IP, OTRO)!;
+    expect(p.canjear(vale, OTRO, '198.51.100.9')).toBeNull();
+    expect(p.canjear(vale, OTRO, IP)).toBeNull();
+    const otro = p.valeDeSalto(pase, HOST, IP, OTRO)!;
+    expect(p.canjear(otro, OTRO, IP)).not.toBeNull();
+  });
+
+  it('con un pase que no vale (otra IP, otro host o vencido) no hay vale', () => {
+    const { p, avanzar } = nuevo();
+    const pase = entrar(p);
+    expect(p.valeDeSalto(pase, HOST, '198.51.100.9', OTRO)).toBeNull();
+    expect(p.valeDeSalto(pase, OTRO, IP, HOST)).toBeNull();
+    expect(p.valeDeSalto('x', HOST, IP, OTRO)).toBeNull();
+    avanzar(16 * MIN);
+    expect(p.valeDeSalto(pase, HOST, IP, OTRO)).toBeNull();
+  });
+
+  it('el pase canjeado del salto queda en la misma persona y sistema', () => {
+    const { p } = nuevo();
+    const pase = entrar(p, 'beto', 'sis2');
+    const nuevoPase = p.canjear(p.valeDeSalto(pase, HOST, IP, OTRO)!, OTRO, IP)!;
+    expect(p.verificar(nuevoPase, OTRO, IP)).toEqual({ persona: 'beto', idSistema: 'sis2' });
+  });
+
+  it('el vale inicial sigue sin IP: lo canjea quien lo tenga', () => {
+    const { p } = nuevo();
+    expect(p.canjear(p.crearVale('ana', 'sis1', HOST), HOST, '198.51.100.9')).not.toBeNull();
+  });
+});

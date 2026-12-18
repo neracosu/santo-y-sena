@@ -22,6 +22,8 @@ interface Vale {
   idSistema: string;
   host: string;
   vence: number;
+  ip?: string; // vale de salto: solo lo canjea la IP del pase que lo pidio
+  tope?: number; // vale de salto: el pase nuevo hereda el tope de jornada del que lo pidio
 }
 interface Pase {
   hash: Buffer;
@@ -56,6 +58,19 @@ export class Pases {
   }
 
   crearVale(persona: string, idSistema: string, host: string): string {
+    return this.nuevoVale({ persona, idSistema, host });
+  }
+
+  // Vale para saltar a un host hermano con el pase vigente de `host`: hereda su IP y su tope de jornada,
+  // asi que saltar de un origen a otro no reinicia las 8 h ni suelta la atadura a la IP. null si el pase
+  // no vale (otra IP, otro host, vencido). Lanza si hay demasiados vales pendientes.
+  valeDeSalto(pase: string, host: string, ip: string, destino: string): string | null {
+    const p = this.buscar(pase, host, ip);
+    if (!p) return null;
+    return this.nuevoVale({ persona: p.persona, idSistema: p.idSistema, host: destino, ip: p.ip, tope: p.tope });
+  }
+
+  private nuevoVale(v: Omit<Vale, 'hash' | 'vence'>): string {
     this.barridoPerezoso();
     if (this.vales.size >= TOPE_VALES) {
       this.barrer();
@@ -63,7 +78,7 @@ export class Pases {
     }
     const valor = aleatorio();
     const hash = huella(valor);
-    this.vales.set(clave(hash), { hash, persona, idSistema, host, vence: this.reloj() + VIDA_VALE_MS });
+    this.vales.set(clave(hash), { ...v, hash, vence: this.reloj() + VIDA_VALE_MS });
     return valor;
   }
 
@@ -79,6 +94,9 @@ export class Pases {
     const ahora = this.reloj();
     if (!timingSafeEqual(v.hash, hash)) return null;
     if (ahora > v.vence || v.host !== host) return null;
+    if (v.ip !== undefined && v.ip !== ip) return null;
+    const tope = Math.min(ahora + this.jornadaMs, v.tope ?? Infinity);
+    if (ahora > tope) return null;
     if (this.pases.size >= TOPE_PASES) {
       this.barrer();
       if (this.pases.size >= TOPE_PASES) return null; // falla cerrado
@@ -91,8 +109,8 @@ export class Pases {
       idSistema: v.idSistema,
       host,
       ip,
-      vence: ahora + this.duraMs,
-      tope: ahora + this.jornadaMs,
+      vence: Math.min(ahora + this.duraMs, tope),
+      tope,
     });
     return valor;
   }
@@ -121,13 +139,17 @@ export class Pases {
 
   // Lo mismo que `verificar`, pero sin efectos: no renueva ni borra nada. Para revisar un pase sin darle vida.
   vigente(pase: string | undefined, host: string, ip: string): boolean {
-    if (typeof pase !== 'string' || !FORMA.test(pase)) return false;
+    return this.buscar(pase, host, ip) !== null;
+  }
+
+  private buscar(pase: string | undefined, host: string, ip: string): Pase | null {
+    if (typeof pase !== 'string' || !FORMA.test(pase)) return null;
     const hash = huella(pase);
     const p = this.pases.get(clave(hash));
-    if (!p) return false;
+    if (!p) return null;
     const ahora = this.reloj();
-    if (ahora > p.vence || ahora > p.tope) return false;
-    return timingSafeEqual(p.hash, hash) && p.host === host && p.ip === ip;
+    if (ahora > p.vence || ahora > p.tope) return null;
+    return timingSafeEqual(p.hash, hash) && p.host === host && p.ip === ip ? p : null;
   }
 
   // Cierra los pases de la persona (todos, o solo los de un sistema) y sus vales pendientes.
