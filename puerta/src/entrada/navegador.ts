@@ -1,10 +1,12 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import type { RecetaEnsenada } from '@santo-y-sena/nucleo/puerta';
 import { chromium as playwright, type BrowserContext, type BrowserServer, type ElementHandle, type Page } from 'playwright-core';
 import { Secret, TOTP } from 'otpauth';
 import { puertoDe, type CookieExportada } from '../frasco.js';
+import { INCLUIDAS } from '../incluidas.js';
 import { hostPermitido } from '../origenes.js';
-import { canonica, direccionesPropias, puertoProhibido, verificarDestinos } from '../salida.js';
+import { canonica, direccionesPropias, inicioInadmisible, puertoProhibido, verificarDestinos } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
 import { buscarCampos } from './campos.js';
 import { contieneClave, cookiesSinClave, llegadaSinClave } from './fuga.js';
@@ -23,6 +25,7 @@ export interface OpcionesEntradas {
   resolver?: (host: string) => Promise<string[]>;
   propias?: string[];
   httpSinInternos?: boolean; // deja http aun sin permitirInternos (los sistemas de mentira no tienen TLS)
+  internosDePrueba?: boolean; // `sondear` admite destinos internos (sistemas de mentira); nunca en produccion
 }
 
 // Esquemas que el Chromium de la entrada puede pedir. Sin permitirInternos, http nunca: la clave no viaja
@@ -162,18 +165,28 @@ export class Entradas {
     if (pid !== undefined && this.servidores.delete(srv)) this.o.vigilar?.cerrado(pid);
   }
 
-  private async correr(s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+  private correr(s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+    return this.lanzar<ResultadoEntrada>(
+      s,
+      this.tiempoMs,
+      (ctx) => this.flujo(ctx, s, c, vigilarCookies(ctx)),
+      (motivo) => ({ ok: false, motivo }),
+    );
+  }
+
+  // Un Chromium nuevo con la red vigilada para `s`: corre `hacer` dentro del tope y lo mata siempre.
+  private async lanzar<R>(s: Sistema, tiempoMs: number, hacer: (ctx: BrowserContext) => Promise<R>, fallo: (motivo: 'tiempo' | 'navegador') => R): Promise<R> {
     let servidor: BrowserServer | undefined;
     let vencio = false;
     let reloj: NodeJS.Timeout | undefined;
-    const limite = new Promise<ResultadoEntrada>((res) => {
+    const limite = new Promise<R>((res) => {
       reloj = setTimeout(() => {
         vencio = true;
-        res({ ok: false, motivo: 'tiempo' });
+        res(fallo('tiempo'));
         if (servidor) void this.matar(servidor);
-      }, this.tiempoMs);
+      }, tiempoMs);
     });
-    const trabajo = (async (): Promise<ResultadoEntrada> => {
+    const trabajo = (async (): Promise<R> => {
       const srv = await playwright.launchServer({
         executablePath: this.o.chromium,
         args: ['--no-sandbox'],
@@ -187,13 +200,13 @@ export class Entradas {
       if (pid !== undefined) this.o.vigilar?.lanzado(pid);
       if (vencio) {
         await this.matar(srv);
-        return { ok: false, motivo: 'tiempo' };
+        return fallo('tiempo');
       }
       const browser = await playwright.connect(srv.wsEndpoint());
       const ctx = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block', permissions: [] });
       try {
         await this.vigilarRed(ctx, s);
-        return await this.flujo(ctx, s, c, vigilarCookies(ctx));
+        return await hacer(ctx);
       } finally {
         await ctx.close().catch(() => undefined);
       }
@@ -201,13 +214,72 @@ export class Entradas {
     try {
       return await Promise.race([trabajo, limite]);
     } catch {
-      return vencio ? { ok: false, motivo: 'tiempo' } : { ok: false, motivo: 'navegador' };
+      return vencio ? fallo('tiempo') : fallo('navegador');
     } finally {
       clearTimeout(reloj);
       // si el tiempo vencio mientras Chromium aun arrancaba, esperar a que `trabajo` lo vea y lo mate
       if (vencio) await Promise.race([trabajo.catch(() => undefined), dormir(10_000)]);
       else trabajo.catch(() => undefined);
       if (servidor) await this.matar(servidor);
+    }
+  }
+
+  /**
+   * Abre `inicio` (de quien sea: el panel del dueño) y corre `leer` sobre la pagina, sin tocar nada. Mismas reglas que
+   * una entrada: el destino pasa por la guarda de sistemas (nunca este servidor, en ningun puerto), la red del
+   * navegador queda vigilada, entra en la cola de Chromium y el plazo TOTAL (cola incluida) es `tiempoMs`.
+   * Nunca lanza ni devuelve un texto de error: solo un motivo fijo.
+   */
+  async sondear<R>(inicio: string, leer: (page: Page) => Promise<R>, tiempoMs = 30_000): Promise<{ ok: true; valor: R } | { ok: false; motivo: 'destino' | 'tiempo' | 'navegador' }> {
+    const sistema: Sistema = { id: 'sondeo', nombre: 'sondeo', inicio, alias: 'sondeo', ...(this.o.internosDePrueba ? { permitirInternos: true } : {}) };
+    let url: URL;
+    try {
+      url = new URL(inicio);
+    } catch {
+      return { ok: false, motivo: 'destino' };
+    }
+    const propias = new Set((this.o.propias ?? direccionesPropias()).map(canonica));
+    if (inicioInadmisible(sistema, propias) !== null || !esquemaPermitido(sistema, url, this.o.httpSinInternos) || url.protocol === 'data:' || url.protocol === 'blob:' || url.protocol === 'about:') {
+      return { ok: false, motivo: 'destino' };
+    }
+    const fin = Date.now() + tiempoMs;
+    let abandonado = false;
+    let reloj: NodeJS.Timeout | undefined;
+    const plazo = new Promise<'tiempo'>((res) => {
+      reloj = setTimeout(() => res('tiempo'), tiempoMs);
+    });
+    const cupo = this.adquirir().then((ok) => {
+      if (abandonado && ok) this.liberar(); // llego tarde: el cupo no se queda perdido
+      return ok;
+    });
+    try {
+      const turno = await Promise.race([cupo, plazo]);
+      if (turno === 'tiempo') {
+        abandonado = true;
+        return { ok: false, motivo: 'tiempo' };
+      }
+      if (!turno) return { ok: false, motivo: 'navegador' };
+      try {
+        type Salida = { ok: true; valor: R } | { ok: false; motivo: 'tiempo' | 'navegador' };
+        return await this.lanzar<Salida>(
+          sistema,
+          Math.max(1000, fin - Date.now()),
+          async (ctx) => {
+            const page = await ctx.newPage();
+            page.on('dialog', (d) => void d.dismiss().catch(() => undefined));
+            page.on('download', (d) => void d.cancel().catch(() => undefined));
+            await page.goto(inicio, { waitUntil: 'domcontentloaded', timeout: Math.max(1000, fin - Date.now()) });
+            return { ok: true, valor: await leer(page) };
+          },
+          (motivo) => ({ ok: false, motivo }),
+        );
+      } finally {
+        this.liberar();
+      }
+    } catch {
+      return { ok: false, motivo: 'navegador' };
+    } finally {
+      clearTimeout(reloj);
     }
   }
 
@@ -331,6 +403,17 @@ export class Entradas {
     page.on('download', (d) => void d.cancel().catch(() => undefined));
     await page.goto(s.inicio, { waitUntil: 'domcontentloaded', timeout: this.tiempoMs });
 
+    // 1) la receta ensenada por el dueño: si sus selectores no estan, no se adivina (sin-campos)
+    const ensenada = s.guardado?.receta ?? null;
+    if (ensenada) return (await this.conReceta(ctx, page, s, c, vistas, ensenada, false))!;
+    // 2) la receta de la plantilla: si la pagina ya no es como se esperaba, se sigue con la deteccion generica
+    const plantilla = s.guardado?.plantilla ?? null;
+    if (plantilla) {
+      const r = await this.conReceta(ctx, page, s, c, vistas, INCLUIDAS[plantilla].receta, true);
+      if (r !== null) return r;
+    }
+    // 3) la deteccion generica
+
     let ultimo: 'ninguno' | 'usuario' | 'clave' | 'totp' = 'ninguno';
     let entrada = '';
     let candidata: Receta | null = null;
@@ -378,6 +461,107 @@ export class Entradas {
       else await (campos.clave ?? campos.totp ?? campos.usuario)!.press('Enter', { timeout: 5000 });
       await page.waitForLoadState('networkidle', { timeout: ESPERA_RED_MS }).catch(() => undefined);
     }
+  }
+
+  // El elemento visible que elige un selector CSS (querySelector: nunca otro motor de selectores ni script del
+  // dueño), o null. Solo la pagina principal. Un error de la pagina en plena navegacion cuenta como «aun no».
+  private async elemento(page: Page, selector: string): Promise<ElementHandle | null> {
+    try {
+      const h = await page.evaluateHandle((sel) => {
+        try {
+          const e = document.querySelector(sel);
+          if (!e || (e as HTMLElement).hidden || e.getClientRects().length === 0) return null;
+          const st = getComputedStyle(e);
+          return st.visibility === 'hidden' || st.display === 'none' ? null : e;
+        } catch {
+          return null; // selector mal escrito
+        }
+      }, selector);
+      const e = h.asElement();
+      if (!e) await h.dispose();
+      return e;
+    } catch {
+      return null;
+    }
+  }
+
+  private async esperarElemento(page: Page, selector: string, hastaMs: number): Promise<ElementHandle | null> {
+    const fin = Date.now() + hastaMs;
+    for (;;) {
+      const e = await this.elemento(page, selector);
+      if (e || Date.now() >= fin) return e;
+      await dormir(150);
+    }
+  }
+
+  // Entra con selectores (de la receta ensenada o de la plantilla). null solo si `puedeCaer` y no estan los
+  // campos: quien llama sigue con la deteccion generica. La clave nunca se escribe en una pagina de otro origen
+  // que el del sistema ni en un formulario cuya accion vaya a otro origen.
+  private async conReceta(
+    ctx: BrowserContext, page: Page, s: Sistema, c: Clave, vistas: CookiesVistas, r: RecetaEnsenada, puedeCaer: boolean,
+  ): Promise<ResultadoEntrada | null> {
+    const falta: ResultadoEntrada | null = puedeCaer ? null : { ok: false, motivo: 'sin-campos' };
+    if (![r.usuario, r.clave, r.boton].every((x) => typeof x === 'string' && x.length >= 1 && x.length <= 200)) return falta;
+    const usuario = await this.esperarElemento(page, r.usuario, 5000);
+    const clave = usuario ? await this.esperarElemento(page, r.clave, 2000) : null;
+    const boton = clave ? await this.esperarElemento(page, r.boton, 2000) : null;
+    if (!usuario || !clave || !boton) return falta;
+
+    let aqui: URL;
+    try {
+      aqui = new URL(page.url());
+    } catch {
+      return { ok: false, motivo: 'sin-campos' };
+    }
+    if (!hostPermitido(s, aqui.hostname) || (aqui.protocol !== 'https:' && !esquemaPermitido(s, aqui, this.o.httpSinInternos))) return { ok: false, motivo: 'sin-campos' };
+    const accion = await clave.evaluate((e) => {
+      const f = (e as HTMLInputElement).form;
+      return f && typeof f.action === 'string' ? f.action : '';
+    }).catch(() => null);
+    if (accion === null) return { ok: false, motivo: 'sin-campos' };
+    try {
+      if (accion !== '' && new URL(accion, aqui).origin !== aqui.origin) return { ok: false, motivo: 'sin-campos' };
+    } catch {
+      return { ok: false, motivo: 'sin-campos' };
+    }
+    const entrada = sinConsulta(page.url());
+
+    const totpSelector = typeof r.totp === 'string' && r.totp.length >= 1 && r.totp.length <= 200 ? r.totp : null;
+    let envios = 0;
+    let firma = new Set<string>();
+    try {
+      await usuario.fill(c.usuario, { timeout: 5000 });
+      await clave.fill(c.clave, { timeout: 5000 });
+      const totpAhora = totpSelector ? await this.elemento(page, totpSelector) : null;
+      if (totpAhora) {
+        if (!c.totp) return { ok: false, motivo: 'rechazada' };
+        await totpAhora.fill(this.codigo(c.totp), { timeout: 5000 });
+      }
+      firma = await this.firmas(ctx);
+      envios++;
+      await boton.click({ timeout: 5000 });
+      await page.waitForLoadState('networkidle', { timeout: ESPERA_RED_MS }).catch(() => undefined);
+      // segundo paso: el codigo de un solo uso aparece despues de la clave
+      if (totpSelector && !totpAhora) {
+        const t = await this.esperarElemento(page, totpSelector, 2000);
+        if (t) {
+          if (!c.totp) return { ok: false, motivo: 'rechazada' };
+          await t.fill(this.codigo(c.totp), { timeout: 5000 });
+          const b2 = (await this.elemento(page, r.boton)) ?? null;
+          firma = await this.firmas(ctx);
+          envios++;
+          if (b2) await b2.click({ timeout: 5000 });
+          else await t.press('Enter', { timeout: 5000 });
+          await page.waitForLoadState('networkidle', { timeout: ESPERA_RED_MS }).catch(() => undefined);
+        }
+      }
+    } catch {
+      // un campo que no se deja llenar o un boton que no se puede pulsar: la receta no sirve en esta pagina
+      return { ok: false, motivo: 'sin-campos' };
+    }
+    // si la clave sigue ahi, el sistema no acepto
+    if (envios > 0 && (await this.elemento(page, r.clave))) return { ok: false, motivo: 'rechazada' };
+    return this.exito(ctx, page, entrada, null, firma, c, vistas);
   }
 
   private codigo(semilla: string): string {

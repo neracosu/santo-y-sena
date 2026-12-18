@@ -6,6 +6,7 @@ import { pipeline, Transform, type Readable } from 'node:stream';
 import { Cookie } from 'tough-cookie';
 import { request, type Dispatcher } from 'undici';
 import type { ClaseAviso } from './agente.js';
+import type { Ajustes } from './ajustes.js';
 import { haciaPersona, haciaReal } from './cabeceras.js';
 import { seInspecciona, TOPE_INSPECCION } from './cuerpo.js';
 import type { Origenes } from './origenes.js';
@@ -67,6 +68,7 @@ export class EnVuelo {
 
 export interface Reenvio {
   enVuelo: EnVuelo;
+  ajustes: Ajustes; // ajustes automaticos por sistema (sin compresion tras dos fallos seguidos)
   origenes: Origenes;
   pases: Pases;
   sesiones: Sesiones;
@@ -464,7 +466,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       delete cabeceras['if-range'];
     }
     // un flujo de eventos se pide sin compresion: el sistema no debe acumular trozos para comprimirlos
-    if (/text\/event-stream/i.test(String(req.headers.accept ?? ''))) cabeceras['accept-encoding'] = 'identity';
+    if (/text\/event-stream/i.test(String(req.headers.accept ?? '')) || r.ajustes.sinComprimir(sistema.id)) cabeceras['accept-encoding'] = 'identity';
     // con reglas, el metodo que decidio es el efectivo (`_method`): ninguna cabecera lo cambia en el sistema real
     if (g) for (const h of CABECERAS_DE_METODO) delete cabeceras[h];
     return request(urlReal, {
@@ -650,7 +652,13 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
       cb(null, t);
     },
   });
+  // solo cuenta si la puerta tuvo que descomprimir (rw) y lo que fallo fue el descompresor, no la persona ni la red
+  const comprimida = rw !== null && !['', 'identity'].includes((codificacion ?? '').trim().toLowerCase());
   const alTerminar = (err: NodeJS.ErrnoException | null): void => {
+    if (comprimida) {
+      if (!err) r.ajustes.anotarBien(sistema.id, 'descompresion');
+      else if (typeof err.code === 'string' && /^(Z_|ERR_BROTLI)/.test(err.code)) r.ajustes.anotarFallo(sistema.id, 'descompresion');
+    }
     if (err) {
       // el sistema se corto a medio cuerpo, o la persona se fue: nada de un final limpio
       res.destroy();

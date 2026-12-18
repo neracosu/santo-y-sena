@@ -15,7 +15,9 @@ import { salidaPara } from '../src/salida.js';
 import { crearPuerta, type OpcionesPuerta } from '../src/servidor.js';
 import type { Sistema } from '../src/tipos.js';
 import { AgenteFalso, idPersonaAlAzar, servir, sistemaGuardado, type AgentePorSocket } from './fijos/agente-falso.js';
-import { abrirWs, asegurarCalce, Cliente, DIR_CALCE, DOMINIO, type Puerta } from './ayuda.js';
+import { Entradas } from '../src/entrada/navegador.js';
+import { abrirWs, asegurarCalce, Cliente, CHROME, DIR_CALCE, DOMINIO, type Puerta } from './ayuda.js';
+import { panelClasico } from './fijos/sistemas.js';
 import { Agent } from 'undici';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -47,6 +49,8 @@ interface Real {
   // flujos de eventos abiertos y cuantos cerro la puerta del lado del sistema real
   sse: Set<IncomingMessage>;
   sseCerrados: number;
+  // cada GET a /cerrar-sesion: la cookie con que llego (esa sesion real deja de valer)
+  cierres: Array<string | undefined>;
   cerrar(): Promise<void>;
 }
 
@@ -56,6 +60,7 @@ async function sistemaReal(): Promise<Real> {
   const ws = new Set<Socket>();
   const sse = new Set<IncomingMessage>();
   const real = { sseCerrados: 0 };
+  const cierres: Array<string | undefined> = [];
   const cookieDe = (req: IncomingMessage, n: string): string | undefined =>
     (req.headers.cookie ?? '').split(';').map((x) => x.trim()).find((x) => x.startsWith(`${n}=`))?.slice(n.length + 1);
   const srv: Server = createServer((req, res) => {
@@ -68,6 +73,12 @@ async function sistemaReal(): Promise<Real> {
       return void res.end();
     }
     const s = cookieDe(req, 'sesion');
+    if (ruta === '/cerrar-sesion') {
+      cierres.push(req.headers.cookie);
+      if (s) sesiones.delete(s);
+      res.writeHead(302, { location: '/', 'set-cookie': 'sesion=; Path=/; HttpOnly; Max-Age=0' });
+      return void res.end();
+    }
     if (!s || !sesiones.has(s)) {
       res.writeHead(401, { 'content-type': 'text/html' });
       return void res.end('<h1>fuera</h1>');
@@ -128,6 +139,12 @@ async function sistemaReal(): Promise<Real> {
       res.writeHead(200, { 'content-type': 'text/html', refresh: `0; url=https://fuera.ejemplo.com/?p=${CLAVE}` });
       return void res.end('<p>ya</p>');
     }
+    if (ruta === '/gzipmalo') {
+      // dice gzip y manda otra cosa: la puerta no la puede descomprimir
+      const basura = Buffer.from('esto no es gzip, ni de lejos');
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-encoding': 'gzip', 'content-length': basura.length });
+      return void res.end(basura);
+    }
     if (ruta === '/eco-n') {
       // la clave con «ñ» en crudo: los bytes UTF-8 en la cabecera (undici los entrega como latin1)
       res.writeHead(200, { 'content-type': 'text/plain', 'x-eco': Buffer.from(`p=${CLAVE_N}`, 'utf8').toString('latin1') });
@@ -160,6 +177,7 @@ async function sistemaReal(): Promise<Real> {
     vistos,
     ws,
     sse,
+    cierres,
     get sseCerrados() {
       return real.sseCerrados;
     },
@@ -217,7 +235,7 @@ afterEach(async () => {
   for (const m of abiertos.splice(0)) await m.cerrar();
 });
 
-async function montar(extra: Partial<OpcionesPuerta> = {}, o: { sinSistema?: boolean } = {}): Promise<Montaje> {
+async function montar(extra: Partial<OpcionesPuerta> = {}, o: { sinSistema?: boolean; salir?: string } = {}): Promise<Montaje> {
   asegurarCalce();
   const dir = mkdtempSync(join(tmpdir(), 'puerta-agente-'));
   const reloj = { t: Date.now() };
@@ -230,7 +248,10 @@ async function montar(extra: Partial<OpcionesPuerta> = {}, o: { sinSistema?: boo
   if (!o.sinSistema) {
     const real = await sistemaReal();
     reales.push(real);
-    agente.ponerSistema(sistemaGuardado('a', `${real.url}/`), { usuario: USUARIO, clave: CLAVE });
+    agente.ponerSistema(
+      sistemaGuardado('a', `${real.url}/`, o.salir ? { reglas: { sensibles: [], descargas: 'permitir', ritmoPorMin: 600, salir: o.salir } } : {}),
+      { usuario: USUARIO, clave: CLAVE },
+    );
     agente.jornada.add('a');
   }
   const puerta = await crearPuerta({
@@ -993,5 +1014,146 @@ describe('ronda 2: cabeceras tachadas antes de derivar, suspension y vigentes co
     expect((await c.pedir(`https://${h}/`)).estado).not.toBe(200);
     expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
     expect(m.puerta.pases.pares()).toEqual([[otra, 'a']]);
+  });
+});
+
+describe('Task 10: salir del sistema real, campos y ajustes con el agente', () => {
+  const conEscucha = async (m: Montaje): Promise<Montaje> => {
+    await hasta(() => m.socket.escuchas() >= 1);
+    return m;
+  };
+  const sesionDe = (cookie: string | undefined): string => (cookie ?? '').split(';').map((x) => x.trim()).find((x) => x.startsWith('sesion='))!.slice(7);
+
+  it('«Salir» de la persona: el pase muere primero y el sistema real recibe el GET con su cookie', async () => {
+    const m = await montar({}, { salir: '/cerrar-sesion' });
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    expect(m.puerta.sesiones.activas()).toBe(1);
+    const r = await c.pedir(`https://${h}/logout`);
+    expect(r.estado).toBe(200);
+    expect(m.puerta.pases.pares()).toEqual([]);
+    expect(m.puerta.sesiones.activas()).toBe(0);
+    await hasta(() => m.reales[0]!.cierres.length === 1);
+    expect(sesionDe(m.reales[0]!.cierres[0])).toMatch(/^ok-[0-9a-f]{32}$/);
+    // lo que llega al navegador no lleva la cookie real
+    expect(JSON.stringify(c.respuestas.map((x) => x.cabeceras))).not.toMatch(/ok-[0-9a-f]{32}/);
+  });
+
+  it('un corte, quitar el sistema y el apagado tambien salen del sistema real', async () => {
+    const m = await montar({}, { salir: '/cerrar-sesion' });
+    const real = m.reales[0]!;
+    const c = m.cliente();
+    await m.entrar(c, 'a');
+    expect((await c.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
+    m.agente.cortar(m.persona);
+    await hasta(() => real.cierres.length === 1);
+    // el sistema quitado por config
+    const otra = idPersonaAlAzar();
+    m.agente.ponerPersona({ id: otra, nombre: 'Beto', sistemas: ['a'] });
+    const c2 = m.cliente('198.51.100.30');
+    await m.entrar(c2, 'a', { persona: otra, ip: '198.51.100.30' });
+    expect((await c2.pedir(`https://${m.host('a')}/`)).estado).toBe(200);
+    const antes = m.puerta.sesiones.activas();
+    m.agente.quitarSistema('a');
+    await hasta(() => real.cierres.length === 2);
+    expect(antes).toBe(1);
+    // el apagado: una sesion nueva en un sistema nuevo
+    m.agente.ponerSistema(sistemaGuardado('b', `${real.url}/`, { reglas: { sensibles: [], descargas: 'permitir', ritmoPorMin: 600, salir: '/cerrar-sesion' } }), { usuario: USUARIO, clave: CLAVE });
+    m.agente.ponerPersona({ id: otra, nombre: 'Beto', sistemas: ['b'] });
+    m.agente.jornada.add('b');
+    await hasta(() => m.puerta.origenes.sistema('b') !== undefined);
+    await m.entrar(c2, 'b', { persona: otra, ip: '198.51.100.30' });
+    expect((await c2.pedir(`https://${m.host('b')}/`)).estado).toBe(200);
+    await m.puerta.cerrar();
+    expect(real.cierres).toHaveLength(3);
+  });
+
+  it('{t:campos}: la puerta lee la pagina y contesta con puerta.resultado solo selectores, clase y etiqueta', async () => {
+    const panel = await panelClasico();
+    try {
+      const nav = new Entradas({ chromium: CHROME, httpSinInternos: true, internosDePrueba: true });
+      const m = await conEscucha(await montar({ entradas: nav }));
+      m.agente.emitir({ t: 'campos', n: 'n-campos-1', inicio: `${panel.url}/` });
+      await hasta(() => m.agente.resultados.length === 1, 30_000);
+      expect(m.agente.resultados[0]).toEqual({
+        n: 'n-campos-1',
+        datos: {
+          ok: true,
+          campos: [
+            { selector: 'input[name="usuario"]', clase: 'texto', etiqueta: 'Usuario' },
+            { selector: 'input[name="clave"]', clase: 'clave', etiqueta: 'Clave' },
+            { selector: 'form > button', clase: 'boton', etiqueta: 'Entrar' },
+          ],
+        },
+      });
+      // un inicio que apunta a este servidor: resultado fijo de error y el navegador ni se abre
+      const sinInternos = await conEscucha(await montar({ entradas: new Entradas({ chromium: CHROME, httpSinInternos: true }) }));
+      sinInternos.agente.emitir({ t: 'campos', n: 'n-malo', inicio: `${panel.url}/` });
+      sinInternos.agente.emitir({ t: 'campos', n: 'n-malo2', inicio: 'https://localhost:2083/' });
+      await hasta(() => sinInternos.agente.resultados.length === 2);
+      expect(sinInternos.agente.resultados.map((r) => r.datos)).toEqual([
+        { ok: false, mensaje: 'Esa dirección no se puede revisar.' },
+        { ok: false, mensaje: 'Esa dirección no se puede revisar.' },
+      ]);
+    } finally {
+      await panel.cerrar();
+    }
+  }, 60_000);
+
+  it('{t:campos}: sin sondeo contesta un error fijo; con 4 en curso, el quinto da «ocupada»; un n raro se ignora', async () => {
+    let libera!: () => void;
+    const colgado = new Promise<void>((r) => { libera = r; });
+    const llamadas: string[] = [];
+    const falsa = {
+      ...entradas,
+      sondear: async (inicio: string): Promise<{ ok: false; motivo: 'tiempo' }> => {
+        llamadas.push(inicio);
+        await colgado;
+        return { ok: false, motivo: 'tiempo' };
+      },
+    } as unknown as NonNullable<OpcionesPuerta['entradas']>;
+    const m = await conEscucha(await montar({ entradas: falsa }));
+    for (let i = 0; i < 5; i++) m.agente.emitir({ t: 'campos', n: `n${i}`, inicio: 'https://panel.ejemplo.com/' });
+    m.agente.emitir({ t: 'campos', n: '', inicio: 'https://panel.ejemplo.com/' });
+    m.agente.emitir({ t: 'campos', n: 'x'.repeat(200), inicio: 'https://panel.ejemplo.com/' });
+    await hasta(() => m.agente.resultados.length === 1);
+    expect(m.agente.resultados[0]).toEqual({ n: 'n4', datos: { ok: false, mensaje: 'La puerta está ocupada revisando otras páginas.' } });
+    expect(llamadas).toHaveLength(4);
+    libera();
+    await hasta(() => m.agente.resultados.length === 5);
+    expect(m.agente.resultados.slice(1).every((r) => JSON.stringify(r.datos) === JSON.stringify({ ok: false, mensaje: 'La página tardó demasiado en responder.' }))).toBe(true);
+    // sin `sondear`, un error fijo
+    const m2 = await conEscucha(await montar());
+    m2.agente.emitir({ t: 'campos', n: 'k', inicio: 'https://panel.ejemplo.com/' });
+    await hasta(() => m2.agente.resultados.length === 1);
+    expect(m2.agente.resultados[0]!.datos).toEqual({ ok: false, mensaje: 'No se pudo abrir la página.' });
+  });
+
+  it('dos respuestas seguidas que no se descomprimen dejan al sistema sin comprimir; la tercera pide identity', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const pedido = async (): Promise<void> => { await c.pedir(`https://${h}/gzipmalo`).catch(() => undefined); };
+    await pedido();
+    await pedido();
+    await hasta(() => m.puerta.contexto.ajustes.sinComprimir('a'));
+    await pedido();
+    const vistos = m.reales[0]!.vistos.filter((v) => v.ruta === '/gzipmalo').map((v) => v.cabeceras['accept-encoding']);
+    expect(vistos).toEqual(['gzip, br', 'gzip, br', 'identity']);
+    expect(m.puerta.contexto.ajustes.resumen('a')[0]).toMatch(/^Sin compresión hasta /);
+  });
+
+  it('una entrada que el sistema rechaza manda entrada-fallida al agente, una vez por intento', async () => {
+    const m = await montar();
+    m.agente.ponerSistema(sistemaGuardado('a', `${m.reales[0]!.url}/`), { usuario: USUARIO, clave: 'clave-equivocada-1234' });
+    await hasta(() => m.agente.claves.get('a')?.clave === 'clave-equivocada-1234');
+    const c = m.cliente();
+    await m.entrar(c, 'a');
+    await c.pedir(`https://${m.host('a')}/`);
+    await hasta(() => m.agente.avisos.length >= 1);
+    expect(m.agente.avisos).toEqual([{ clase: 'entrada-fallida', idPersona: m.persona, idSistema: 'a' }]);
   });
 });

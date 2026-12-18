@@ -7,9 +7,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { Dispatcher } from 'undici';
+import { Ajustes } from './ajustes.js';
 import { abrirVale, type SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
 import { ErrorAutoridad, SIN_AUTORIDAD, type Autoridad, type ClaseAviso, type EventoPuerta, type Vigentes } from './agente.js';
 import { atenderApi, falloApi, nuevoLimitadorApi } from './api.js';
+import { resultadoDeCampos, MENSAJES_CAMPOS } from './entrada/detectar.js';
 import { Entradas } from './entrada/navegador.js';
 import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
@@ -42,12 +44,12 @@ export interface OpcionesPuerta {
   reloj?: () => number;
   resolver?: (host: string) => Promise<string[]>;
   tiempos?: Tiempos; // hacia el sistema real: 10 s / 60 s / 120 s por defecto
-  entradas?: Pick<Entradas, 'entrar' | 'cerrar'>; // solo para pruebas: otra forma de entrar
+  entradas?: Pick<Entradas, 'entrar' | 'cerrar'> & Partial<Pick<Entradas, 'sondear'>>; // solo para pruebas: otra forma de entrar
   reverificarMs?: number; // cada cuanto un WebSocket vivo revisa su pase y su sesion (60 s por defecto)
   // SOLO PARA PRUEBAS: los sistemas del agente se registran con permitirInternos (sistemas de mentira en 127.0.0.1)
   // y otra espera entre sincronizaciones periodicas con el agente (30 s)
   // y la espera de una aprobacion de ruta del dueño (60 s)
-  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number; esperaCuerpoMs?: number; esperaAprobacionMs?: number; topeRetenido?: number };
+  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number; esperaCuerpoMs?: number; esperaAprobacionMs?: number; topeRetenido?: number; plazoCamposMs?: number };
 }
 
 const RESINCRONIZAR_MS = 30_000;
@@ -74,6 +76,7 @@ export interface ContextoPuerta {
   pases: Pases;
   sesiones: Sesiones;
   opciones: OpcionesPuerta;
+  ajustes: Ajustes; // ajustes automaticos por sistema (sin compresion tras dos fallos seguidos)
   ws: ConexionesWs; // WebSockets vivos (tope por persona y cierre al apagar)
   enVuelo: EnVuelo; // respuestas HTTP abiertas por persona y sistema (un corte las aborta)
   suspendida(nombre: string): paginas.Pagina | null; // 503 si la autoridad lleva mas de 90 s sin sincronizar
@@ -218,7 +221,13 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   const calce = leerCalce(o.dirCalce);
   const origenes = new Origenes(dominio, o.secreto, o.sistemas ?? []);
   const pases = new Pases({ reloj });
-  const entradas = o.entradas ?? new Entradas({ chromium: o.chromium, propias: delServidor, ...(o.resolver ? { resolver: o.resolver } : {}) });
+  const entradas = o.entradas ?? new Entradas({
+    chromium: o.chromium,
+    propias: delServidor,
+    ...(o.resolver ? { resolver: o.resolver } : {}),
+    ...(o.soloPruebas?.permitirInternos === true ? { internosDePrueba: true } : {}),
+  });
+  const ajustes = new Ajustes(reloj);
   const registro = new Registro(o.registro);
   const anotar = (l: LineaRegistro): void => registro.anotar(l);
   // con la autoridad, la clave es de una persona en un sistema y la da el agente (puerta.clave)
@@ -227,7 +236,15 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         obtener: (_alias, c) => (c ? autoridad.clave(c.idSistema, c.persona) : Promise.reject(new ErrorAutoridad('sin-acceso'))),
       }
     : o.fuente!;
-  const sesiones = new Sesiones({ entradas, fuente, reloj, anotar });
+  const sesiones = new Sesiones({
+    entradas,
+    fuente,
+    reloj,
+    anotar,
+    // la salida del sistema real pasa por la misma guarda de destinos que todo lo demas
+    crearSalida: (s) => salidaPara(s, o.resolver, o.tiempos, delServidor),
+    aviso: (clase, idPersona, idSistema) => autoridad?.aviso(clase, idPersona, idSistema),
+  });
   const reportes = new Map<string, number>();
 
   const salidas = new Map<string, Dispatcher>();
@@ -308,7 +325,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
 
   const aprobaciones = new Aprobaciones(reloj);
   const contexto: ContextoPuerta = {
-    origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
+    origenes, pases, sesiones, opciones: o, ajustes, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
     ritmo: new Ritmo(reloj),
     aprobaciones,
     retenido: new Retenido(o.soloPruebas?.topeRetenido),
@@ -360,6 +377,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       const nuevo = ahora.get(id);
       if (!nuevo) {
         cerrarSistema(id);
+        ajustes.olvidar(id);
         soltarSalida(id);
         evento('corte', '', id);
         continue;
@@ -478,6 +496,31 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     return sincronizando;
   };
 
+  // `campos` (13.3): los campos de la pagina de inicio que pide el panel. El `inicio` pasa por la misma guarda de
+  // destinos que el de un sistema (en `sondear`), con plazo total de 30 s y la cola de Chromium. Hasta 4 a la vez; la
+  // respuesta lleva solo selectores, clase y etiqueta, o un mensaje fijo.
+  let camposEnCurso = 0;
+  const atenderCampos = (n: unknown, inicio: unknown): void => {
+    if (!autoridad || typeof n !== 'string' || n === '' || n.length > 64 || typeof inicio !== 'string') return;
+    const contestar = (datos: unknown): Promise<void> => autoridad.resultado(n, datos).catch(() => undefined);
+    if (camposEnCurso >= 4) {
+      void contestar({ ok: false, mensaje: MENSAJES_CAMPOS.ocupada });
+      return;
+    }
+    camposEnCurso++;
+    void (async () => {
+      try {
+        await contestar(
+          entradas.sondear
+            ? await resultadoDeCampos({ sondear: entradas.sondear.bind(entradas) }, inicio, o.soloPruebas?.plazoCamposMs)
+            : { ok: false, mensaje: MENSAJES_CAMPOS.navegador },
+        );
+      } finally {
+        camposEnCurso--;
+      }
+    })();
+  };
+
   const alEvento = (e: EventoPuerta): void => {
     switch (e.t) {
       case 'config':
@@ -491,8 +534,11 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       case 'bloqueada':
         // con la boveda bloqueada nadie entra a un sistema nuevo; las sesiones vivas siguen hasta vencer
         return;
+      case 'campos':
+        atenderCampos(e.n, e.inicio);
+        return;
       default:
-        // registro, campos y probar los atienden tareas posteriores; sin respuesta, el agente da «no respondio»
+        // registro y probar los atienden tareas posteriores; sin respuesta, el agente da «no respondio»
         return;
     }
   };
@@ -752,8 +798,9 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         salida,
         calce: calce.ruta,
         alSalir: (persona, idSistema) => {
-          sesiones.cerrar(persona, idSistema);
+          // el pase muere primero; la salida del sistema real corre aparte y no frena nada
           pases.revocar(persona, idSistema);
+          sesiones.cerrar(persona, idSistema);
           evento('salida', persona, idSistema);
         },
         restanteEspera,
@@ -798,7 +845,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
           servidor.closeAllConnections();
         });
         sesiones.detener();
-        sesiones.cerrarTodas();
+        // sale de los sistemas reales (6 s como maximo en total) antes de cerrar Chromium y las salidas
+        await sesiones.cerrarTodasYSalir();
         await entradas.cerrar();
         await Promise.all([...salidas.values()].map((d) => d.destroy().catch(() => undefined)));
         await registro.cerrar();

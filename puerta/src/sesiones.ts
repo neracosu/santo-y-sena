@@ -1,11 +1,14 @@
-import { request } from 'undici';
+import { createHmac, randomBytes } from 'node:crypto';
+import { request, type Dispatcher } from 'undici';
+import type { ClaseAviso } from './agente.js';
 import type { Entradas, ResultadoEntrada } from './entrada/navegador.js';
 import { huellaDeClave, type HuellaClave } from './entrada/fuga.js';
 import { repetir as repetirReal, type Receta } from './entrada/receta.js';
 import { Frasco } from './frasco.js';
+import { INCLUIDAS } from './incluidas.js';
 import type { LineaRegistro } from './registro.js';
 import { salidaPara } from './salida.js';
-import type { FuenteDeClaves, Sistema } from './tipos.js';
+import type { Clave, FuenteDeClaves, Sistema } from './tipos.js';
 
 export type MotivoEntrada = 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' | 'claves' | 'cerrada';
 
@@ -75,6 +78,7 @@ interface Casilla {
   receta: Receta | null;
   usadoEn: number;
   entrando: Promise<Sesion> | null;
+  creadaEn: number; // cuando se instalo la sesion actual (para el tope de jornada)
   cerrada: boolean; // `cerrar` la saco del mapa: nada de lo que termine despues puede instalarse
   rechazos: number; // rechazos seguidos (para la espera)
   noAntesDe: number; // no se vuelve a intentar antes de este instante
@@ -82,6 +86,13 @@ interface Casilla {
 
 const ESPERA_BASE_MS = 60_000;
 const ESPERA_TOPE_MS = 900_000;
+// una sesion real sin uso se cierra (con su salida) al cumplirse lo que dura un pase; y nunca pasa de la jornada
+const INACTIVA_MS = 15 * 60_000;
+const JORNADA_MS = 8 * 60 * 60_000;
+// salir del sistema real: 5 s como maximo por salida, 8 a la vez; al apagar la puerta se espera 6 s en total
+const SALIDA_MS = 5_000;
+const SALIDAS_A_LA_VEZ = 8;
+export const APAGADO_MS = 6_000;
 
 export class Sesiones {
   private readonly casillas = new Map<string, Casilla>();
@@ -94,6 +105,19 @@ export class Sesiones {
   private pulsando = false;
   private readonly viejas = new Map<string, Promise<unknown>>(); // entradas de casillas ya cerradas
   private readonly anotar: (l: LineaRegistro) => void;
+  private readonly aviso: (clase: ClaseAviso, idPersona: string, idSistema: string) => void;
+  private readonly crearSalida: (s: Sistema) => Dispatcher;
+  private readonly inactivaMs: number;
+  private readonly jornadaMs: number;
+  private readonly salidaMs: number;
+  // salidas del sistema real en curso o en cola (ver `salirDelReal`)
+  private readonly salidas = new Set<Promise<void>>();
+  private readonly colaSalidas: Array<() => void> = [];
+  private salidasActivas = 0;
+  private readonly apagado = new AbortController();
+  // sistemas donde alguna clave sirvio: idSistema -> huella con llave al azar (nunca la clave ni nada que la derive sin esa llave)
+  private readonly sirvio = new Map<string, string>();
+  private readonly llaveHuella = randomBytes(32);
 
   constructor(o: {
     entradas: Pick<Entradas, 'entrar'>;
@@ -102,8 +126,18 @@ export class Sesiones {
     pulsoMs?: number;
     repetir?: typeof repetirReal; // para pruebas
     anotar?: (l: LineaRegistro) => void; // una linea por entrada al sistema real (ok o motivo fijo)
+    aviso?: (clase: ClaseAviso, idPersona: string, idSistema: string) => void; // clave-cambiada y entrada-fallida
+    crearSalida?: (s: Sistema) => Dispatcher; // la salida con la guarda de destinos, para salir del sistema real
+    inactivaMs?: number; // sin uso, la sesion real se cierra (15 min)
+    jornadaMs?: number; // tope de la sesion real (8 h)
+    salidaMs?: number; // tope de cada salida del sistema real (5 s)
   }) {
     this.anotar = o.anotar ?? (() => undefined);
+    this.aviso = o.aviso ?? (() => undefined);
+    this.crearSalida = o.crearSalida ?? ((s) => salidaPara(s));
+    this.inactivaMs = o.inactivaMs ?? INACTIVA_MS;
+    this.jornadaMs = o.jornadaMs ?? JORNADA_MS;
+    this.salidaMs = o.salidaMs ?? SALIDA_MS;
     this.entradas = o.entradas;
     this.fuente = o.fuente;
     this.reloj = o.reloj ?? Date.now;
@@ -128,7 +162,7 @@ export class Sesiones {
     const k = this.llave(persona, s.id);
     let c = this.casillas.get(k);
     if (!c) {
-      c = { sistema: s, sesion: null, caida: false, receta: null, usadoEn: 0, entrando: null, cerrada: false, rechazos: 0, noAntesDe: 0 };
+      c = { sistema: s, sesion: null, caida: false, receta: null, usadoEn: 0, creadaEn: 0, entrando: null, cerrada: false, rechazos: 0, noAntesDe: 0 };
       this.casillas.set(k, c);
     }
     c.sistema = s;
@@ -173,6 +207,7 @@ export class Sesiones {
     if (c.cerrada) throw new ErrorEntrada('cerrada'); // cerrada mientras esperaba su turno: ni clave ni login
     let r: ResultadoEntrada | null = null;
     let huella: HuellaClave | null = null;
+    let huellaDe: string | null = null;
     {
       // la clave vive solo en este bloque: no se guarda en la sesion ni en la receta
       let clave;
@@ -182,6 +217,7 @@ export class Sesiones {
         throw new ErrorEntrada('claves', motivoDeFuente(e));
       }
       huella = huellaDeClave(clave);
+      huellaDe = this.huellaPropia(clave);
       if (c.receta) {
         r = await this.repetir(c.receta, clave, s, c.sesion?.ua).catch((): ResultadoEntrada => ({ ok: false, motivo: 'rechazada' }));
         if (!r.ok) {
@@ -191,14 +227,31 @@ export class Sesiones {
       }
       if (!r) r = await this.entradas.entrar(s, clave).catch((): ResultadoEntrada => ({ ok: false, motivo: 'navegador' }));
     }
-    if (c.cerrada) throw new ErrorEntrada('cerrada'); // revocada mientras entraba: no se instala nada
+    if (c.cerrada) {
+      // revocada mientras entraba: no se instala nada, y la sesion que acaba de nacer en el sistema real se cierra
+      if (r.ok) {
+        const huerfano = new Frasco();
+        huerfano.importar(r.cookies, r.llegada);
+        this.salirDelReal(s, huerfano, r.ua);
+        huerfano.vaciar();
+      }
+      throw new ErrorEntrada('cerrada');
+    }
     if (!r.ok) {
       if (r.motivo === 'rechazada') {
         c.rechazos++;
         c.noAntesDe = this.reloj() + Math.min(ESPERA_BASE_MS * 2 ** (c.rechazos - 1), ESPERA_TOPE_MS);
       }
+      // un aviso por entrada fallida: la clave que servia y ahora el sistema rechaza es otra cosa que un fallo cualquiera
+      if (r.motivo === 'rechazada' && this.sirvio.get(s.id) === huellaDe) {
+        this.sirvio.delete(s.id);
+        this.avisar('clave-cambiada', persona, s.id);
+      } else {
+        this.avisar('entrada-fallida', persona, s.id);
+      }
       throw new ErrorEntrada(r.motivo);
     }
+    this.sirvio.set(s.id, huellaDe!);
     c.rechazos = 0;
     c.noAntesDe = 0;
     const frasco = new Frasco();
@@ -208,6 +261,7 @@ export class Sesiones {
     const sesion: Sesion = { frasco, ua: r.ua, llegada: r.llegada, entrada, compartida: sinConsulta(r.llegada) === sinConsulta(entrada), huella: huella! };
     c.sesion = sesion;
     c.caida = false;
+    c.creadaEn = this.reloj();
     return sesion;
   }
 
@@ -236,6 +290,8 @@ export class Sesiones {
       const [p, id] = k.split('\u0000');
       if (p !== persona || (idSistema !== undefined && id !== idSistema)) continue;
       c.cerrada = true;
+      // primero se toma lo que la salida necesita; despues el frasco se vacia (el pase ya murio: esto no frena nada)
+      if (c.sesion && !c.caida) this.salirDelReal(c.sistema, c.sesion.frasco, c.sesion.ua);
       c.sesion?.frasco.vaciar();
       this.casillas.delete(k);
       if (c.entrando) {
@@ -255,6 +311,7 @@ export class Sesiones {
 
   // Cierra las sesiones de todas las personas en un sistema (el sistema se quito).
   cerrarSistema(idSistema: string): void {
+    this.sirvio.delete(idSistema);
     for (const k of [...this.casillas.keys()]) {
       const [p, id] = k.split('\u0000');
       if (id === idSistema) this.cerrar(p!, idSistema);
@@ -266,6 +323,124 @@ export class Sesiones {
     for (const k of [...this.casillas.keys()]) this.cerrar(k.split('\u0000')[0]!);
   }
 
+  // Al apagar: cierra todo y espera las salidas del sistema real, `topeMs` como maximo EN TOTAL (6 s); lo que no
+  // alcanzo se corta.
+  async cerrarTodasYSalir(topeMs = APAGADO_MS): Promise<void> {
+    this.cerrarTodas();
+    let reloj: NodeJS.Timeout | undefined;
+    const tope = new Promise<void>((res) => {
+      reloj = setTimeout(res, topeMs);
+    });
+    await Promise.race([Promise.allSettled([...this.salidas]).then(() => undefined), tope]);
+    clearTimeout(reloj);
+    this.apagado.abort();
+    this.colaSalidas.length = 0;
+  }
+
+  private huellaPropia(c: Clave): string {
+    return createHmac('sha256', this.llaveHuella).update(`${c.usuario}\u0000${c.clave}`).digest('hex');
+  }
+
+  private avisar(clase: ClaseAviso, persona: string, idSistema: string): void {
+    try {
+      this.aviso(clase, persona, idSistema);
+    } catch {
+      /* un aviso perdido no frena nada */
+    }
+  }
+
+  // La ruta de salida de un sistema: la de sus reglas (la que puso el dueño) o la de su plantilla.
+  private rutaDeSalida(s: Sistema): string | null {
+    const g = s.guardado;
+    if (!g) return null;
+    const propia = g.reglas?.salir;
+    if (typeof propia === 'string' && propia !== '') return propia;
+    return g.plantilla ? INCLUIDAS[g.plantilla].salir : null;
+  }
+
+  /**
+   * Sale de verdad del sistema real: un GET a la ruta de salida con las cookies del frasco (que despues se vacia).
+   * Va por la salida con la guarda de destinos, sin seguir redirecciones, con 5 s como maximo. Nunca frena a quien
+   * llama: el trabajo corre aparte y su fallo solo deja una linea fija en el registro del servidor.
+   */
+  private salirDelReal(s: Sistema, frasco: Frasco, ua: string): void {
+    const ruta = this.rutaDeSalida(s);
+    if (ruta === null || this.apagado.signal.aborted) return;
+    let url: URL;
+    try {
+      const inicio = new URL(s.inicio);
+      url = new URL(ruta, inicio);
+      if (url.origin !== inicio.origin) return; // la salida es del sistema, nunca de otro origen
+    } catch {
+      return;
+    }
+    const cookie = frasco.cabecera(url.href);
+    if (cookie === '') return; // sin cookies no hay sesion que cerrar
+    const trabajo = (): Promise<void> => this.pedirSalida(s, url, cookie, ua);
+    const p: Promise<void> = new Promise<void>((fin) => {
+      const correr = (): void => {
+        this.salidasActivas++;
+        trabajo().finally(() => {
+          this.salidasActivas--;
+          fin();
+          this.siguienteSalida();
+        });
+      };
+      if (this.salidasActivas < SALIDAS_A_LA_VEZ) correr();
+      else this.colaSalidas.push(correr);
+    });
+    this.salidas.add(p);
+    void p.finally(() => this.salidas.delete(p));
+  }
+
+  private siguienteSalida(): void {
+    if (this.apagado.signal.aborted) return;
+    this.colaSalidas.shift()?.();
+  }
+
+  private async pedirSalida(s: Sistema, url: URL, cookie: string, ua: string): Promise<void> {
+    let dispatcher: Dispatcher | null = null;
+    const corte = new AbortController();
+    const reloj = setTimeout(() => {
+      corte.abort();
+      void dispatcher?.destroy().catch(() => undefined);
+    }, this.salidaMs);
+    const alApagar = (): void => corte.abort();
+    this.apagado.signal.addEventListener('abort', alApagar, { once: true });
+    try {
+      if (this.apagado.signal.aborted) return;
+      dispatcher = this.crearSalida(s);
+      // `request` de undici no sigue redirecciones: la respuesta de la salida se lee tal cual
+      const res = await request(url, {
+        method: 'GET',
+        dispatcher,
+        headers: { 'user-agent': ua, cookie, accept: '*/*' },
+        signal: corte.signal,
+      });
+      await res.body.dump({ limit: 65_536, signal: corte.signal });
+      if (res.statusCode >= 500) throw new Error('salida');
+    } catch {
+      // mensaje fijo: nunca la direccion, las cookies ni el texto del error
+      console.error('puerta: no se pudo cerrar la sesión en el sistema real');
+    } finally {
+      clearTimeout(reloj);
+      this.apagado.signal.removeEventListener('abort', alApagar);
+      await dispatcher?.destroy().catch(() => undefined);
+    }
+  }
+
+  // Sesiones sin uso o pasadas de la jornada: se cierran, y con ellas se sale del sistema real.
+  vencer(): void {
+    const t = this.reloj();
+    for (const [k, c] of [...this.casillas]) {
+      if (!c.sesion || c.entrando) continue;
+      if (t - c.usadoEn > this.inactivaMs || t - c.creadaEn > this.jornadaMs) {
+        const [p, id] = k.split('\u0000') as [string, string];
+        this.cerrar(p, id);
+      }
+    }
+  }
+
   activas(): number {
     let n = 0;
     for (const c of this.casillas.values()) if (c.sesion && !c.caida) n++;
@@ -274,6 +449,7 @@ export class Sesiones {
 
   // Pide `llegada` de las sesiones usadas desde el pulso anterior y marca las que se cayeron.
   async pulso(): Promise<void> {
+    this.vencer();
     if (this.pulsando) return;
     this.pulsando = true;
     const desde = this.ultimoPulso;

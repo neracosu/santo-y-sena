@@ -263,6 +263,40 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
   y parámetros de enrutamiento) **no están verificadas** contra cPanel, WHM ni WordPress reales hasta la campaña de
   medición. Los nombres de clave también bloquean campos legítimos que se llamen así (`bypass`, `passport`).
 
+## Escalones de la entrada, `campos`, ajustes y salir (entrega 2, `src/entrada/`, `src/ajustes.ts`, `src/sesiones.ts`)
+
+- **Orden de la entrada con Chromium:** 1) la receta enseñada por el dueño (`guardado.receta`: tres selectores CSS y
+  uno opcional para el código de un solo uso), 2) la receta de la plantilla (`INCLUIDAS[plantilla].receta`), 3) la
+  detección genérica de la entrega 1. La enseñada que no encuentra un selector da `sin-campos`: no se adivina. La de
+  la plantilla, si la página ya no es como se esperaba, sigue con la genérica.
+- **Los selectores se usan solo como CSS** (`document.querySelector` dentro de la página): ni XPath ni los otros
+  motores de Playwright ni nada que se evalúe como código; largo de 1 a 200. Solo la página principal.
+- **La clave nunca se escribe** en una página cuyo host no sea del sistema, ni en un formulario cuya `action` vaya a
+  otro origen que el de la página (`sin-campos`). Una receta enseñada no aprende ni devuelve receta HTTP.
+- **`campos`:** el evento `{t:'campos', n, inicio}` abre `inicio` con `Entradas.sondear` y contesta con
+  `puerta.resultado(n, …)`: `{ok:true, campos:[{selector, clase, etiqueta}]}` (hasta 24, etiqueta de hasta 64
+  caracteres en texto plano, el conjunto bajo 16 KiB) o `{ok:false, mensaje}` con un texto fijo. Nunca un valor, el HTML
+  ni el texto de un error. El `inicio` pasa por la misma guarda que el de un sistema (`inicioInadmisible` y la red
+  vigilada del navegador): nunca este servidor, en ningún puerto; plazo total de 30 s contando la espera en la cola de
+  Chromium; hasta 4 revisiones a la vez (la quinta contesta «ocupada»).
+- **Ajustes (`Ajustes`):** dos respuestas seguidas que no se pudieron descomprimir dejan al sistema 1 h con
+  `accept-encoding: identity`; una buena corta la racha. Solo en memoria; `resumen(idSistema)` da líneas de texto fijo
+  para el panel. La clase `csp` se anota y se muestra, sin efecto: la puerta nunca relaja la CSP de un sistema.
+- **Avisos:** una entrada que el sistema rechaza con la misma clave que antes sirvió manda `clave-cambiada`; cualquier
+  otro fallo de la entrada con Chromium (`rechazada` sin éxito previo, `sin-campos`, `tiempo`, `navegador`) manda
+  `entrada-fallida`. Un aviso por intento (los intentos ya van espaciados por la espera de la entrada); el agente
+  deduplica. La puerta guarda, por sistema, solo un HMAC con llave al azar de la clave que sirvió.
+- **Salir del sistema real:** al cerrarse una sesión (la persona pulsa «Salir», un `cortar`, el sistema quitado o
+  cambiado por `config`/`vigentes`, vencimiento o apagado) la puerta hace un `GET` a `reglas.salir` o, si no hay, al
+  `salir` de la plantilla, con las cookies del frasco (que se vacía después). Primero muere el pase y la sesión de la
+  puerta; la salida corre aparte y nunca frena el cierre. Va por la guarda de destinos (`salidaPara` con las
+  direcciones propias), sin seguir redirecciones, con 5 s como máximo y 8 a la vez; solo a una ruta del mismo origen
+  que `inicio`. Un fallo deja el mensaje fijo «puerta: no se pudo cerrar la sesión en el sistema real». Una sesión que
+  nace mientras la cierran también sale.
+- **Vencimiento:** una sesión real sin uso por 15 min, o con más de 8 h, se cierra (y sale) en el pulso de 5 min.
+- **Al apagar** (`cerrar()`): se sale de todos los sistemas esperando como máximo **6 s en total**; lo que no
+  alcanzó se corta y las que seguían en cola no se piden.
+
 ## Huecos conocidos de la entrega 1
 
 - **Chromium sin sandbox:** el Chromium de la entrada corre con `--no-sandbox` y con el mismo usuario del
@@ -279,6 +313,4 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
 
 ## Pendiente para la entrega 2
 
-- Al salir o al revocar, la puerta vacía el frasco pero **no cierra la sesión en el sistema real**: una cookie
-  que se hubiera sacado de algún modo seguiría valiendo hasta que el sistema la venza. Pedir al sistema su
-  propio «salir» con el frasco antes de vaciarlo queda para la entrega 2.
+- La ficha (escalón 4 de la entrada), la campaña de medición y la salud siguen pendientes (tareas siguientes).

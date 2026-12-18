@@ -3,7 +3,12 @@
 // `vistos` guarda cada peticion tal como llego (metodo, ruta, cabeceras, cuerpo).
 //
 // === panelClasico(opts?) === un panel tipo cPanel
-//   opts: { dosPasos?, totp?, venceMs?, lento?, errorAlRechazar? }
+//   opts: { dosPasos?, totp?, venceMs?, lento?, errorAlRechazar?, raro? }
+//   `raro` = el `panelRaro`: GET / sirve `<textarea id="xq1">` (usuario), `<textarea id="xq2">` (clave) y un
+//   `<a id="ir">` que arma y envia el POST /login por JavaScript; ningun <input>, asi que la deteccion generica
+//   no encuentra nada y solo una receta con esos selectores entra. Con `raro: 'cpanel'` los ids son los de la
+//   receta incluida de cPanel (`user`, `pass`, `login_submit`).
+//   GET /gzipmalo                  HTML con Content-Encoding gzip y un cuerpo que no es gzip (falla al descomprimir)
 //   Usuario "admin", clave "secreta" (constantes USUARIO y CLAVE). `totp` = semilla base32 que exige un
 //   segundo factor (codigo de 6 digitos; el campo `codigo` lleva inputmode=numeric y autocomplete=one-time-code).
 //   `venceMs` = vida de la sesion (por defecto una hora). `errorAlRechazar` = GET / pone la cookie `visita`
@@ -86,6 +91,7 @@ export interface OpcionesPanel {
   venceMs?: number;
   lento?: 'cuelga' | 'corta';
   errorAlRechazar?: boolean;
+  raro?: boolean | 'cpanel'; // `panelRaro`: el formulario no tiene <input> ni campo de clave (textareas y un enlace con JavaScript)
 }
 
 /** Contenido de GET /respaldo (repetido 1000 veces): ni un trozo debe llegar si las descargas estan bloqueadas. */
@@ -167,6 +173,21 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
   let host = '';
 
   const formulario = (error = '', paso: 'todo' | 'usuario' | 'clave' = opts.dosPasos ? 'usuario' : 'todo', usuario = ''): string => {
+    if (opts.raro) {
+      const ids = opts.raro === 'cpanel' ? ['user', 'pass', 'login_submit'] : ['xq1', 'xq2', 'ir'];
+      return `<!doctype html><html><head><meta charset="utf-8"><title>Panel raro</title></head><body>
+<h1>Panel raro</h1>${error ? `<p class="error">${error}</p>` : ''}
+<div><textarea id="${ids[0]}" aria-label="Identidad"></textarea><textarea id="${ids[1]}" aria-label="Santo"></textarea>
+<a id="${ids[2]}" href="#" role="button">Pasar</a></div>
+<script>document.getElementById('${ids[2]}').addEventListener('click', function (ev) {
+  ev.preventDefault();
+  var f = document.createElement('form'); f.method = 'post'; f.action = '/login';
+  [['usuario', '${ids[0]}'], ['clave', '${ids[1]}']].forEach(function (p) {
+    var i = document.createElement('input'); i.type = 'hidden'; i.name = p[0]; i.value = document.getElementById(p[1]).value; f.appendChild(i);
+  });
+  document.body.appendChild(f); f.submit();
+});</script></body></html>`;
+    }
     const accion = paso === 'todo' ? '/login' : paso === 'usuario' ? '/login/usuario' : '/login/clave';
     const campoUsuario =
       paso === 'clave'
@@ -314,6 +335,12 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
         'content-length': codificado.length,
       });
       res.end(codificado);
+      return;
+    }
+    if (metodo === 'GET' && ruta === '/gzipmalo') {
+      const basura = Buffer.from('esto no es gzip, ni de lejos');
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-encoding': 'gzip', 'content-length': basura.length });
+      res.end(basura);
       return;
     }
     if (metodo === 'GET' && ruta === '/latin1') {
