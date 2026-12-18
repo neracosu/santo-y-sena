@@ -108,7 +108,7 @@ pa1='RESULT event(AgenteDaDeAlta(nom,k,cod_2)) ==> event(DuenoConfirma(nom,cod_2
 pa2='RESULT event(AgenteDaDeAlta(nom,k,cod_2)) ==> event(MiembroCrea(nom,k)) is'
 pb='RESULT inj-event(PuertaDaPase(p_2,s_5,ip_1)) ==> inj-event(MiembroAprueba(p_2,e,s_5,(nv,ip_1),num)) || event(Corrupta(p_2)) is'
 pbn='event(PuertaDaPase(p_2,s_5,ip_1)) ==> event(MiembroAprueba(p_2,e,s_5,(nv,ip_1),num)) || event(Corrupta(p_2)) is'
-pc='RESULT event(PuertaDaPase(p_2,s_5,ip_1)) ==> event(MiembroMira(p_2,ip_1)) || event(TelefonoPide(p_2,ip_1)) || event(Corrupta(p_2)) is'
+pc='RESULT event(PuertaDaPase(p_2,s_5,ip_1)) ==> (event(MiembroAprueba(p_2,e,s_5,(nv,ip_1),num)) && event(MiembroMira(p_2,ip_1,num))) || event(TelefonoPide(p_2,ip_1)) || event(Corrupta(p_2)) is'
 pd='RESULT not attacker(clave_web[]) is'
 pe='RESULT event(PuertaDaPase(p_2,s_5,ip_1)) ==> event(DuenoDaSistema(p_2,s_5)) is'
 
@@ -137,6 +137,7 @@ verificar mutantes/puerta-entrada-sin-un-solo-uso.pv  "$(esperado_puerta true tr
 verificar alcance-puerta.pv "$(printf '%s\n' \
   'RESULT not event(AgenteDaDeAlta(nom,k,cod_2)) is false.' \
   'RESULT not event(MiembroAprueba(nom,e,s_5,d_2,num)) is false.' \
+  'RESULT not event(MiembroMira(nom,ip_1,num)) is false.' \
   'RESULT not event(NavegadorEntra(ip_1)) is false.' \
   'RESULT not event(TelefonoEntra(ip_1)) is false.')"
 

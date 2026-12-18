@@ -49,8 +49,9 @@
      (b) inyectiva: cada pase de una persona honesta para un sistema y una IP
          sale de una aprobacion distinta de esa persona, para ese sistema,
          desde esa IP;
-     (c) el pase llega solo a la IP de la computadora cuyo numero toco el
-         miembro (o, en modo telefono, a la del telefono);
+     (c) el pase llega solo a la IP de la computadora que mostro el numero
+         que el miembro toco al aprobar (o, en modo telefono, a la del
+         telefono);
      (d) secreto de la clave del sistema;
      (e) el pase de un sistema solo nace para quien el dueno le dio ese
          sistema.
@@ -158,7 +159,7 @@ event DuenoDaSistema(bitstring, bitstring).        (* nombre, idSistema *)
 event Corrupta(bitstring).                         (* nombre *)
 event MiembroAprueba(bitstring, bitstring, bitstring, bitstring, bitstring).
                        (* nombre, idEntrada, idSistema, desde, numero *)
-event MiembroMira(bitstring, bitstring).           (* nombre, IP de la computadora *)
+event MiembroMira(bitstring, bitstring, bitstring). (* nombre, IP de la computadora, numero que vio *)
 event TelefonoPide(bitstring, bitstring).          (* nombre, IP del telefono *)
 event PuertaDaPase(bitstring, bitstring, bitstring). (* nombre, idSistema, IP *)
 
@@ -173,10 +174,12 @@ query nom: bitstring, k: ppkey, cod: bitstring;
 query p: bitstring, s: bitstring, ip: bitstring, e: bitstring, nv: bitstring, num: bitstring;
   inj-event(PuertaDaPase(p, s, ip)) ==>
     (inj-event(MiembroAprueba(p, e, s, (nv, ip), num)) || event(Corrupta(p))).
-(* (c) el numero *)
-query p: bitstring, s: bitstring, ip: bitstring;
+(* (c) el numero: el pase va a la IP de la computadora cuyo numero toco el
+   miembro al aprobar *)
+query p: bitstring, s: bitstring, ip: bitstring, e: bitstring, nv: bitstring, num: bitstring;
   event(PuertaDaPase(p, s, ip)) ==>
-    (event(MiembroMira(p, ip)) || event(TelefonoPide(p, ip)) || event(Corrupta(p))).
+    ((event(MiembroAprueba(p, e, s, (nv, ip), num)) && event(MiembroMira(p, ip, num)))
+     || event(TelefonoPide(p, ip)) || event(Corrupta(p))).
 (* (d) la clave *)
 query attacker(clave_web).
 (* (e) acceso *)
@@ -227,7 +230,8 @@ let Dueno(skD: pskey, skLD: skey) =
   let (=t_confirmar, nombre: bitstring, cod: bitstring) = det in
   in(voz, (n2: bitstring, cod2: bitstring));
   if n2 = nombre && cod2 = cod then
-  event DuenoConfirma(nombre, cod);
+  (* registra el codigo dictado (aqui igual al de la solicitud) *)
+  event DuenoConfirma(nombre, cod2);
   out(c, (idSol, firmar_p(skD, (et_webauthn, reto_sol(idSol, t_persona, det))))).
 
 (* ---------- Miembro (13.4 y 13.5) ---------- *)
@@ -242,7 +246,7 @@ let EntrarQR(nombre: bitstring, skM: pskey, cred: bitstring) =
   let (o1: bitstring, o2: bitstring, o3: bitstring) = ops in
   in(pantalla_pc, (ipPc: bitstring, n: bitstring));
   if n = o1 || n = o2 || n = o3 then
-  event MiembroMira(nombre, ipPc);
+  event MiembroMira(nombre, ipPc, n);
   event MiembroAprueba(nombre, idE, s, d, n);
   out(c, (op_aprobar, idE,
           firmar_p(skM, (et_webauthn, reto_entrar(idE, cred, s, d, n, creada, vence))), n)).

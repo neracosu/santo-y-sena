@@ -1,7 +1,8 @@
 (* Santo y Sena: control de alcance de puerta-miembros.pv. Mismo modelo, con
    consultas de alcanzabilidad: cada una debe dar false ("A trace has been
-   found"), o sea que la corrida honesta llega al alta, a la aprobacion y al
-   pase de la computadora y del telefono.
+   found"), o sea que la corrida honesta llega al alta, a la aprobacion (en
+   modo qr, tocando el numero) y al pase de la computadora y del telefono.
+   Sin Eva: cada pase es de un miembro honesto.
 
    Texto original:
 
@@ -159,7 +160,7 @@ event DuenoDaSistema(bitstring, bitstring).        (* nombre, idSistema *)
 event Corrupta(bitstring).                         (* nombre *)
 event MiembroAprueba(bitstring, bitstring, bitstring, bitstring, bitstring).
                        (* nombre, idEntrada, idSistema, desde, numero *)
-event MiembroMira(bitstring, bitstring).           (* nombre, IP de la computadora *)
+event MiembroMira(bitstring, bitstring, bitstring). (* nombre, IP de la computadora, numero que vio *)
 event TelefonoPide(bitstring, bitstring).          (* nombre, IP del telefono *)
 event PuertaDaPase(bitstring, bitstring, bitstring). (* nombre, idSistema, IP *)
 
@@ -171,6 +172,7 @@ event TelefonoEntra(bitstring).    (* el telefono honesto recibio su pase *)
 query nom: bitstring, k: ppkey, cod: bitstring; event(AgenteDaDeAlta(nom, k, cod)).
 query nom: bitstring, e: bitstring, s: bitstring, d: bitstring, num: bitstring;
   event(MiembroAprueba(nom, e, s, d, num)).
+query nom: bitstring, ip: bitstring, num: bitstring; event(MiembroMira(nom, ip, num)).
 query ip: bitstring; event(NavegadorEntra(ip)).
 query ip: bitstring; event(TelefonoEntra(ip)).
 
@@ -218,7 +220,8 @@ let Dueno(skD: pskey, skLD: skey) =
   let (=t_confirmar, nombre: bitstring, cod: bitstring) = det in
   in(voz, (n2: bitstring, cod2: bitstring));
   if n2 = nombre && cod2 = cod then
-  event DuenoConfirma(nombre, cod);
+  (* registra el codigo dictado (aqui igual al de la solicitud) *)
+  event DuenoConfirma(nombre, cod2);
   out(c, (idSol, firmar_p(skD, (et_webauthn, reto_sol(idSol, t_persona, det))))).
 
 (* ---------- Miembro (13.4 y 13.5) ---------- *)
@@ -233,7 +236,7 @@ let EntrarQR(nombre: bitstring, skM: pskey, cred: bitstring) =
   let (o1: bitstring, o2: bitstring, o3: bitstring) = ops in
   in(pantalla_pc, (ipPc: bitstring, n: bitstring));
   if n = o1 || n = o2 || n = o3 then
-  event MiembroMira(nombre, ipPc);
+  event MiembroMira(nombre, ipPc, n);
   event MiembroAprueba(nombre, idE, s, d, n);
   out(c, (op_aprobar, idE,
           firmar_p(skM, (et_webauthn, reto_entrar(idE, cred, s, d, n, creada, vence))), n)).
@@ -416,16 +419,7 @@ process
   out(c, pk(skA));
   new skLD: skey;                (* llave de lectura X25519 del dueno *)
   out(c, pk(skLD));
-  (* Eva: persona dada de alta con la passkey en manos del atacante *)
-  new skEva: pskey;
-  new credEva: bitstring;
-  out(c, (skEva, credEva));
-  event Corrupta(eva);
-  insert personas(eva, credEva, ppk(skEva));
-  event DuenoDaSistema(eva, portal);
-  insert acceso(eva, portal);
-  event DuenoDaSistema(eva, s_eva);
-  insert acceso(eva, s_eva);
+  (* sin Eva: cada pase de este control es de un miembro honesto *)
   ( (! Invitar(ppk(skD), skA, pk(skLD)))
   | (! Dueno(skD, skLD))
   | (! Miembro)

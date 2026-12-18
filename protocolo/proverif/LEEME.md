@@ -251,25 +251,29 @@ computadora o desde el teléfono), el vale firmado que la puerta canjea por el p
 | `puerta-miembros.pv` | El protocolo. | `true` | `true` | `true` | `true` | `true` | `true` |
 | `mutantes/puerta-sin-codigo-alta.pv` | El dueño aprueba el alta sin comparar el código. | `false` | `false` | (sin consulta) | (sin consulta) | `true` | `true` |
 | `mutantes/puerta-alta-sin-sello.pv` | El alta viaja en claro, sin el sello para `pkAgente`. | `true` | `false` | (sin consulta) | (sin consulta) | `true` | `true` |
-| `mutantes/puerta-sin-numero.pv` | Sin número: el agente no lo compara y el teléfono no lo exige (escenario menor). | `true` | `true` | `true` | `false` | `true` | `true` |
+| `mutantes/puerta-sin-numero.pv` | Sin número: el agente no compara el número y el teléfono, que sigue exigiendo tres opciones, no compara con ellas lo que ve (escenario menor). | `true` | `true` | `true` | `false` | `true` | `true` |
 | `mutantes/puerta-vale-sin-host.pv` | El vale no lleva `host` y el canje no compara el destino. | `true` | `true` | `true` | `true` | `true` | `false` |
 | `mutantes/puerta-entrada-sin-un-solo-uso.pv` | El agente acepta varios `aprobar` por entrada. | `true` | `true` | `false` (la no inyectiva sigue `true`) | `true` | `true` | `true` |
-| `alcance-puerta.pv` | Control de alcance: alta, aprobación y pase de la computadora y del teléfono. | | | | | | |
+| `alcance-puerta.pv` | Control de alcance, sin Eva: alta, aprobación tocando el número y pase de la computadora y del teléfono. | | | | | | |
 
 Las consultas:
 
 - **(a1)** `AgenteDaDeAlta(nombre, spki, codigo) ⇒ DuenoConfirma(nombre, codigo)`: el agente da de alta solo lo que
-  el dueño confirmó con el código que le dictó ese miembro.
+  el dueño confirmó con el código que le dictó ese miembro. `DuenoConfirma` registra el código **dictado** (en el
+  modelo honesto, igual al de la solicitud); así el mutante `puerta-sin-codigo-alta` solo cambia la comparación.
 - **(a2)** `AgenteDaDeAlta(nombre, spki, codigo) ⇒ MiembroCrea(nombre, spki)`: la passkey dada de alta es la que creó
   el miembro de ese nombre. (a1) sola no basta: si el atacante logra que su código coincida con el del miembro, el
   dueño sí confirma ese código y (a1) sigue cierta mientras su passkey queda dada de alta (`puerta-alta-sin-sello`).
 - **(b)**, inyectiva: `PuertaDaPase(persona, sistema, ip) ⇒ MiembroAprueba(persona, idEntrada, sistema, (navegador,
   ip), numero) ∨ Corrupta(persona)`. Cada pase sale de una aprobación distinta de esa persona, para ese sistema, con
   un `desde` de esa IP.
-- **(c)** `PuertaDaPase(persona, sistema, ip) ⇒ MiembroMira(persona, ip) ∨ TelefonoPide(persona, ip) ∨
-  Corrupta(persona)`. El pase llega solo a la IP de la computadora que el miembro tenía delante cuando tocó el
-  número (en modo `telefono`, a la del teléfono).
-- **(d)** el secreto de la clave del sistema.
+- **(c)** `PuertaDaPase(persona, sistema, ip) ⇒ (MiembroAprueba(persona, idEntrada, sistema, (navegador, ip), numero)
+  ∧ MiembroMira(persona, ip, numero)) ∨ TelefonoPide(persona, ip) ∨ Corrupta(persona)`. El miembro aprobó tocando un
+  número, y ese número lo vio en la pantalla de la computadora que está en la IP del pase (en modo `telefono`, la IP
+  del teléfono).
+- **(d)** el secreto de la clave del sistema. Comprueba el sellado de `agregar-web` y la bóveda en disco; **no cubre
+  la puerta**: en el modelo la puerta solo usa la clave hacia el sistema real, por construcción. Que no llegue al
+  navegador lo fijan §12.7 y las pruebas de `puerta/`.
 - **(e)** `PuertaDaPase(persona, sistema, ip) ⇒ DuenoDaSistema(persona, sistema)`: el pase de un sistema solo nace
   para quien el dueño le dio ese sistema.
 
@@ -303,7 +307,8 @@ demás menos de 20 s.
 - **Canales privados**:
   - `red`: el TLS entre cada cliente honesto y la puerta. Lleva la IP de origen y un canal de respuesta nuevo por
     pedido.
-  - `pantalla_pc`: lo que el miembro ve en la computadora que tiene delante (la IP de esa computadora y su número).
+  - `pantalla_pc`: lo que el miembro ve en la computadora que tiene delante: la IP de esa computadora y su número. El
+    teléfono emite `MiembroMira(nombre, ip, numero)` con lo que vio.
   - `voz`: el miembro le dicta su nombre y su código al dueño.
   - `mensajeria`: el dueño le da el enlace al miembro. Llega intacto, aunque también se filtre.
   - `sistema_real`: la puerta con el sistema real.
@@ -344,6 +349,9 @@ demás menos de 20 s.
   - El modo `telefono` siempre entra al portal.
   - `puerta.vale` (pasar del portal a un sistema) no se modela: lo pide solo la puerta honesta, para una
     computadora que ya tiene un pase de esa entrada, con las mismas reglas del vale y del canje.
+- **Lo que el agente comprueba y el modelo no**: que el `credId` de un alta no esté repetido (la tabla de personas
+  acepta cualquiera), y el orden al azar de las opciones: salen siempre con el número primero. Eso le da más al
+  atacante, que en el modelo ya sabe cuál es el número.
 - **WebAuthn**, como en la aprobación local: una firma de la passkey sobre `(et_webauthn, reto)`.
 - **HPKE**: el modo auth de la solicitud al dueño se modela en modo base; para el secreto del código da lo mismo.
 - **`set preciseActions = true.`**: sin esta opción ProVerif no reconstruye las trazas de los mutantes (la computadora
@@ -355,7 +363,7 @@ demás menos de 20 s.
 |---|---|---|
 | `puerta-sin-codigo-alta` | (a1) y (a2). | El enlace se filtró: el atacante manda su propia alta con un `mac` válido y el dueño la aprueba al oír el nombre. El `mac` solo protege si el enlace no se filtró. |
 | `puerta-alta-sin-sello` | (a2); (a1) sigue `true`. | Es el ataque que se encontró al modelar (ver abajo). El atacante lee el alta del miembro, calcula su código con el `secreto`, busca un `credId` propio que dé el mismo código (`forjar_cred`) y manda su alta primero. El dueño confirma el código correcto, y la passkey que queda dada de alta es la del atacante. Por eso el alta va sellada para `pkAgente` (§13.4). |
-| `puerta-sin-numero` | Solo (c). | El atacante abre una entrada en su computadora y le hace escanear su QR al miembro, que tiene delante otra computadora. El miembro aprueba y el pase va a la IP del atacante. (b) sigue cierta: el miembro sí aprobó esa entrada, con su `desde`; el número es lo único que la ata a la computadora que tiene delante. |
+| `puerta-sin-numero` | Solo (c). | El atacante abre una entrada en su computadora y le hace escanear su QR al miembro, que tiene delante otra computadora. El miembro aprueba sin que se compare lo que ve, y el pase va a la IP del atacante, que no es la de la pantalla que miró. (b) sigue cierta: el miembro sí aprobó esa entrada, con su `desde`; el número es lo único que la ata a la computadora que tiene delante. |
 | `puerta-vale-sin-host` | Solo (e). | Eva canjea el vale de una entrada suya (del portal o de su sistema) en el host de un sistema que no tiene. Un vale sin `host` solo puede usarlo quien lo tiene, y el único que lo tiene es el navegador para el que se emitió: el `host` protege contra la propia persona, no contra un tercero. Por eso no caen (b) ni (c). |
 | `puerta-entrada-sin-un-solo-uso` | Solo la inyectiva de (b). | El atacante repite el `aprobar` del teléfono y la computadora recibe dos vales, o sea dos pases por una aprobación. La no inyectiva sigue cierta. |
 
@@ -392,12 +400,15 @@ la puerta dentro del sello. `puerta-alta-sin-sello` es ese protocolo anterior.
 ```
 RESULT not event(AgenteDaDeAlta(nom,k,cod_2)) is false.
 RESULT not event(MiembroAprueba(nom,e,s_5,d_2,num)) is false.
+RESULT not event(MiembroMira(nom,ip_1,num)) is false.
 RESULT not event(NavegadorEntra(ip_1)) is false.
 RESULT not event(TelefonoEntra(ip_1)) is false.
 ```
 
-`NavegadorEntra` y `TelefonoEntra` se emiten cuando la computadora honesta y el teléfono honesto reciben su pase. La
-corrida honesta completa existe en los dos modos.
+`NavegadorEntra` y `TelefonoEntra` se emiten cuando la computadora honesta y el teléfono honesto reciben su pase.
+Este control no tiene a Eva: si la tuviera, el atacante podría llevar una computadora honesta al pase con la passkey
+de Eva. Sin ella, cada pase es de un miembro honesto, y `MiembroMira` se alcanza solo en modo `qr`. La corrida honesta
+completa existe en los dos modos.
 
 ## Instalación (sin root)
 
