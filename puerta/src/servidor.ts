@@ -12,7 +12,7 @@ import { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, Pases } from './pases.js';
 import { entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
-import { Registro } from './registro.js';
+import { Registro, type LineaRegistro } from './registro.js';
 import { salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
 import { atenderUpgrade, ConexionesWs } from './ws.js';
@@ -44,6 +44,7 @@ export interface ContextoPuerta {
   opciones: OpcionesPuerta;
   ws: ConexionesWs; // WebSockets vivos (tope por persona y cierre al apagar)
   salida(s: Sistema): Dispatcher; // salida hacia el sistema real (con sus reglas de SSRF y certificado)
+  anotar(l: LineaRegistro): void; // una linea en el registro (peticiones, WebSocket, canjes, entradas, salidas)
 }
 
 export type { Acceso } from './reenvio.js';
@@ -168,8 +169,9 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
   const origenes = new Origenes(dominio, o.secreto, o.sistemas);
   const pases = new Pases({ reloj });
   const entradas = o.entradas ?? new Entradas({ chromium: o.chromium, ...(o.resolver ? { resolver: o.resolver } : {}) });
-  const sesiones = new Sesiones({ entradas, fuente: o.fuente, reloj });
   const registro = new Registro(o.registro);
+  const anotar = (l: LineaRegistro): void => registro.anotar(l);
+  const sesiones = new Sesiones({ entradas, fuente: o.fuente, reloj, anotar });
   const reportes = new Map<string, number>();
 
   const salidas = new Map<string, Dispatcher>();
@@ -178,7 +180,9 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     if (!d) salidas.set(s.id, (d = salidaPara(s, o.resolver, o.tiempos)));
     return d;
   };
-  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), salida };
+  const contexto: ContextoPuerta = { origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), salida, anotar };
+  const evento = (e: NonNullable<LineaRegistro['evento']>, persona: string, idSistema: string, estado = 0, motivo?: LineaRegistro['motivo']): void =>
+    anotar({ t: new Date(reloj()).toISOString(), persona, sistema: idSistema, metodo: '', ruta: '', estado, bytes: 0, ms: 0, evento: e, ...(motivo ? { motivo } : {}) });
 
   // reentradas por (persona, sistema): a lo sumo TOPE_REENTRADAS por minuto
   const reentradas = new Map<string, number[]>();
@@ -239,7 +243,11 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       const ip = ipDe(req);
       const pase = pases.canjear(url.searchParams.get('vale') ?? '', host, ip);
       const v = pase ? pases.verificar(pase, host, ip) : null;
-      if (!pase || !v) return enviar(res, paginas.sinPase(sistema.nombre));
+      if (!pase || !v) {
+        evento('canje', '', sistema.id, 401, 'vale-invalido');
+        return enviar(res, paginas.sinPase(sistema.nombre));
+      }
+      evento('canje', v.persona, v.idSistema, volver === null ? 204 : 302, 'ok');
       const cab = { 'set-cookie': pases.cabeceraSetCookie(pase), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
       if (volver === null) res.writeHead(204, cab);
       else res.writeHead(302, { ...cab, location: volver, 'content-length': '0' });
@@ -399,12 +407,12 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         alSalir: (persona, idSistema) => {
           sesiones.cerrar(persona, idSistema);
           pases.revocar(persona, idSistema);
+          evento('salida', persona, idSistema);
         },
         puedeReentrar,
         restanteEspera,
         reentradaInutil,
         reentradaUtil,
-        anotar: (l) => registro.anotar(l),
       },
       acceso,
       req,

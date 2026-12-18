@@ -2,6 +2,7 @@ import { request } from 'undici';
 import type { Entradas, ResultadoEntrada } from './entrada/navegador.js';
 import { repetir as repetirReal, type Receta } from './entrada/receta.js';
 import { Frasco } from './frasco.js';
+import type { LineaRegistro } from './registro.js';
 import { salidaPara } from './salida.js';
 import type { FuenteDeClaves, Sistema } from './tipos.js';
 
@@ -75,6 +76,7 @@ export class Sesiones {
   private ultimoPulso: number;
   private pulsando = false;
   private readonly viejas = new Map<string, Promise<unknown>>(); // entradas de casillas ya cerradas
+  private readonly anotar: (l: LineaRegistro) => void;
 
   constructor(o: {
     entradas: Pick<Entradas, 'entrar'>;
@@ -82,7 +84,9 @@ export class Sesiones {
     reloj?: () => number;
     pulsoMs?: number;
     repetir?: typeof repetirReal; // para pruebas
+    anotar?: (l: LineaRegistro) => void; // una linea por entrada al sistema real (ok o motivo fijo)
   }) {
+    this.anotar = o.anotar ?? (() => undefined);
     this.entradas = o.entradas;
     this.fuente = o.fuente;
     this.reloj = o.reloj ?? Date.now;
@@ -118,12 +122,32 @@ export class Sesiones {
       if (this.reloj() < c.noAntesDe) return Promise.reject(new ErrorEntrada('rechazada'));
       const casilla = c;
       const vieja = this.viejas.get(k); // una entrada de antes de `cerrar` aun corre: no entrar en paralelo
-      const inicio = vieja ? vieja.then(() => this.entrar(casilla, s)) : this.entrar(casilla, s);
+      const inicio = vieja ? vieja.then(() => this.entrarAnotada(persona, casilla, s)) : this.entrarAnotada(persona, casilla, s);
       casilla.entrando = inicio.finally(() => {
         casilla.entrando = null;
       });
     }
     return c.entrando!;
+  }
+
+  // La entrada con su linea de registro: ok o el motivo fijo del fallo (nunca la clave ni el error).
+  private async entrarAnotada(persona: string, c: Casilla, s: Sistema): Promise<Sesion> {
+    const t0 = this.reloj();
+    const linea = (motivo: LineaRegistro['motivo']): void => {
+      try {
+        this.anotar({ t: new Date(t0).toISOString(), persona, sistema: s.id, metodo: '', ruta: '', estado: 0, bytes: 0, ms: this.reloj() - t0, evento: 'entrada', motivo });
+      } catch {
+        // sin registro antes que sin entrada
+      }
+    };
+    try {
+      const sesion = await this.entrar(c, s);
+      linea('ok');
+      return sesion;
+    } catch (e) {
+      linea(e instanceof ErrorEntrada ? e.motivo : 'navegador');
+      throw e;
+    }
   }
 
   private async entrar(c: Casilla, s: Sistema): Promise<Sesion> {

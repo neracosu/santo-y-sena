@@ -132,6 +132,11 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 - SSE (`text/event-stream`): nunca se reescribe; se pide sin compresion (`accept-encoding: identity`), sale
   trozo a trozo (un flujo SSE callado mas de 120 s se corta: es el tiempo de inactividad hacia el sistema
   real; el sistema debe mandar comentarios `:` de latido), con `x-accel-buffering: no` y `cache-control: no-cache` si el sistema no puso otro.
+- Registro (`src/registro.ts`, JSONL con modo 600): una línea por petición reenviada y, con su `evento`, una
+  por cada WebSocket al abrirse (o al rechazarse ya autenticado, con su estado) y al cerrarse (duración y bytes
+  de los dos sentidos), por cada canje de vale (`ok` o `vale-invalido`), por cada entrada al sistema real
+  (`ok` o el motivo fijo del fallo) y por cada salida. Nunca la consulta, cabeceras, cuerpos, la clave ni una
+  cookie.
 - `bin/puerta-prueba.mjs` carga `dist/` (`npm run construir`) y el calce construido.
 
 ## Pendiente para la entrega 2

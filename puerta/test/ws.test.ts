@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -196,6 +197,19 @@ describe('WebSocket y SSE por la puerta', () => {
     expect(String(visto.cabeceras.cookie)).not.toContain(PASE);
     ws.destruir();
     await ws.cerrado;
+    // queda en el registro: una linea al abrir y otra al cerrar, con duracion y bytes (I8)
+    let lineas: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 50; i++) {
+      lineas = readFileSync(m.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      if (lineas.some((l) => l.evento === 'ws-cierra')) break;
+      await espera(20);
+    }
+    const abre = lineas.find((l) => l.evento === 'ws-abre' && l.sistema === 'app' && l.estado === 101);
+    const cierra = lineas.find((l) => l.evento === 'ws-cierra' && l.sistema === 'app');
+    expect(abre).toMatchObject({ persona: 'prueba', metodo: 'GET', ruta: '/ws' });
+    expect(cierra).toMatchObject({ persona: 'prueba', ruta: '/ws', estado: 101 });
+    expect(cierra!.bytes as number).toBeGreaterThan(20);
+    expect(typeof cierra!.ms).toBe('number');
   });
 
   it('cabeceras de vuelta: solo las del apreton (nada de Set-Cookie ni cabeceras internas); el protocolo pasa', async () => {
@@ -243,6 +257,14 @@ describe('WebSocket y SSE por la puerta', () => {
     const b = await abrir(H, { ip: '9.9.9.9' });
     expect(b.estado).toBe(401);
     expect(app.vistos.length).toBe(antes);
+  });
+
+  it('un upgrade autenticado pero rechazado tambien queda en el registro, con su estado', async () => {
+    const ws = await abrir(H, { origin: `https://${HOtro}` });
+    expect(ws.estado).toBe(403);
+    await ws.cerrado;
+    const lineas = readFileSync(m.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lineas.some((l) => l.evento === 'ws-abre' && l.sistema === 'app' && l.estado === 403)).toBe(true);
   });
 
   it('Origin ajeno, ausente, null o de otro sistema: 403 y el sistema no ve ninguna conexion', async () => {

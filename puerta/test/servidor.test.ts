@@ -394,8 +394,17 @@ describe('servidor: camino feliz con panelClasico', () => {
     await c.pedir(`https://${H}${ruta}?token=ConsultaSecreta`);
     const texto = readFileSync(m.registro, 'utf8');
     expect(statSync(m.registro).mode & 0o777).toBe(0o600);
-    const lineas = texto.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    const todas = texto.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    // las peticiones reenviadas no llevan `evento`; los canjes y las entradas si (y nada mas)
+    const lineas = todas.filter((l) => l.evento === undefined);
     for (const l of lineas) expect(Object.keys(l)).toEqual(['t', 'persona', 'sistema', 'metodo', 'ruta', 'estado', 'bytes', 'ms']);
+    for (const l of todas.filter((x) => x.evento !== undefined)) {
+      expect(['canje', 'entrada', 'ws-abre']).toContain(l.evento);
+      expect(Object.keys(l).filter((k) => k !== 'evento' && k !== 'motivo')).toEqual(['t', 'persona', 'sistema', 'metodo', 'ruta', 'estado', 'bytes', 'ms']);
+    }
+    expect(todas.some((l) => l.evento === 'entrada' && l.motivo === 'ok' && l.persona === 'prueba' && l.sistema === 'panel')).toBe(true);
+    expect(todas.some((l) => l.evento === 'canje' && l.persona === 'prueba' && l.estado === 302)).toBe(true);
+    expect(todas.some((l) => l.evento === 'canje' && l.motivo === 'vale-invalido' && l.estado === 401)).toBe(true);
     const ultima = lineas.at(-1)!;
     expect(ultima).toMatchObject({ persona: 'prueba', sistema: 'panel', metodo: 'GET', ruta: '/sess…/inicio', estado: 200 });
     expect(ultima.bytes).toBeGreaterThan(100);
@@ -1188,6 +1197,8 @@ describe('servidor: revision final con un sistema propio (tachado, entre sitios,
     expect(salir.texto).toContain('Saliste de Sistema propio.');
     expect(vistos.length).toBe(antes);
     expect((await c.pedir(`https://${H}/x`)).estado).toBe(401);
+    const lineas = readFileSync(m.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lineas.some((l) => l.evento === 'salida' && l.persona === 'prueba' && l.sistema === 'propio')).toBe(true);
     await m.entrar(c, 'propio'); // las pruebas siguientes vuelven a entrar
   });
 

@@ -55,6 +55,19 @@ describe('Registro', () => {
     expect(Object.keys(JSON.parse(readFileSync(ruta, 'utf8')) as object)).toEqual(['t', 'persona', 'sistema', 'metodo', 'ruta', 'estado', 'bytes', 'ms']);
   });
 
+  it('las lineas de evento (ws, canje, entrada, salida) guardan evento y motivo de su lista fija; nada mas', async () => {
+    const ruta = join(mkdtempSync(join(tmpdir(), 'reg-')), 'r.jsonl');
+    const r = new Registro(ruta);
+    r.anotar({ ...linea, evento: 'entrada', motivo: 'rechazada' });
+    r.anotar({ ...linea, evento: 'ws-cierra' });
+    r.anotar({ ...linea, evento: 'otra', motivo: 'la clave es x' } as never);
+    await r.cerrar();
+    const l = readFileSync(ruta, 'utf8').trim().split('\n').map((x) => JSON.parse(x) as Record<string, unknown>);
+    expect(l[0]).toEqual({ ...linea, evento: 'entrada', motivo: 'rechazada' });
+    expect(l[1]).toEqual({ ...linea, evento: 'ws-cierra' });
+    expect(l[2]).toEqual(linea);
+  });
+
   it('anotar despues de cerrar no falla', async () => {
     const ruta = join(mkdtempSync(join(tmpdir(), 'reg-')), 'r.jsonl');
     const r = new Registro(ruta);

@@ -1,7 +1,16 @@
 import { closeSync, fchmodSync, openSync, writeSync } from 'node:fs';
 
-// Registro de peticiones reenviadas: una linea JSON por peticion, en un archivo con modo 600.
+// Registro de peticiones reenviadas y de eventos: una linea JSON por cada uno, en un archivo con modo 600.
 // Nunca lleva consulta, cabeceras ni cuerpos: solo quien, a que sistema, que ruta (recortada) y cuanto.
+
+// Lineas que no son una peticion reenviada: WebSocket (al abrir, o al rechazarlo ya autenticado, y al cerrar),
+// canje de un vale, entrada al sistema real y salida. Sin `evento`, la linea es una peticion.
+export type EventoRegistro = 'ws-abre' | 'ws-cierra' | 'canje' | 'entrada' | 'salida';
+// Motivos fijos (nunca una clave, una cookie ni el texto de un error): el de la entrada o el del canje.
+export type MotivoRegistro = 'ok' | 'sin-campos' | 'rechazada' | 'tiempo' | 'navegador' | 'claves' | 'cerrada' | 'vale-invalido';
+
+const EVENTOS = new Set<string>(['ws-abre', 'ws-cierra', 'canje', 'entrada', 'salida']);
+const MOTIVOS = new Set<string>(['ok', 'sin-campos', 'rechazada', 'tiempo', 'navegador', 'claves', 'cerrada', 'vale-invalido']);
 
 export interface LineaRegistro {
   t: string;
@@ -12,6 +21,8 @@ export interface LineaRegistro {
   estado: number;
   bytes: number;
   ms: number;
+  evento?: EventoRegistro;
+  motivo?: MotivoRegistro;
 }
 
 const TOPE_RUTA = 512;
@@ -53,6 +64,8 @@ export class Registro {
       bytes: l.bytes,
       ms: l.ms,
     };
+    if (l.evento !== undefined && EVENTOS.has(l.evento)) limpia.evento = l.evento;
+    if (l.motivo !== undefined && MOTIVOS.has(l.motivo)) limpia.motivo = l.motivo;
     try {
       writeSync(this.fd, JSON.stringify(limpia) + '\n');
     } catch {

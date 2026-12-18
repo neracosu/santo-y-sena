@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream';
 import type { Dispatcher } from 'undici';
 import { haciaReal } from './cabeceras.js';
 import { origenDelSistema } from './reenvio.js';
+import { rutaParaRegistro } from './registro.js';
 import { autenticar, hostDe, prefijoReservado, type ContextoPuerta } from './servidor.js';
 import { mapaDe } from './traducir.js';
 
@@ -148,13 +149,29 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     if (req.method !== 'GET' || String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket') return rechazar(socket, 400);
     const acceso = autenticar(ctx, req);
     if (!acceso) return rechazar(socket, 401);
+    const { persona, sistema, origenReal } = acceso;
+
+    // registro: una linea al abrir (o al rechazar un upgrade ya autenticado) y otra al cerrar
+    const abierto = Date.now();
+    const rutaReg = rutaParaRegistro(crudo);
+    const linea = (evento: 'ws-abre' | 'ws-cierra', estado: number, bytes = 0): void => {
+      try {
+        ctx.anotar({ t: new Date(abierto).toISOString(), persona, sistema: sistema.id, metodo: 'GET', ruta: rutaReg, estado, bytes, ms: Date.now() - abierto, evento });
+      } catch {
+        // sin registro antes que sin servicio
+      }
+    };
+    const negar = (estado: number): void => {
+      linea('ws-abre', estado);
+      rechazar(socket, estado);
+    };
+
     const esquema = ctx.opciones.esquema ?? 'https';
     const origin = req.headers.origin;
-    if (typeof origin !== 'string' || !origenDelSistema({ origenes: ctx.origenes, esquema }, origin, acceso.sistema.id)) return rechazar(socket, 403);
+    if (typeof origin !== 'string' || !origenDelSistema({ origenes: ctx.origenes, esquema }, origin, sistema.id)) return negar(403);
 
-    const { persona, sistema, origenReal } = acceso;
     liberar = ctx.ws.reservar(persona, socket);
-    if (!liberar) return rechazar(socket, 429);
+    if (!liberar) return negar(429);
     const soltar = liberar;
     socket.once('close', soltar);
 
@@ -162,7 +179,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     try {
       sesion = await ctx.sesiones.de(persona, sistema);
     } catch {
-      return rechazar(socket, 502);
+      return negar(502);
     }
     if (socket.destroyed) return;
 
@@ -176,11 +193,11 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     try {
       real = await abrirReal(ctx.salida(sistema), origenReal, crudo, cabeceras, socket);
     } catch {
-      return rechazar(socket, 502);
+      return negar(502);
     }
     if ('estado' in real) {
       const e = real.estado;
-      return rechazar(socket, e >= 200 && e <= 599 ? e : 502);
+      return negar(e >= 200 && e <= 599 ? e : 502);
     }
     const { sock, pares } = real;
     sock.on('error', () => undefined);
@@ -192,12 +209,18 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     for (const [k, v] of pares) if (COPIADAS.has(k) && !/[\r\n]/.test(v)) respuesta.push(`${k}: ${v}`);
 
     let revision: NodeJS.Timeout | null = null;
+    let bytesDelSistema = 0;
+    let anotado = false;
     const cierra = (): void => {
       if (revision) clearInterval(revision);
       revision = null;
       socket.destroy();
       sock.destroy();
       soltar();
+      if (!anotado) {
+        anotado = true;
+        linea('ws-cierra', 101, bytes + bytesDelSistema);
+      }
     };
     socket.once('close', cierra);
     sock.once('close', cierra);
@@ -207,6 +230,9 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     let renovadoEn = 0;
     socket.on('data', (t: Buffer) => {
       bytes += t.length;
+    });
+    sock.on('data', (t: Buffer) => {
+      bytesDelSistema += t.length; // solo para el registro: no renueva el pase
     });
     revision = setInterval(() => {
       try {
@@ -231,6 +257,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     redReal.setTimeout?.(0); // un WebSocket callado es legitimo: sin tope de inactividad
 
     socket.write(respuesta.join('\r\n') + '\r\n\r\n');
+    linea('ws-abre', 101);
     if (cabeza.length > 0) sock.write(cabeza);
     socket.off('end', siSeVa);
     pipeline(socket, sock, () => cierra());
