@@ -138,6 +138,7 @@ export function haciaPersona(
     if (v === undefined) continue;
     if (esHop(k)) continue;
     if (k === 'strict-transport-security' || k === 'service-worker-allowed' || k === 'content-length' || k === 'content-encoding') continue;
+    if (k === 'clear-site-data' || k === 'alt-svc') continue; // con "cookies" borraria el pase; Alt-Svc es del sistema real
     if (k === 'set-cookie') {
       setCookie = Array.isArray(v) ? [...v] : [v];
       continue;

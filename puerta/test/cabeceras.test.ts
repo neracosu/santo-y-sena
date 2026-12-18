@@ -111,6 +111,11 @@ describe('haciaPersona', () => {
     expect(r.setCookie).toEqual([]);
   });
 
+  it('quita Clear-Site-Data (con "cookies" borraria el pase) y Alt-Svc', () => {
+    const r = haciaPersona({ 'clear-site-data': '"cookies", "storage"', 'alt-svc': 'h3=":443"', etag: '"x"' }, ctx);
+    expect(Object.keys(r.cabeceras)).toEqual(['etag']);
+  });
+
   it('CSP: traduce origenes y agrega nonce a script-src', () => {
     const r = haciaPersona({ 'content-security-policy': `default-src 'self'; script-src 'self' ${REAL}; img-src ${REAL}` }, ctx);
     expect(r.cabeceras['content-security-policy']).toBe(`default-src 'self'; script-src 'self' https://${H} 'nonce-N0NCE'; img-src https://${H}`);
