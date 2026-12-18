@@ -1,5 +1,5 @@
 import { crearTachador } from './tachado.js';
-import { Autoridad, validarDetalle, type Evento as EventoPuerta, type TipoPuerta } from './puerta/autoridad.js';
+import { Autoridad, objetivoDe, validarDetalle, type Evento as EventoPuerta, type TipoPuerta } from './puerta/autoridad.js';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { existsSync, lstatSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -401,8 +401,8 @@ export class Agente {
   // autoridad de la puerta (13.1, 13.2); sus eventos van a quien se suscriba con alEventoPuerta
   private readonly puerta: Autoridad;
   private readonly oyentesPuerta = new Set<(e: EventoPuerta) => void>();
-  // generacion al leer la boveda para un cambio de la puerta: guardar no escribe si hubo un bloqueo desde entonces
-  private generacionPuerta = 0;
+  // generacion de cada lectura de la puerta: guardar no escribe si hubo un bloqueo desde esa lectura
+  private readonly generacionLeida = new WeakMap<Contenido, number>();
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -420,7 +420,7 @@ export class Agente {
         for (const f of this.oyentesPuerta) f(e);
       },
       leer: () => this.leerParaPuerta(),
-      guardar: (c) => this.guardarParaPuerta(c),
+      guardar: (c, leido) => this.guardarParaPuerta(c, leido),
     });
     this.aprob = new Aprobaciones({
       reloj: () => this.ahora(),
@@ -1291,7 +1291,10 @@ export class Agente {
           if (Array.isArray(v.detalle.jornada)) {
             const existentes = new Set((a.contenido.sistemas ?? []).map((x) => x.id));
             const ids = (v.detalle.jornada as string[]).filter((id) => existentes.has(id));
-            if (ids.length > 0) await this.puerta.aplicar('jornada', { sistemas: ids });
+            if (ids.length > 0) {
+              const rj = await this.puerta.aplicar('jornada', { sistemas: ids });
+              if (rj !== true) console.error('agente: el desbloqueo no pudo dar la jornada:', rj);
+            }
           }
           // con alias, el mismo aviso da tambien el permiso (11.5)
           if (alias && nuevas.some((e) => e.alias === alias)) this.permisos.set(alias, Infinity);
@@ -1344,17 +1347,19 @@ export class Agente {
   // El disco manda: se relee con DK antes de cada cambio, como agregarAprobado.
   private async leerParaPuerta(): Promise<Contenido> {
     if (!this.dk) throw new Error('bloqueada');
-    this.generacionPuerta = this.generacion;
+    const gen = this.generacion;
     const dk = this.dk.slice();
     try {
-      return await abrirConDk(this.r.boveda, dk);
+      const c = await abrirConDk(this.r.boveda, dk);
+      this.generacionLeida.set(c, gen);
+      return c;
     } finally {
       dk.fill(0);
     }
   }
 
-  private async guardarParaPuerta(c: Contenido): Promise<void> {
-    if (!this.dk || this.generacionPuerta !== this.generacion) throw new Error('bloqueada');
+  private async guardarParaPuerta(c: Contenido, leido: Contenido): Promise<void> {
+    if (!this.dk || this.generacionLeida.get(leido) !== this.generacion) throw new Error('bloqueada');
     const dk = this.dk.slice();
     try {
       await guardarConDk(this.r.boveda, dk, c);
@@ -1381,9 +1386,13 @@ export class Agente {
       return falla(MENSAJE_BLOQUEADA, 'bloqueada');
     }
     if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado.', 'sin-telefono');
-    const objetivo = typeof p.detalle.id === 'string' ? p.detalle.id : typeof p.detalle.idPersona === 'string' ? p.detalle.idPersona : '';
+    if (p.tipo !== 'desbloquear') {
+      // lo que el telefono va a ver debe ser lo que existe en la boveda
+      const cv = await this.puerta.comprobar(p.tipo, p.detalle, p.datos);
+      if (cv !== true) return falla(cv);
+    }
     const r = await this.aprob.pedir(p.tipo, p.detalle, p.quien, this.esperaMs, senal, {
-      alias: `puerta:${p.tipo}:${objetivo}`,
+      alias: objetivoDe(p.tipo, p.detalle, p.datos),
       datos: p.datos,
       cancelarAlIrse: true,
     });

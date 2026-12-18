@@ -1,7 +1,7 @@
 // La autoridad de la puerta (13.1, 13.2): el dueño aprueba personas, sistemas, jornada y rutas desde su telefono.
 // Agente real, relevo real en un puerto al azar y el telefono de la PWA en Node.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, type Socket } from 'node:net';
@@ -48,7 +48,7 @@ const WEB: Entrada = {
   secreto: JSON.stringify({ clave: 'clave-web-inventada-123' }),
   plantilla: { inicio: 'https://panel.ejemplo.test/entrar', usuario: 'ana' },
 };
-const ENTRADAS: Entrada[] = [http('api'), WEB];
+const ENTRADAS: Entrada[] = [http('api'), WEB, { ...WEB, alias: 'panel2' }];
 
 // ---------- relevo real ----------
 
@@ -476,6 +476,157 @@ describe('rechazos y detalle invalido', () => {
     await tel.tel.aprobar(p.id).catch(() => undefined);
     expect((await pedida).ok).toBe(false);
     expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect((await contenido()).sistemas ?? []).toEqual([]);
+  });
+});
+
+// ---------- ronda de correcciones ----------
+
+describe('lo mostrado es lo aplicado', () => {
+  async function conAna() {
+    await A().aplicar('sistema', guardarSistema(sistema('uno')));
+    await A().aplicar('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '111111' }, ALTA(1));
+    await A().aplicar('persona', { accion: 'confirmar', nombre: 'Beto', codigo: '111111' }, ALTA(2));
+    const [ana, beto] = await A().personas();
+    eventos.length = 0;
+    return { ana: ana!, beto: beto! };
+  }
+
+  it('quitar persona con otro nombre: no se pide ni se aplica nada', async () => {
+    const { ana, beto } = await conAna();
+    const d = { accion: 'quitar', id: beto.id, nombre: ana.nombre };
+    const antes = await contenido();
+    expect(await agente!.solicitarPuerta({ tipo: 'persona', detalle: d, quien: 'panel@Prueba' })).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
+    expect(await tel.tel.recibir(0)).not.toContainEqual(expect.objectContaining({ t: 'solicitud' }));
+    expect(await A().aplicar('persona', d)).toBe('La solicitud no es válida.');
+    expect(await contenido()).toEqual(antes);
+    expect(eventos).toEqual([]);
+  });
+
+  it('quitar sistema con otro nombre', async () => {
+    await conAna();
+    const d = { accion: 'quitar', id: 'uno', nombre: 'Otro nombre' };
+    const antes = await contenido();
+    expect(await agente!.solicitarPuerta({ tipo: 'sistema', detalle: d, quien: 'panel@Prueba' })).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
+    expect(await A().aplicar('sistema', d)).toBe('La solicitud no es válida.');
+    expect(await contenido()).toEqual(antes);
+    expect(eventos).toEqual([]);
+  });
+
+  it.each([['persona', 'Beto'], ['sistema', 'Otro']])('ruta-web con %s de otro nombre', async (campo, nombre) => {
+    const { ana } = await conAna();
+    const d = { persona: 'Ana', idPersona: ana.id, sistema: 'Sistema uno', idSistema: 'uno', metodo: 'GET', ruta: '/x', clase: 'descarga', [campo]: nombre };
+    expect(await agente!.solicitarPuerta({ tipo: 'ruta-web', detalle: d, quien: 'panel@Prueba' })).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
+    expect(await A().aplicar('ruta-web', d)).toBe('La solicitud no es válida.');
+    expect(A().rutaPermitida(ana.id, 'uno', 'GET', '/x')).toBe(false);
+  });
+
+  it('confirmar sin datos se rechaza antes del telefono y no cambia nada', async () => {
+    const d = { accion: 'confirmar', nombre: 'Ana', codigo: '123456' };
+    expect(await agente!.solicitarPuerta({ tipo: 'persona', detalle: d, quien: 'panel@Prueba' })).toMatchObject({ ok: false, mensaje: 'La solicitud no es válida.' });
+    expect(await tel.tel.recibir(0)).not.toContainEqual(expect.objectContaining({ t: 'solicitud' }));
+    expect(await A().aplicar('persona', d)).toBe('La solicitud no es válida.');
+    expect(await A().personas()).toEqual([]);
+    expect(eventos).toEqual([]);
+  });
+
+  it('dos altas distintas seguidas no chocan por la regla de 20 s por alias', async () => {
+    for (const n of [1, 2]) {
+      const pedida = agente!.solicitarPuerta({ tipo: 'persona', detalle: { accion: 'confirmar', nombre: `P${n}`, codigo: '123456' }, quien: 'puerta@x', datos: { ...ALTA(n), idInv: `inv-${n}` } });
+      const p = await solicitudNueva(tel.tel);
+      expect(await tel.tel.aprobar(p.id)).toBe('ok');
+      expect((await pedida).ok).toBe(true);
+    }
+    expect((await A().personas()).length).toBe(2);
+  });
+});
+
+describe('reemplazo de sistema, rutas y cortes', () => {
+  it('reemplazar un sistema con otro alias o inicio corta a quienes lo tienen; otros cambios no', async () => {
+    await A().aplicar('sistema', guardarSistema(sistema('uno')));
+    await A().aplicar('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '111111' }, ALTA(1));
+    const [ana] = await A().personas();
+    await A().aplicar('persona', { accion: 'cambiar', id: ana!.id, nombre: 'Ana', sistemas: ['uno'], horario: null, maxMinutos: null });
+    eventos.length = 0;
+    expect(await A().aplicar('sistema', guardarSistema(sistema('uno', { nombre: 'Solo nombre' })))).toBe(true);
+    expect(eventos).toEqual([{ t: 'config' }]);
+    eventos.length = 0;
+    expect(await A().aplicar('sistema', guardarSistema(sistema('uno', { alias: 'panel2' })))).toBe(true);
+    expect(eventos).toEqual([{ t: 'config' }, { t: 'cortar', idPersona: ana!.id, idSistema: 'uno' }]);
+    eventos.length = 0;
+    expect(await A().aplicar('sistema', guardarSistema(sistema('uno', { alias: 'panel2', inicio: 'https://otro.ejemplo.test/' })))).toBe(true);
+    expect(eventos).toEqual([{ t: 'config' }, { t: 'cortar', idPersona: ana!.id, idSistema: 'uno' }]);
+  });
+
+  it('quitar persona o sistema suelta sus rutas aprobadas', async () => {
+    await A().aplicar('sistema', guardarSistema(sistema('uno')));
+    for (const n of [1, 2]) await A().aplicar('persona', { accion: 'confirmar', nombre: `P${n}`, codigo: '111111' }, ALTA(n));
+    const [p1, p2] = await A().personas();
+    const ruta = (p: typeof p1) => ({ persona: p!.nombre, idPersona: p!.id, sistema: 'Sistema uno', idSistema: 'uno', metodo: 'GET', ruta: '/x', clase: 'descarga' });
+    await A().aplicar('ruta-web', ruta(p1));
+    await A().aplicar('ruta-web', ruta(p2));
+    expect(await A().aplicar('persona', { accion: 'quitar', id: p1!.id, nombre: 'P1' })).toBe(true);
+    expect(A().rutaPermitida(p1!.id, 'uno', 'GET', '/x')).toBe(false);
+    expect(A().rutaPermitida(p2!.id, 'uno', 'GET', '/x')).toBe(true);
+    expect(await A().aplicar('sistema', { accion: 'quitar', id: 'uno', nombre: 'Sistema uno' })).toBe(true);
+    expect(A().rutaPermitida(p2!.id, 'uno', 'GET', '/x')).toBe(false);
+  });
+
+  it('cortadas.json corrupto o ilegible: todos cortados hasta reescribirlo; sin archivo: nadie', async () => {
+    expect(A().cortada('AAAAAAAAAAA')).toBe(false);
+    writeFileSync(join(dir, 'cortadas.json'), '{no es json', { mode: 0o600 });
+    await reiniciar({ abrir: false });
+    expect(A().cortada('AAAAAAAAAAA')).toBe(true);
+    expect(A().cortada('ZZZZZZZZZZZ')).toBe(true);
+    await A().cortar('BBBBBBBBBBB');
+    expect(A().cortada('AAAAAAAAAAA')).toBe(false);
+    expect(A().cortada('BBBBBBBBBBB')).toBe(true);
+  });
+
+  it('cambiar levanta el corte aun con el archivo ilegible', async () => {
+    await A().aplicar('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '111111' }, ALTA(1));
+    const [ana] = await A().personas();
+    await agente!.cerrar();
+    writeFileSync(join(dir, 'cortadas.json'), '[1,2', { mode: 0o600 });
+    await crearAgente();
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect(A().cortada(ana!.id)).toBe(true);
+    expect(await A().aplicar('persona', { accion: 'cambiar', id: ana!.id, nombre: 'Ana', sistemas: [], horario: null, maxMinutos: null })).toBe(true);
+    expect(A().cortada(ana!.id)).toBe(false);
+  });
+
+  it('si no se puede reescribir cortadas.json el cambio se guarda y la persona sigue cortada, con mensaje fijo', async () => {
+    await A().aplicar('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '111111' }, ALTA(1));
+    const [ana] = await A().personas();
+    await agente!.cerrar();
+    mkdirSync(join(dir, 'cortadas.json')); // ilegible y imposible de reemplazar
+    await crearAgente();
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    const r = await A().aplicar('persona', { accion: 'cambiar', id: ana!.id, nombre: 'Ana M.', sistemas: [], horario: null, maxMinutos: 60 });
+    expect(r).toBe('Se guardó el cambio, pero Ana M. sigue cortada. Vuelve a intentarlo.');
+    expect((await A().personas())[0]).toMatchObject({ nombre: 'Ana M.', maxMinutos: 60 });
+    expect(A().cortada(ana!.id)).toBe(true);
+  });
+
+  it('un oyente que lanza no vuelve el cambio guardado un «No se pudo guardar»', async () => {
+    agente!.alEventoPuerta(() => {
+      throw new Error('oyente roto');
+    });
+    expect(await A().aplicar('sistema', guardarSistema(sistema('uno')))).toBe(true);
+    expect((await contenido()).sistemas).toHaveLength(1);
+  });
+
+  it('un bloqueo y desbloqueo entre leer y guardar hace fallar el guardado sin escribir', async () => {
+    const interno = agente as unknown as {
+      leerParaPuerta(): Promise<{ entradas: unknown[] }>;
+      guardarParaPuerta(c: unknown, leido: unknown): Promise<void>;
+    };
+    const leido = await interno.leerParaPuerta();
+    await op({ op: 'bloquear' });
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    // una lectura ajena posterior no debe rehabilitar el guardado viejo
+    await A().personas();
+    await expect(interno.guardarParaPuerta({ ...leido, sistemas: [sistema()] }, leido)).rejects.toThrow();
     expect((await contenido()).sistemas ?? []).toEqual([]);
   });
 });

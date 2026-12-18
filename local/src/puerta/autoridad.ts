@@ -76,30 +76,70 @@ export function validarDetalle(tipo: TipoPuerta | 'desbloquear', d: Record<strin
 }
 
 /** Lo que el alta confirmada trae del miembro; vive en memoria junto a la solicitud viva. */
-function datosAlta(x: unknown): { idInv: string; credId: string; spki: string } | null {
+export function datosAlta(x: unknown): { idInv: string; credId: string; spki: string } | null {
   if (!esObjeto(x) || typeof x.idInv !== 'string' || typeof x.credId !== 'string' || typeof x.spki !== 'string') return null;
+  if (x.idInv === '' || x.credId === '' || x.spki === '') return null;
   return { idInv: x.idInv, credId: x.credId, spki: x.spki };
 }
 
-export class Autoridad {
-  private readonly o: {
-    reloj: () => number;
-    leer: () => Promise<Contenido>;
-    guardar: (c: Contenido) => Promise<void>;
-    rutaCortadas: string;
-    emitir: (e: Evento) => void;
-  };
-  private readonly cortadas = new Set<string>();
-  private readonly enJornada = new Set<string>();
-  private readonly rutas = new Map<string, number>();
+/** Texto estable para espaciar y unir solicitudes iguales por «alias» en las aprobaciones; nunca vacio. */
+export function objetivoDe(tipo: TipoPuerta | 'desbloquear', d: Record<string, unknown>, datos?: unknown): string {
+  let o = '';
+  if (tipo === 'persona' && d.accion === 'confirmar') o = datosAlta(datos)?.idInv ?? '';
+  else if (tipo === 'persona' || (tipo === 'sistema' && d.accion === 'quitar')) o = String(d.id ?? '');
+  else if (tipo === 'sistema') o = String((d.sistema as { id?: unknown } | undefined)?.id ?? '');
+  else if (tipo === 'jornada') o = Array.isArray(d.sistemas) ? d.sistemas.join(',') : '';
+  else if (tipo === 'ruta-web') o = [d.idPersona, d.idSistema, d.metodo, d.ruta].join(':');
+  else if (tipo === 'desbloquear') o = Array.isArray(d.jornada) ? d.jornada.join(',') : '';
+  return `puerta:${tipo}:${o === '' ? '-' : o}`.slice(0, 200);
+}
 
-  constructor(o: Autoridad['o']) {
+type OpcionesAutoridad = {
+  reloj: () => number;
+  leer: () => Promise<Contenido>;
+  /** `leido` es el contenido que se leyo para armar `c`: quien guarda lo usa para saber de que lectura viene */
+  guardar: (c: Contenido, leido: Contenido) => Promise<void>;
+  rutaCortadas: string;
+  emitir: (e: Evento) => void;
+};
+
+type RutaAprobada = { vence: number; idPersona: string; idSistema: string };
+
+export class Autoridad {
+  private readonly o: OpcionesAutoridad;
+  private cortadas = new Set<string>();
+  // cortadas.json ilegible: falla cerrada, todos cortados hasta que se reescriba con exito
+  private ilegible = false;
+  private readonly enJornada = new Set<string>();
+  private readonly rutas = new Map<string, RutaAprobada>();
+
+  constructor(o: OpcionesAutoridad) {
     this.o = o;
+    let texto: string | null = null;
     try {
-      const j: unknown = JSON.parse(readFileSync(o.rutaCortadas, 'utf8'));
-      if (Array.isArray(j)) for (const id of j) if (typeof id === 'string' && RE_ID_PERSONA.test(id)) this.cortadas.add(id);
+      texto = readFileSync(o.rutaCortadas, 'utf8');
+    } catch (e) {
+      // sin archivo: nadie cortado; cualquier otro error: no se sabe
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.ilegible = true;
+    }
+    if (texto !== null) {
+      try {
+        const j: unknown = JSON.parse(texto);
+        if (!Array.isArray(j) || !j.every((id) => typeof id === 'string' && RE_ID_PERSONA.test(id))) throw new Error('forma');
+        this.cortadas = new Set(j as string[]);
+      } catch {
+        this.ilegible = true;
+      }
+    }
+    if (this.ilegible) console.error('agente: cortadas.json no se pudo leer; la puerta trata a todos como cortados hasta que se reescriba.');
+  }
+
+  // un oyente que lanza no debe romper un cambio ya guardado
+  private emitir(e: Evento): void {
+    try {
+      this.o.emitir(e);
     } catch {
-      // sin archivo o ilegible: nadie cortado
+      // el oyente es de otro; el cambio ya esta hecho
     }
   }
 
@@ -116,21 +156,23 @@ export class Autoridad {
     return [...this.enJornada];
   }
 
+  /** Con cortadas.json ilegible todos estan cortados (falla cerrada). */
   cortada(idPersona: string): boolean {
-    return this.cortadas.has(idPersona);
+    return this.ilegible || this.cortadas.has(idPersona);
   }
 
   /** Corta a una persona: no cuesta huella. Persiste y avisa a la puerta. */
   async cortar(idPersona: string): Promise<void> {
-    if (!this.cortadas.has(idPersona)) {
-      this.cortadas.add(idPersona);
-      await this.guardarCortadas();
-    }
-    this.o.emitir({ t: 'cortar', idPersona });
+    const nuevas = new Set(this.cortadas).add(idPersona);
+    // en memoria queda cortada aunque el disco falle
+    this.cortadas = nuevas;
+    await this.escribirCortadas(nuevas);
+    this.ilegible = false;
+    this.emitir({ t: 'cortar', idPersona });
   }
 
-  private guardarCortadas(): Promise<void> {
-    return escribirAtomico600(this.o.rutaCortadas, new TextEncoder().encode(JSON.stringify([...this.cortadas]) + '\n'));
+  private escribirCortadas(set: Set<string>): Promise<void> {
+    return escribirAtomico600(this.o.rutaCortadas, new TextEncoder().encode(JSON.stringify([...set]) + '\n'));
   }
 
   private static claveRuta(idPersona: string, idSistema: string, metodo: string, ruta: string): string {
@@ -139,20 +181,41 @@ export class Autoridad {
 
   rutaPermitida(idPersona: string, idSistema: string, metodo: string, ruta: string): boolean {
     const k = Autoridad.claveRuta(idPersona, idSistema, metodo, ruta);
-    const vence = this.rutas.get(k);
-    if (vence === undefined) return false;
-    if (this.o.reloj() >= vence) {
+    const r = this.rutas.get(k);
+    if (r === undefined) return false;
+    if (this.o.reloj() >= r.vence) {
       this.rutas.delete(k);
       return false;
     }
     return true;
   }
 
+  private soltarRutas(f: (r: RutaAprobada) => boolean): void {
+    for (const [k, r] of this.rutas) if (f(r)) this.rutas.delete(k);
+  }
+
   /** Al bloquear la boveda se pierden la jornada y las rutas aprobadas. */
   alBloquear(): void {
     this.enJornada.clear();
     this.rutas.clear();
-    this.o.emitir({ t: 'bloqueada' });
+    this.emitir({ t: 'bloqueada' });
+  }
+
+  /**
+   * Comprueba, sin aplicar nada, que lo que el telefono va a ver es lo que existe en la boveda: los nombres del
+   * detalle deben ser los de esos ids, y un alta debe traer sus datos internos. true o un mensaje fijo.
+   */
+  async comprobar(tipo: TipoPuerta, detalle: Record<string, unknown>, datos?: unknown): Promise<true | string> {
+    const v = validarDetalle(tipo, detalle);
+    if (v !== true) return v;
+    if (tipo === 'persona' && detalle.accion === 'confirmar' && datosAlta(datos) === null) return DETALLE_INVALIDO;
+    let c: Contenido;
+    try {
+      c = await this.o.leer();
+    } catch {
+      return SIN_BOVEDA;
+    }
+    return nombresCoinciden(c, tipo, detalle) ? true : DETALLE_INVALIDO;
   }
 
   /** Lo que se hace al aceptar la aprobacion. Devuelve true o un mensaje fijo en español; no guarda nada si falla. */
@@ -165,6 +228,7 @@ export class Autoridad {
     } catch {
       return SIN_BOVEDA;
     }
+    if (!nombresCoinciden(c, tipo, detalle)) return DETALLE_INVALIDO;
     try {
       switch (tipo) {
         case 'persona':
@@ -183,7 +247,9 @@ export class Autoridad {
           const idS = detalle.idSistema as string;
           if (!(c.personas ?? []).some((p) => p.id === idP)) return `No existe la persona «${detalle.persona as string}»`;
           if (!(c.sistemas ?? []).some((s) => s.id === idS)) return `No existe el sistema «${detalle.sistema as string}»`;
-          this.rutas.set(Autoridad.claveRuta(idP, idS, detalle.metodo as string, detalle.ruta as string), this.o.reloj() + VIGENCIA_RUTA_MS);
+          this.rutas.set(Autoridad.claveRuta(idP, idS, detalle.metodo as string, detalle.ruta as string), {
+            vence: this.o.reloj() + VIGENCIA_RUTA_MS, idPersona: idP, idSistema: idS,
+          });
           return true;
         }
       }
@@ -205,17 +271,18 @@ export class Autoridad {
         sistemas: [], horario: null, maxMinutos: null, creada: new Date(this.o.reloj()).toISOString(),
       };
       if (!personaValida(nueva)) return DETALLE_INVALIDO;
-      await this.o.guardar({ ...c, personas: [...personas, nueva] });
-      this.o.emitir({ t: 'config' });
+      await this.o.guardar({ ...c, personas: [...personas, nueva] }, c);
+      this.emitir({ t: 'config' });
       return true;
     }
     const i = personas.findIndex((p) => p.id === d.id);
     if (i < 0) return `No existe la persona «${d.nombre as string}»`;
     const antes = personas[i]!;
     if (d.accion === 'quitar') {
-      await this.o.guardar({ ...c, personas: personas.filter((p) => p.id !== antes.id) });
-      this.o.emitir({ t: 'config' });
-      this.o.emitir({ t: 'cortar', idPersona: antes.id });
+      await this.o.guardar({ ...c, personas: personas.filter((p) => p.id !== antes.id) }, c);
+      this.soltarRutas((r) => r.idPersona === antes.id);
+      this.emitir({ t: 'config' });
+      this.emitir({ t: 'cortar', idPersona: antes.id });
       return true;
     }
     // cambiar
@@ -227,11 +294,29 @@ export class Autoridad {
     };
     const lista = personas.slice();
     lista[i] = cambiada;
-    await this.o.guardar({ ...c, personas: lista });
-    if (this.cortadas.delete(antes.id)) await this.guardarCortadas();
-    this.o.emitir({ t: 'config' });
-    for (const idSistema of antes.sistemas) if (!nuevos.includes(idSistema)) this.o.emitir({ t: 'cortar', idPersona: antes.id, idSistema });
-    return true;
+    await this.o.guardar({ ...c, personas: lista }, c);
+    const quitados = antes.sistemas.filter((x) => !nuevos.includes(x));
+    this.soltarRutas((r) => r.idPersona === antes.id && quitados.includes(r.idSistema));
+    // levantar el corte (13.2): solo se olvida en memoria si el disco lo acepta; si no, sigue cortada (lado seguro)
+    let falloCorte = false;
+    if (this.ilegible || this.cortadas.has(antes.id)) {
+      const resto = new Set(this.cortadas);
+      resto.delete(antes.id);
+      try {
+        try {
+          await this.escribirCortadas(resto);
+        } catch {
+          await this.escribirCortadas(resto);
+        }
+        this.cortadas = resto;
+        this.ilegible = false;
+      } catch {
+        falloCorte = true;
+      }
+    }
+    this.emitir({ t: 'config' });
+    for (const idSistema of quitados) this.emitir({ t: 'cortar', idPersona: antes.id, idSistema });
+    return falloCorte ? `Se guardó el cambio, pero ${cambiada.nombre} sigue cortada. Vuelve a intentarlo.` : true;
   }
 
   private async aplicarSistema(c: Contenido, d: Record<string, unknown>): Promise<true | string> {
@@ -242,11 +327,16 @@ export class Autoridad {
       if (!cred || cred.tipo !== 'web') return `No existe la credencial web «${s.alias}»`;
       const i = sistemas.findIndex((x) => x.id === s.id);
       if (i < 0 && sistemas.length >= MAX_SISTEMAS) return `Ya hay ${MAX_SISTEMAS} sistemas; quita alguno antes de guardar otro.`;
+      const previo = i >= 0 ? sistemas[i]! : null;
       const lista = sistemas.slice();
       if (i < 0) lista.push(s);
       else lista[i] = s;
-      await this.o.guardar({ ...c, sistemas: lista });
-      this.o.emitir({ t: 'config' });
+      await this.o.guardar({ ...c, sistemas: lista }, c);
+      this.emitir({ t: 'config' });
+      // otro login o otra direccion: las sesiones abiertas tienen el viejo
+      if (previo && (previo.alias !== s.alias || previo.inicio !== s.inicio)) {
+        for (const p of c.personas ?? []) if (p.sistemas.includes(s.id)) this.emitir({ t: 'cortar', idPersona: p.id, idSistema: s.id });
+      }
       return true;
     }
     // quitar
@@ -254,10 +344,31 @@ export class Autoridad {
     if (!sistemas.some((s) => s.id === id)) return `No existe el sistema «${d.nombre as string}»`;
     const afectadas = (c.personas ?? []).filter((p) => p.sistemas.includes(id)).map((p) => p.id);
     const personas = (c.personas ?? []).map((p) => (p.sistemas.includes(id) ? { ...p, sistemas: p.sistemas.filter((x) => x !== id) } : p));
-    await this.o.guardar({ ...c, personas, sistemas: sistemas.filter((s) => s.id !== id) });
+    await this.o.guardar({ ...c, personas, sistemas: sistemas.filter((s) => s.id !== id) }, c);
     this.enJornada.delete(id);
-    this.o.emitir({ t: 'config' });
-    for (const idPersona of afectadas) this.o.emitir({ t: 'cortar', idPersona, idSistema: id });
+    this.soltarRutas((r) => r.idSistema === id);
+    this.emitir({ t: 'config' });
+    for (const idPersona of afectadas) this.emitir({ t: 'cortar', idPersona, idSistema: id });
     return true;
   }
+}
+
+/** Los nombres que vio el dueño deben ser los de la boveda para esos ids (lo mostrado es lo aplicado). */
+function nombresCoinciden(c: Contenido, tipo: TipoPuerta, d: Record<string, unknown>): boolean {
+  const personas = c.personas ?? [];
+  const sistemas = c.sistemas ?? [];
+  if (tipo === 'persona' && d.accion === 'quitar') {
+    const p = personas.find((x) => x.id === d.id);
+    return p === undefined || p.nombre === d.nombre; // si no existe, aplicar responde que no existe
+  }
+  if (tipo === 'sistema' && d.accion === 'quitar') {
+    const s = sistemas.find((x) => x.id === d.id);
+    return s === undefined || s.nombre === d.nombre;
+  }
+  if (tipo === 'ruta-web') {
+    const p = personas.find((x) => x.id === d.idPersona);
+    const s = sistemas.find((x) => x.id === d.idSistema);
+    return (p === undefined || p.nombre === d.persona) && (s === undefined || s.nombre === d.sistema);
+  }
+  return true;
 }
