@@ -22,6 +22,7 @@ export interface OpcionesReescritor {
   calce?: { src: string; nonce: string; config: string }; // solo para HTML
   hallazgos?: Hallazgos;
   origenReal?: string; // origen real del sistema: da el esquema de las URL sin esquema (//host)
+  tachar?: string[]; // valores de las cookies HttpOnly del frasco: no deben llegar a la persona en un cuerpo
 }
 
 const TIPOS_TEXTO = new Set([
@@ -148,6 +149,50 @@ class Sustituidor {
   }
 }
 
+// ---- tachado de secretos (valores de cookies HttpOnly) ----
+
+export const TACHADO = '[oculto]';
+const LARGO_MINIMO_SECRETO = 16;
+
+// Quita del texto los valores de las cookies HttpOnly (literal y en forma encodeURIComponent), aunque
+// lleguen partidos entre trozos: retiene a lo sumo (largo del secreto mas largo - 1) caracteres.
+class Tachador {
+  private resto = '';
+  private readonly re: RegExp | null;
+  private readonly retener: number;
+
+  constructor(secretos: string[]) {
+    const formas = new Set<string>();
+    for (const v of secretos) {
+      if (v.length < LARGO_MINIMO_SECRETO) continue;
+      formas.add(v);
+      formas.add(encodeURIComponent(v));
+    }
+    // en latin1 (un caracter por byte): un valor fuera de ASCII se busca por sus bytes UTF-8
+    const lista = [...formas].map((f) => Buffer.from(f, 'utf8').toString('latin1')).sort((a, b) => b.length - a.length);
+    this.re = lista.length === 0 ? null : new RegExp(lista.map((f) => f.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|'), 'g');
+    this.retener = lista.length === 0 ? 0 : lista[0]!.length - 1;
+  }
+
+  empujar(texto: string, fin: boolean): string {
+    if (this.re === null) return texto;
+    const s = this.resto + texto;
+    const limite = fin ? s.length : Math.max(0, s.length - this.retener);
+    let salida = '';
+    let desde = 0;
+    this.re.lastIndex = 0;
+    for (let m = this.re.exec(s); m !== null && m.index < limite; m = this.re.exec(s)) {
+      salida += s.slice(desde, m.index) + TACHADO;
+      desde = m.index + m[0].length;
+    }
+    // lo que empieza antes del limite y no es un secreto ya no puede serlo: sale; el resto se retiene
+    const corte = Math.max(limite, desde);
+    salida += s.slice(desde, corte);
+    this.resto = s.slice(corte);
+    return salida;
+  }
+}
+
 // ---- HTML ----
 
 function escaparAtributo(s: string): string {
@@ -173,6 +218,7 @@ const ATRIBUTOS_URL = ['href', 'src', 'action', 'formaction', 'srcset', 'data'];
 
 class Reescritura extends Transform {
   private readonly sust: Sustituidor;
+  private readonly tach: Tachador;
   private readonly html: boolean;
   private rw: HTMLRewriter | undefined;
   private readonly decodificador = new StringDecoder('utf8');
@@ -185,6 +231,7 @@ class Reescritura extends Transform {
   constructor(base: string, private readonly fabrica: Fabrica | undefined, private readonly o: OpcionesReescritor) {
     super();
     this.sust = new Sustituidor(o.mapa);
+    this.tach = new Tachador(o.tachar ?? []);
     this.html = base === 'text/html';
     if (this.html) this.armarHtml();
   }
@@ -294,7 +341,7 @@ class Reescritura extends Transform {
     } else {
       texto = trozo.toString('latin1');
     }
-    await this.emitir(this.sust.empujar(texto, false));
+    await this.emitir(this.sust.empujar(this.tach.empujar(texto, false), false));
   }
 
   private async terminar(): Promise<void> {
@@ -307,7 +354,7 @@ class Reescritura extends Transform {
       texto = this.salidaHtml + this.decodificador.end();
       this.salidaHtml = '';
     }
-    await this.emitir(this.sust.empujar(texto, true));
+    await this.emitir(this.sust.empujar(this.tach.empujar(texto, true), true));
   }
 
   // Empuja la salida y, si el lector esta lleno, espera a que lea (contrapresion hasta el descompresor)

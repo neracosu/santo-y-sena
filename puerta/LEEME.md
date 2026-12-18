@@ -22,6 +22,11 @@ Estado: entrega 1 en construcción. Reglas y valores del pase, el vale y los sub
   un origen que la puerta sirve, incluidas las URL relativas, porque su contenido puede ser reescrito.
   Recalcularlo obligaría a acumular el recurso completo. Se conserva en los de orígenes que la puerta no
   sirve (por ejemplo, un CDN no permitido).
+- **Tachado:** en los cuerpos de texto se cambian por `[oculto]` los valores de las cookies `HttpOnly` del
+  frasco (de 16 o más caracteres; literal y en forma `encodeURIComponent`), aunque lleguen partidos entre
+  trozos, para que una página del sistema que repita la petición (un `phpinfo()`, una página de depuración)
+  no muestre la sesión real. Límites: no se tachan los cuerpos que pasan intactos (binarios, compresión
+  desconocida, 206, SSE) ni otras codificaciones del valor (base64, entidades HTML).
 - Límite conocido: una racha de más de ~1 KB de caracteres de URL sin ningún separador no es texto
   normal; ahí se corta por ventana y un origen que justo la cruce podría quedar sin traducir.
 
@@ -115,3 +120,9 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   trozo a trozo (un flujo SSE callado mas de 120 s se corta: es el tiempo de inactividad hacia el sistema
   real; el sistema debe mandar comentarios `:` de latido), con `x-accel-buffering: no` y `cache-control: no-cache` si el sistema no puso otro.
 - `bin/puerta-prueba.mjs` carga `dist/` (`npm run construir`) y el calce construido.
+
+## Pendiente para la entrega 2
+
+- Al salir o al revocar, la puerta vacía el frasco pero **no cierra la sesión en el sistema real**: una cookie
+  que se hubiera sacado de algún modo seguiría valiendo hasta que el sistema la venza. Pedir al sistema su
+  propio «salir» con el frasco antes de vaciarlo queda para la entrega 2.

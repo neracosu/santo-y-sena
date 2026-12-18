@@ -381,6 +381,54 @@ describe('reescritor: resto acotado', () => {
   });
 });
 
+describe('reescritor: tachado de las cookies HttpOnly', () => {
+  const SECRETO = 'cpsess-Abc123/def+456==XYZ';
+  const tachar = [SECRETO];
+  it('quita el valor literal y en forma encodeURIComponent, en html, json y texto de script', async () => {
+    for (const tipo of ['text/html', 'application/json', 'text/javascript']) {
+      const { texto } = await traducir(tipo, `a ${SECRETO} b ${encodeURIComponent(SECRETO)} c`, { tachar });
+      expect(texto, tipo).not.toContain(SECRETO);
+      expect(texto, tipo).not.toContain(encodeURIComponent(SECRETO));
+      expect(texto, tipo).toContain('a [oculto] b [oculto] c');
+    }
+  });
+  it('partido entre trozos en cada posicion, tambien de un byte en un byte', async () => {
+    const cuerpo = `<p>cookie: sesion=${SECRETO}; y ${encodeURIComponent(SECRETO)}</p>`;
+    for (let i = 1; i < cuerpo.length; i++) {
+      const { rw } = nuevo('text/html', { tachar });
+      const sal = (await correr(rw, [cuerpo.slice(0, i), cuerpo.slice(i)])).toString('latin1');
+      expect(sal, String(i)).not.toContain(SECRETO);
+      expect(sal, String(i)).toContain('sesion=[oculto]; y [oculto]');
+    }
+    const { rw } = nuevo('text/plain+json', { tachar });
+    const sal = (await correr(rw, [...cuerpo].map((ch) => Buffer.from(ch, 'latin1')))).toString('latin1');
+    expect(sal).not.toContain(SECRETO);
+  });
+  it('con gzip tambien', async () => {
+    const { texto } = await traducir('text/html', gzipSync(Buffer.from(`x${SECRETO}y`)), { tachar, codificacion: 'gzip' });
+    expect(texto).not.toContain(SECRETO);
+  });
+  it('sin secretos el texto pasa igual; un valor corto (menos de 16) no se tacha', async () => {
+    const { texto } = await traducir('application/json', '{"a":"corto123"}', { tachar: ['corto123'] });
+    expect(texto).toBe('{"a":"corto123"}');
+  });
+  it('conserva la contrapresion: 64 MB comprimidos no se acumulan si nadie lee', async () => {
+    const gz = gzipSync(Buffer.alloc(64 * 1024 * 1024, 97));
+    const { rw } = nuevo('text/css', { codificacion: 'gzip', tachar: ['b'.repeat(4000)] });
+    rw.write(gz);
+    rw.end();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(rw.readableLength).toBeLessThan(4 * 1024 * 1024);
+    let total = 0;
+    await new Promise<void>((resolver, rechazar) => {
+      rw.on('data', (d: Buffer) => (total += d.length));
+      rw.on('end', resolver);
+      rw.on('error', rechazar);
+    });
+    expect(total).toBe(64 * 1024 * 1024);
+  });
+});
+
 describe('reescritor: contrapresion', () => {
   it('con compresion, el cuerpo descomprimido no se acumula si el consumidor no lee', async () => {
     const gz = gzipSync(Buffer.alloc(64 * 1024 * 1024, 97));

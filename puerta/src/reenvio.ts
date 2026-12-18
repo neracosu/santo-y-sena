@@ -324,6 +324,8 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     calce: { src: r.calce, nonce, config },
     hallazgos,
     origenReal,
+    // una pagina del sistema que repita la peticion (phpinfo, depuracion) no muestra la sesion real
+    tachar: sesion.frasco.secretos(),
   });
   if (rw === null) {
     // cuerpo intacto: se conservan su codificacion y su largo

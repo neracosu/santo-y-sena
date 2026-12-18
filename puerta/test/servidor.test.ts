@@ -1058,3 +1058,75 @@ describe('servidor: la persona se va a medias', () => {
     expect(eventos).not.toContain('tragar-completo');
   });
 });
+
+describe('servidor: revision final con un sistema propio (tachado, entre sitios, salidas)', () => {
+  const SESION = 'sesion-real-0123456789abcdef';
+  const vistos: Array<{ metodo: string; ruta: string; cookie: string }> = [];
+  let srv: Server;
+  let url = '';
+  let m: Montaje;
+  let H = '';
+  let HB = '';
+  let c: Cliente;
+
+  beforeAll(async () => {
+    srv = createServer((req, res) => {
+      vistos.push({ metodo: req.method ?? 'GET', ruta: req.url ?? '/', cookie: String(req.headers.cookie ?? '') });
+      req.resume();
+      const ruta = new URL(req.url ?? '/', 'http://x').pathname;
+      if (ruta === '/eco') {
+        // una pagina de depuracion que imprime la peticion (como un phpinfo)
+        const ck = String(req.headers.cookie ?? '');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(`<pre>Cookie: ${ck}\nCodificada: ${encodeURIComponent(ck)}</pre>`);
+        return;
+      }
+      if (ruta === '/eco.json') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ cookie: String(req.headers.cookie ?? '') }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const entradas = {
+      entrar: async (): Promise<ResultadoEntrada> => ({
+        ok: true,
+        cookies: [{ name: 'sesion', value: SESION, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false }],
+        ua: 'UA',
+        llegada: `${url}/dentro`,
+        receta: null,
+        entrada: `${url}/`,
+      }),
+      cerrar: async () => undefined,
+    };
+    const otro = await panelClasico();
+    m = await montar(
+      [
+        { id: 'propio', nombre: 'Sistema propio', real: { url, vistos: [], cerrar: () => new Promise<void>((r) => { srv.close(() => r()); srv.closeAllConnections(); }) } },
+        { id: 'otro', real: otro },
+      ],
+      { entradas },
+    );
+    H = m.host('propio');
+    HB = m.host('otro');
+    c = m.cliente();
+    await m.entrar(c, 'propio');
+  }, 60_000);
+  afterAll(async () => {
+    await m?.cerrar();
+  });
+
+  it('una pagina que imprime la peticion no le muestra a la persona la cookie HttpOnly (I4)', async () => {
+    for (const ruta of ['/eco', '/eco.json']) {
+      const r = await c.pedir(`https://${H}${ruta}`);
+      expect(r.estado, ruta).toBe(200);
+      expect(vistos.at(-1)!.cookie, ruta).toContain(SESION); // el sistema si la recibio
+      expect(r.texto, ruta).not.toContain(SESION);
+      expect(r.texto, ruta).not.toContain(encodeURIComponent(SESION));
+      expect(r.texto, ruta).toContain('[oculto]');
+    }
+  });
+});
