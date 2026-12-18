@@ -22,6 +22,7 @@ import { EnVuelo, entreSitiosPermitido, mismoSistema, reenviar, type Acceso } fr
 import { Registro, type LineaRegistro } from './registro.js';
 import { Aprobaciones, Retenido, Ritmo, type Clase } from './reglas.js';
 import { canonica, direccionesPropias, inicioInadmisible, salidaPara, type Tiempos } from './salida.js';
+import { probarEntrada, Vigia } from './salud.js';
 import { Sesiones } from './sesiones.js';
 import { atenderUpgrade, ConexionesWs } from './ws.js';
 import type { FuenteDeClaves, Sistema } from './tipos.js';
@@ -45,7 +46,7 @@ export interface OpcionesPuerta {
   reloj?: () => number;
   resolver?: (host: string) => Promise<string[]>;
   tiempos?: Tiempos; // hacia el sistema real: 10 s / 60 s / 120 s por defecto
-  entradas?: Pick<Entradas, 'entrar' | 'cerrar'> & Partial<Pick<Entradas, 'sondear'>>; // solo para pruebas: otra forma de entrar
+  entradas?: Pick<Entradas, 'entrar' | 'cerrar'> & Partial<Pick<Entradas, 'sondear' | 'entrarDePrueba'>>; // solo para pruebas: otra forma de entrar
   reverificarMs?: number; // cada cuanto un WebSocket vivo revisa su pase y su sesion (60 s por defecto)
   // SOLO PARA PRUEBAS: los sistemas del agente se registran con permitirInternos (sistemas de mentira en 127.0.0.1)
   // y otra espera entre sincronizaciones periodicas con el agente (30 s)
@@ -461,6 +462,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         lista.push(s);
       }
       aplicarSistemas(lista);
+      // la boveda esta abierta (el agente dio la lista): es cuando la prueba diaria puede correr
+      vigia.alTenerJornada(lista.flatMap((x) => (x.guardado ? [x.guardado] : [])));
     }
     let v: Vigentes;
     const previos = abiertos();
@@ -523,6 +526,54 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     })();
   };
 
+  // `probar` (13.3, 13.7): entra sola a un sistema con la clave de prueba y abre 3 pantallas. La clave sale solo con
+  // el `n` de este evento (un solo uso, 5 minutos): la puerta nunca la pide por su cuenta. La prueba toma un cupo de
+  // sondeo, asi que las entradas de personas no esperan por ella.
+  const nDePrueba = new Map<string, string>();
+  const vigia = new Vigia({
+    reloj,
+    probar: async (g) => {
+      const n = nDePrueba.get(g.id);
+      nDePrueba.delete(g.id);
+      const sistema = origenes.sistema(g.id);
+      if (!autoridad || n === undefined || !sistema) throw new Error('sin-n');
+      // el escalon 4 lo abre la persona: no hay entrada sola que probar
+      if (sistema.guardado?.entrada === 'persona') return { ok: true, hora: new Date(reloj()).toISOString(), nota: 'No se prueba sola: la entrada la hace la persona.' };
+      const clave = await autoridad.claveDePrueba(g.id, n);
+      return probarEntrada(
+        {
+          entrar: (s, c) => (entradas.entrarDePrueba ? entradas.entrarDePrueba(s, c) : entradas.entrar(s, c)),
+          salida,
+          salir: (s, r) => sesiones.salirDePrueba(s, r),
+          reloj,
+        },
+        sistema,
+        clave,
+      );
+    },
+    // un solo aviso por paso de bien a mal; de mal a mal el Vigia no vuelve a llamar
+    alCambiar: (idSistema, s) => {
+      if (!s.ok) autoridad?.aviso('salud', undefined, idSistema);
+    },
+  });
+  let pruebasEnCurso = 0;
+  const atenderProbar = (n: unknown, idSistema: unknown): void => {
+    if (!autoridad || typeof n !== 'string' || n === '' || n.length > 64 || typeof idSistema !== 'string') return;
+    // a lo sumo 4 pruebas a la vez; el agente ya limita las suyas
+    if (pruebasEnCurso >= 4) return;
+    pruebasEnCurso++;
+    nDePrueba.set(idSistema, n);
+    void (async () => {
+      try {
+        const r = await vigia.ahora(idSistema);
+        await autoridad.resultado(n, { ok: r.ok, nota: r.nota }).catch(() => undefined);
+      } finally {
+        nDePrueba.delete(idSistema);
+        pruebasEnCurso--;
+      }
+    })();
+  };
+
   const alEvento = (e: EventoPuerta): void => {
     switch (e.t) {
       case 'config':
@@ -539,8 +590,11 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       case 'campos':
         atenderCampos(e.n, e.inicio);
         return;
+      case 'probar':
+        atenderProbar(e.n, e.idSistema);
+        return;
       default:
-        // registro y probar los atienden tareas posteriores; sin respuesta, el agente da «no respondio»
+        // registro lo atiende una tarea posterior; sin respuesta, el agente da «no respondio»
         return;
     }
   };

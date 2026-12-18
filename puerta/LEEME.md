@@ -384,6 +384,25 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
   contesta un error sin campo de clave cuenta como entrada buena (la sesión se cae después y vuelve a pedir la entrada).
 - El JavaScript de la página real puede leer la ficha (no la clave): no le sirve a nadie más que a esa persona, una vez.
 
+## Prueba diaria de salud y campaña de medición (entrega 2, `src/salud.ts`, `campana/`)
+
+- **`probar`:** el evento `{t:'probar', n, idSistema}` lo emite el agente (orden firmada del dueño o su reloj
+  diario). La clave de la prueba sale solo con ese `n` (`claveDePrueba`, un solo uso, 5 minutos): la puerta nunca la
+  pide por su cuenta. La puerta entra sola con Chromium (`Entradas.entrarDePrueba`: toma antes un cupo de sondeo, así
+  que las entradas de personas no esperan), abre hasta 3 pantallas con GET por enlaces del mismo origen (sin salir,
+  borrar ni archivos) y sale del sistema real como cualquier sesión. Contesta `puerta.resultado(n, {ok, nota})` con
+  notas fijas (nunca la clave, el usuario, una dirección ni el texto de un error). Un sistema de entrada `persona`
+  (escalón 4) no tiene entrada sola: contesta `ok` con «No se prueba sola».
+- **`Vigia`:** guarda la última salud por sistema. `alTenerJornada(sistemas)` (la puerta lo llama tras cada lista de
+  sistemas buena, es decir con la bóveda abierta) prueba una vez cada 24 h por sistema, pero solo puede correr con un
+  `n` pendiente: sin evento del agente no hay clave y la prueba «no pudo correr» (no cambia la salud ni cuenta como
+  hecha). El cambio de resultado (y el primero de cada sistema) llama a `alCambiar`; la puerta manda `aviso('salud')`
+  solo cuando el resultado es malo, así que de bien a mal avisa una vez y de mal a mal no repite. El agente manda
+  además su propio aviso por la prueba del reloj (13.3): puede llegar doble, el agente limita uno cada 10 minutos.
+- **Campaña (`campana/`):** `node campana/correr.mjs campana.json` mide por sistema los cinco controles y cinco
+  medidas. Se escribe y se prueba contra sistemas de mentira (`test/campana.test.ts`); **no se corre contra nada
+  real** en este plan. Ver `campana/LEEME.md`.
+
 ## Huecos conocidos de la entrega 1
 
 - **Chromium sin sandbox:** el Chromium de la entrada corre con `--no-sandbox` y con el mismo usuario del
@@ -400,4 +419,4 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
 
 ## Pendiente para la entrega 2
 
-- La campaña de medición y la salud siguen pendientes (tareas siguientes).
+- Lo que falte de la entrega 2 va en las tareas siguientes del plan.

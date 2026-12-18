@@ -1157,3 +1157,68 @@ describe('Task 10: salir del sistema real, campos y ajustes con el agente', () =
     expect(m.agente.avisos).toEqual([{ clase: 'entrada-fallida', idPersona: m.persona, idSistema: 'a' }]);
   });
 });
+
+describe('Task 12: la prueba de salud con el evento probar', () => {
+  const conEscucha = async (m: Montaje): Promise<Montaje> => {
+    await hasta(() => m.socket.escuchas() >= 1);
+    return m;
+  };
+  const saludes = (m: Montaje) => m.agente.avisos.filter((a) => a.clase === 'salud');
+
+  it('{t:probar}: entra con la clave del n, abre la pantalla, sale del sistema real y contesta ok con nota fija', async () => {
+    const m = await conEscucha(await montar({}, { salir: '/cerrar-sesion' }));
+    // sin evento no sale ninguna clave de prueba, aunque pasen varias sincronizaciones
+    await espera(350);
+    expect(m.agente.cuenta('puerta.clave')).toBe(0);
+    const n = m.agente.probar('a');
+    await hasta(() => m.agente.resultados.length === 1);
+    expect(m.agente.resultados[0]).toEqual({ n, datos: { ok: true, nota: 'Entró sola y abrió 1 pantalla (no hay más enlaces).' } });
+    expect(m.agente.cuenta('puerta.clave')).toBe(1);
+    await hasta(() => m.reales[0]!.cierres.length === 1);
+    expect(m.puerta.sesiones.activas()).toBe(0);
+    expect(saludes(m)).toEqual([]);
+    expect(JSON.stringify(m.agente.resultados)).not.toContain(CLAVE);
+  });
+
+  it('un n usado o de otro sistema no da clave: la prueba dice que no pudo correr y no navega', async () => {
+    const m = await conEscucha(await montar());
+    m.agente.emitir({ t: 'probar', n: 'n-inventado', idSistema: 'a' });
+    await hasta(() => m.agente.resultados.length === 1);
+    expect(m.agente.resultados[0]).toEqual({ n: 'n-inventado', datos: { ok: false, nota: 'La prueba no pudo correr.' } });
+    expect(m.reales[0]!.vistos).toEqual([]);
+    expect(saludes(m)).toEqual([]);
+  });
+
+  it('de bien a mal manda un solo aviso salud; de mal a mal no manda otro', async () => {
+    const m = await conEscucha(await montar());
+    const bien = m.agente.probar('a');
+    await hasta(() => m.agente.resultados.length === 1);
+    expect(m.agente.resultados[0]!.datos).toMatchObject({ ok: true });
+    // el sistema cambio la clave: la entrada es rechazada
+    m.agente.claves.set('a', { usuario: USUARIO, clave: 'otra-clave' });
+    m.agente.probar('a');
+    await hasta(() => m.agente.resultados.length === 2);
+    expect(m.agente.resultados[1]!.datos).toEqual({ ok: false, nota: 'No pudo entrar: el sistema no aceptó la clave.' });
+    await hasta(() => saludes(m).length === 1);
+    expect(saludes(m)).toEqual([{ clase: 'salud', idSistema: 'a' }]);
+    m.agente.probar('a');
+    await hasta(() => m.agente.resultados.length === 3);
+    await espera(100);
+    expect(saludes(m)).toHaveLength(1);
+    expect(bien).not.toBe('');
+  });
+
+  it('con la entrada de prueba de Chromium (entrarDePrueba) se usa ese cupo en vez de entrar', async () => {
+    const llamadas: string[] = [];
+    const falsa = {
+      ...entradas,
+      entrar: async () => (llamadas.push('entrar'), { ok: false, motivo: 'navegador' } as ResultadoEntrada),
+      entrarDePrueba: async () => (llamadas.push('entrarDePrueba'), { ok: false, motivo: 'tiempo' } as ResultadoEntrada),
+    } as unknown as NonNullable<OpcionesPuerta['entradas']>;
+    const m = await conEscucha(await montar({ entradas: falsa }));
+    m.agente.probar('a');
+    await hasta(() => m.agente.resultados.length === 1);
+    expect(llamadas).toEqual(['entrarDePrueba']);
+    expect(m.agente.resultados[0]!.datos).toEqual({ ok: false, nota: 'No pudo entrar: el sistema tardó demasiado.' });
+  });
+});

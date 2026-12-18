@@ -4,7 +4,7 @@ import type { ClaseAviso } from './agente.js';
 import type { Entradas, ResultadoEntrada } from './entrada/navegador.js';
 import { huellaDeClave, type HuellaClave } from './entrada/fuga.js';
 import { repetir as repetirReal, type Receta } from './entrada/receta.js';
-import { Frasco } from './frasco.js';
+import { Frasco, type CookieExportada } from './frasco.js';
 import { INCLUIDAS } from './incluidas.js';
 import type { LineaRegistro } from './registro.js';
 import { salidaPara } from './salida.js';
@@ -454,6 +454,14 @@ export class Sesiones {
     } catch {
       /* la salida es de mejor esfuerzo */
     }
+  }
+
+  /** Cierra la sesion real que abrio una prueba de salud: sale del sistema como cualquier otra sesion. */
+  salirDePrueba(s: Sistema, r: { cookies: CookieExportada[]; llegada: string; ua: string }): void {
+    const frasco = new Frasco();
+    frasco.importar(r.cookies, r.llegada);
+    this.salirDelReal(s, frasco, r.ua);
+    frasco.vaciar();
   }
 
   private salirDelRealSinGuarda(s: Sistema, frasco: Frasco, ua: string): void {

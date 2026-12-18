@@ -157,6 +157,19 @@ export class Entradas {
     }
   }
 
+  /**
+   * Entrada de la prueba de salud: igual que `entrar`, pero primero toma un cupo de sondeo (nunca mas de la mitad de
+   * los cupos de Chromium), para que las entradas de personas no esperen por ella.
+   */
+  async entrarDePrueba(s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+    if (!(await this.adquirirSondeo())) return { ok: false, motivo: 'navegador' };
+    try {
+      return await this.entrar(s, c);
+    } finally {
+      this.liberarSondeo();
+    }
+  }
+
   private adquirirSondeo(): Promise<boolean> {
     if (this.cerrado) return Promise.resolve(false);
     if (this.sondeos < this.maxSondeos) {
