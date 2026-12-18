@@ -125,11 +125,15 @@ reinicia y la bóveda queda bloqueada: hay que desbloquearla de nuevo.
 
 **Actualizar con la puerta instalada exige repetir `--puerta <dominio>`** (y `--propias` si se usó): sin ella
 el script se niega antes de cambiar nada, porque dejaría al agente sin el grupo de su socket, borraría
-`/opt/santo/puerta` y `/opt/santo/chromium` y quitaría `RELEVO_PUERTA`. La puerta se quita solo con `desinstalar.sh`.
+`/opt/santo/puerta` y `/opt/santo/chromium` y quitaría `RELEVO_PUERTA`. No hay forma de quitar solo la puerta:
+`desinstalar.sh` quita todo Santo y Seña (agente, relevo, puerta y `/opt/santo`). Si allí se respondió que no a borrar
+el usuario y el grupo `santo-puerta`, queda el grupo sin la unidad y el script sin `--puerta` se niega; hay dos
+salidas: repetir con `--puerta <dominio>`, o borrar ese usuario y ese grupo (`userdel santo-puerta` y
+`groupdel santo-puerta`, con el OK de Neri) y repetir sin `--puerta`.
 
 Todo lo de Apache, el DNS y el certificado de la puerta es aparte, lo hace Neri con root y se explica en
 [`puerta/instalar/LEEME.md`](../../puerta/instalar/LEEME.md) (`puerta/instalar/LEEME.md`). El dominio de la
-puerta todavía no está decidido. `desinstalar.sh` quita la puerta primero, y pregunta aparte antes de borrar
+puerta todavía no está decidido. `desinstalar.sh` (que quita todo, no solo la puerta) quita la puerta primero, y pregunta aparte antes de borrar
 `/var/lib/santo-puerta` (ahí vive el secreto que fija los subdominios).
 
 ## El `.htaccess` de santoysena.app (relevo)

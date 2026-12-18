@@ -59,6 +59,10 @@ SystemCallArchitectures=native
 # @system-service ya trae @process y @network-io; pkey_* lo pide V8 al arrancar. Lo que quede
 # fuera falla con EPERM en vez de matar el proceso.
 SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect
+# El sandbox de Chromium hace chroot a una carpeta vacia y carga su filtro con seccomp. Segun
+# systemd-analyze syscall-filter (systemd 249), chroot solo esta en @mount y @privileged, y seccomp solo
+# en @known: se dejan pasar esas dos por nombre, sin ningun grupo entero. No probado en el servidor real.
+SystemCallFilter=chroot seccomp
 SystemCallErrorNumber=EPERM
 
 [Install]

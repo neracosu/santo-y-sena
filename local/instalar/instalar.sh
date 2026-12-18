@@ -105,8 +105,13 @@ fi
 # Actualizar sin --puerta cuando la puerta ya esta instalada dejaria al agente sin el grupo de su socket
 # (el agente no arranca si el grupo santo-puerta existe y el no pertenece a el), borraria /opt/santo/puerta y
 # /opt/santo/chromium y quitaria RELEVO_PUERTA en silencio. Se niega antes de cambiar nada.
+# desinstalar.sh quita TODO Santo y Sena (no hay como quitar solo la puerta); si alli se dijo que no a borrar el
+# usuario y el grupo santo-puerta, queda el grupo sin la unidad: el mensaje da las dos salidas.
+if [ -z "$PUERTA_DOMINIO" ] && [ ! -e "$RUTA_UNIDAD_PUERTA" ] && getent group "$GRUPO_PUERTA" > /dev/null; then
+  falla "existe el grupo $GRUPO_PUERTA pero no $UNIDAD_PUERTA (queda de una desinstalación que no borró el usuario y el grupo). Dos salidas: repetir con --puerta <dominio> (y --propias <ips> si hace falta) para instalar también la puerta, o, si no la quieres, borrar el usuario y el grupo (userdel $USUARIO_PUERTA; groupdel $GRUPO_PUERTA) y repetir sin --puerta. No se cambió nada."
+fi
 if [ -z "$PUERTA_DOMINIO" ] && { [ -e "$RUTA_UNIDAD_PUERTA" ] || getent group "$GRUPO_PUERTA" > /dev/null; }; then
-  falla "la puerta ya está instalada (existe $UNIDAD_PUERTA o el grupo $GRUPO_PUERTA): para actualizar, repite con --puerta <dominio> (y --propias <ips> si se usó). Sin --puerta se niega a seguir para no dejar al agente sin el grupo de su socket ni borrar /opt/santo/puerta y /opt/santo/chromium. Para quitar la puerta se usa desinstalar.sh. No se cambió nada."
+  falla "la puerta ya está instalada (existe $UNIDAD_PUERTA o el grupo $GRUPO_PUERTA): para actualizar, repite con --puerta <dominio> (y --propias <ips> si se usó). Sin --puerta se niega a seguir para no dejar al agente sin el grupo de su socket ni borrar /opt/santo/puerta y /opt/santo/chromium. No hay forma de quitar solo la puerta: desinstalar.sh quita TODO Santo y Seña (agente, relevo, puerta y /opt/santo). No se cambió nada."
 fi
 # GUARDA-PUERTA-FIN
 
@@ -349,6 +354,10 @@ SystemCallArchitectures=native
 # @system-service ya trae @process y @network-io; pkey_* lo pide V8 al arrancar. Lo que quede
 # fuera falla con EPERM en vez de matar el proceso.
 SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect
+# El sandbox de Chromium hace chroot a una carpeta vacia y carga su filtro con seccomp. Segun
+# systemd-analyze syscall-filter (systemd 249), chroot solo esta en @mount y @privileged, y seccomp solo
+# en @known: se dejan pasar esas dos por nombre, sin ningun grupo entero. No probado en el servidor real.
+SystemCallFilter=chroot seccomp
 SystemCallErrorNumber=EPERM
 
 [Install]
@@ -812,16 +821,25 @@ echo "Falta que la sesión principal ponga el .htaccess de santoysena.app (relev
 
 if [ -n "$PUERTA_DOMINIO" ]; then
   paso "Comprobar que el agente quedó en el grupo $GRUPO_PUERTA y que el socket de la puerta ($SOCKET_PUERTA) es de $USUARIO:$GRUPO_PUERTA con modo 660"
-  id -nG "$USUARIO" | tr ' ' '\n' | grep -qx "$GRUPO_PUERTA" ||
-    falla "$USUARIO no está en $GRUPO_PUERTA: la unidad del agente no se aplicó. Revisa $RUTA_UNIDAD y reinicia $UNIDAD (bloquea la bóveda)."
+  # el usermod de la parte 1 ya puso a $USUARIO en el grupo: lo que importa es si el PROCESO del agente lo tiene
+  # (la unidad con SupplementaryGroups aplicada y el agente reiniciado), y eso se lee de /proc
+  GID_PUERTA="$(getent group "$GRUPO_PUERTA" | cut -d: -f3)"
+  PID_AGENTE="$(systemctl show -p MainPID --value "$UNIDAD" 2> /dev/null || true)"
+  if [ -z "$GID_PUERTA" ] || [ -z "$PID_AGENTE" ] || [ "$PID_AGENTE" = "0" ] ||
+    ! grep -m1 '^Groups:' "/proc/$PID_AGENTE/status" 2> /dev/null | tr -s ' \t' '\n' | grep -qx "$GID_PUERTA"; then
+    systemctl disable --now "$UNIDAD_PUERTA" 2> /dev/null || true
+    falla "el proceso del agente ($UNIDAD) no tiene el grupo $GRUPO_PUERTA: la unidad del agente no se aplicó o no se reinició. Se detuvo $UNIDAD_PUERTA si corría. Revisa $RUTA_UNIDAD y reinicia $UNIDAD (bloquea la bóveda)."
+  fi
   for _ in $(seq 1 20); do
     [ -S "$SOCKET_PUERTA" ] && break
     sleep 0.5
   done
   ls -l "$SOCKET_PUERTA" 2> /dev/null || true
   if [ "$(stat -c '%U:%G %a' -- "$SOCKET_PUERTA" 2> /dev/null || true)" != "$USUARIO:$GRUPO_PUERTA 660" ]; then
-    # falla cerrada: sin ese dueno, grupo y modo no se copia Chromium ni se arranca la puerta
-    falla "el socket de la puerta ($SOCKET_PUERTA) no es $USUARIO:$GRUPO_PUERTA 660: se detiene la instalación aquí, sin copiar Chromium ni arrancar $UNIDAD_PUERTA. El agente lo ajusta al arrancar: reinícialo con 'systemctl restart $UNIDAD' (eso bloquea la bóveda) y repite instalar.sh."
+    # falla cerrada: sin ese dueno, grupo y modo (o sin socket) no se copia Chromium ni se arranca la puerta, y la de
+    # una instalacion anterior que estuviera corriendo se detiene
+    systemctl disable --now "$UNIDAD_PUERTA" 2> /dev/null || true
+    falla "el socket de la puerta ($SOCKET_PUERTA) no existe o no es $USUARIO:$GRUPO_PUERTA 660: se detiene la instalación aquí, sin copiar Chromium ni arrancar $UNIDAD_PUERTA (si corría, se detuvo). El agente lo ajusta al arrancar: reinícialo con 'systemctl restart $UNIDAD' (eso bloquea la bóveda) y repite instalar.sh."
   else
     echo "Socket de la puerta: $USUARIO:$GRUPO_PUERTA 660."
   fi
@@ -907,17 +925,21 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   fi
 
   paso "Comprobar la puerta: /__puerta/salud por $URL_PUERTA con Host salud.$PUERTA_DOMINIO, y que $USUARIO_IA NO puede abrir $SOCKET_PUERTA"
+  # la puerta lanza Chromium una vez antes de escuchar (hasta 30 s) y la salud dice si pudo: sin "chromium":true no
+  # funcionan la entrada que escribe la clave, probar ni campos, asi que no se deja corriendo
   PUERTA_SALUD=0
-  for _ in $(seq 1 20); do
-    if curl -fsS --max-time 3 -H "Host: salud.$PUERTA_DOMINIO" http://127.0.0.1:3060/__puerta/salud > /dev/null 2>&1; then PUERTA_SALUD=1; break; fi
+  SALUD=""
+  for _ in $(seq 1 90); do
+    SALUD="$(curl -sS --max-time 3 -H "Host: salud.$PUERTA_DOMINIO" http://127.0.0.1:3060/__puerta/salud 2> /dev/null || true)"
+    if [[ "$SALUD" == *'"chromium":true'* ]]; then PUERTA_SALUD=1; break; fi
+    [[ "$SALUD" == *'"chromium":false'* ]] && break
     sleep 0.5
   done
   if [ "$PUERTA_SALUD" -eq 1 ]; then
-    echo "La puerta responde en $URL_PUERTA/__puerta/salud (Host salud.$PUERTA_DOMINIO)."
+    echo "La puerta responde en $URL_PUERTA/__puerta/salud (Host salud.$PUERTA_DOMINIO) y Chromium arranca bajo la unidad."
   else
-    PUERTA_BIEN=0
-    echo "La puerta NO respondió en $URL_PUERTA/__puerta/salud." >&2
-    echo "Diagnóstico: systemctl status $UNIDAD_PUERTA; journalctl -u $UNIDAD_PUERTA -n 50 --no-pager" >&2
+    systemctl disable --now "$UNIDAD_PUERTA" || true
+    falla "la puerta no dijo chromium verdadero en $URL_PUERTA/__puerta/salud (respondió: ${SALUD:-nada}): Chromium no arranca bajo la unidad o la puerta no levantó. Se detuvo y deshabilitó $UNIDAD_PUERTA. Mira journalctl -u $UNIDAD_PUERTA -n 50 --no-pager y relaja solo lo que indique, con el OK de Neri (puerta/instalar/LEEME.md, «Si algo falla»)."
   fi
   # micuenta (la IA) no debe poder conectar: el socket es santo:santo-puerta 660 y micuenta no esta en ese grupo
   # (exit 0 = conecto: mal; 3 = EACCES/EPERM: bien; 4 = otro error, no concluyente: mal por prudencia)
@@ -937,11 +959,15 @@ s.on("error", (e) => process.exit(e.code === "EACCES" || e.code === "EPERM" ? 3 
         systemctl disable --now "$UNIDAD_PUERTA" || true
         falla "$USUARIO_IA PUDO abrir $SOCKET_PUERTA: se detuvo y deshabilitó $UNIDAD_PUERTA. El agente sigue corriendo con ese socket expuesto: revisa dueño, grupo y modo de $SOCKET_PUERTA y los grupos de $USUARIO_IA (id $USUARIO_IA), y detén $UNIDAD si hace falta."
         ;;
-      *) PUERTA_BIEN=0; echo "No se pudo concluir si $USUARIO_IA abre $SOCKET_PUERTA (código $rc); revísalo a mano." >&2 ;;
+      *)
+        # no se sabe si la IA lo abre: falla cerrada, como si pudiera
+        systemctl disable --now "$UNIDAD_PUERTA" || true
+        falla "no se pudo concluir si $USUARIO_IA abre $SOCKET_PUERTA (código $rc): se detuvo y deshabilitó $UNIDAD_PUERTA. Revísalo a mano (dueño, grupo y modo del socket; id $USUARIO_IA) y repite instalar.sh."
+        ;;
     esac
   else
-    PUERTA_BIEN=0
-    echo "No existe $SOCKET_PUERTA: no se pudo comprobar que $USUARIO_IA no lo abre." >&2
+    systemctl disable --now "$UNIDAD_PUERTA" || true
+    falla "No existe $SOCKET_PUERTA: no se pudo comprobar que $USUARIO_IA no lo abre. Se detuvo y deshabilitó $UNIDAD_PUERTA. Revisa $UNIDAD (journalctl -u $UNIDAD -n 50 --no-pager) y repite instalar.sh."
   fi
   echo "Falta, con root y con el OK de Neri: dominio, DNS comodín, certificado comodín y el host virtual de Apache (puerta/instalar/LEEME.md). Este script no toca Apache."
 fi

@@ -140,6 +140,16 @@ describe('archivos fijos de instalar.sh', () => {
 });
 
 // ---------- la puerta (Task 16): todo se prueba como texto; ningun script se ejecuta ----------
+// lineas de shell (sin comentarios ni texto entre comillas) que cambian algo en el sistema
+function sinComandosQueCambian(texto: string): string[] {
+  const cambia = /(^|[\s;&|({])(paso|useradd|groupadd|usermod|userdel|groupdel|systemctl|mkdir|rm|install|chown|chmod|mv|cp|ln|tar|runuser|rsync|sed -i)(\s|$)/;
+  return texto
+    .split('\n')
+    .filter((l) => !l.trim().startsWith('#'))
+    .filter((l) => cambia.test(l.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/'[^']*'/g, "''")))
+    .map((l) => l.trim());
+}
+
 describe('la puerta: unidad y heredoc', () => {
   it('el heredoc UNIDAD_PUERTA es identico byte a byte a santo-puerta.service', () => {
     expect(heredoc(leer('instalar.sh'), 'UNIDAD_PUERTA')).toBe(leerPuerta('santo-puerta.service'));
@@ -173,11 +183,19 @@ describe('la puerta: unidad y heredoc', () => {
       'LockPersonality=yes',
       'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
       'SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect',
+      // el sandbox de Chromium: chroot (solo en @mount y @privileged) y seccomp (solo en @known), por nombre
+      'SystemCallFilter=chroot seccomp',
       'SystemCallErrorNumber=EPERM',
       'SystemCallArchitectures=native',
     ]) {
       expect(lineas).toContain(o);
     }
+    // ningun grupo entero de mas: solo esas dos llamadas
+    expect(lineas.filter((l) => l.startsWith('SystemCallFilter='))).toEqual([
+      'SystemCallFilter=@system-service pkey_alloc pkey_free pkey_mprotect',
+      'SystemCallFilter=chroot seccomp',
+    ]);
+    expect(u).toMatch(/chroot[^\n]*@mount/);
     // el dominio NO va en el archivo de referencia: instalar.sh lo agrega ya validado
     expect(u).not.toMatch(/^Environment=.*PUERTA_DOMINIO/m);
     // el sandbox de Chromium necesita espacios de nombres de usuario
@@ -265,6 +283,50 @@ describe('la puerta: instalar.sh', () => {
     expect(i).toContain('! -type f ! -type d');
   });
 
+  it('D5: la salud tiene que decir chromium verdadero; si no, se detiene la puerta y sale con error al journal', () => {
+    const k = i.indexOf('paso "Comprobar la puerta: /__puerta/salud');
+    expect(k).toBeGreaterThan(0);
+    const b = i.slice(k, i.indexOf('# micuenta (la IA) no debe poder conectar', k));
+    expect(b).toContain('"chromium":true');
+    // la puerta comprueba Chromium antes de escuchar (hasta 30 s): la espera alcanza
+    expect(b).toContain('seq 1 90');
+    const mal = b.slice(b.indexOf('else'));
+    expect(mal).toContain('systemctl disable --now "$UNIDAD_PUERTA"');
+    expect(mal).toMatch(/falla "[^"]*journalctl -u \$UNIDAD_PUERTA/);
+    expect(mal).not.toContain('PUERTA_BIEN=0');
+  });
+
+  it('D3: el agente de verdad esta en el grupo (Groups del proceso, no id -nG que siempre pasa)', () => {
+    const k = i.indexOf('paso "Comprobar que el agente quedó en el grupo $GRUPO_PUERTA');
+    const b = i.slice(k, i.indexOf('for _ in $(seq 1 20)', k));
+    expect(b).not.toContain('id -nG');
+    expect(b).toContain('systemctl show -p MainPID --value "$UNIDAD"');
+    expect(b).toContain('/proc/$PID_AGENTE/status');
+    expect(b).toContain('^Groups:');
+    expect(b).toContain('getent group "$GRUPO_PUERTA"');
+    expect(b).toContain('falla ');
+  });
+
+  it('D3: socket mal, socket que no existe o codigo desconocido: se detiene la puerta que corria y se sale con error', () => {
+    // dueno, grupo o modo equivocados (o no existe todavia)
+    const c = i.indexOf('"$USUARIO:$GRUPO_PUERTA 660" ]');
+    const malo = i.slice(c, i.indexOf('\n  else\n', c));
+    expect(malo.indexOf('systemctl disable --now "$UNIDAD_PUERTA"')).toBeGreaterThan(-1);
+    expect(malo.indexOf('systemctl disable --now "$UNIDAD_PUERTA"')).toBeLessThan(malo.indexOf('falla "'));
+    // la rama *) de la prueba de micuenta
+    const k = i.indexOf('\n      *)', i.indexOf('\n      0)\n'));
+    const otra = i.slice(k, i.indexOf('\n    esac', k));
+    expect(otra).toContain('systemctl disable --now "$UNIDAD_PUERTA"');
+    expect(otra).toContain('falla ');
+    expect(otra).not.toContain('PUERTA_BIEN=0');
+    // el socket que desaparecio antes de la prueba
+    const n = i.indexOf('No existe $SOCKET_PUERTA');
+    const linea = i.slice(i.lastIndexOf('\n    ', n - 60), i.indexOf('\n', n));
+    expect(i.slice(n - 200, n)).toContain('systemctl disable --now "$UNIDAD_PUERTA"');
+    expect(linea).toContain('falla ');
+    expect(i.slice(n - 200, n + 300)).not.toContain('PUERTA_BIEN=0');
+  });
+
   it('comprobaciones: salud por 127.0.0.1:3060 con Host salud.<dominio> y micuenta no abre el socket', () => {
     expect(i).toContain('-H "Host: salud.$PUERTA_DOMINIO" http://127.0.0.1:3060/__puerta/salud');
     expect(i).toContain('runuser -u "$USUARIO_IA" --');
@@ -291,13 +353,16 @@ describe('la puerta: instalar.sh', () => {
     expect(g).toContain('$RUTA_UNIDAD_PUERTA');
     expect(g).toContain('getent group "$GRUPO_PUERTA"');
     expect(g).toMatch(/falla "[^"]*--puerta <dominio>[^"]*--propias[^"]*desinstalar\.sh/);
-    // antes de cualquier paso, unidad, usuario, copia o servicio
+    // antes de cualquier paso, unidad, usuario, copia o servicio: desde el INICIO del archivo hasta la guarda no hay
+    // ningun comando que cambie algo (los comentarios y el texto entre comillas no cuentan)
+    expect(sinComandosQueCambian(i.slice(0, fin))).toEqual([]);
+    // y la busqueda sirve: un comando de esos antes de la guarda se ve
+    expect(sinComandosQueCambian(`set -e\nsystemctl stop x\n${i.slice(0, fin)}`)).toEqual(['systemctl stop x']);
     const primero = Math.min(...['paso "', 'useradd', 'groupadd', 'usermod', 'systemctl ', 'mkdir -m', 'rm -rf -- "$NUEVO"', 'install -'].map((x) => {
-      const k = i.indexOf(x, fin);
+      const k = i.indexOf(x);
       return k < 0 ? Infinity : k;
     }));
-    expect(fin).toBeLessThan(primero);
-    for (const x of ['systemctl ', 'useradd', 'rm -rf', 'install ']) expect(g).not.toContain(x);
+    expect(primero).toBeGreaterThan(fin);
   });
 
   it('A: desinstalar.sh borra la unidad del agente antes de borrar el grupo santo-puerta (el agente nunca queda sin su grupo)', () => {
@@ -314,6 +379,21 @@ describe('la puerta: instalar.sh', () => {
       expect(l).toMatch(/--puerta <dominio>/);
       expect(l).toMatch(/actualizar[^\n]*\n?[^\n]*--puerta/i);
       expect(l).toContain('se niega');
+    }
+  });
+
+  it('D2: desinstalar.sh quita TODO Santo y Seña (no solo la puerta), y el grupo sin unidad tiene sus dos salidas', () => {
+    const g = i.slice(i.indexOf('# GUARDA-PUERTA-INICIO'), i.indexOf('# GUARDA-PUERTA-FIN'));
+    expect(g).toContain('desinstalar.sh quita TODO Santo y Seña');
+    expect(g).not.toContain('Para quitar la puerta se usa desinstalar.sh');
+    // grupo sin unidad: repetir con --puerta, o borrar el usuario y el grupo santo-puerta
+    expect(g).toContain('[ ! -e "$RUTA_UNIDAD_PUERTA" ]');
+    expect(g).toMatch(/falla "[^"]*existe el grupo \$GRUPO_PUERTA pero no \$UNIDAD_PUERTA[^"]*--puerta <dominio>[^"]*userdel \$USUARIO_PUERTA[^"]*groupdel \$GRUPO_PUERTA/);
+    for (const l of [leer('LEEME.md'), leerPuerta('LEEME.md')]) {
+      expect(l).toContain('quita todo Santo y Seña');
+      expect(l).not.toMatch(/La puerta (se quita )?solo se quita con `desinstalar\.sh`|La puerta se quita solo con `desinstalar\.sh`/);
+      expect(l).toContain('userdel santo-puerta');
+      expect(l).toContain('groupdel santo-puerta');
     }
   });
 
@@ -409,18 +489,38 @@ describe('la puerta: plantilla de Apache y guia', () => {
     expect(a).toContain('include');
   });
 
-  it('la guia de Apache explica las dos rutas (std y ssl), que cPanel crea el dominio y su alias comodin y la recarga con OK de Neri', () => {
+  it('la guia de Apache explica las dos rutas (std y ssl), el VirtualHost propio del comodin y la recarga con OK de Neri', () => {
     const l = leerPuerta('LEEME.md');
     for (const x of [
       '/etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/',
       '/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/<dominio>/',
-      'ServerAlias *.<dominio>',
       'cPanel',
       'rebuildhttpdconf',
       'apachectl configtest',
     ]) {
       expect(l).toContain(x);
     }
+    // D1: el comodin tiene su propio VirtualHost en cPanel: el include va tambien en su carpeta, con el nombre real
+    expect(l).not.toContain('ServerAlias *.<dominio>');
+    for (const x of [
+      '/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/_wildcard_.<dominio>/',
+      '/etc/apache2/conf.d/userdata/std/2_4/<usuario>/_wildcard_.<dominio>/',
+      'ls /var/cpanel/userdata/<usuario>/',
+      'apachectl -S',
+      'salud.<dominio>',
+      'httpd -M',
+      'headers_module',
+      'proxy_module',
+      'proxy_http_module',
+      'upgrade=websocket',
+      'Force HTTPS Redirect',
+      'OK de Neri',
+    ]) {
+      expect(l).toContain(x);
+    }
+    // D5: lo del sandbox se dice sin probar
+    expect(l).toContain('no se ha probado en el servidor real');
+    expect(l).toContain('"chromium":true');
     // ya no dice que el host virtual de la plantilla se incluya dentro del host virtual de la cuenta
     expect(l).not.toContain('como `include` del host virtual de la cuenta');
     expect(l).not.toContain('Copiar `apache-puerta.conf.plantilla`, reemplazar `__DOMINIO__`');

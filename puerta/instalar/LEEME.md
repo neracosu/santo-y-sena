@@ -47,8 +47,20 @@ agente (`SupplementaryGroups=santo-uso santo-puerta`: **el agente se reinicia y 
 Chromium a `/opt/santo/chromium` comprobando su suma, instala `santo-puerta.service`, pone
 `RELEVO_PUERTA=https://<dominio>` en la unidad del relevo (el relevo se reinicia) y comprueba:
 
-1. `curl -H "Host: salud.<dominio>" http://127.0.0.1:3060/__puerta/salud` responde 200;
-2. que `micuenta` **no** puede abrir `/run/santo/puerta.sock` (debe dar `EACCES`).
+1. que el **proceso** del agente tiene el grupo `santo-puerta` (lo lee de `/proc/<pid>/status`) y que el socket es
+   `santo:santo-puerta 660`;
+2. `curl -H "Host: salud.<dominio>" http://127.0.0.1:3060/__puerta/salud` responde 200 con `"chromium":true`: la
+   puerta lanza Chromium una vez al arrancar, antes de escuchar, y la salud dice si pudo;
+3. que `micuenta` **no** puede abrir `/run/santo/puerta.sock` (debe dar `EACCES`).
+
+Si cualquiera de estas falla (el grupo, el socket mal o ausente, la salud sin `"chromium":true`, o un resultado que no
+se entiende al probar el socket), el script **detiene y deshabilita** `santo-puerta.service` (también el de una
+instalación anterior que estuviera corriendo) y sale con error en ese punto, diciendo qué mirar.
+
+**Sin probar en el servidor real (no se ha probado en el servidor real):** el sandbox de Chromium bajo la unidad. La
+unidad deja pasar, además de `@system-service`, solo `chroot` y `seccomp` por nombre (según
+`systemd-analyze syscall-filter`, `chroot` solo está en `@mount` y `@privileged`, y `seccomp` solo en `@known`), que
+es lo que el sandbox pide. Si aun así Chromium no arranca, el paso de la salud lo detecta y para: ver «Si algo falla».
 
 La app solo habla con la puerta si el relevo arranca con `RELEVO_PUERTA=https://<dominio>`: origen `https` exacto,
 sin `:443`, sin ruta y en minúsculas. El script lo escribe así a partir del dominio validado.
@@ -70,7 +82,11 @@ Para actualizar hay que **repetir `--puerta <dominio>`** (y `--propias <ips>` si
 puerta ya está instalada (existe `santo-puerta.service` o el grupo `santo-puerta`) y se corre `instalar.sh` sin
 `--puerta`, el script **se niega** y sale con error antes de cambiar nada: de lo contrario dejaría al agente sin el
 grupo de su socket (no arrancaría), borraría `/opt/santo/puerta` y `/opt/santo/chromium` y quitaría
-`RELEVO_PUERTA` en silencio. La puerta solo se quita con `desinstalar.sh`.
+`RELEVO_PUERTA` en silencio. No hay forma de quitar solo la puerta: `desinstalar.sh` quita todo Santo y Seña (agente,
+relevo, puerta y `/opt/santo`). Si en `desinstalar.sh` se respondió que no a borrar el usuario y el grupo
+`santo-puerta`, queda el grupo sin la unidad y `instalar.sh` sin `--puerta` se niega; hay dos salidas: repetir con
+`--puerta <dominio>`, o borrar ese usuario y ese grupo (`userdel santo-puerta` y `groupdel santo-puerta`, con root y el
+OK de Neri) y repetir sin `--puerta`.
 
 ## 3. Pasos con root fuera del script (esperan el OK de Neri)
 
@@ -85,25 +101,40 @@ Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa
 4. **Dominio en cPanel y `include` de Apache.** La plantilla `apache-puerta.conf.plantilla` no es un host virtual
    completo: es el **contenido** del archivo `include` que cPanel mete *dentro* del `VirtualHost` que él mismo
    genera. Por eso primero cPanel tiene que conocer el dominio:
-   1. Crear en cPanel el dominio de la puerta (cuenta que corresponda) y el subdominio comodín `*`, para que
-      cPanel genere el `VirtualHost` con `ServerName <dominio>` y `ServerAlias *.<dominio>` (esas líneas las crea
-      cPanel; no van en la plantilla). Instalar ahí también el certificado comodín del paso 3 (cPanel lo pone en
-      el `VirtualHost` del 443; no va en la plantilla).
-   2. Poner el contenido de la plantilla (sin cambios: no lleva el dominio) en el `include` del host con TLS:
+   1. Crear en cPanel el dominio de la puerta (cuenta que corresponda) y el subdominio comodín `*`. **En cPanel el
+      comodín tiene su propio `VirtualHost`** (no queda como alias del dominio): `salud.<dominio>` y los subdominios
+      opacos de los sistemas los sirve ese host, no el del dominio. Esas líneas (`ServerName`, `ServerAlias`) las
+      crea cPanel; no van en la plantilla. Instalar también el certificado comodín del paso 3 (cPanel lo pone en
+      los `VirtualHost` del 443; no va en la plantilla).
+   2. **Comprobar el nombre real de la carpeta del comodín**: `ls /var/cpanel/userdata/<usuario>/` (cPanel la
+      nombra con su versión «segura» del `*`, normalmente `_wildcard_.<dominio>`; si es otra, usar esa en las rutas
+      de abajo) y, en el `httpd.conf` generado, el `ServerName`/`ServerAlias` de ese host.
+   3. Poner el contenido de la plantilla (sin cambios: no lleva el dominio) en el `include` del host con TLS **del
+      comodín** y, si se quiere servir también `<dominio>` sin subdominio, en el del dominio:
+      `/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/_wildcard_.<dominio>/puerta.conf` y
       `/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/<dominio>/puerta.conf`
       (crear las carpetas si faltan, dueño root, `644`).
-   3. El puerto 80 (`/etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/`) **no lleva el proxy**: la
-      puerta solo sirve por `https` (su cookie es `Secure`). Basta dejarlo vacío, o poner ahí una redirección a
-      `https` si se quiere (`RewriteEngine On` y `RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]`).
-   4. Reconstruir la configuración de Apache con las herramientas de cPanel (`/usr/local/cpanel/scripts/rebuildhttpdconf`)
-      y recargar (paso 5). No se edita el `httpd.conf` generado.
+   4. El puerto 80 (`/etc/apache2/conf.d/userdata/std/2_4/<usuario>/_wildcard_.<dominio>/` y
+      `/etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/`) **no lleva el proxy**: la puerta solo sirve por
+      `https` (su cookie es `Secure`). Basta dejarlo vacío, o poner ahí una redirección a `https` si se quiere
+      (`RewriteEngine On` y `RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]`). **Aviso:** según cPanel,
+      un `include` propio en `userdata` desactiva la opción «Force HTTPS Redirect» de ese dominio; la redirección
+      a `https` queda a cargo de este `include`.
+   5. **Módulos de Apache:** `httpd -M` (o `apachectl -M`) debe listar `headers_module` (las `RequestHeader`),
+      `proxy_module` y `proxy_http_module` (el `ProxyPass`; desde Apache 2.4.47 `proxy_http_module` también hace el
+      `upgrade=websocket` de la plantilla, sin `proxy_wstunnel_module`). Si falta alguno, no seguir: se instala con
+      EasyApache y el OK de Neri.
+   6. Reconstruir la configuración de Apache con las herramientas de cPanel (`/usr/local/cpanel/scripts/rebuildhttpdconf`)
+      y, **antes de recargar**, comprobar con `apachectl -S` qué `VirtualHost` sirve `salud.<dominio>` (debe ser el
+      del comodín, con el `include`). No se edita el `httpd.conf` generado.
 
    Todo esto, como cada paso con root, con el OK de Neri. **No es un `.htaccess`**: este Apache (EA4, 2.4.x)
    prohíbe el `[P]` en `.htaccess`. Los dos archivos `zz-ea4-418-allowperdirproxy.conf` (`RewriteOptions
    AllowPerDirProxy`) no se tocan: son de los demás sitios del VPS y la puerta no depende de ellos.
 5. **Comprobar la sintaxis antes de recargar** (`apachectl configtest`) y recargar con el método de cPanel, nunca `restart` de todo Apache a
    ciegas. Después comprobar que los otros sitios del VPS siguen respondiendo 200.
-6. **Probar de punta a punta:** `https://salud.<dominio>/__puerta/salud` debe responder 200 desde fuera.
+6. **Probar de punta a punta:** `https://salud.<dominio>/__puerta/salud` debe responder 200 con `"chromium":true`
+   desde fuera.
 
 ### X-Forwarded-For (importante para el pase)
 
@@ -118,14 +149,16 @@ revisarlo: la IP vista sería la suya.
 
 - `systemctl status santo-puerta` y `journalctl -u santo-puerta -n 50 --no-pager` (como root).
 - «Falta construir la puerta»: correr de nuevo `preparar.sh` como `micuenta`.
-- Chromium no arranca bajo la unidad (el filtro de llamadas al sistema o `PrivateDevices` pueden ser demasiado
-  estrictos para su sandbox, que no se probó en este servidor): leer el `journalctl` y relajar **solo** lo que
-  indique, con el OK de Neri. No quitar el sandbox (`PUERTA_SANDBOX=0`) sin decirlo.
+- La salud no dice `"chromium":true` (`instalar.sh` ya detuvo la puerta): Chromium no arranca bajo la unidad. El
+  filtro de llamadas al sistema (que ya deja pasar `chroot` y `seccomp`) o `PrivateDevices` pueden seguir siendo
+  demasiado estrictos para su sandbox, que no se ha probado en el servidor real: leer el `journalctl` y relajar
+  **solo** lo que indique, con el OK de Neri. No quitar el sandbox (`PUERTA_SANDBOX=0`) sin decirlo.
 - Un 403 en todos los sitios Node tras tocar Apache: `grep EA4 /etc/apache2/logs/error_log` (ver las notas de la
   cuenta sobre EA4-418).
 
 ## Quitar la puerta
 
-`/root/santo-instalar/desinstalar.sh` la quita primero y pregunta aparte antes de borrar `/var/lib/santo-puerta`
+No hay forma de quitar solo la puerta: `/root/santo-instalar/desinstalar.sh` quita todo Santo y Seña (agente, relevo,
+puerta y `/opt/santo`). Quita la puerta primero y pregunta aparte antes de borrar `/var/lib/santo-puerta`
 (ahí está el secreto que fija los subdominios: borrarlo los cambia todos). El host virtual de Apache, el DNS y el
 certificado los quita Neri con root.
