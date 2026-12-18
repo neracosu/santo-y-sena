@@ -214,7 +214,12 @@ describe('la puerta: instalar.sh', () => {
     const { dentro, fuera } = dentroDelBloque();
     const pasosDentro = dentro.filter((l) => /^\s*paso "/.test(l));
     expect(pasosDentro.length).toBeGreaterThanOrEqual(6);
+    // la guarda de actualizacion (puerta ya instalada y sin --puerta) nombra la unidad y el grupo a proposito
+    let enGuarda = false;
     for (const l of fuera) {
+      if (l.includes('# GUARDA-PUERTA-INICIO')) { enGuarda = true; continue; }
+      if (l.includes('# GUARDA-PUERTA-FIN')) { enGuarda = false; continue; }
+      if (enGuarda) continue;
       if (/^\s*#/.test(l) || /^[A-Z_]+=/.test(l) || l.startsWith('trap ')) continue;
       expect(l).not.toMatch(/USUARIO_PUERTA|GRUPO_PUERTA|UNIDAD_PUERTA|unidad_puerta_fijada|CHROMIUM_DESTINO|HOGAR_PUERTA/);
     }
@@ -247,7 +252,6 @@ describe('la puerta: instalar.sh', () => {
   it('la unidad del agente recibe santo-puerta al instalar (sed sobre el texto fijo) y la del relevo RELEVO_PUERTA', () => {
     expect(i).toContain("sed 's/^SupplementaryGroups=santo-uso$/SupplementaryGroups=santo-uso santo-puerta/'");
     expect(i).toContain('RELEVO_PUERTA=https://$PUERTA_DOMINIO');
-    expect(i).toContain('RELEVO_PUERTA=https://');
     // sin --puerta la unidad sale tal cual el heredoc
     expect(i).toMatch(/unidad_fijada\(\) \{\n {2}if \[ -n "\$PUERTA_DOMINIO" \]; then/);
   });
@@ -275,6 +279,70 @@ describe('la puerta: instalar.sh', () => {
     for (const n of ['instalar.sh', 'preparar.sh', 'desinstalar.sh']) {
       for (const x of ['/etc/apache2', 'certbot', 'apachectl']) expect(leer(n)).not.toContain(x);
     }
+  });
+
+  it('A: con la puerta ya instalada y sin --puerta, falla ANTES de cambiar nada y dice como actualizar', () => {
+    const ini = i.indexOf('# GUARDA-PUERTA-INICIO');
+    const fin = i.indexOf('# GUARDA-PUERTA-FIN');
+    expect(ini).toBeGreaterThan(0);
+    expect(fin).toBeGreaterThan(ini);
+    const g = i.slice(ini, fin);
+    expect(g).toContain('[ -z "$PUERTA_DOMINIO" ]');
+    expect(g).toContain('$RUTA_UNIDAD_PUERTA');
+    expect(g).toContain('getent group "$GRUPO_PUERTA"');
+    expect(g).toMatch(/falla "[^"]*--puerta <dominio>[^"]*--propias[^"]*desinstalar\.sh/);
+    // antes de cualquier paso, unidad, usuario, copia o servicio
+    const primero = Math.min(...['paso "', 'useradd', 'groupadd', 'usermod', 'systemctl ', 'mkdir -m', 'rm -rf -- "$NUEVO"', 'install -'].map((x) => {
+      const k = i.indexOf(x, fin);
+      return k < 0 ? Infinity : k;
+    }));
+    expect(fin).toBeLessThan(primero);
+    for (const x of ['systemctl ', 'useradd', 'rm -rf', 'install ']) expect(g).not.toContain(x);
+  });
+
+  it('A: desinstalar.sh borra la unidad del agente antes de borrar el grupo santo-puerta (el agente nunca queda sin su grupo)', () => {
+    const d = leer('desinstalar.sh');
+    const unidadAgente = d.indexOf('rm -f "$RUTA_UNIDAD"\n');
+    const grupo = d.indexOf('groupdel "$GRUPO_PUERTA"');
+    expect(unidadAgente).toBeGreaterThan(0);
+    expect(grupo).toBeGreaterThan(unidadAgente);
+    expect(d.indexOf('disable --now "$UNIDAD"')).toBeLessThan(grupo);
+  });
+
+  it('A: los LEEME dicen que actualizar con la puerta instalada exige repetir --puerta', () => {
+    for (const l of [leer('LEEME.md'), leerPuerta('LEEME.md')]) {
+      expect(l).toMatch(/--puerta <dominio>/);
+      expect(l).toMatch(/actualizar[^\n]*\n?[^\n]*--puerta/i);
+      expect(l).toContain('se niega');
+    }
+  });
+
+  it('B: si el socket no queda santo:santo-puerta 660, para ahi (antes de Chromium y de arrancar la puerta)', () => {
+    const c = i.indexOf('"$USUARIO:$GRUPO_PUERTA 660" ]');
+    expect(c).toBeGreaterThan(0);
+    const bloque = i.slice(c, i.indexOf('\n  fi\n', c));
+    expect(bloque).toContain('falla ');
+    expect(bloque).not.toContain('PUERTA_BIEN=0');
+    expect(c).toBeLessThan(i.indexOf('Chromium: copiar'));
+    expect(c).toBeLessThan(i.indexOf('enable --now "$UNIDAD_PUERTA"'));
+  });
+
+  it('B: si micuenta PUEDE abrir el socket, detiene y deshabilita santo-puerta.service y sale con error', () => {
+    const k = i.indexOf('\n      0)\n') + 1;
+    expect(k).toBeGreaterThan(0);
+    const rama = i.slice(k, i.indexOf('\n      *)', k));
+    expect(rama).toContain('systemctl disable --now "$UNIDAD_PUERTA"');
+    expect(rama).toMatch(/falla |exit 1/);
+    expect(rama).not.toContain('PUERTA_BIEN=0');
+  });
+
+  it('E: el staging no puede traer su propia carpeta chromium y el camino "ya esta" comprueba el binario ejecutable', () => {
+    expect(i).toContain('EXCLUIR=(--exclude=./.santo-staging --exclude=./chromium)');
+    const yaEsta = i.indexOf('if [ -d "$CHROMIUM_DESTINO" ]');
+    expect(yaEsta).toBeGreaterThan(0);
+    const cond = i.slice(yaEsta, i.indexOf('; then', yaEsta));
+    expect(cond).toContain('-x "$CHROMIUM_DESTINO/chrome-linux64/chrome"');
+    expect(cond.indexOf('-x "$CHROMIUM_DESTINO')).toBeLessThan(cond.indexOf('suma_chromium'));
   });
 
   it('la puerta se reinicia solo si hubo cambios y nunca se toca pm2', () => {
@@ -321,20 +389,41 @@ describe('la puerta: preparar.sh y desinstalar.sh', () => {
 });
 
 describe('la puerta: plantilla de Apache y guia', () => {
-  it('la plantilla es un host virtual con comodin, proxy a 3060 con websocket y X-Forwarded-For para ipDe', () => {
+  it('la plantilla es el contenido del include de cPanel (sin VirtualHost): proxy a 3060 con websocket y X-Forwarded-For para ipDe', () => {
     const a = leerPuerta('apache-puerta.conf.plantilla');
-    expect(a).toContain('ServerName __DOMINIO__');
-    expect(a).toContain('ServerAlias *.__DOMINIO__');
-    expect(a).toContain('ProxyPreserveHost On');
+    // los includes por dominio de cPanel van DENTRO del VirtualHost que cPanel genera: nada de bloque propio,
+    // ni ServerName/ServerAlias ni certificado (los pone cPanel)
+    expect(a).not.toMatch(/^\s*<\/?VirtualHost/m);
+    expect(a).not.toMatch(/^\s*(ServerName|ServerAlias|SSLEngine|SSLCertificate\w*|ErrorLog|CustomLog)\b/m);
+    expect(a).toContain('/etc/apache2/conf.d/userdata/ssl/2_4/');
+    expect(a).toMatch(/^\s*ProxyPreserveHost On$/m);
     expect(a).toMatch(/^\s*ProxyPass \/ http:\/\/127\.0\.0\.1:3060\/ upgrade=websocket$/m);
     expect(a).toMatch(/^\s*RequestHeader unset X-Forwarded-For$/m);
-    expect(a).toMatch(/^\s*RequestHeader set X-Forwarded-For "%\{REMOTE_ADDR\}s"$/m);
+    // "expr=" funciona igual en el host con TLS (el %{...}s de mod_ssl no esta probado ahi)
+    expect(a).toMatch(/^\s*RequestHeader set X-Forwarded-For "expr=%\{REMOTE_ADDR\}"$/m);
+    expect(a).not.toContain('%{REMOTE_ADDR}s');
+    expect(a).toMatch(/ULTIMA/);
     expect(a).not.toMatch(/^\s*ProxyPassReverse/m);
     expect(a).not.toMatch(/ProxyPassReverseCookie/);
-    expect(a).toMatch(/^\s*ProxyPass \/ http/m);
-    expect(a).toContain('SSLCertificateFile');
     // el .htaccess no sirve ([P] prohibido en este Apache): es un include, no un .htaccess
     expect(a).toContain('include');
+  });
+
+  it('la guia de Apache explica las dos rutas (std y ssl), que cPanel crea el dominio y su alias comodin y la recarga con OK de Neri', () => {
+    const l = leerPuerta('LEEME.md');
+    for (const x of [
+      '/etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/',
+      '/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/<dominio>/',
+      'ServerAlias *.<dominio>',
+      'cPanel',
+      'rebuildhttpdconf',
+      'apachectl configtest',
+    ]) {
+      expect(l).toContain(x);
+    }
+    // ya no dice que el host virtual de la plantilla se incluya dentro del host virtual de la cuenta
+    expect(l).not.toContain('como `include` del host virtual de la cuenta');
+    expect(l).not.toContain('Copiar `apache-puerta.conf.plantilla`, reemplazar `__DOMINIO__`');
   });
 
   it('el LEEME de la puerta: OK de Neri, otras cuentas en vivo, dominio sin decidir, DNS comodin, DNS-01, RELEVO_PUERTA, NAT', () => {

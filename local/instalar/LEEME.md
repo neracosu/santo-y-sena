@@ -108,7 +108,9 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
    (`/var/lib/santo/boveda.syb` y `boveda.syb.creada`) antes de guardar credenciales.
 
 Para actualizar: repetir 1 y 2 (copiando de nuevo los scripts a `/root/santo-instalar`). Si hubo
-cambios, después hay que desbloquear de nuevo.
+cambios, después hay que desbloquear de nuevo. **Si la puerta ya está instalada, hay que repetir también
+`--puerta <dominio>`** (y `--propias <ips>` si se usó): sin `--puerta`, `instalar.sh` se niega y sale con error
+antes de cambiar nada (ver [La puerta](#la-puerta-opcional---puerta-dominio)).
 
 ## La puerta (opcional: `--puerta <dominio>`)
 
@@ -120,6 +122,10 @@ exactamente lo de siempre y nada más (ni siquiera copia `puerta/` a `/opt/santo
 `santo-puerta.service` (puerto `3060`, solo `127.0.0.1`) y `RELEVO_PUERTA=https://<dominio>` en la unidad del
 relevo. **Cambia la unidad del agente** (`SupplementaryGroups=santo-uso santo-puerta`), así que el agente se
 reinicia y la bóveda queda bloqueada: hay que desbloquearla de nuevo.
+
+**Actualizar con la puerta instalada exige repetir `--puerta <dominio>`** (y `--propias` si se usó): sin ella
+el script se niega antes de cambiar nada, porque dejaría al agente sin el grupo de su socket, borraría
+`/opt/santo/puerta` y `/opt/santo/chromium` y quitaría `RELEVO_PUERTA`. La puerta se quita solo con `desinstalar.sh`.
 
 Todo lo de Apache, el DNS y el certificado de la puerta es aparte, lo hace Neri con root y se explica en
 [`puerta/instalar/LEEME.md`](../../puerta/instalar/LEEME.md) (`puerta/instalar/LEEME.md`). El dominio de la

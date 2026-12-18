@@ -7,7 +7,7 @@ texto (ningún script se ha ejecutado):
 | Archivo | Qué es |
 |---|---|
 | `santo-puerta.service` | La unidad de systemd (referencia). `instalar.sh` lleva el mismo texto fijo dentro (`UNIDAD_PUERTA`) y una prueba exige que sean idénticos. El dominio no va en este archivo: lo agrega `instalar.sh` ya validado. |
-| `apache-puerta.conf.plantilla` | El host virtual de Apache. **No lo instala ningún script.** |
+| `apache-puerta.conf.plantilla` | El contenido del `include` de Apache (sin `<VirtualHost>`). **No lo instala ningún script.** |
 | `LEEME.md` | Esta guía. |
 
 ## Quién hace qué
@@ -64,6 +64,14 @@ el servidor, o la que da el DNS del dominio de un sitio de este VPS). Si no coin
 obligatorio. Después, con la puerta andando, probar que un sistema de prueba que apunte a esa IP pública sea
 rechazado.
 
+### Actualizar con la puerta ya instalada
+
+Para actualizar hay que **repetir `--puerta <dominio>`** (y `--propias <ips>` si se usó la primera vez). Si la
+puerta ya está instalada (existe `santo-puerta.service` o el grupo `santo-puerta`) y se corre `instalar.sh` sin
+`--puerta`, el script **se niega** y sale con error antes de cambiar nada: de lo contrario dejaría al agente sin el
+grupo de su socket (no arrancaría), borraría `/opt/santo/puerta` y `/opt/santo/chromium` y quitaría
+`RELEVO_PUERTA` en silencio. La puerta solo se quita con `desinstalar.sh`.
+
 ## 3. Pasos con root fuera del script (esperan el OK de Neri)
 
 Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa explicada antes y el OK de Neri.
@@ -74,14 +82,26 @@ Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa
 3. **Certificado comodín por DNS-01.** Un certificado para `<dominio>` y `*.<dominio>`. El comodín solo se puede
    emitir con el desafío DNS-01 (un registro `TXT` en `_acme-challenge.<dominio>`); el HTTP-01 de cPanel/AutoSSL no
    sirve para comodines. Guardar la clave privada con modo `600`, solo de root. Anotar la renovación (dura 90 días).
-4. **Host virtual de Apache.** Copiar `apache-puerta.conf.plantilla`, reemplazar `__DOMINIO__` y las dos rutas del
-   certificado, y ponerlo como `include` del host virtual de la cuenta que corresponda (en cPanel, los `include`
-   por usuario van en el árbol `userdata` de Apache y se aplican reconstruyendo la configuración de Apache con las
-   herramientas de cPanel; no se edita el `httpd.conf` generado). **No es un `.htaccess`**: este Apache
-   (EA4, 2.4.x) prohíbe el `[P]` en `.htaccess`. El `ProxyPass` del host virtual necesita que siga vigente
-   `RewriteOptions AllowPerDirProxy` de los dos archivos `zz-ea4-418-allowperdirproxy.conf` solo para los demás
-   sitios: no se tocan.
-5. **Comprobar la sintaxis antes de recargar** y recargar con el método de cPanel, nunca `restart` de todo Apache a
+4. **Dominio en cPanel y `include` de Apache.** La plantilla `apache-puerta.conf.plantilla` no es un host virtual
+   completo: es el **contenido** del archivo `include` que cPanel mete *dentro* del `VirtualHost` que él mismo
+   genera. Por eso primero cPanel tiene que conocer el dominio:
+   1. Crear en cPanel el dominio de la puerta (cuenta que corresponda) y el subdominio comodín `*`, para que
+      cPanel genere el `VirtualHost` con `ServerName <dominio>` y `ServerAlias *.<dominio>` (esas líneas las crea
+      cPanel; no van en la plantilla). Instalar ahí también el certificado comodín del paso 3 (cPanel lo pone en
+      el `VirtualHost` del 443; no va en la plantilla).
+   2. Poner el contenido de la plantilla (sin cambios: no lleva el dominio) en el `include` del host con TLS:
+      `/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/<dominio>/puerta.conf`
+      (crear las carpetas si faltan, dueño root, `644`).
+   3. El puerto 80 (`/etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/`) **no lleva el proxy**: la
+      puerta solo sirve por `https` (su cookie es `Secure`). Basta dejarlo vacío, o poner ahí una redirección a
+      `https` si se quiere (`RewriteEngine On` y `RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]`).
+   4. Reconstruir la configuración de Apache con las herramientas de cPanel (`/usr/local/cpanel/scripts/rebuildhttpdconf`)
+      y recargar (paso 5). No se edita el `httpd.conf` generado.
+
+   Todo esto, como cada paso con root, con el OK de Neri. **No es un `.htaccess`**: este Apache (EA4, 2.4.x)
+   prohíbe el `[P]` en `.htaccess`. Los dos archivos `zz-ea4-418-allowperdirproxy.conf` (`RewriteOptions
+   AllowPerDirProxy`) no se tocan: son de los demás sitios del VPS y la puerta no depende de ellos.
+5. **Comprobar la sintaxis antes de recargar** (`apachectl configtest`) y recargar con el método de cPanel, nunca `restart` de todo Apache a
    ciegas. Después comprobar que los otros sitios del VPS siguen respondiendo 200.
 6. **Probar de punta a punta:** `https://salud.<dominio>/__puerta/salud` debe responder 200 desde fuera.
 
@@ -89,8 +109,9 @@ Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa
 
 La puerta ata el pase a la IP de la persona. Detrás de Apache, el par del socket es `127.0.0.1` y la IP real es la
 **última** dirección de `X-Forwarded-For` (`ipDe` en `puerta/src/servidor.ts`). La plantilla borra la cabecera que
-mande el cliente y fija la que Apache vio (`RequestHeader unset` y luego `set X-Forwarded-For "%{REMOTE_ADDR}s"`),
-así la última es siempre la verdadera y el cliente no puede falsearla. Si algún día hay otro proxy delante, hay que
+mande el cliente y fija la que Apache vio (`RequestHeader unset` y luego `set X-Forwarded-For "expr=%{REMOTE_ADDR}"`),
+así la última es siempre la verdadera y el cliente no puede falsearla (mod_proxy puede agregar otra vez esa misma
+dirección al final: no importa, la puerta toma la última). Si algún día hay otro proxy delante, hay que
 revisarlo: la IP vista sería la suya.
 
 ## 4. Si algo falla

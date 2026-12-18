@@ -101,6 +101,15 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   fi
 fi
 
+# GUARDA-PUERTA-INICIO
+# Actualizar sin --puerta cuando la puerta ya esta instalada dejaria al agente sin el grupo de su socket
+# (el agente no arranca si el grupo santo-puerta existe y el no pertenece a el), borraria /opt/santo/puerta y
+# /opt/santo/chromium y quitaria RELEVO_PUERTA en silencio. Se niega antes de cambiar nada.
+if [ -z "$PUERTA_DOMINIO" ] && { [ -e "$RUTA_UNIDAD_PUERTA" ] || getent group "$GRUPO_PUERTA" > /dev/null; }; then
+  falla "la puerta ya está instalada (existe $UNIDAD_PUERTA o el grupo $GRUPO_PUERTA): para actualizar, repite con --puerta <dominio> (y --propias <ips> si se usó). Sin --puerta se niega a seguir para no dejar al agente sin el grupo de su socket ni borrar /opt/santo/puerta y /opt/santo/chromium. Para quitar la puerta se usa desinstalar.sh. No se cambió nada."
+fi
+# GUARDA-PUERTA-FIN
+
 # ---------- comprobaciones previas (no cambian nada) ----------
 
 # la ruta debe ser de root, no un enlace y sin escritura para grupo ni otros
@@ -532,7 +541,8 @@ paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revi
 rm -rf -- "$NUEVO"
 mkdir -m 700 -- "$NUEVO"
 # root nunca recorre la carpeta de micuenta: la lee micuenta y root solo desempaca el flujo
-EXCLUIR=(--exclude=./.santo-staging)
+# chromium nunca viene del staging (se copia aparte y se conserva con enlaces duros): una carpeta ./chromium ahi no entra
+EXCLUIR=(--exclude=./.santo-staging --exclude=./chromium)
 # sin --puerta la copia es la de siempre: lo de la puerta (puerta/) no entra a /opt/santo
 if [ -z "$PUERTA_DOMINIO" ]; then EXCLUIR+=(--exclude=./puerta); fi
 runuser -u "$DUENO" -- tar -C "$STAGING" "${EXCLUIR[@]}" -cf - . |
@@ -810,8 +820,8 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   done
   ls -l "$SOCKET_PUERTA" 2> /dev/null || true
   if [ "$(stat -c '%U:%G %a' -- "$SOCKET_PUERTA" 2> /dev/null || true)" != "$USUARIO:$GRUPO_PUERTA 660" ]; then
-    PUERTA_BIEN=0
-    echo "El socket de la puerta no es $USUARIO:$GRUPO_PUERTA 660 (el agente lo ajusta al arrancar: si la unidad no cambió, reinícialo con 'systemctl restart $UNIDAD'; eso bloquea la bóveda)." >&2
+    # falla cerrada: sin ese dueno, grupo y modo no se copia Chromium ni se arranca la puerta
+    falla "el socket de la puerta ($SOCKET_PUERTA) no es $USUARIO:$GRUPO_PUERTA 660: se detiene la instalación aquí, sin copiar Chromium ni arrancar $UNIDAD_PUERTA. El agente lo ajusta al arrancar: reinícialo con 'systemctl restart $UNIDAD' (eso bloquea la bóveda) y repite instalar.sh."
   else
     echo "Socket de la puerta: $USUARIO:$GRUPO_PUERTA 660."
   fi
@@ -824,7 +834,7 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   paso "Chromium: copiar $ORIGEN_CHROMIUM a $CHROMIUM_DESTINO (root, 755) y comprobar su suma contra la que dejó preparar.sh"
   ESPERADA="$(cat -- "$DESTINO/puerta/chromium.sha256")"
   [[ "$ESPERADA" =~ ^[0-9a-f]{64}$ ]] || falla "$DESTINO/puerta/chromium.sha256 no tiene una suma válida (corre de nuevo preparar.sh)."
-  if [ -d "$CHROMIUM_DESTINO" ] && [ ! -L "$CHROMIUM_DESTINO" ] && [ "$(suma_chromium "$CHROMIUM_DESTINO")" = "$ESPERADA" ]; then
+  if [ -d "$CHROMIUM_DESTINO" ] && [ ! -L "$CHROMIUM_DESTINO" ] && [ -x "$CHROMIUM_DESTINO/chrome-linux64/chrome" ] && [ "$(suma_chromium "$CHROMIUM_DESTINO")" = "$ESPERADA" ]; then
     echo "Chromium ya está en $CHROMIUM_DESTINO con la suma esperada."
   else
     rm -rf -- "$CHROMIUM_NUEVO"
@@ -922,7 +932,11 @@ s.on("error", (e) => process.exit(e.code === "EACCES" || e.code === "EPERM" ? 3 
     set -e
     case "$rc" in
       3) echo "Bien: $USUARIO_IA no puede abrir $SOCKET_PUERTA (EACCES)." ;;
-      0) PUERTA_BIEN=0; echo "MAL: $USUARIO_IA PUDO abrir $SOCKET_PUERTA. Revisa dueño, grupo y modo del socket y los grupos de $USUARIO_IA." >&2 ;;
+      0)
+        # falla cerrada: la puerta no se deja corriendo con el socket abierto a la IA
+        systemctl disable --now "$UNIDAD_PUERTA" || true
+        falla "$USUARIO_IA PUDO abrir $SOCKET_PUERTA: se detuvo y deshabilitó $UNIDAD_PUERTA. El agente sigue corriendo con ese socket expuesto: revisa dueño, grupo y modo de $SOCKET_PUERTA y los grupos de $USUARIO_IA (id $USUARIO_IA), y detén $UNIDAD si hace falta."
+        ;;
       *) PUERTA_BIEN=0; echo "No se pudo concluir si $USUARIO_IA abre $SOCKET_PUERTA (código $rc); revísalo a mano." >&2 ;;
     esac
   else
