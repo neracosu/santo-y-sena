@@ -1,4 +1,5 @@
 import { crearTachador } from './tachado.js';
+import { Autoridad, validarDetalle, type Evento as EventoPuerta, type TipoPuerta } from './puerta/autoridad.js';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { existsSync, lstatSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -397,6 +398,11 @@ export class Agente {
   // sube en cada bloqueo: lo que se abre o guarda tras un await comprueba que no hubo un bloqueo en el medio
   private generacion = 0;
   private readonly antesDeAbrirConTelefono: (() => Promise<void>) | undefined;
+  // autoridad de la puerta (13.1, 13.2); sus eventos van a quien se suscriba con alEventoPuerta
+  private readonly puerta: Autoridad;
+  private readonly oyentesPuerta = new Set<(e: EventoPuerta) => void>();
+  // generacion al leer la boveda para un cambio de la puerta: guardar no escribe si hubo un bloqueo desde entonces
+  private generacionPuerta = 0;
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -407,6 +413,15 @@ export class Agente {
     this.esperaMs = o.esperaAprobacionMs ?? ESPERA_APROBACION_MS;
     this.fetchCpanel = o.fetch;
     this.antesDeAbrirConTelefono = o.antesDeAbrirConTelefono;
+    this.puerta = new Autoridad({
+      reloj: () => this.ahora(),
+      rutaCortadas: join(dirname(this.r.boveda), 'cortadas.json'),
+      emitir: (e) => {
+        for (const f of this.oyentesPuerta) f(e);
+      },
+      leer: () => this.leerParaPuerta(),
+      guardar: (c) => this.guardarParaPuerta(c),
+    });
     this.aprob = new Aprobaciones({
       reloj: () => this.ahora(),
       relevo: () => this.relevo(),
@@ -516,7 +531,9 @@ export class Agente {
     this.dk?.fill(0);
     this.dk = null;
     this.permisos.clear();
-    if (cambia) {
+    const habiaJornada = this.puerta.jornada().length > 0;
+    this.puerta.alBloquear();
+    if (cambia || habiaJornada) {
       this.avisarEstado();
       this.soltarEscucha();
     }
@@ -729,6 +746,7 @@ export class Agente {
       desbloqueada,
       bloqueaA: b === null ? null : new Date(b).toISOString(),
       permisos: [...this.permisos.keys()].map((alias) => ({ alias, vence: this.venceIso(alias) })),
+      jornada: this.puerta.jornada(),
       secretosCortos: (this.entradas ?? []).filter((e) => secretosParaTachar(e).some((x) => x.length < 8)).map((e) => e.alias),
       creada: this.creada(),
     };
@@ -1269,6 +1287,12 @@ export class Agente {
           this.entradas = nuevas;
           this.dk = a.dk;
           this.desbloqueadaEn = this.ultimoUso = this.ahora();
+          // la jornada que pidio el desbloqueo (13.2): sistemas que ya no existen se ignoran
+          if (Array.isArray(v.detalle.jornada)) {
+            const existentes = new Set((a.contenido.sistemas ?? []).map((x) => x.id));
+            const ids = (v.detalle.jornada as string[]).filter((id) => existentes.has(id));
+            if (ids.length > 0) await this.puerta.aplicar('jornada', { sistemas: ids });
+          }
           // con alias, el mismo aviso da tambien el permiso (11.5)
           if (alias && nuevas.some((e) => e.alias === alias)) this.permisos.set(alias, Infinity);
           this.refrescarTelefonos();
@@ -1290,13 +1314,81 @@ export class Agente {
       }
       case 'generar':
         return this.generarAprobado(v, tel, generacion);
-      // provisional: la siguiente tarea los atiende
       case 'persona':
       case 'sistema':
       case 'jornada':
       case 'ruta-web':
-        return 'Este agente todavía no sabe hacer eso';
+        return this.enSerie(async () => {
+          this.revisar();
+          if (!this.entradas || !this.dk || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
+          const r = await this.puerta.aplicar(v.tipo as TipoPuerta, v.detalle, v.datos);
+          if (r === true) this.ultimoUso = this.ahora();
+          return r;
+        });
     }
+  }
+
+  // ---- la puerta: personas, sistemas, jornada y rutas (13.1, 13.2) ----
+
+  /** Quien se suscribe recibe los eventos de la puerta (config, cortar, bloqueada). Devuelve como dejar de oir. */
+  alEventoPuerta(f: (e: EventoPuerta) => void): () => void {
+    this.oyentesPuerta.add(f);
+    return () => this.oyentesPuerta.delete(f);
+  }
+
+  /** La autoridad de la puerta (cortadas, jornada y rutas); el socket de la puerta la consulta. */
+  get autoridadPuerta(): Autoridad {
+    return this.puerta;
+  }
+
+  // El disco manda: se relee con DK antes de cada cambio, como agregarAprobado.
+  private async leerParaPuerta(): Promise<Contenido> {
+    if (!this.dk) throw new Error('bloqueada');
+    this.generacionPuerta = this.generacion;
+    const dk = this.dk.slice();
+    try {
+      return await abrirConDk(this.r.boveda, dk);
+    } finally {
+      dk.fill(0);
+    }
+  }
+
+  private async guardarParaPuerta(c: Contenido): Promise<void> {
+    if (!this.dk || this.generacionPuerta !== this.generacion) throw new Error('bloqueada');
+    const dk = this.dk.slice();
+    try {
+      await guardarConDk(this.r.boveda, dk, c);
+    } finally {
+      dk.fill(0);
+    }
+  }
+
+  /**
+   * Levanta al telefono del dueño una solicitud de la puerta (persona, sistema, jornada, ruta-web, o un
+   * desbloquear con jornada). No es una operacion del socket: la llaman el socket de la puerta y el panel.
+   * El detalle que no cumple 13.2 se rechaza antes de molestar al telefono. `datos` queda en memoria.
+   */
+  async solicitarPuerta(
+    p: { tipo: TipoPuerta | 'desbloquear'; detalle: Record<string, unknown>; quien: string; datos?: unknown },
+    senal: AbortSignal = new AbortController().signal,
+  ): Promise<Respuesta> {
+    const v = validarDetalle(p.tipo, p.detalle);
+    if (v !== true) return falla(v);
+    this.revisar();
+    if (p.tipo === 'desbloquear') {
+      if (this.entradas) return falla('La bóveda ya está abierta.');
+    } else if (!this.entradas || !this.dk) {
+      return falla(MENSAJE_BLOQUEADA, 'bloqueada');
+    }
+    if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado.', 'sin-telefono');
+    const objetivo = typeof p.detalle.id === 'string' ? p.detalle.id : typeof p.detalle.idPersona === 'string' ? p.detalle.idPersona : '';
+    const r = await this.aprob.pedir(p.tipo, p.detalle, p.quien, this.esperaMs, senal, {
+      alias: `puerta:${p.tipo}:${objetivo}`,
+      datos: p.datos,
+      cancelarAlIrse: true,
+    });
+    if (r.ok) return ok();
+    return falla(this.mensajeTelefono(r, 'Rechazaste la solicitud en el teléfono.', 'Vuelve a intentarlo desde el panel.', ''), r.motivo);
   }
 
   // Manda el estado a los telefonos (11.8) tras un cambio. Varios cambios seguidos van en un solo envio.
