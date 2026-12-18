@@ -58,7 +58,7 @@ export interface OpcionesPuerta {
 
 const RESINCRONIZAR_MS = 30_000;
 // los `datos` de la respuesta a `registro`: el r-panel entero mide a lo sumo 48 000 bytes y el sobre ocupa unos 60
-const TOPE_DATOS_REGISTRO = 47_000;
+export const TOPE_DATOS_REGISTRO = 47_000;
 const MENSAJE_REGISTRO_ILEGIBLE = 'No se pudo leer el registro de la puerta.';
 const MENSAJE_REGISTRO_OCUPADO = 'La puerta está ocupada leyendo el registro; intenta de nuevo en un momento.';
 // sin una sincronizacion buena en este tiempo, nada con pase se sirve (falla cerrado)

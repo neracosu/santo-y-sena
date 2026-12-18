@@ -3,5 +3,8 @@
 import { principal } from '../../src/arranque.js';
 
 const dirCalce = process.env.CALCE_DE_PRUEBA;
+const lento = Number(process.env.ARRANQUE_LENTO_MS ?? 0);
 delete process.env.CALCE_DE_PRUEBA;
-await principal(process.env, dirCalce ? { dirCalce } : {});
+delete process.env.ARRANQUE_LENTO_MS;
+const antes = lento > 0 ? async () => { process.stdout.write('arrancando\n'); await new Promise((r) => setTimeout(r, lento)); } : undefined;
+await principal(process.env, { ...(dirCalce ? { dirCalce } : {}), ...(antes ? { antes } : {}) });

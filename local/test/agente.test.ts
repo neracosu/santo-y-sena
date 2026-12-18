@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, readdirSync, statSync, readFileSync, existsSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -327,6 +327,22 @@ describe('iniciar y desbloquear', () => {
     expect((await op({ op: 'bloquear' })).ok).toBe(true);
     expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { desbloqueada: false } });
     expect((await op({ op: 'lista' })) as unknown).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+  });
+});
+
+describe('estado y la boveda de la puerta', () => {
+  it('estado con la boveda abierta no trae personas ni abre la boveda', async () => {
+    await arrancar();
+    await preparar();
+    const personas = vi.spyOn(agente!.autoridadPuerta, 'personas');
+    const registros = vi.spyOn(agente!.autoridadPuerta, 'registros');
+    const jornada = vi.spyOn(agente!.autoridadPuerta, 'jornada');
+    const e = (await op({ op: 'estado' })) as unknown as { datos: { desbloqueada: boolean; puerta: Record<string, unknown> } };
+    expect(e.datos.desbloqueada).toBe(true);
+    expect(Object.keys(e.datos.puerta).sort()).toEqual(['conectada', 'dominio', 'jornada']);
+    expect(personas).not.toHaveBeenCalled();
+    expect(registros).not.toHaveBeenCalled();
+    expect(jornada).toHaveBeenCalled();
   });
 });
 

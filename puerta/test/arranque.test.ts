@@ -1,8 +1,8 @@
 // El arranque del servicio (Task 15): la configuracion por variables de entorno, el secreto de la instalacion, la
 // carpeta de estado y el cierre limpio con SIGTERM. Todo en carpetas temporales y con un agente falso por un socket
 // propio: nunca toca /run/santo, /var/lib ni el puerto por defecto.
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
-  cerrarConTope, configDeEntorno, ErrorArranque, leerOCrearSecreto, prepararEstado, TOPE_CIERRE_MS,
+  cerrarConTope, configDeEntorno, descendientesDe, matarDescendientes, ErrorArranque, leerOCrearSecreto, prepararEstado, TOPE_CIERRE_MS,
 } from '../src/arranque.js';
 import { PUERTO_DEFECTO } from '../src/servidor.js';
 import { AgenteFalso, servir, type AgentePorSocket } from './fijos/agente-falso.js';
@@ -135,6 +135,31 @@ describe('la carpeta de estado y el secreto', () => {
     expect(Buffer.from(readFileSync(join(estado, 'secreto'))).equals(Buffer.from(a))).toBe(true);
   });
 
+  it('la creacion es atomica: no deja temporales y dos arranques a la vez terminan con el mismo secreto', async () => {
+    const estado = nueva();
+    prepararEstado(estado);
+    const a = leerOCrearSecreto(estado);
+    expect(readdirSync(estado)).toEqual(['secreto']);
+    // la carrera: el temporal de otro arranque ya enlazo el secreto; este lo lee y no lo pisa
+    const estado2 = nueva();
+    prepararEstado(estado2);
+    const todos = await Promise.all([1, 2, 3, 4].map(async () => leerOCrearSecreto(estado2)));
+    for (const t of todos) expect(Buffer.from(t).equals(Buffer.from(todos[0]!))).toBe(true);
+    expect(readdirSync(estado2)).toEqual(['secreto']);
+    expect(Buffer.from(readFileSync(join(estado2, 'secreto'))).equals(Buffer.from(todos[0]!))).toBe(true);
+    expect(a).toHaveLength(32);
+  });
+
+  it('un secreto vacio o a medias hace fallar el arranque con un mensaje claro y no se toca', () => {
+    const estado = nueva();
+    prepararEstado(estado);
+    for (const contenido of ['', 'x'.repeat(31), 'x'.repeat(33)]) {
+      writeFileSync(join(estado, 'secreto'), contenido, { mode: 0o600 });
+      expect(mensaje(() => leerOCrearSecreto(estado))).toBe('El secreto de la puerta debe medir 32 bytes; no se regenera solo (cambiaría todos los subdominios).');
+      expect(readFileSync(join(estado, 'secreto'), 'utf8')).toBe(contenido);
+    }
+  });
+
   it('un secreto con modo 644 (o 640, 604, 660) hace fallar el arranque sin cambiarlo', () => {
     const estado = nueva();
     prepararEstado(estado);
@@ -176,6 +201,100 @@ describe('cerrarConTope', () => {
     expect(salidas).toEqual([1]);
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(TOPE_CIERRE_MS).toBeGreaterThan(6000); // mas que la cota de salida de las sesiones (6 s)
+  });
+});
+
+describe('al vencer el tope se matan los procesos que queden', () => {
+  it('alVencer se llama solo si el tope vence, y antes de salir', async () => {
+    const orden: string[] = [];
+    await cerrarConTope(async () => undefined, 1000, () => orden.push('salir'), () => orden.push('vencer'));
+    await cerrarConTope(() => Promise.reject(new Error('x')), 1000, () => orden.push('salir'), () => orden.push('vencer'));
+    expect(orden).toEqual(['salir', 'salir']);
+    orden.length = 0;
+    await cerrarConTope(() => new Promise<void>(() => undefined), 50, () => orden.push('salir'), () => orden.push('vencer'));
+    expect(orden).toEqual(['vencer', 'salir']);
+    // un alVencer que lanza no impide salir
+    await cerrarConTope(() => new Promise<void>(() => undefined), 50, () => orden.push('salir2'), () => { throw new Error('x'); });
+    expect(orden).toEqual(['vencer', 'salir', 'salir2']);
+  });
+
+  it('matarDescendientes mata hijos y nietos de la raiz, y solo esos', async () => {
+    const hijo = spawn('sh', ['-c', 'sleep 300 & sleep 300 & wait'], { stdio: 'ignore' });
+    const ajeno = spawn('sleep', ['300'], { stdio: 'ignore' });
+    try {
+      await hasta(() => descendientesDe(hijo.pid!).length === 2, 10_000);
+      const nietos = descendientesDe(hijo.pid!);
+      matarDescendientes(hijo.pid!);
+      await hasta(() => nietos.every((p) => !vivo(p)) && descendientesDe(hijo.pid!).length === 0, 10_000);
+      expect(vivo(ajeno.pid!)).toBe(true);
+    } finally {
+      hijo.kill('SIGKILL');
+      ajeno.kill('SIGKILL');
+    }
+  });
+});
+
+describe('bin/puerta.mjs distingue «falta construir» de otros errores', () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+  // una copia del ejecutable en una carpeta temporal: sus rutas relativas (../dist, ../dist-calce, ../node_modules)
+  // apuntan ahi, asi que no hace falta construir nada en el repo
+  const montar = (existen: { dist?: string; calce?: boolean; nucleo?: boolean }): string => {
+    const raiz = carpeta();
+    dirs.push(raiz);
+    mkdirSync(join(raiz, 'bin'));
+    copyFileSync(fileURLToPath(new URL('../bin/puerta.mjs', import.meta.url)), join(raiz, 'bin', 'puerta.mjs'));
+    writeFileSync(join(raiz, 'package.json'), '{"type":"module"}');
+    if (existen.dist !== undefined) {
+      mkdirSync(join(raiz, 'dist'));
+      writeFileSync(join(raiz, 'dist', 'arranque.js'), existen.dist);
+    }
+    if (existen.calce) {
+      mkdirSync(join(raiz, 'dist-calce'));
+      writeFileSync(join(raiz, 'dist-calce', 'calce.js'), '');
+      writeFileSync(join(raiz, 'dist-calce', 'HASH'), 'x');
+    }
+    if (existen.nucleo) {
+      const d = join(raiz, 'node_modules', '@santo-y-sena', 'nucleo', 'dist');
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'puerta.js'), '');
+      writeFileSync(join(d, 'primitivas.js'), '');
+    }
+    return join(raiz, 'bin', 'puerta.mjs');
+  };
+  const correr = (bin: string): { codigo: number | null; err: string; out: string } => {
+    const r = spawnSync(process.execPath, [bin], { env: { PATH: process.env.PATH ?? '', PUERTA_DOMINIO: 'puerta.ejemplo.com' }, encoding: 'utf8' });
+    return { codigo: r.status, err: r.stderr, out: r.stdout };
+  };
+  const OK = "export async function principal() { process.stdout.write('principal corrio\\n'); }";
+
+  it('sin dist/, sin dist-calce/ o sin nucleo/dist dice que falta construir y sale con 2', () => {
+    for (const falta of [{}, { calce: true, nucleo: true }, { dist: OK, nucleo: true }, { dist: OK, calce: true }]) {
+      const r = correr(montar(falta));
+      expect(r.codigo).toBe(2);
+      expect(r.err).toMatch(/^Falta construir la puerta/);
+      expect(r.out).toBe('');
+    }
+  });
+
+  it('con todo construido corre principal', () => {
+    const r = correr(montar({ dist: OK, calce: true, nucleo: true }));
+    expect(r.codigo).toBe(0);
+    expect(r.out).toBe('principal corrio\n');
+    expect(r.err).toBe('');
+  });
+
+  it('cualquier otro error se muestra como es, sin decir que falta construir', () => {
+    const r = correr(montar({ dist: "import 'paquete-que-no-existe-xyz'; export const principal = 1;", calce: true, nucleo: true }));
+    expect(r.codigo).toBe(1);
+    expect(r.err).toContain('paquete-que-no-existe-xyz');
+    expect(r.err).not.toMatch(/Falta construir/);
+    const r2 = correr(montar({ dist: "throw new Error('boom raro');", calce: true, nucleo: true }));
+    expect(r2.codigo).toBe(1);
+    expect(r2.err).toContain('boom raro');
+    expect(r2.err).not.toMatch(/Falta construir/);
   });
 });
 
@@ -351,6 +470,17 @@ describe('el proceso del servicio', () => {
     expect(errores).toMatch(/Chromium/);
     expect(errores).toMatch(/PUERTA_CHROMIUM/);
   }, 60_000);
+
+  it('una señal durante el arranque cierra limpio: sale con 0 y sin escuchar', async () => {
+    await montarAgente();
+    await lanzar({ ARRANQUE_LENTO_MS: '1500' });
+    await hasta(() => salida.includes('arrancando'));
+    hijo!.kill('SIGTERM');
+    const fin = await terminado();
+    expect(fin).toEqual({ codigo: 0, senal: null });
+    expect(salida).not.toContain('Puerta escuchando');
+    expect(errores).toBe('');
+  }, 30_000);
 
   it('SIGTERM con un Chromium vivo lo cierra: no queda ningun proceso hijo', async () => {
     await montarAgente();

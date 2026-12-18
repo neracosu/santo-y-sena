@@ -30,8 +30,8 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo lista                           alias, tipo, destino y permiso vigente (nunca valores)
   santo estado                          estado de la bóveda y de los permisos
   santo registro [n]                    los últimos n usos (20 si no dices)
-  santo puerta                          si la puerta está conectada, su dominio, cuántas personas hay y la
-                                        jornada vigente (solo lectura, sin frase)
+  santo puerta                          si la puerta está conectada, su dominio y la jornada
+                                        vigente (solo lectura, sin frase)
 
 Con un teléfono emparejado y la bóveda abierta, santo agregar se aprueba en el teléfono, sin frase.
 

@@ -1,8 +1,9 @@
 // El arranque del servicio de la puerta: lee SOLO variables de entorno (nunca argumentos: un secreto en la linea de
 // comandos lo ve `ps`), guarda el secreto de la instalacion, abre el registro y cierra limpio con SIGTERM/SIGINT.
 // bin/puerta.mjs es solo un envoltorio de `principal`.
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,10 +125,20 @@ export function leerOCrearSecreto(estado: string): Uint8Array {
   } catch (e) {
     if (e instanceof ErrorArranque) throw e;
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new ErrorArranque('No se pudo abrir el secreto de la puerta.');
+    // creacion atomica: se escribe completo (modo 600) en un temporal del mismo directorio y se enlaza con su nombre
+    // (link falla con EEXIST si otro arranque se adelanto): nunca queda un secreto vacio o a medias
+    const temporal = `${ruta}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     try {
-      writeFileSync(ruta, randomBytes(32), { flag: 'wx', mode: 0o600 });
+      writeFileSync(temporal, randomBytes(32), { flag: 'wx', mode: 0o600 });
+      linkSync(temporal, ruta);
     } catch (e2) {
       if ((e2 as NodeJS.ErrnoException).code !== 'EEXIST') throw new ErrorArranque('No se pudo crear el secreto de la puerta.');
+    } finally {
+      try {
+        unlinkSync(temporal);
+      } catch {
+        // no existia o ya se fue
+      }
     }
     try {
       fd = abrir();
@@ -149,20 +160,70 @@ export function leerOCrearSecreto(estado: string): Uint8Array {
   }
 }
 
-/** Corre `cerrar` con un tope total: sale con 0 si cierra bien, y con 1 si falla o se acaba el tiempo. */
-export async function cerrarConTope(cerrar: () => Promise<void>, topeMs: number, salir: (codigo: number) => void): Promise<void> {
+/** Todos los procesos que descienden de `raiz` (hijos, nietos...), segun `ps`. */
+export function descendientesDe(raiz: number): number[] {
+  let tabla: string;
+  try {
+    tabla = execFileSync('ps', ['-e', '-o', 'pid=,ppid='], { encoding: 'utf8' });
+  } catch {
+    return [];
+  }
+  const hijos = new Map<number, number[]>();
+  for (const l of tabla.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(l);
+    if (!m) continue;
+    const lista = hijos.get(Number(m[2])) ?? [];
+    lista.push(Number(m[1]));
+    hijos.set(Number(m[2]), lista);
+  }
+  const fuera: number[] = [];
+  const cola = [raiz];
+  while (cola.length > 0) {
+    for (const h of hijos.get(cola.pop()!) ?? []) {
+      fuera.push(h);
+      cola.push(h);
+    }
+  }
+  return fuera;
+}
+
+/** Mata (SIGKILL) a todo descendiente de `raiz`: los Chromium que lanzo la puerta y no se cerraron a tiempo. */
+export function matarDescendientes(raiz: number = process.pid): void {
+  for (const p of descendientesDe(raiz)) {
+    try {
+      process.kill(p, 'SIGKILL');
+    } catch {
+      // ya se fue
+    }
+  }
+}
+
+/**
+ * Corre `cerrar` con un tope total: sale con 0 si cierra bien, y con 1 si falla o se acaba el tiempo. Si se acaba el
+ * tiempo, antes de salir llama a `alVencer` (matar lo que quede vivo).
+ */
+export async function cerrarConTope(cerrar: () => Promise<void>, topeMs: number, salir: (codigo: number) => void, alVencer?: () => void): Promise<void> {
   let reloj: NodeJS.Timeout | undefined;
   const tope = new Promise<'tope'>((res) => {
     reloj = setTimeout(() => res('tope'), topeMs);
   });
   const r = await Promise.race([cerrar().then(() => 'ok' as const, () => 'mal' as const), tope]);
   clearTimeout(reloj);
+  if (r === 'tope') {
+    try {
+      alVencer?.();
+    } catch {
+      // salir igual
+    }
+  }
   salir(r === 'ok' ? 0 : 1);
 }
 
 export interface ExtrasArranque {
   /** donde esta el calce construido (por defecto el de al lado de este archivo, `../dist-calce`) */
   dirCalce?: string;
+  /** solo para pruebas: corre antes de arrancar (para alargar el arranque) */
+  antes?: () => Promise<void>;
 }
 
 /** Arranca la puerta con la configuracion dada. Lanza ErrorArranque con un mensaje claro si falta algo. */
@@ -198,23 +259,35 @@ export async function arrancar(c: OpcionesArranque, x: ExtrasArranque = {}): Pro
 
 /** Lo que corre bin/puerta.mjs: configura, arranca y cierra limpio con SIGTERM o SIGINT. Un fallo de arranque sale con 2. */
 export async function principal(env: NodeJS.ProcessEnv, x: ExtrasArranque = {}): Promise<void> {
-  let puerta: Awaited<ReturnType<typeof arrancar>>;
+  let puerta: Awaited<ReturnType<typeof arrancar>> | undefined;
+  let pedida = false;
+  let cerrando = false;
+  const cerrar = (): void => {
+    if (cerrando || puerta === undefined) return;
+    cerrando = true;
+    const p = puerta;
+    // si el tope vence, no puede quedar ningun Chromium huerfano
+    void cerrarConTope(() => p.cerrar(), TOPE_CIERRE_MS, (codigo) => process.exit(codigo), () => matarDescendientes());
+  };
+  // las señales se registran ANTES de arrancar: una que llegue durante el arranque cierra limpio al terminar de arrancar
+  for (const senal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(senal, () => {
+      pedida = true;
+      cerrar();
+    });
+  }
   let c: OpcionesArranque;
   try {
     c = configDeEntorno(env);
+    await x.antes?.();
     puerta = await arrancar(c, x);
   } catch (e) {
     process.stderr.write(`${e instanceof ErrorArranque ? e.message : 'No se pudo arrancar la puerta.'}\n`);
     process.exit(2);
   }
-  // Chromium se lanza sin manejar señales: hay que cerrar la puerta (y sus navegadores) antes de salir
-  let cerrando = false;
-  for (const senal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(senal, () => {
-      if (cerrando) return;
-      cerrando = true;
-      void cerrarConTope(() => puerta.cerrar(), TOPE_CIERRE_MS, (codigo) => process.exit(codigo));
-    });
+  if (pedida) {
+    cerrar();
+    return;
   }
   process.stdout.write(`Puerta escuchando en 127.0.0.1:${puerta.puerto} (${c.dominio}).\n`);
 }

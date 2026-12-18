@@ -296,23 +296,17 @@ describe('estado', () => {
 });
 
 describe('puerta', () => {
-  it('sin puerta conectada dice que esta apagada y no muestra nada de personas', async () => {
+  it('sin puerta conectada dice que esta apagada y no muestra personas', async () => {
     await preparar();
     const r = await correr(['puerta']);
     expect(r.error).toBe('');
     expect(r.codigo).toBe(0);
     expect(r.salida).toMatch(/^Puerta: no conectada\.$/m);
-    expect(r.salida).toMatch(/^Personas: 0$/m);
+    expect(r.salida).not.toMatch(/ersonas/);
     expect(r.salida).toMatch(/^Jornada: ninguna$/m);
   });
 
-  it('con la boveda bloqueada no inventa el numero de personas', async () => {
-    const r = await correr(['puerta']);
-    expect(r.codigo).toBe(0);
-    expect(r.salida).toMatch(/^Personas: desconocidas \(la bóveda está bloqueada\)$/m);
-  });
-
-  it('con la puerta conectada muestra dominio, personas y jornada, sin pedir frase', async () => {
+  it('con la puerta conectada muestra dominio y jornada, sin personas y sin pedir frase', async () => {
     await agente!.cerrar();
     agente = new Agente({
       rutas: {
@@ -332,17 +326,17 @@ describe('puerta', () => {
       expect(r.hechas).toEqual([]);
       expect(r.codigo).toBe(0);
       expect(r.salida).toMatch(/^Puerta: conectada en puerta\.ejemplo\.test\.$/m);
-      expect(r.salida).toMatch(/^Personas: 0$/m);
+      expect(r.salida).not.toMatch(/ersonas/);
     } finally {
       l.s.destroy();
     }
   });
 
-  it('el estado del agente trae puerta solo con conteos y dominio', async () => {
+  it('el estado del agente trae puerta solo con dominio y conteo de jornada', async () => {
     await preparar();
     const e = (await pedir(join(dir, 'a.sock'), { op: 'estado' })) as { ok: true; datos: { puerta: Record<string, unknown> } };
-    expect(Object.keys(e.datos.puerta).sort()).toEqual(['conectada', 'dominio', 'jornada', 'personas']);
-    expect(e.datos.puerta).toEqual({ conectada: false, dominio: null, personas: 0, jornada: 0 });
+    expect(Object.keys(e.datos.puerta).sort()).toEqual(['conectada', 'dominio', 'jornada']);
+    expect(e.datos.puerta).toEqual({ conectada: false, dominio: null, jornada: 0 });
   });
 
   it('rechaza argumentos sobrantes', async () => {
