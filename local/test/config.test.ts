@@ -24,7 +24,24 @@ describe('rutas', () => {
       dispositivo: '/tmp/x/dispositivo.json',
       telefonos: '/tmp/x/telefonos.json',
       relevo: 'http://127.0.0.1:41234',
+      // fuera de /opt/santo el socket de la puerta va junto al del agente: las pruebas nunca tocan /run/santo
+      socketPuerta: '/tmp/x/puerta.sock',
+      firmaPuerta: '/tmp/x/firma-puerta.json',
+      cortadas: '/tmp/x/cortadas.json',
     });
+  });
+
+  it('SANTO_SOCKET_PUERTA cambia el socket de la puerta fuera de /opt/santo, y no dentro', () => {
+    const antes = process.env.SANTO_SOCKET_PUERTA;
+    try {
+      process.env.SANTO_SOCKET_PUERTA = '/tmp/y/p.sock';
+      expect(rutas().socketPuerta).toBe('/tmp/y/p.sock');
+      fijarEntrada('file:///opt/santo/local/bin/santo.mjs');
+      expect(rutas().socketPuerta).toBe('/run/santo/puerta.sock');
+    } finally {
+      if (antes === undefined) delete process.env.SANTO_SOCKET_PUERTA;
+      else process.env.SANTO_SOCKET_PUERTA = antes;
+    }
   });
 
   it('sin SANTO_RELEVO, el relevo es el del servidor', () => {
@@ -45,6 +62,9 @@ describe('rutas', () => {
       dispositivo: '/var/lib/santo/dispositivo.json',
       telefonos: '/var/lib/santo/telefonos.json',
       relevo: 'http://127.0.0.1:3050',
+      socketPuerta: '/run/santo/puerta.sock',
+      firmaPuerta: '/var/lib/santo/firma-puerta.json',
+      cortadas: '/var/lib/santo/cortadas.json',
     });
   });
 

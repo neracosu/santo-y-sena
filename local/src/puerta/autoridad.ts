@@ -151,6 +151,23 @@ export class Autoridad {
     return (await this.o.leer()).sistemas ?? [];
   }
 
+  /** Personas y sistemas de una sola lectura de la boveda. */
+  async registros(): Promise<{ personas: Persona[]; sistemas: SistemaGuardado[] }> {
+    const c = await this.o.leer();
+    return { personas: c.personas ?? [], sistemas: c.sistemas ?? [] };
+  }
+
+  /** Guarda el contador de firmas de la passkey de un miembro si sube (11.7 regla 5); quien llama serializa. */
+  async guardarContador(idPersona: string, contador: number): Promise<void> {
+    const c = await this.o.leer();
+    const personas = c.personas ?? [];
+    const i = personas.findIndex((p) => p.id === idPersona);
+    if (i < 0 || !Number.isSafeInteger(contador) || contador <= personas[i]!.contador) return;
+    const lista = personas.slice();
+    lista[i] = { ...personas[i]!, contador };
+    await this.o.guardar({ ...c, personas: lista }, c);
+  }
+
   /** ids de sistemas con permiso de jornada vigente (hasta que la boveda se bloquee) */
   jornada(): string[] {
     return [...this.enJornada];

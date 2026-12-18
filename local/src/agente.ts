@@ -1,7 +1,9 @@
 import { crearTachador } from './tachado.js';
 import { Autoridad, objetivoDe, validarDetalle, type Evento as EventoPuerta, type TipoPuerta } from './puerta/autoridad.js';
-import { createServer, connect, type Server, type Socket } from 'node:net';
-import { existsSync, lstatSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { limpiarSocketViejo, ServicioPuerta } from './puerta/socket.js';
+import { secretoWeb } from './puerta/registros.js';
+import { createServer, type Server, type Socket } from 'node:net';
+import { existsSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -250,8 +252,8 @@ const ok = (datos?: unknown): Respuesta =>
 const falla = (mensaje: string, motivo?: string): Respuesta =>
   motivo === undefined ? { t: 'respuesta', ok: false, mensaje } : { t: 'respuesta', ok: false, mensaje, motivo };
 
-/** `cli@<maquina>` o `mcp@<maquina>` (11.5): sin controles y dentro de los 255 bytes. */
-function quienPide(origen: 'cli' | 'mcp'): string {
+/** `cli@<maquina>`, `mcp@<maquina>` o `puerta@<maquina>` (11.5, 13.2): sin controles y dentro de los 255 bytes. */
+function quienPide(origen: 'cli' | 'mcp' | 'puerta'): string {
   let m = hostname().replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 200);
   if (m === '') m = 'local';
   return `${origen}@${m}`;
@@ -403,6 +405,8 @@ export class Agente {
   private readonly oyentesPuerta = new Set<(e: EventoPuerta) => void>();
   // generacion de cada lectura de la puerta: guardar no escribe si hubo un bloqueo desde esa lectura
   private readonly generacionLeida = new WeakMap<Contenido, number>();
+  // el socket propio de la puerta (13.7): entradas, altas y vales
+  private readonly servicioPuerta: ServicioPuerta;
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -415,7 +419,7 @@ export class Agente {
     this.antesDeAbrirConTelefono = o.antesDeAbrirConTelefono;
     this.puerta = new Autoridad({
       reloj: () => this.ahora(),
-      rutaCortadas: join(dirname(this.r.boveda), 'cortadas.json'),
+      rutaCortadas: this.r.cortadas ?? join(dirname(this.r.boveda), 'cortadas.json'),
       emitir: (e) => {
         for (const f of this.oyentesPuerta) f(e);
       },
@@ -435,6 +439,27 @@ export class Agente {
       },
       avisar: (m) => console.error('agente:', m),
       generacion: () => this.generacion,
+    });
+    this.servicioPuerta = new ServicioPuerta({
+      reloj: () => this.ahora(),
+      abierta: () => {
+        this.revisar();
+        return this.entradas !== null && this.dk !== null;
+      },
+      autoridad: this.puerta,
+      rutaFirma: this.r.firmaPuerta ?? join(dirname(this.r.boveda), 'firma-puerta.json'),
+      agente: async () => {
+        const { disp } = await this.relevo();
+        return { pkAgente: disp.pkAgente, parAgente: disp.parAgente };
+      },
+      solicitar: (p, esperaMs) => this.solicitarPuerta({ ...p, quien: quienPide('puerta'), ...(esperaMs !== undefined ? { esperaMs } : {}) }),
+      pedirDesbloqueo: () => this.pedirDesbloqueoPuerta(),
+      credencialWeb: (alias) => this.credencialWeb(alias),
+      guardarContador: (id, n) => this.enSerie(() => this.puerta.guardarContador(id, n)),
+      anotar: (f) => this.anotarSeguro(f),
+      usado: () => {
+        if (this.entradas) this.ultimoUso = this.ahora();
+      },
     });
   }
 
@@ -463,6 +488,15 @@ export class Agente {
       if (umaskPrevia !== undefined) process.umask(umaskPrevia);
     }
     chmodSync(ruta, 0o660);
+    // la segunda escucha: el socket de la puerta, con su propia tabla de operaciones
+    if (this.r.socketPuerta !== undefined) {
+      try {
+        await this.servicioPuerta.escuchar(this.r.socketPuerta);
+      } catch (e) {
+        await new Promise<void>((res) => srv.close(() => res()));
+        throw e;
+      }
+    }
     this.servidor = srv;
     this.temporizador = setInterval(() => this.revisar(), REVISION_MS);
     this.temporizador.unref();
@@ -478,6 +512,7 @@ export class Agente {
     this.escucha = undefined;
     this.abortarUsos();
     for (const s of this.conexiones) s.destroy();
+    await this.servicioPuerta.cerrar();
     const srv = this.servidor;
     this.servidor = undefined;
     if (srv) await new Promise<void>((res) => srv.close(() => res()));
@@ -1374,7 +1409,7 @@ export class Agente {
    * El detalle que no cumple 13.2 se rechaza antes de molestar al telefono. `datos` queda en memoria.
    */
   async solicitarPuerta(
-    p: { tipo: TipoPuerta | 'desbloquear'; detalle: Record<string, unknown>; quien: string; datos?: unknown },
+    p: { tipo: TipoPuerta | 'desbloquear'; detalle: Record<string, unknown>; quien: string; datos?: unknown; esperaMs?: number },
     senal: AbortSignal = new AbortController().signal,
   ): Promise<Respuesta> {
     const v = validarDetalle(p.tipo, p.detalle);
@@ -1391,13 +1426,48 @@ export class Agente {
       const cv = await this.puerta.comprobar(p.tipo, p.detalle, p.datos);
       if (cv !== true) return falla(cv);
     }
-    const r = await this.aprob.pedir(p.tipo, p.detalle, p.quien, this.esperaMs, senal, {
+    const r = await this.aprob.pedir(p.tipo, p.detalle, p.quien, p.esperaMs ?? this.esperaMs, senal, {
       alias: objetivoDe(p.tipo, p.detalle, p.datos),
       datos: p.datos,
       cancelarAlIrse: true,
     });
     if (r.ok) return ok();
     return falla(this.mensajeTelefono(r, 'Rechazaste la solicitud en el teléfono.', 'Vuelve a intentarlo desde el panel.', ''), r.motivo);
+  }
+
+  /** Crea una invitacion de alta de un miembro (13.4). La llama el panel; no pide huella. */
+  async invitarMiembro(nombre: string): Promise<Respuesta> {
+    try {
+      const r = await this.servicioPuerta.invitar(nombre);
+      return typeof r === 'string' ? falla(r) : ok(r);
+    } catch {
+      return falla('No se pudo preparar la identidad del agente.');
+    }
+  }
+
+  /** Invitaciones que esperan su alta, y el dominio que declaro la puerta (para el panel). */
+  get estadoPuerta(): { dominio: string | null; invitaciones: Array<{ nombre: string; vence: string }> } {
+    return { dominio: this.servicioPuerta.dominio(), invitaciones: this.servicioPuerta.invitaciones() };
+  }
+
+  // La puerta encontro la boveda bloqueada: un desbloquear al dueño, unido al que ya este pendiente (13.5).
+  private pedirDesbloqueoPuerta(): void {
+    if (this.entradas || this.cerrando || !existsSync(this.r.boveda) || this.telefonos().length === 0) return;
+    void this.aprob
+      .pedir('desbloquear', {}, quienPide('puerta'), this.esperaMs, new AbortController().signal, { unir: true })
+      .catch(() => undefined);
+  }
+
+  // usuario, clave y semilla de una credencial web en memoria (solo para puerta.clave); null si no hay
+  private credencialWeb(alias: string): { usuario: string; clave: string; totp?: string } | null {
+    const mem = this.entradas?.find((e) => e.alias === alias && e.tipo === 'web');
+    if (!mem) return null;
+    try {
+      const e = this.deMemoria(mem);
+      return { usuario: (e.plantilla as { usuario: string }).usuario, ...secretoWeb(e) };
+    } catch {
+      return null;
+    }
   }
 
   // Manda el estado a los telefonos (11.8) tras un cambio. Varios cambios seguidos van en un solo envio.
@@ -1773,25 +1843,4 @@ function dormir(ms: number, senal: AbortSignal): Promise<void> {
     }
     senal.addEventListener('abort', fin);
   });
-}
-
-// Si queda un socket de una corrida anterior, lo borra; si hay otro agente vivo, falla.
-async function limpiarSocketViejo(ruta: string): Promise<void> {
-  let st;
-  try {
-    st = lstatSync(ruta);
-  } catch {
-    return;
-  }
-  if (!st.isSocket()) throw new Error(`${ruta} existe y no es un socket`);
-  const vivo = await new Promise<boolean>((res) => {
-    const c = connect(ruta);
-    c.once('connect', () => {
-      c.destroy();
-      res(true);
-    });
-    c.once('error', () => res(false));
-  });
-  if (vivo) throw new Error(`Ya hay un agente escuchando en ${ruta}`);
-  unlinkSync(ruta);
 }

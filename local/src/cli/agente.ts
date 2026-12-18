@@ -7,6 +7,8 @@ import { ejecutarHttp } from '../usos/http.js';
 import { ErrorCli, linea, type IoCompleta } from './comun.js';
 
 const GRUPO_USO = 'santo-uso';
+// el proceso de la puerta corre en este grupo; micuenta no esta en el (13.7)
+const GRUPO_PUERTA = 'santo-puerta';
 
 /** Cableado real de los usos. http va sin permitirHttp: solo bases https. */
 export function crearEjecutores(): Ejecutores {
@@ -34,11 +36,11 @@ function gidDeGrupo(nombre: string, archivoGrupos: string): number | undefined {
 }
 
 /**
- * Si existe el grupo santo-uso, el socket pasa a ese grupo con modo 660 (Ruling 3). Si no
- * existe, no hace nada ni avisa: queda el modo que puso el agente.
+ * Si existe el grupo (santo-uso por defecto), el socket pasa a ese grupo con modo 660 (Ruling 3). Si no
+ * existe, no hace nada ni avisa: queda el modo que puso el agente (660 el del agente, 600 el de la puerta).
  */
-export function ajustarGrupoSocket(ruta: string, archivoGrupos = '/etc/group'): void {
-  const gid = gidDeGrupo(GRUPO_USO, archivoGrupos);
+export function ajustarGrupoSocket(ruta: string, archivoGrupos = '/etc/group', grupo = GRUPO_USO): void {
+  const gid = gidDeGrupo(grupo, archivoGrupos);
   if (gid === undefined) return;
   try {
     chownSync(ruta, -1, gid);
@@ -46,7 +48,7 @@ export function ajustarGrupoSocket(ruta: string, archivoGrupos = '/etc/group'): 
   } catch (e) {
     const cod = (e as NodeJS.ErrnoException).code ?? 'error';
     throw new ErrorCli(
-      `No se pudo pasar el socket al grupo ${GRUPO_USO} (${cod}). El usuario del servicio debe pertenecer a ese grupo.`,
+      `No se pudo pasar el socket al grupo ${grupo} (${cod}). El usuario del servicio debe pertenecer a ese grupo.`,
     );
   }
 }
@@ -62,6 +64,7 @@ export async function correrAgente(io: IoCompleta, senal: AbortSignal): Promise<
   }
   try {
     ajustarGrupoSocket(r.socket, io.archivoGrupos);
+    if (r.socketPuerta !== undefined) ajustarGrupoSocket(r.socketPuerta, io.archivoGrupos, GRUPO_PUERTA);
   } catch (e) {
     await agente.cerrar();
     throw e;

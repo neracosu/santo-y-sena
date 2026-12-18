@@ -37,6 +37,26 @@ export type Pedido =
       limiteMs?: number;
     };
 
+/** Asercion WebAuthn del miembro, en base64url sin relleno (13.5). */
+export type AsercionPuerta = { credId: string; authenticatorData: string; clientDataJSON: string; firma: string };
+
+/**
+ * Pedidos del socket de la puerta (13.7). Ninguno se acepta por el socket del agente, y ninguno de `Pedido` por
+ * este. En un rechazo, la `Respuesta` trae el `motivo` fijo de 13.5 a 13.7.
+ */
+export type PedidoPuerta =
+  | { op: 'puerta.hola'; dominio: string }
+  | { op: 'puerta.sistemas' }
+  | { op: 'puerta.entrada.crear'; modo: 'qr' | 'telefono'; idSistema: string | null; ip: string; navegador: string }
+  | { op: 'puerta.entrada.abrir'; id: string; credId: string }
+  | { op: 'puerta.entrada.aprobar'; id: string; asercion: AsercionPuerta; elegido: number | null; host?: string; ip?: string }
+  // idSistema '' o null: el portal
+  | { op: 'puerta.vale'; idEntrada: string; idSistema: string | null; host: string; ip: string }
+  | { op: 'puerta.alta'; inv: string; enc: string; ct: string }
+  | { op: 'puerta.alta-estado'; inv: string }
+  | { op: 'puerta.clave'; idSistema: string; idPersona: string }
+  | { op: 'puerta.ruta'; idPersona: string; idSistema: string; metodo: string; ruta: string; clase: 'sensible' | 'descarga' };
+
 /**
  * `motivo` (opcional) dice por que no se obtuvo la aprobacion del telefono: la CLI lo usa para ofrecer
  * la frase como respaldo (relevo, pausa, freno, sin-telefono).
@@ -108,7 +128,16 @@ function conectar(rutaSocket: string): Promise<Socket> {
 }
 
 // Una conexion por pedido; devuelve la primera respuesta. Lo que llegue antes (p. ej. `esperando`) va a `alOtro`.
-export async function pedir(rutaSocket: string, p: Pedido, alOtro?: (m: Mensaje) => void): Promise<Respuesta> {
+export function pedir(rutaSocket: string, p: Pedido, alOtro?: (m: Mensaje) => void): Promise<Respuesta> {
+  return pedirPor(rutaSocket, p, alOtro);
+}
+
+/** Un pedido por el socket de la puerta (una conexion por pedido). */
+export function pedirPuerta(rutaSocket: string, p: PedidoPuerta): Promise<Respuesta> {
+  return pedirPor(rutaSocket, p);
+}
+
+async function pedirPor(rutaSocket: string, p: object, alOtro?: (m: Mensaje) => void): Promise<Respuesta> {
   const s = await conectar(rutaSocket);
   try {
     enviar(s, p);

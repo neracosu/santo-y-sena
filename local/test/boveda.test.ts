@@ -302,6 +302,7 @@ describe('config', () => {
     delete process.env.SANTO_ESTADO;
     delete process.env.SANTO_SOCKET;
     delete process.env.SANTO_RELEVO;
+    delete process.env.SANTO_SOCKET_PUERTA;
     expect(rutas()).toEqual({
       estado: '/var/lib/santo',
       boveda: '/var/lib/santo/boveda.syb',
@@ -310,10 +311,13 @@ describe('config', () => {
       dispositivo: '/var/lib/santo/dispositivo.json',
       telefonos: '/var/lib/santo/telefonos.json',
       relevo: 'http://127.0.0.1:3050',
+      socketPuerta: '/run/santo/puerta.sock',
+      firmaPuerta: '/var/lib/santo/firma-puerta.json',
+      cortadas: '/var/lib/santo/cortadas.json',
     });
     process.env.SANTO_ESTADO = '/x';
     process.env.SANTO_SOCKET = '/y/s.sock';
-    expect(rutas()).toMatchObject({ estado: '/x', boveda: '/x/boveda.syb', socket: '/y/s.sock' });
+    expect(rutas()).toMatchObject({ estado: '/x', boveda: '/x/boveda.syb', socket: '/y/s.sock', socketPuerta: '/y/puerta.sock', cortadas: '/x/cortadas.json' });
     process.env = e;
   });
 });
