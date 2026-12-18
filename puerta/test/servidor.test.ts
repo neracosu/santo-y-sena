@@ -527,11 +527,20 @@ describe('servidor: sesion vencida y salida', () => {
     expect(real.vistos.filter((v) => v.metodo === 'POST' && v.ruta === ruta).length).toBe(antes + 1);
   });
 
-  it('la regla de salida', async () => {
-    const { SALIR } = await import('../src/reenvio.js');
-    for (const r of ['/logout', '/x/log_out', '/a/signout?x', '/sign_out', '/logoff.php', '/salir', '/cpsess1/logout/?locale=es', '/index.php?action=logout', '/x?y=1&action=logout', '/wp-login.php?action=logout&_wpnonce=1'])
-      expect(SALIR.test(r), r).toBe(true);
-    for (const r of ['/salirse', '/logouts', '/blogout', '/salida', '/x?faction=logout']) expect(SALIR.test(r), r).toBe(false);
+  it('la regla de salida: ruta y parametros action, _task, route; solo en navegaciones o envios', async () => {
+    const { esSalida } = await import('../src/reenvio.js');
+    const doc = { 'sec-fetch-dest': 'document' };
+    for (const r of ['/logout', '/x/log_out', '/a/signout?x', '/sign_out', '/logoff.php', '/salir', '/cpsess1/logout/?locale=es', '/index.php?action=logout',
+      '/x?y=1&action=logout', '/wp-login.php?action=logout&_wpnonce=1', '/?_task=logout&_token=abc', '/index.php?route=/logout', '/LogOut', '/%6Cogout']) {
+      expect(esSalida(r, {}), r).toBe(true);
+      expect(esSalida(r, doc), r).toBe(true);
+      expect(esSalida(r, { 'sec-fetch-dest': 'empty' }), r).toBe(true);
+    }
+    for (const r of ['/salirse', '/logouts', '/blogout', '/salida', '/x?faction=logout', '/x?next=/logout', '/x?q=salir', '/buscar?texto=logout', '/?_task=mail'])
+      expect(esSalida(r, doc), r).toBe(false);
+    // un recurso llamado logout.* (icono, script, estilo, fuente, imagen) no cierra nada
+    for (const [r, dest] of [['/img/logout.svg', 'image'], ['/icon-logout.png', 'image'], ['/js/logout.js', 'script'], ['/css/salir.css', 'style'], ['/f/logout.woff2', 'font'], ['/logout', 'iframe']])
+      expect(esSalida(r!, { 'sec-fetch-dest': dest! }), r).toBe(false);
   });
 });
 
@@ -1167,6 +1176,19 @@ describe('servidor: revision final con un sistema propio (tachado, entre sitios,
     // la navegacion de primer nivel no vale para un POST
     const post = await c.pedir(`https://${H}/x`, { metodo: 'POST', cuerpo: 'a=1', cabeceras: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
     expect(post.estado).toBe(403);
+  });
+
+  it('pedir un icono logout.svg no cierra la sesion; ?_task=logout si (I7)', async () => {
+    const icono = await c.pedir(`https://${H}/img/logout.svg`, { cabeceras: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' } });
+    expect(icono.estado).toBe(200);
+    expect(vistos.at(-1)!.ruta).toBe('/img/logout.svg');
+    expect((await c.pedir(`https://${H}/x`)).estado).toBe(200); // sigue dentro
+    const antes = vistos.length;
+    const salir = await c.pedir(`https://${H}/?_task=logout&_token=t`, { cabeceras: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+    expect(salir.texto).toContain('Saliste de Sistema propio.');
+    expect(vistos.length).toBe(antes);
+    expect((await c.pedir(`https://${H}/x`)).estado).toBe(401);
+    await m.entrar(c, 'propio'); // las pruebas siguientes vuelven a entrar
   });
 
   it('un salto pedido desde otro sistema (same-site sin Origin ni Referer del sistema): 403', async () => {

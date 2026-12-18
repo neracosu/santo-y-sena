@@ -41,7 +41,30 @@ export interface Reenvio {
 }
 
 // Peticiones de salida: no se reenvian; cierran la sesion y el pase de la persona en ese sistema.
-export const SALIR = /(^|[\/_.-])(logout|log_out|signout|sign_out|logoff|salir)([\/_.?&=-]|$)|[?&]action=logout/i;
+// Solo navegaciones o envios (Sec-Fetch-Dest document/empty, o sin la cabecera): un icono, script, estilo o
+// fuente llamado logout.* no expulsa a nadie. Se mira la ruta y los parametros conocidos de salida
+// (`action`, `_task` de Roundcube, `route` de phpMyAdmin), nunca valores cualesquiera de la consulta.
+const PALABRA_SALIR = /(^|[\/_.-])(logout|log_out|signout|sign_out|logoff|salir)([\/_.-]|$)/i;
+const PARAMETROS_SALIR = ['action', '_task', 'route'];
+
+export function esSalida(ruta: string, cabeceras: IncomingMessage['headers']): boolean {
+  const dest = cabeceras['sec-fetch-dest'];
+  if (dest !== undefined && dest !== 'document' && dest !== 'empty') return false;
+  let u: URL;
+  try {
+    u = new URL(ruta, 'http://puerta.invalid');
+  } catch {
+    return false;
+  }
+  let camino = u.pathname;
+  try {
+    camino = decodeURIComponent(camino);
+  } catch {
+    // se mira tal cual
+  }
+  if (PALABRA_SALIR.test(camino)) return true;
+  return PARAMETROS_SALIR.some((p) => u.searchParams.getAll(p).some((v) => PALABRA_SALIR.test(v)));
+}
 
 // true si `o` es el origen de un host de la puerta (sin puerto) que atiende al sistema `idSistema`.
 export function origenDelSistema(r: Pick<Reenvio, 'origenes' | 'esquema'>, o: string, idSistema: string): boolean {
@@ -186,7 +209,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
 
   if (!entreSitiosPermitido(r, req, sistema.id)) return pagina(paginas.prohibido(sistema.nombre));
 
-  const salir = SALIR.test(ruta);
+  const salir = esSalida(ruta, req.headers);
   const inseguro = metodo !== 'GET' && metodo !== 'HEAD' && metodo !== 'OPTIONS';
   if ((inseguro || salir) && !mismoSistema(r, req, sistema.id)) return pagina(paginas.prohibido(sistema.nombre));
 

@@ -101,8 +101,11 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   `Origin` ajeno no se traduce al origen real: se quita.
 - `req.url` que empieza por `//` o lleva `\`: 400. `CONNECT` no se atiende (Node cierra la conexión).
 - Un 206 se entrega sin reescribir (su `content-range` debe seguir valiendo).
-- Una ruta o consulta de salida (`logout`, `salir`, …) no se reenvía: cierra la sesión y el pase de la
-  persona en ese sistema (la sesión del sistema real no se cierra: vence sola).
+- Una salida (`logout`, `salir`, … en la ruta, o en los parámetros `action`, `_task` o `route`, como
+  `?_task=logout` de Roundcube) no se reenvía: cierra la sesión y el pase de la persona en ese sistema (la
+  sesión del sistema real no se cierra: vence sola). Solo cuenta en navegaciones o envíos
+  (`Sec-Fetch-Dest` `document` o `empty`, o sin la cabecera): un icono `logout.svg` o un `logout.js` se
+  reenvían como cualquier recurso.
 - Hermanos: antes de la primera petición (fetch o XHR asíncrono) a otro subdominio de la puerta, el calce
   pide `/__puerta/salto?a=<host>` y espera a que termine (una vez por host y página; se recuerda 5 minutos en
   `sessionStorage`; la página de salida manda `Clear-Site-Data: "storage"`). Un salto que no responde se corta
