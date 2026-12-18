@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | **Sitio** | [santoysena.app](https://santoysena.app) |
-| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: entregas 1 y 2 construidas y probadas de punta a punta (18/12/2026); sin instalar ni unir a `main` |
+| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: entregas 1 y 2 construidas, revisadas y probadas de punta a punta (18/12/2026); dos fallas abiertas, sin instalar ni unir a `main` |
 | **Para quién** | Hoy: una persona técnica que trabaja con una IA en su servidor. Mañana: equipos de pymes que se pasan claves por WhatsApp |
 | **Idioma** | Español de Venezuela en todo lo visible |
 | **Repositorio** | Privado |
@@ -314,7 +314,7 @@ flowchart LR
 | **0 · Protocolo** | «Apertura aprobada» v1: especificación, vectores y modelo formal | ✅ Hecha |
 | **1a · Programa local** | Agente, bóveda, CLI `santo` y servidor MCP (nivel *Blindado*) | ✅ Instalada |
 | **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Falta probarla en los teléfonos reales |
-| **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas y probadas de punta a punta. Falta instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
+| **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas, revisadas y probadas de punta a punta. Faltan dos arreglos, instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
 | **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | ⏳ Pendiente |
 | **3 · Equipos y pago** | Varias personas, aprobadores de respaldo, plan de pago | ⏳ Pendiente |
 | **4 · Librería** | Usar Santo y Seña desde el código de una aplicación | ⏳ Pendiente |
@@ -356,12 +356,29 @@ Se construyó en **dos entregas**:
 
 Las dos están construidas en la rama `puerta-entrega-2` y la prueba de punta a punta
 ([`e2e/test/equipo.test.ts`](e2e/test/equipo.test.ts)) recorre todo con el agente, el relevo, la app y la puerta
-reales. **Nada de la puerta está instalado ni unido a `main` todavía.** Falta:
+reales. Cada tarea pasó su revisión, y al final hubo una revisión de toda la rama con una tanda de arreglos
+(18/12/2026). **Nada de la puerta está instalado ni unido a `main` todavía.**
+
+Quedan abiertas dos fallas que encontró la última revisión, por arreglar antes de unir:
+
+- **Sistemas con CAPTCHA (la persona llena la entrada y la puerta pone la clave):** un rechazo que el sistema
+  contesta con una redirección a su página de entrada se cuenta como entrada buena, sin espera ni aviso. Esta
+  forma de entrar **no debe usarse con sistemas reales** hasta decidir qué hacer con los sistemas que entregan su
+  sesión en una cookie legible o en un token.
+- **«Cortar ahora» puede tardar 1 a 2 minutos** si el relevo está rechazando mensajes del agente por su tope: el
+  reintento retiene el buzón. El corte normal no se retrasa.
+
+Y falta, con Neri:
 
 - comprar el dominio de la puerta y apuntar el DNS comodín;
-- instalar con root (`instalar.sh --puerta <dominio>`), el host virtual de Apache y el certificado comodín;
+- instalar con root (`instalar.sh --puerta <dominio>`), el include de Apache en el subdominio comodín de cPanel y
+  el certificado comodín; la guía está en [`puerta/instalar/LEEME.md`](puerta/instalar/LEEME.md) y ningún script
+  se ha ejecutado;
+- comprobar que Chromium arranca con su sandbox bajo el servicio (nunca se probó en el servidor real);
 - la campaña con sistemas reales (cPanel, WHM, WordPress) en un servidor de pruebas aparte, con su informe;
-- las pruebas en teléfonos reales: emparejar, dar de alta a una persona y entrar desde un iPhone y un Android.
+- las pruebas en teléfonos reales: emparejar, dar de alta a una persona y entrar desde un iPhone y un Android
+  (las pantallas de la app no tienen prueba automática);
+- decidir si la bóveda se puede abrir desde el teléfono (hoy el panel solo explica que se abre en el servidor).
 
 Cómo funciona, sus reglas y los huecos que quedan: [`puerta/LEEME.md`](puerta/LEEME.md).
 
