@@ -7,13 +7,14 @@ import { Cookie } from 'tough-cookie';
 import { request, type Dispatcher } from 'undici';
 import type { ClaseAviso } from './agente.js';
 import { haciaPersona, haciaReal } from './cabeceras.js';
-import { campoDeClaveEn, formatoDe, TOPE_INSPECCION } from './cuerpo.js';
+import { seInspecciona, TOPE_INSPECCION } from './cuerpo.js';
 import type { Origenes } from './origenes.js';
 import * as paginas from './paginas.js';
 import { COOKIE_PASE, type Pases } from './pases.js';
 import { rutaParaRegistro, type LineaRegistro, type ReglaRegistro } from './registro.js';
 import {
-  alResponder, antesDeReenviar, esperarAprobacion, ESPERA_APROBACION_MS, paginaDeRuta, type Aprobaciones, type Clase, type Ritmo,
+  alResponder, aprobarRuta, CABECERAS_DE_METODO, decidirPeticion, paginaDeRuta, porRitmo, type Analisis, type Aprobaciones, type Clase,
+  type Retenido, type Ritmo, type Veredicto,
 } from './reglas.js';
 import { codificacionConocida, reescritor, TACHADO, type Hallazgos } from './reescribir.js';
 import { ErrorEntrada, pareceCaida, type Sesion, type Sesiones } from './sesiones.js';
@@ -82,6 +83,7 @@ export interface Reenvio {
   // reglas dentro del sistema (solo los sistemas con `guardado`, reglas.ts)
   ritmo: Ritmo;
   aprobaciones: Aprobaciones;
+  retenido: Retenido; // bytes de cuerpo retenidos para la inspeccion, en toda la puerta
   pedirRuta(persona: string, idSistema: string, metodo: string, ruta: string, clase: Clase): Promise<true | string>;
   aviso(clase: ClaseAviso, idPersona?: string, idSistema?: string): void;
   esperaAprobacionMs?: number; // 60 s
@@ -243,7 +245,10 @@ const ESPERA_CUERPO_MS = 60_000;
 
 // Lee hasta `tope` bytes del cuerpo sin abrir nada hacia el sistema real. `completo`: el cuerpo termino ahi. Si no,
 // lo leido vuelve al flujo (unshift) y el resto sigue en el con contrapresion. null si la persona se fue o se corto.
-function leerPrimeros(req: IncomingMessage, tope: number, senal: AbortSignal): Promise<{ primeros: Buffer; completo: boolean } | 'tiempo' | null> {
+// `tomar` descuenta cada trozo del tope de bytes retenidos de la puerta: si no cabe, 'lleno'.
+function leerPrimeros(
+  req: IncomingMessage, tope: number, senal: AbortSignal, tomar: (n: number) => boolean,
+): Promise<{ primeros: Buffer; completo: boolean } | 'tiempo' | 'lleno' | null> {
   return new Promise((resolver) => {
     const trozos: Buffer[] = [];
     let n = 0;
@@ -253,7 +258,7 @@ function leerPrimeros(req: IncomingMessage, tope: number, senal: AbortSignal): P
       clearTimeout(reloj);
       reloj = setTimeout(() => terminar('tiempo'), ESPERA_CUERPO_MS);
     };
-    const terminar = (v: { primeros: Buffer; completo: boolean } | 'tiempo' | null): void => {
+    const terminar = (v: { primeros: Buffer; completo: boolean } | 'tiempo' | 'lleno' | null): void => {
       if (listo) return;
       listo = true;
       clearTimeout(reloj);
@@ -261,13 +266,14 @@ function leerPrimeros(req: IncomingMessage, tope: number, senal: AbortSignal): P
       req.off('end', alFin);
       req.off('error', alError);
       senal.removeEventListener('abort', alError);
-      if (v !== null && v !== 'tiempo' && !v.completo) req.unshift(v.primeros);
+      if (v !== null && typeof v !== 'string' && !v.completo) req.unshift(v.primeros);
       resolver(v);
     };
     const leer = (): void => {
       armar();
       let t: Buffer | null;
       while (n < tope && (t = req.read() as Buffer | null) !== null) {
+        if (!tomar(t.length)) return terminar('lleno');
         trozos.push(t);
         n += t.length;
       }
@@ -342,54 +348,69 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // ---- reglas dentro del sistema: despues del CSRF y antes de sesiones.de (solo sistemas del agente) ----
   const g = sistema.guardado;
   let cuerpo: Readable | Buffer | null = tieneCuerpo(req) ? req : null;
+  // bytes de este cuerpo descontados del tope de la puerta: se devuelven al tener la respuesta, al bloquear o al cerrar
+  let retenidos = 0;
+  const soltarRetenidos = (): void => {
+    r.retenido.soltar(retenidos);
+    retenidos = 0;
+  };
+  res.once('close', soltarRetenidos);
   // con un cuerpo a medio leer, la pagina de bloqueo cierra la conexion (lo que falta no se lee)
   let aMedias = false;
-  const bloquear = (p: paginas.Pagina, x: ReglaRegistro): void => {
-    regla = x;
+  // una pagina propia nunca retiene el cuerpo: lo leido se suelta antes de responder
+  const bloquear = (p: paginas.Pagina, x?: ReglaRegistro): void => {
+    soltarRetenidos();
+    if (x !== undefined) regla = x;
     if (!aMedias) return pagina(p);
     req.pause();
     res.once('finish', () => req.destroy());
     pagina(p, [paseRenovado], { connection: 'close' });
   };
-  // la aprobacion del dueño para (persona, sistema, metodo, ruta canonica): vigente, o se pide y se espera hasta
-  // 60 s; null si mientras tanto la cortaron, se suspendio la puerta o la persona se fue (y ya no se reenvia nada)
-  const aprobar = async (clase: Clase, canonica: string): Promise<true | string | null> => {
-    if (r.aprobaciones.vigente(persona, sistema.id, metodo, canonica, clase)) return true;
-    const espera = r.aprobaciones.pedir(persona, sistema.id, metodo, canonica, clase, () => r.pedirRuta(persona, sistema.id, metodo, canonica, clase));
-    const x = await esperarAprobacion(espera, r.esperaAprobacionMs ?? ESPERA_APROBACION_MS, corte.signal);
-    if (x === null || res.destroyed || corte.signal.aborted) return null;
-    return x;
+  // la aprobacion del dueño (reglas.ts: vigente, o se pide y se espera); null: la cortaron o la persona se fue
+  const aprobar = async (v: Extract<Veredicto, { que: 'pide' }>): Promise<true | string | null> => {
+    const x = await aprobarRuta(r, persona, sistema.id, v, corte.signal);
+    return x === null || res.destroyed || corte.signal.aborted ? null : x;
   };
+  let analisis: Analisis | null = null;
   if (g) {
-    const v = antesDeReenviar(g, persona, metodo, ruta, r.ritmo);
-    if (v.que === 'bloquea') {
-      if (v.regla === 'ritmo' && r.ritmo.avisar(persona, sistema.id)) r.aviso('ritmo', persona, sistema.id);
-      return bloquear(v.pagina, v.regla);
+    const rapido = porRitmo(g, persona, r.ritmo);
+    if (rapido !== null && rapido.que === 'bloquea') {
+      if (r.ritmo.avisar(persona, sistema.id)) r.aviso('ritmo', persona, sistema.id);
+      return bloquear(rapido.pagina, rapido.regla);
     }
-    // el campo de clave: se miran los primeros 256 KiB antes de abrir nada hacia el sistema real
-    const tipo = str(req.headers['content-type']);
-    if (cuerpo !== null && formatoDe(tipo) !== null) {
+    // el cuerpo: se miran los primeros 256 KiB antes de abrir nada hacia el sistema real (campo de clave, `_method`
+    // y parametros de enrutamiento); todo Content-Type que no sea un binario conocido se inspecciona
+    const tipo = req.headersDistinct['content-type'];
+    let primeros: Buffer | null = null;
+    if (cuerpo !== null && seInspecciona(tipo)) {
       const codificado = str(req.headers['content-encoding']);
       // un cuerpo comprimido no se puede revisar: no pasa
       if (codificado !== undefined && codificado.trim().toLowerCase() !== 'identity') return bloquear(paginas.peticionMala(415), 'clave');
-      const leido = await leerPrimeros(req, TOPE_INSPECCION, corte.signal);
+      const leido = await leerPrimeros(req, TOPE_INSPECCION, corte.signal, (n) => {
+        if (!r.retenido.tomar(n)) return false;
+        retenidos += n;
+        return true;
+      });
       if (leido === null || res.destroyed) return void res.destroy();
-      aMedias = leido === 'tiempo' || !leido.completo;
+      aMedias = typeof leido === 'string' || !leido.completo;
+      if (leido === 'lleno') return bloquear(paginas.puertaOcupada());
       if (leido === 'tiempo') return bloquear(paginas.peticionMala(408), 'clave');
-      if (campoDeClaveEn(tipo, leido.primeros)) return bloquear(paginas.noCambiarClave(sistema.nombre), 'clave');
+      primeros = leido.primeros;
       cuerpo = leido.completo ? leido.primeros : req;
     }
+    const d = decidirPeticion(g, metodo, ruta, primeros !== null ? { tipo, primeros } : null);
+    analisis = d.analisis;
+    const v = d.veredicto;
+    if (v.que === 'bloquea') return bloquear(v.pagina, v.regla);
     if (v.que === 'pide') {
       regla = v.regla;
       // mientras se espera, el cuerpo no va al sistema real: queda lo leido (hasta 256 KiB) y el resto en el socket
-      const x = await aprobar(v.clase, v.ruta);
+      const x = await aprobar(v);
       if (x === null) return;
-      const pausa = r.suspendida(sistema.nombre);
-      if (pausa) return bloquear(pausa, v.regla);
-      if (x !== true) return bloquear(paginaDeRuta(x, sistema.nombre), v.regla);
-      // se reenvia exactamente la ruta aprobada (con la consulta de la peticion)
+      if (x !== true) return bloquear(paginaDeRuta(x, sistema.nombre, r.suspendida), v.regla);
+      // se reenvia exactamente el camino aprobado (con la consulta de la peticion)
       const q = ruta.indexOf('?');
-      urlReal = origenReal + v.ruta + (q < 0 ? '' : ruta.slice(q));
+      urlReal = origenReal + v.camino + (q < 0 ? '' : ruta.slice(q));
     }
   }
 
@@ -444,6 +465,8 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     }
     // un flujo de eventos se pide sin compresion: el sistema no debe acumular trozos para comprimirlos
     if (/text\/event-stream/i.test(String(req.headers.accept ?? ''))) cabeceras['accept-encoding'] = 'identity';
+    // con reglas, el metodo que decidio es el efectivo (`_method`): ninguna cabecera lo cambia en el sistema real
+    if (g) for (const h of CABECERAS_DE_METODO) delete cabeceras[h];
     return request(urlReal, {
       method: metodo as Dispatcher.HttpMethod,
       headers: cabeceras,
@@ -472,8 +495,11 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   try {
     resp = await pedir(sesion);
   } catch (e) {
+    soltarRetenidos();
     return caido(e);
   }
+  // con la respuesta en la mano, lo leido del cuerpo ya salio hacia el sistema real
+  soltarRetenidos();
   let leido = leer(sesion, resp);
 
   // durante la espera tras una reentrada inutil no se reentra: un GET recibe la respuesta tal cual;
@@ -526,22 +552,17 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // las descargas (Content-Disposition: attachment): permitidas, bloqueadas (ni un byte del archivo sale) o pedidas
   // al dueño (la respuesta espera sin leerse)
   if (g) {
-    const v = alResponder(g, metodo, urlReal.slice(origenReal.length), resp.headers);
+    const v = alResponder(g, metodo, urlReal.slice(origenReal.length), resp.headers, analisis ?? undefined);
     if (v.que === 'bloquea') {
       descartar(resp.body);
       return bloquear(v.pagina, v.regla);
     }
     if (v.que === 'pide') {
       regla = v.regla;
-      const x = await aprobar(v.clase, v.ruta);
+      const x = await aprobar(v);
       if (x !== true) descartar(resp.body);
       if (x === null) return;
-      const pausa = r.suspendida(sistema.nombre);
-      if (pausa) {
-        descartar(resp.body);
-        return bloquear(pausa, v.regla);
-      }
-      if (x !== true) return bloquear(paginaDeRuta(x, sistema.nombre), v.regla);
+      if (x !== true) return bloquear(paginaDeRuta(x, sistema.nombre, r.suspendida), v.regla);
     }
   }
 

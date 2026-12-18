@@ -8,7 +8,7 @@ import type { Dispatcher } from 'undici';
 import { haciaReal } from './cabeceras.js';
 import { origenDelSistema, paginaDeFallo } from './reenvio.js';
 import { rutaParaRegistro, type ReglaRegistro } from './registro.js';
-import { antesDeReenviar, esperarAprobacion, ESPERA_APROBACION_MS, paginaDeRuta } from './reglas.js';
+import { aprobarRuta, CABECERAS_DE_METODO, decidirPeticion, paginaDeRuta, porRitmo } from './reglas.js';
 import { autenticar, hostDe, prefijoReservado, type ContextoPuerta } from './servidor.js';
 import { mapaDe } from './traducir.js';
 
@@ -205,7 +205,8 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     let rutaReal = crudo;
     const g = sistema.guardado;
     if (g) {
-      const v = antesDeReenviar(g, persona, 'GET', crudo, ctx.ritmo);
+      // sin metodo efectivo (un WebSocket es un GET), pero con la ruta canonica y sus parametros de enrutamiento
+      const v = porRitmo(g, persona, ctx.ritmo) ?? decidirPeticion(g, 'GET', crudo, null, false).veredicto;
       if (v.que === 'bloquea') {
         regla = v.regla;
         if (v.regla === 'ritmo' && ctx.ritmo.avisar(persona, sistema.id)) ctx.aviso('ritmo', persona, sistema.id);
@@ -213,19 +214,15 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
       }
       if (v.que === 'pide') {
         regla = v.regla;
-        if (!ctx.aprobaciones.vigente(persona, sistema.id, 'GET', v.ruta, v.clase)) {
-          const corte = new AbortController();
-          const abortar = (): void => corte.abort();
-          socket.once('close', abortar);
-          const espera = ctx.aprobaciones.pedir(persona, sistema.id, 'GET', v.ruta, v.clase, () => ctx.pedirRuta(persona, sistema.id, 'GET', v.ruta, v.clase));
-          const x = await esperarAprobacion(espera, ctx.esperaAprobacionMs ?? ESPERA_APROBACION_MS, corte.signal);
-          socket.off('close', abortar);
-          if (x === null || socket.destroyed) return;
-          if (ctx.suspendida(sistema.nombre)) return negar(503);
-          if (x !== true) return negar(paginaDeRuta(x, sistema.nombre).estado);
-        }
+        const corte = new AbortController();
+        const abortar = (): void => corte.abort();
+        socket.once('close', abortar);
+        const x = await aprobarRuta(ctx, persona, sistema.id, v, corte.signal);
+        socket.off('close', abortar);
+        if (x === null || socket.destroyed) return;
+        if (x !== true) return negar(paginaDeRuta(x, sistema.nombre, ctx.suspendida).estado);
         const q = crudo.indexOf('?');
-        rutaReal = v.ruta + (q < 0 ? '' : crudo.slice(q));
+        rutaReal = v.camino + (q < 0 ? '' : crudo.slice(q));
       }
     }
 
@@ -245,6 +242,7 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
     const cabeceras = haciaReal(req.headers, { mapa: mapaDe(ctx.origenes, sistema.id, esquema), origenReal, ua: sesion.ua, cookie: sesion.frasco.cabecera(urlReal) });
     delete cabeceras['accept-encoding'];
     delete cabeceras.expect;
+    if (g) for (const h of CABECERAS_DE_METODO) delete cabeceras[h];
 
     let real: Respuesta101 | { estado: number };
     try {

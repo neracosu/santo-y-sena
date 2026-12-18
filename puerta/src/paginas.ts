@@ -146,6 +146,12 @@ export const demasiadoRapido = (nombre: string): Pagina => ({
   html: documento('Santo y Seña', `<h1>Vas demasiado rápido en ${escapar(nombre)}. Espera un minuto.</h1>`),
 });
 
+// muchas peticiones esperando una aprobacion, o demasiado cuerpo retenido para revisarlo, en toda la puerta
+export const puertaOcupada = (): Pagina => ({
+  estado: 503,
+  html: documento('Santo y Seña', '<h1>La puerta está ocupada. Intenta de nuevo en un momento.</h1>'),
+});
+
 export const errorInterno = (): Pagina => ({
   estado: 500,
   html: documento('Santo y Seña', '<h1>Algo falló en la puerta. Intenta de nuevo en un momento.</h1>'),

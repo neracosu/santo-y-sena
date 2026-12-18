@@ -17,7 +17,7 @@ import { atenderRaiz, CREACIONES_POR_MINUTO, Esperas, Limitador, type ContextoPo
 import { COOKIE_PASE, Pases } from './pases.js';
 import { EnVuelo, entreSitiosPermitido, mismoSistema, reenviar, type Acceso } from './reenvio.js';
 import { Registro, type LineaRegistro } from './registro.js';
-import { Aprobaciones, Ritmo, type Clase } from './reglas.js';
+import { Aprobaciones, Retenido, Ritmo, type Clase } from './reglas.js';
 import { canonica, direccionesPropias, inicioInadmisible, salidaPara, type Tiempos } from './salida.js';
 import { Sesiones } from './sesiones.js';
 import { atenderUpgrade, ConexionesWs } from './ws.js';
@@ -47,7 +47,7 @@ export interface OpcionesPuerta {
   // SOLO PARA PRUEBAS: los sistemas del agente se registran con permitirInternos (sistemas de mentira en 127.0.0.1)
   // y otra espera entre sincronizaciones periodicas con el agente (30 s)
   // y la espera de una aprobacion de ruta del dueño (60 s)
-  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number; esperaCuerpoMs?: number; esperaAprobacionMs?: number };
+  soloPruebas?: { permitirInternos?: boolean; resincronizarMs?: number; esperaCuerpoMs?: number; esperaAprobacionMs?: number; topeRetenido?: number };
 }
 
 const RESINCRONIZAR_MS = 30_000;
@@ -83,6 +83,7 @@ export interface ContextoPuerta {
   // reglas dentro del sistema (reglas.ts): ritmo, aprobaciones de ruta vigentes y en espera, y los pedidos al agente
   ritmo: Ritmo;
   aprobaciones: Aprobaciones;
+  retenido: Retenido; // bytes de cuerpo retenidos para la inspeccion (16 MiB en toda la puerta)
   pedirRuta(persona: string, idSistema: string, metodo: string, ruta: string, clase: Clase): Promise<true | string>;
   aviso(clase: ClaseAviso, idPersona?: string, idSistema?: string): void;
   esperaAprobacionMs?: number;
@@ -310,6 +311,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     origenes, pases, sesiones, opciones: o, ws: new ConexionesWs(), enVuelo: new EnVuelo(), salida, anotar, puedeReentrar, suspendida,
     ritmo: new Ritmo(reloj),
     aprobaciones,
+    retenido: new Retenido(o.soloPruebas?.topeRetenido),
     pedirRuta: (persona, idSistema, metodo, ruta, clase) =>
       autoridad ? autoridad.ruta(persona, idSistema, metodo, ruta, clase) : Promise.resolve(SIN_AUTORIDAD),
     aviso: (clase, idPersona, idSistema) => autoridad?.aviso(clase, idPersona, idSistema),

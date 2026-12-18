@@ -12,7 +12,8 @@ import type { SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
 import type { ResultadoEntrada } from '../src/entrada/navegador.js';
 import { INCLUIDAS } from '../src/incluidas.js';
 import {
-  alResponder, antesDeReenviar, Aprobaciones, DEMASIADAS, ESPERAS_POR_PERSONA, esperarAprobacion, Ritmo, rutaCanonica,
+  alResponder, antesDeReenviar, Aprobaciones, DEMASIADAS, ESPERAS_POR_PERSONA, ESPERAS_TOTALES, esperarAprobacion, metodoEfectivo, OCUPADA,
+  parametrosDeRuta, Retenido, Ritmo, rutaCanonica,
 } from '../src/reglas.js';
 import { crearPuerta } from '../src/servidor.js';
 import type { Sistema } from '../src/tipos.js';
@@ -81,7 +82,7 @@ describe('antesDeReenviar', () => {
     for (const r of ['/password', '/user/passwd', '/SECURITY', '/2fa', '/twofactor/x', '/email/cambiar', '/api-token', '/x/api_token', '/users/new', '/wp/user-new']) {
       expect(antesDeReenviar(s, 'p', 'GET', r, ritmoLibre()), r).toMatchObject({ que: 'pide', clase: 'sensible', regla: 'sensible' });
     }
-    expect(antesDeReenviar(s, 'p', 'POST', '/x/../pass%77ord/;y?q=1', ritmoLibre())).toEqual({ que: 'pide', clase: 'sensible', regla: 'sensible', ruta: '/password/' });
+    expect(antesDeReenviar(s, 'p', 'POST', '/x/../pass%77ord/;y?q=1', ritmoLibre())).toEqual({ que: 'pide', clase: 'sensible', regla: 'sensible', ruta: '/password/', camino: '/password/', metodo: 'POST' });
     expect(antesDeReenviar(s, 'p', 'GET', '/inicio?password_hint=1', ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'clave' });
     expect(antesDeReenviar(s, 'p', 'GET', '/inicio?accion=password', ritmoLibre())).toEqual({ que: 'pasa' });
     expect(antesDeReenviar(sis({ plantilla: 'cpanel' }), 'p', 'GET', '/frontend/jupiter/contact/index.html', ritmoLibre())).toMatchObject({ que: 'pide' });
@@ -111,7 +112,7 @@ describe('alResponder', () => {
   const adjunto = { 'content-disposition': 'Attachment; filename="r.tgz"' };
   it('Content-Disposition attachment segun la regla del sistema; HEAD y lo que no es adjunto pasan', () => {
     expect(alResponder(sis({}, { descargas: 'bloquear' }), 'GET', '/r', adjunto)).toMatchObject({ que: 'bloquea', regla: 'descarga' });
-    expect(alResponder(sis({}, { descargas: 'pedir' }), 'GET', '/r?x=1', adjunto)).toEqual({ que: 'pide', clase: 'descarga', regla: 'descarga', ruta: '/r' });
+    expect(alResponder(sis({}, { descargas: 'pedir' }), 'GET', '/r?x=1', adjunto)).toEqual({ que: 'pide', clase: 'descarga', regla: 'descarga', ruta: '/r', camino: '/r', metodo: 'GET' });
     expect(alResponder(sis({}, { descargas: 'permitir' }), 'GET', '/r', adjunto)).toEqual({ que: 'pasa' });
     expect(alResponder(sis({}, { descargas: 'bloquear' }), 'HEAD', '/r', adjunto)).toEqual({ que: 'pasa' });
     expect(alResponder(sis({}, { descargas: 'bloquear' }), 'GET', '/r', { 'content-disposition': 'inline' })).toEqual({ que: 'pasa' });
@@ -172,12 +173,34 @@ describe('Aprobaciones', () => {
     expect(a.vigente('p', 'a', 'GET', '/y', 'sensible')).toBe(false);
     expect(a.vigente('p', 'a', 'GET', '/z', 'sensible')).toBe(false);
   });
-  it(`a lo sumo ${ESPERAS_POR_PERSONA} esperas distintas por persona`, async () => {
+  it(`a lo sumo ${ESPERAS_POR_PERSONA} peticiones esperando por persona y ${ESPERAS_TOTALES} en toda la puerta`, () => {
     const a = new Aprobaciones(() => 0);
-    const nunca = (): Promise<true | string> => new Promise(() => undefined);
-    for (let i = 0; i < ESPERAS_POR_PERSONA; i++) void a.pedir('p', 'a', 'GET', `/x${i}`, 'sensible', nunca);
-    expect(await a.pedir('p', 'a', 'GET', '/otra', 'sensible', nunca)).toBe(DEMASIADAS);
-    void a.pedir('q', 'a', 'GET', '/otra', 'sensible', nunca);
+    for (let i = 0; i < ESPERAS_POR_PERSONA; i++) expect(a.entrar('p')).toBe(true);
+    expect(a.entrar('p')).toBe(DEMASIADAS);
+    a.salir('p');
+    expect(a.entrar('p')).toBe(true);
+    for (let i = ESPERAS_POR_PERSONA; i < ESPERAS_TOTALES; i++) expect(a.entrar(`q${i % 7}`)).toBe(true);
+    expect(a.enCola()).toBe(ESPERAS_TOTALES);
+    expect(a.entrar('nueva')).toBe(OCUPADA);
+    const r = new Retenido(10);
+    expect(r.tomar(8)).toBe(true);
+    expect(r.tomar(3)).toBe(false);
+    r.soltar(8);
+    expect(r.tomar(10)).toBe(true);
+  });
+  it('metodo efectivo y parametros de enrutamiento', () => {
+    expect(metodoEfectivo('POST', '/x?_method=put', null)).toBe('PUT');
+    expect(metodoEfectivo('POST', '/x', { nombres: ['_method'], pares: [{ nombre: '_method', valor: 'delete' }] })).toBe('DELETE');
+    expect(metodoEfectivo('GET', '/x?_method=TRACE', null)).toBeNull();
+    expect(metodoEfectivo('GET', '/x?_method=PUT&_method=DELETE', null)).toBeNull();
+    expect(metodoEfectivo('GET', '/x?_method[]=PUT', null)).toBeNull();
+    expect(metodoEfectivo('options', '/x', null)).toBe('OPTIONS');
+    const wp = sis({ plantilla: 'wordpress' });
+    expect(parametrosDeRuta(wp, '/?x=1&rest_route=%2Fwp%2Fv2%2Fusers&action=a', null)).toEqual([['action', 'a'], ['rest_route', '/wp/v2/users']]);
+    expect(parametrosDeRuta(sis(), '/?rest_route=/wp/v2/users', null)).toEqual([]);
+    expect(parametrosDeRuta(wp, `/?page=${'x'.repeat(300)}`, null)[0]![1].length).toBe(200);
+    // el valor tambien con su ruta resuelta
+    expect(antesDeReenviar(wp, 'p', 'GET', '/?rest_route=/wp/v2/./x/../users//1', ritmoLibre())).toMatchObject({ que: 'pide' });
   });
   it('esperarAprobacion: tope de tiempo y aborto', async () => {
     expect(await esperarAprobacion(new Promise(() => undefined), 20, new AbortController().signal)).toBe('sin-respuesta');
@@ -232,7 +255,7 @@ afterEach(async () => {
   for (const m of abiertos.splice(0)) await m.cerrar();
 });
 
-async function montar(espAprobacionMs = 5000): Promise<Montaje> {
+async function montar(espAprobacionMs = 5000, extra: { resincronizarMs?: number; topeRetenido?: number } = {}): Promise<Montaje> {
   asegurarCalce();
   const dir = mkdtempSync(join(tmpdir(), 'puerta-reglas-'));
   const registro = join(dir, 'registro.jsonl');
@@ -247,7 +270,7 @@ async function montar(espAprobacionMs = 5000): Promise<Montaje> {
   agente.darEntrada(persona, IP);
   const puerta = await crearPuerta({
     dominio: DOMINIO, puerto: 0, secreto: randomBytes(32), autoridad: agente, chromium: '/no', dirCalce: DIR_CALCE, registro, entradas,
-    reloj: () => reloj.t, soloPruebas: { permitirInternos: true, resincronizarMs: 100, esperaAprobacionMs: espAprobacionMs },
+    reloj: () => reloj.t, soloPruebas: { permitirInternos: true, resincronizarMs: 100, esperaAprobacionMs: espAprobacionMs, ...extra },
   });
   const http = new Agent({ keepAliveTimeout: 1000 });
   const host = puerta.origenes.hostDe('a', new URL(real.url).origin)!;
@@ -287,6 +310,23 @@ function crudo(m: Montaje, ruta: string): Promise<number> {
     s.on('close', () => res(Number(/^HTTP\/1\.1 (\d{3})/.exec(datos)?.[1] ?? 0)));
     s.on('error', () => undefined);
     s.write(`GET ${ruta} HTTP/1.1\r\nhost: ${m.host}\r\ncookie: ${PASE}=${m.c.cookie(m.host, PASE)}\r\nx-forwarded-for: ${IP}\r\nconnection: close\r\n\r\n`);
+  });
+}
+
+// HTTP/1.1 a mano con cabeceras repetidas o como vengan (undici y node las juntan); devuelve el estado
+function crudoCon(m: Montaje, metodo: string, ruta: string, cabeceras: string[], cuerpo = ''): Promise<number> {
+  return new Promise((res) => {
+    const s = connect(m.puerta.puerto, '127.0.0.1');
+    let datos = '';
+    s.on('data', (t) => (datos += t.toString('latin1')));
+    s.on('close', () => res(Number(/^HTTP\/1\.1 (\d{3})/.exec(datos)?.[1] ?? 0)));
+    s.on('error', () => undefined);
+    const b = Buffer.from(cuerpo, 'latin1');
+    s.write(
+      `${metodo} ${ruta} HTTP/1.1\r\nhost: ${m.host}\r\ncookie: ${PASE}=${m.c.cookie(m.host, PASE)}\r\nx-forwarded-for: ${IP}\r\n` +
+        cabeceras.map((c) => `${c}\r\n`).join('') + `content-length: ${b.length}\r\nconnection: close\r\n\r\n`,
+    );
+    s.write(b);
   });
 }
 
@@ -534,5 +574,154 @@ describe('sin reglas', () => {
     const r = await c.pedir(`https://${m.host('f')}/cambiar-clave`, { metodo: 'POST', cuerpo: 'password=x', cabeceras: { 'content-type': FORM } });
     expect(r.estado).toBe(200);
     expect(r.texto).toContain('clave-cambiada');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// los atajos de la revision (ronda 1): cada uno reproducido antes de cerrarlo
+
+describe('atajos: el Content-Type y la frontera como los lee PHP', () => {
+  it('separadores `,` y espacio, tipo desconocido, xboundary, cabecera plegada y Content-Type repetido: 403', async () => {
+    const m = await montar();
+    const parte = (f: string, disp: string): string => `--${f}\r\n${disp}\r\n\r\n${SECRETO}\r\n--${f}--\r\n`;
+    const casos: Array<[string, string]> = [
+      ['application/x-www-form-urlencoded,x', `password=${SECRETO}`],
+      ['application/x-www-form-urlencoded x', `password=${SECRETO}`],
+      ['application/x-www-form-urlencoded\t;charset=utf-8', `password=${SECRETO}`],
+      ['application/x-cosa-rara', `password=${SECRETO}`],
+      ['application/json,x', JSON.stringify({ password: SECRETO })],
+      ['multipart/form-data,boundary=A', parte('A', 'Content-Disposition: form-data; name="password"')],
+      ['multipart/form-data; xboundary=A; boundary=B', parte('A', 'Content-Disposition: form-data; name="password"')],
+      ['multipart/form-data; boundary=A,B', parte('A', 'Content-Disposition: form-data; name="password"')],
+      ['multipart/form-data; boundary=f', parte('f', 'Content-Disposition: form-data;\r\n name="password"')],
+      ['multipart/form-data; boundary=f', parte('f', 'Content-Disposition:\r\n\tform-data; name="password"')],
+    ];
+    for (const [tipo, cuerpo] of casos) expect(await crudoCon(m, 'POST', '/eco', [`content-type: ${tipo}`], cuerpo), tipo).toBe(403);
+    // dos Content-Type: se inspecciona bajo cada uno
+    expect(await crudoCon(m, 'POST', '/eco', ['content-type: application/octet-stream', `content-type: ${FORM}`], `password=${SECRETO}`)).toBe(403);
+    expect(await crudoCon(m, 'POST', '/eco', [`content-type: ${FORM}`, 'content-type: application/octet-stream'], `password=${SECRETO}`)).toBe(403);
+    expect(m.vio('/eco')).toBe(0);
+    // un binario conocido no se inspecciona; un formulario sin campo de clave pasa intacto
+    expect(await crudoCon(m, 'POST', '/eco', ['content-type: image/png'], 'password=1')).toBe(200);
+    expect(await crudoCon(m, 'POST', '/eco', ['content-type: application/x-cosa-rara'], 'comentario=password')).toBe(200);
+    expect(m.vio('/eco')).toBe(2);
+  });
+});
+
+describe('atajos: el metodo efectivo', () => {
+  it('las cabeceras de override no llegan al sistema real', async () => {
+    const m = await montar();
+    const r = await m.pedir('/eco', {
+      metodo: 'POST', cuerpo: 'dato=1', tipo: FORM,
+      cabeceras: { 'x-http-method-override': 'DELETE', 'x-http-method': 'DELETE', 'x-method-override': 'DELETE' },
+    });
+    expect(r.estado).toBe(200);
+    const visto = m.real.vistos.find((v) => v.ruta === '/eco')!;
+    for (const h of ['x-http-method-override', 'x-http-method', 'x-method-override']) expect(visto.cabeceras[h], h).toBeUndefined();
+  });
+
+  it('una aprobacion de GET no vale para `_method=PUT`; OPTIONS con `_method` pide; `_method` malo da 400', async () => {
+    const m = await montar();
+    expect((await m.pedir('/security/k')).estado).toBe(404);
+    m.agente.respuestaRuta = 'rechazada';
+    expect((await m.pedir('/security/k?_method=PUT')).estado).toBe(403);
+    expect((await m.pedir('/security/k', { metodo: 'POST', cuerpo: '_method=DELETE', tipo: FORM })).estado).toBe(403);
+    expect((await m.pedir('/security/k', { metodo: 'POST', cuerpo: JSON.stringify({ _method: 'patch' }), tipo: 'application/json' })).estado).toBe(403);
+    expect((await m.pedir('/security/k?_method=DELETE', { metodo: 'OPTIONS' })).estado).toBe(403);
+    expect(m.agente.rutas.map((x) => x.metodo)).toEqual(['GET', 'PUT', 'DELETE', 'PATCH', 'DELETE']);
+    // OPTIONS sin `_method` sigue sin preguntar
+    expect((await m.pedir('/security/k', { metodo: 'OPTIONS' })).estado).not.toBe(403);
+    expect(m.agente.rutas.length).toBe(5);
+    expect((await m.pedir('/eco?_method=TRACE')).estado).toBe(400);
+    expect((await m.pedir('/eco', { metodo: 'POST', cuerpo: '_method=CONNECT', tipo: FORM })).estado).toBe(400);
+    expect(lineasRegistro(m.registro).filter((l) => l.regla === 'metodo').length).toBe(2);
+    expect(m.vio('/eco')).toBe(0);
+  });
+});
+
+describe('atajos: APIs que eligen la accion por la consulta', () => {
+  it('wordpress: rest_route y action (consulta o formulario) entran en la ruta canonica', async () => {
+    const m = await montar();
+    await m.reglas({}, { plantilla: 'wordpress' });
+    m.agente.respuestaRuta = 'rechazada';
+    expect((await m.pedir('/?rest_route=/wp/v2/users/1&x=1')).estado).toBe(403);
+    expect((await m.pedir('/wp-admin/admin-ajax.php', { metodo: 'POST', cuerpo: 'action=install-plugin&slug=x', tipo: FORM })).estado).toBe(403);
+    expect((await m.pedir('/wp-admin/admin-ajax.php?action=edit-theme-plugin-file', { metodo: 'POST', cuerpo: 'x=1', tipo: FORM })).estado).toBe(403);
+    expect(m.agente.rutas.map((x) => [x.metodo, x.ruta])).toEqual([
+      ['GET', '/?rest_route=/wp/v2/users/1'],
+      ['POST', '/wp-admin/admin-ajax.php?action=install-plugin'],
+      ['POST', '/wp-admin/admin-ajax.php?action=edit-theme-plugin-file'],
+    ]);
+    // una accion que no es sensible pasa
+    expect((await m.pedir('/wp-admin/admin-ajax.php', { metodo: 'POST', cuerpo: 'action=heartbeat', tipo: FORM })).estado).toBe(404);
+    expect(m.agente.rutas.length).toBe(3);
+  });
+
+  it('cpanel: cpanel_jsonapi_module/func; UAPI lleva el modulo en la ruta', async () => {
+    const m = await montar();
+    await m.reglas({}, { plantilla: 'cpanel' });
+    m.agente.respuestaRuta = 'rechazada';
+    expect((await m.pedir('/json-api/cpanel?cpanel_jsonapi_module=Passwd&cpanel_jsonapi_func=change_password&cpanel_jsonapi_apiversion=2&otro=1')).estado).toBe(403);
+    expect((await m.pedir('/execute/Passwd/change_password')).estado).toBe(403);
+    expect(m.agente.rutas.map((x) => x.ruta)).toEqual([
+      '/json-api/cpanel?cpanel_jsonapi_apiversion=2&cpanel_jsonapi_func=change_password&cpanel_jsonapi_module=Passwd',
+      '/execute/Passwd/change_password',
+    ]);
+  });
+});
+
+describe('atajos: topes de las esperas', () => {
+  it('la novena peticion que espera de una persona recibe 429, aunque sean iguales', async () => {
+    const m = await montar(20_000);
+    let soltar!: (v: true | string) => void;
+    m.agente.esperaRuta = new Promise((r) => (soltar = r));
+    const pendientes = Array.from({ length: 8 }, () => m.pedir('/security/igual').then((r) => r.estado));
+    await hasta(() => m.puerta.contexto.aprobaciones.enCola(m.persona) === 8);
+    const novena = await m.pedir('/security/igual');
+    expect(novena.estado).toBe(429);
+    soltar('rechazada');
+    expect(await Promise.all(pendientes)).toEqual(Array(8).fill(403));
+  });
+
+  it('el tope global de bytes retenidos: lo que no cabe recibe 503 y se libera al terminar', async () => {
+    const m = await montar(20_000, { topeRetenido: 100 * 1024 });
+    let soltar!: (v: true | string) => void;
+    m.agente.esperaRuta = new Promise((r) => (soltar = r));
+    const pendiente = m.pedir('/security/grande', { metodo: 'POST', cuerpo: `dato=${'a'.repeat(90 * 1024)}`, tipo: FORM });
+    await hasta(() => m.agente.rutas.length === 1);
+    const otra = await m.pedir('/eco', { metodo: 'POST', cuerpo: `dato=${'b'.repeat(20 * 1024)}`, tipo: FORM });
+    expect(otra.estado).toBe(503);
+    expect(otra.texto).toContain('La puerta está ocupada');
+    soltar(true);
+    expect((await pendiente).estado).toBe(404);
+    expect((await m.pedir('/eco', { metodo: 'POST', cuerpo: `dato=${'b'.repeat(20 * 1024)}`, tipo: FORM })).estado).toBe(200);
+  });
+});
+
+describe('atajos: la suspension aborta la espera', () => {
+  it('sin sincronizar mas de 90 s, la peticion que espera recibe la pagina de la puerta enseguida', async () => {
+    const m = await montar(30_000, { resincronizarMs: 60_000 });
+    m.agente.esperaRuta = new Promise(() => undefined);
+    const inicio = Date.now();
+    const pendiente = m.pedir('/security/s', { metodo: 'POST', cuerpo: 'dato=1', tipo: FORM });
+    await hasta(() => m.agente.rutas.length === 1);
+    m.reloj.t += 91_000;
+    const r = await pendiente;
+    expect(r.estado).toBe(503);
+    expect(Date.now() - inicio).toBeLessThan(5000);
+    expect(m.vio('/security/s')).toBe(0);
+  });
+});
+
+describe('atajos: el WebSocket usa la misma ruta canonica', () => {
+  it('rest_route en la consulta del upgrade pide la aprobacion con esa ruta', async () => {
+    const m = await montar();
+    await m.reglas({}, { plantilla: 'wordpress' });
+    m.agente.respuestaRuta = 'rechazada';
+    const ws = await abrirWs(m.puerta.puerto, m.host, { ruta: '/ws?rest_route=/wp/v2/users&x=1', cookie: `${PASE}=${m.c.cookie(m.host, PASE)}`, ip: IP });
+    expect(ws.estado).toBe(403);
+    ws.destruir();
+    expect(m.agente.rutas).toEqual([{ idPersona: m.persona, idSistema: 'a', metodo: 'GET', ruta: '/ws?rest_route=/wp/v2/users', clase: 'sensible' }]);
+    expect(m.vio('/ws')).toBe(0);
   });
 });

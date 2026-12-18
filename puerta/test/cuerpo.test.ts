@@ -1,6 +1,8 @@
 // La regla del campo de clave sobre el cuerpo (cuerpo.ts): solo nombres, ya decodificados como los leeria el sistema.
 import { describe, expect, it } from 'vitest';
-import { campoDeClaveEn, clavesJson, consultaConClave, formatoDe, NOMBRE_DE_CLAVE, nombresMultipart, TOPE_INSPECCION } from '../src/cuerpo.js';
+import {
+  campoDeClaveEn, candidatosDeTipo, clavesJson, consultaConClave, formatoDe, fronteras, NOMBRE_DE_CLAVE, nombresMultipart, seInspecciona, TOPE_INSPECCION,
+} from '../src/cuerpo.js';
 
 const b = (s: string): Buffer => Buffer.from(s, 'utf8');
 const FORM = 'application/x-www-form-urlencoded';
@@ -23,7 +25,27 @@ describe('formatoDe', () => {
     expect(formatoDe('text/plain;charset=utf-8')).toBe('adivinar');
     expect(formatoDe('application/octet-stream')).toBeNull();
     expect(formatoDe('image/png')).toBeNull();
-    expect(formatoDe('application/xml')).toBeNull();
+    // un tipo que no se reconoce se lee con las tres sintaxis (falla cerrada); el tipo se corta en `;`, `,` o espacio
+    expect(formatoDe('application/xml')).toBe('adivinar');
+    expect(formatoDe('application/x-www-form-urlencoded,x')).toBe('urlencoded');
+    expect(formatoDe('multipart/form-data boundary=x')).toBe('multipart');
+  });
+});
+
+describe('fronteras y candidatos de tipo (como PHP)', () => {
+  it('cada aparicion de boundary, tambien como subcadena, terminada en `,` o `;`; cada valor y trozo con comas', () => {
+    expect(fronteras('multipart/form-data; xboundary=A; boundary=B')).toEqual(expect.arrayContaining(['A', 'B']));
+    expect(fronteras('multipart/form-data; boundary=A,B')).toEqual(expect.arrayContaining(['A', 'A,B']));
+    expect(fronteras('multipart/form-data; boundary="a b"; x=1')).toContain('a b');
+    expect(fronteras('multipart/form-data;boundary= Z')).toContain('Z');
+    expect(candidatosDeTipo([FORM, 'image/png'])).toEqual(expect.arrayContaining([FORM, 'image/png']));
+    expect(candidatosDeTipo('image/png, application/json')).toEqual(expect.arrayContaining(['image/png', 'application/json']));
+    expect(seInspecciona('image/png')).toBe(false);
+    expect(seInspecciona(['image/png', FORM])).toBe(true);
+  });
+  it('una cabecera plegada se despliega tambien en el barrido de cabeceras sueltas', () => {
+    const cuerpo = b('basura\r\nContent-Disposition: form-data;\r\n\tname="password"\r\n\r\nx');
+    expect(campoDeClaveEn('multipart/form-data; boundary=nada', cuerpo)).toBe(true);
   });
 });
 

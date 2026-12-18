@@ -1,22 +1,29 @@
 // Reglas dentro del sistema (plan, Task 9; 13.1 Reglas y plantilla; 13.2 ruta-web): rutas sensibles que esperan la
-// aprobacion del dueño, descargas permitidas, pedidas o bloqueadas, la clave en la consulta y el ritmo por persona y
-// sistema. Solo para los sistemas que vinieron del agente (`Sistema.guardado`). El campo de clave en el cuerpo lo
-// mira cuerpo.ts; aqui todo es sobre la ruta y las cabeceras.
+// aprobacion del dueño, descargas permitidas, pedidas o bloqueadas, el campo de clave (en el cuerpo, que lee
+// cuerpo.ts, y en la consulta) y el ritmo por persona y sistema. Solo para los sistemas que vinieron del agente
+// (`Sistema.guardado`). La decision se toma con el metodo EFECTIVO (`_method`) y la ruta canonica (el camino
+// normalizado mas los parametros de enrutamiento de la plantilla): lo mismo se decide, se pide y se le muestra al dueño.
 import type { IncomingHttpHeaders } from 'node:http';
 import type { SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
-import { consultaConClave, decodificarPorciento } from './cuerpo.js';
+import {
+  consultaConClave, consultaDe, decodificarPorciento, hayNombreDeClave, leerCampos, leerUrlencoded, type Campos, type Par, type Tipo,
+} from './cuerpo.js';
 import { INCLUIDAS } from './incluidas.js';
 import * as paginas from './paginas.js';
 import type { Pagina } from './paginas.js';
 
-export type Regla = 'clave' | 'sensible' | 'descarga' | 'ritmo' | 'ruta';
+export type Regla = 'clave' | 'sensible' | 'descarga' | 'ritmo' | 'ruta' | 'metodo';
 export type Clase = 'sensible' | 'descarga';
 
-/** `ruta` en `pide`: la ruta canonica, la que se manda a aprobar y la que se reenvia (sin la consulta). */
+/**
+ * En `pide`: `ruta` es la ruta canonica (camino normalizado y parametros de enrutamiento), la que se manda a aprobar,
+ * la llave de la aprobacion y lo que ve el dueño; `camino` es el camino normalizado que se reenvia (con la consulta
+ * original); `metodo` es el metodo efectivo.
+ */
 export type Veredicto =
   | { que: 'pasa' }
   | { que: 'bloquea'; pagina: Pagina; regla: Regla }
-  | { que: 'pide'; clase: Clase; regla: Regla; ruta: string };
+  | { que: 'pide'; clase: Clase; regla: Regla; ruta: string; camino: string; metodo: string };
 
 /** Palabras sensibles genericas (sobre la ruta, sin consulta, en minusculas). */
 export const SENSIBLES_GENERICAS = ['password', 'passwd', 'security', '2fa', 'twofactor', 'email', 'api-token', 'api_token', 'users/new', 'user-new'];
@@ -27,8 +34,19 @@ export const ESPERA_APROBACION_MS = 60_000;
 /** Ventana del ritmo y separacion entre avisos `ritmo` de una misma persona y sistema (como el agente, 13.3). */
 const VENTANA_RITMO_MS = 60_000;
 const ENTRE_AVISOS_MS = 10 * 60_000;
-/** Aprobaciones distintas en espera a la vez por persona; las demas reciben 429. */
+/** Peticiones esperando una aprobacion: por persona (la siguiente, 429) y en toda la puerta (la siguiente, 503). */
 export const ESPERAS_POR_PERSONA = 8;
+export const ESPERAS_TOTALES = 64;
+/** Bytes de cuerpo retenidos a la vez para la inspeccion, en toda la puerta (pasado el tope, 503). */
+export const TOPE_RETENIDO = 16 * 1024 * 1024;
+/** Cada cuanto una espera mira si la puerta quedo suspendida (sin sincronizar con el agente). */
+export const VIGILANCIA_MS = 1000;
+/** Cabeceras que cambian el metodo en el sistema real: se quitan siempre en un sistema con reglas. */
+export const CABECERAS_DE_METODO = ['x-http-method-override', 'x-http-method', 'x-method-override'];
+/** Los valores admitidos de `_method`. */
+export const METODOS_EFECTIVOS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']);
+/** Largo maximo del valor de un parametro de enrutamiento dentro de la ruta canonica. */
+const TOPE_PARAMETRO = 200;
 
 // ---------- la ruta canonica ----------
 
@@ -100,7 +118,7 @@ export function rutaCanonica(crudo: string): RutaCanonica | null {
   return { ruta, formas: [...new Set([decodificada, conParametros, dosVeces])] };
 }
 
-function contiene(r: RutaCanonica, palabras: string[]): boolean {
+function contiene(r: { formas: string[] }, palabras: string[]): boolean {
   return palabras.some((p) => p !== '' && r.formas.some((f) => f.includes(p)));
 }
 
@@ -155,25 +173,133 @@ export class Ritmo {
   }
 }
 
-// ---------- los veredictos ----------
+// ---------- metodo efectivo y parametros de enrutamiento ----------
+
+// como PHP nombra las variables: `.` y espacio pasan a `_`; se compara en minusculas
+const nombreNormal = (n: string): string => n.toLowerCase().replace(/[ .]/g, '_');
+const esMetodo = (n: string): boolean => nombreNormal(n.split('[', 1)[0]!) === '_method';
 
 /**
- * Antes de reenviar (despues del CSRF y antes de `sesiones.de`): ruta ilegible, ritmo, clave en la consulta, descargas
- * por ruta (las de la plantilla) y rutas sensibles. El cuerpo lo mira quien llama (campoDeClaveEn).
+ * El metodo efectivo: el de `_method` (en la consulta o en un campo del cuerpo inspeccionado) si viene, o el real.
+ * null si `_method` no se puede tomar por bueno: un valor fuera de GET/HEAD/POST/PUT/PATCH/DELETE, varios distintos,
+ * un `_method[...]`, o un campo `_method` cuyo valor no se pudo leer.
  */
-export function antesDeReenviar(s: SistemaGuardado, persona: string, metodo: string, ruta: string, ritmo: Ritmo): Veredicto {
-  if (!ritmo.cuenta(persona, s.id, s.reglas.ritmoPorMin)) return { que: 'bloquea', pagina: paginas.demasiadoRapido(s.nombre), regla: 'ritmo' };
+export function metodoEfectivo(metodo: string, ruta: string, campos: Campos | null): string | null {
+  const consulta = leerUrlencoded(consultaDe(ruta));
+  const pares: Par[] = [...consulta.pares, ...(campos?.pares ?? [])];
+  const valores: string[] = [];
+  for (const p of pares) {
+    if (!esMetodo(p.nombre)) continue;
+    if (p.nombre.includes('[') || p.valor === null) return null;
+    valores.push(p.valor.toUpperCase());
+  }
+  // un nombre `_method` que solo se vio sin valor (una cabecera de parte suelta, por ejemplo)
+  if (valores.length === 0 && (campos?.nombres ?? []).some((n) => esMetodo(decodificarPorciento(n)))) return null;
+  if (valores.length === 0) return metodo.toUpperCase();
+  const distintos = new Set(valores);
+  const m = [...distintos][0]!;
+  return distintos.size === 1 && METODOS_EFECTIVOS.has(m) ? m : null;
+}
+
+// lo que queda literal en el valor de un parametro canonico (la `/` si, para que se lea; `&`, `=`, `;`, `?`, `#` no)
+const LITERAL_VALOR = /^[A-Za-z0-9\-._~!$'()*+,:@/]$/;
+
+function codificarValor(v: string): string {
+  let b = Buffer.from(v, 'utf8');
+  if (b.length > TOPE_PARAMETRO) b = b.subarray(0, TOPE_PARAMETRO);
+  let s = '';
+  for (const x of b) {
+    const c = String.fromCharCode(x);
+    s += x < 0x80 && LITERAL_VALOR.test(c) ? c : `%${x.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return s;
+}
+
+/** Los parametros de enrutamiento de la plantilla presentes en la consulta o en el cuerpo, ordenados (nombre, valor). */
+export function parametrosDeRuta(s: SistemaGuardado, ruta: string, campos: Campos | null): Array<[string, string]> {
+  const lista = s.plantilla ? INCLUIDAS[s.plantilla].parametrosDeRuta : [];
+  if (lista.length === 0) return [];
+  const porNombre = new Map(lista.map((x) => [nombreNormal(x), x]));
+  const vistos = new Set<string>();
+  const sal: Array<[string, string]> = [];
+  for (const p of [...leerUrlencoded(consultaDe(ruta)).pares, ...(campos?.pares ?? [])]) {
+    const k = porNombre.get(nombreNormal(p.nombre));
+    if (k === undefined || p.valor === null) continue;
+    const v = codificarValor(p.valor);
+    const llave = `${k}=${v}`;
+    if (vistos.has(llave)) continue;
+    vistos.add(llave);
+    sal.push([k, v]);
+  }
+  return sal.sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+}
+
+/** Lo que las reglas leen de una peticion: el metodo efectivo, el camino a reenviar y la ruta canonica. */
+export interface Analisis {
+  metodo: string;
+  camino: string;
+  ruta: string;
+  formas: string[];
+}
+
+/** 'ruta': la ruta es ilegible; 'metodo': `_method` no sirve. */
+export function analizar(s: SistemaGuardado, metodo: string, ruta: string, campos: Campos | null, efectivo = true): Analisis | 'ruta' | 'metodo' {
   const r = rutaCanonica(ruta);
-  if (r === null) return { que: 'bloquea', pagina: paginas.peticionMala(400), regla: 'ruta' };
-  if (consultaConClave(ruta)) return { que: 'bloquea', pagina: paginas.noCambiarClave(s.nombre), regla: 'clave' };
-  // un OPTIONS (la consulta previa de CORS) no hace nada en el sistema: no se le pregunta al dueño por el
-  const m = metodo.toUpperCase();
-  if (m === 'OPTIONS') return { que: 'pasa' };
-  const descarga = m !== 'HEAD' && contiene(r, palabrasDeDescarga(s));
-  if (descarga && s.reglas.descargas === 'bloquear') return { que: 'bloquea', pagina: paginas.descargaBloqueada(s.nombre), regla: 'descarga' };
-  if (contiene(r, palabrasSensibles(s))) return { que: 'pide', clase: 'sensible', regla: 'sensible', ruta: r.ruta };
-  if (descarga && s.reglas.descargas === 'pedir') return { que: 'pide', clase: 'descarga', regla: 'descarga', ruta: r.ruta };
-  return { que: 'pasa' };
+  if (r === null) return 'ruta';
+  const m = efectivo ? metodoEfectivo(metodo, ruta, campos) : metodo.toUpperCase();
+  if (m === null) return 'metodo';
+  const params = parametrosDeRuta(s, ruta, campos);
+  const formas = [...r.formas];
+  for (const [k, v] of params) {
+    const dec = decodificarPorciento(v);
+    // el valor tambien con sus `//`, `/./` y `/../` resueltos (por si el sistema lo trata como una ruta)
+    const resuelto = dec.startsWith('/') ? (rutaCanonica(dec.replace(/%/g, '%25'))?.formas[0] ?? dec) : dec;
+    for (const f of [`${k}=${v}`, `${k}=${dec}`, `${k}=${resuelto}`, `${k}=${decodificarPorciento(dec)}`]) formas.push(f.toLowerCase());
+  }
+  const sufijo = params.length > 0 ? '?' + params.map(([k, v]) => `${k}=${v}`).join('&') : '';
+  return { metodo: m, camino: r.ruta, ruta: r.ruta + sufijo, formas: [...new Set(formas)] };
+}
+
+// ---------- los veredictos ----------
+
+/** Un cuerpo inspeccionado: su Content-Type (uno o varios) y sus primeros bytes. */
+export interface Cuerpo {
+  tipo: Tipo;
+  primeros: Buffer;
+}
+
+/** El ritmo: cuenta la peticion; un bloqueo si se pasa del tope del sistema, o null. */
+export function porRitmo(s: SistemaGuardado, persona: string, ritmo: Ritmo): Veredicto | null {
+  return ritmo.cuenta(persona, s.id, s.reglas.ritmoPorMin) ? null : { que: 'bloquea', pagina: paginas.demasiadoRapido(s.nombre), regla: 'ritmo' };
+}
+
+/**
+ * Todo menos el ritmo: ruta ilegible, `_method` malo, campo de clave (consulta y cuerpo), descargas por ruta y rutas
+ * sensibles. `efectivo` false (WebSocket): no hay metodo efectivo, es GET.
+ */
+export function decidirPeticion(
+  s: SistemaGuardado, metodo: string, ruta: string, cuerpo: Cuerpo | null, efectivo = true,
+): { veredicto: Veredicto; analisis: Analisis | null } {
+  const campos = cuerpo ? leerCampos(cuerpo.tipo, cuerpo.primeros) : null;
+  const bloquea = (pagina: Pagina, regla: Regla): { veredicto: Veredicto; analisis: null } => ({ veredicto: { que: 'bloquea', pagina, regla }, analisis: null });
+  const a = analizar(s, metodo, ruta, campos, efectivo);
+  if (a === 'ruta') return bloquea(paginas.peticionMala(400), 'ruta');
+  if (a === 'metodo') return bloquea(paginas.peticionMala(400), 'metodo');
+  if (consultaConClave(ruta) || (campos !== null && hayNombreDeClave(campos.nombres))) return bloquea(paginas.noCambiarClave(s.nombre), 'clave');
+  const conAnalisis = (veredicto: Veredicto): { veredicto: Veredicto; analisis: Analisis } => ({ veredicto, analisis: a });
+  // un OPTIONS sin `_method` (la consulta previa de CORS) no hace nada en el sistema: no se le pregunta al dueño
+  if (a.metodo === 'OPTIONS') return conAnalisis({ que: 'pasa' });
+  const descarga = a.metodo !== 'HEAD' && contiene(a, palabrasDeDescarga(s));
+  if (descarga && s.reglas.descargas === 'bloquear') return conAnalisis({ que: 'bloquea', pagina: paginas.descargaBloqueada(s.nombre), regla: 'descarga' });
+  const pide = (clase: Clase): Veredicto => ({ que: 'pide', clase, regla: clase, ruta: a.ruta, camino: a.camino, metodo: a.metodo });
+  if (contiene(a, palabrasSensibles(s))) return conAnalisis(pide('sensible'));
+  if (descarga && s.reglas.descargas === 'pedir') return conAnalisis(pide('descarga'));
+  return conAnalisis({ que: 'pasa' });
+}
+
+/** Antes de reenviar (despues del CSRF y antes de `sesiones.de`): el ritmo y despues decidirPeticion. */
+export function antesDeReenviar(s: SistemaGuardado, persona: string, metodo: string, ruta: string, ritmo: Ritmo, cuerpo: Cuerpo | null = null): Veredicto {
+  return porRitmo(s, persona, ritmo) ?? decidirPeticion(s, metodo, ruta, cuerpo).veredicto;
 }
 
 /** ¿La respuesta es una descarga? `Content-Disposition: attachment` (sin importar mayusculas). */
@@ -183,27 +309,34 @@ export function esDescarga(cabeceras: IncomingHttpHeaders): boolean {
   return /^\s*attachment\s*(;|$)/i.test(valor);
 }
 
-/** Con la respuesta del sistema real en la mano (sus cabeceras; el cuerpo aun no se leyo): la regla de descargas. */
-export function alResponder(s: SistemaGuardado, metodo: string, ruta: string, cabeceras: IncomingHttpHeaders): Veredicto {
-  if (metodo.toUpperCase() === 'HEAD' || !esDescarga(cabeceras) || s.reglas.descargas === 'permitir') return { que: 'pasa' };
+/**
+ * Con la respuesta del sistema real en la mano (sus cabeceras; el cuerpo aun no se leyo): la regla de descargas.
+ * `analisis`: el de la peticion (su metodo efectivo y su ruta canonica); sin el, se analiza la ruta sola.
+ */
+export function alResponder(s: SistemaGuardado, metodo: string, ruta: string, cabeceras: IncomingHttpHeaders, analisis?: Analisis): Veredicto {
+  const a = analisis ?? analizar(s, metodo, ruta, null);
+  if (a === 'ruta' || a === 'metodo') return { que: 'bloquea', pagina: paginas.peticionMala(400), regla: a };
+  if (a.metodo === 'HEAD' || !esDescarga(cabeceras) || s.reglas.descargas === 'permitir') return { que: 'pasa' };
   if (s.reglas.descargas === 'bloquear') return { que: 'bloquea', pagina: paginas.descargaBloqueada(s.nombre), regla: 'descarga' };
-  const r = rutaCanonica(ruta);
-  if (r === null) return { que: 'bloquea', pagina: paginas.peticionMala(400), regla: 'ruta' };
-  return { que: 'pide', clase: 'descarga', regla: 'descarga', ruta: r.ruta };
+  return { que: 'pide', clase: 'descarga', regla: 'descarga', ruta: a.ruta, camino: a.camino, metodo: a.metodo };
 }
 
 // ---------- las aprobaciones ----------
 
-/** El motivo que da la espera cuando la persona ya tiene demasiadas aprobaciones pendientes. */
-export const DEMASIADAS = 'demasiadas';
+/** Motivos de la espera que no vienen del agente. */
+export const DEMASIADAS = 'demasiadas'; // la persona ya tiene ESPERAS_POR_PERSONA peticiones esperando
+export const OCUPADA = 'ocupada'; // la puerta ya tiene ESPERAS_TOTALES peticiones esperando, o el tope de bytes
+export const SUSPENDIDA = 'suspendida'; // la puerta quedo sin sincronizar con el agente mientras se esperaba
 
 /**
- * Aprobaciones vigentes (10 min por persona, sistema, metodo, ruta canonica y clase) y las que estan en espera. Dos
- * peticiones iguales a la vez comparten un solo pedido al agente.
+ * Aprobaciones vigentes (10 min por persona, sistema, metodo, ruta canonica y clase), los pedidos en curso al agente
+ * (dos peticiones iguales a la vez comparten uno) y la cuenta de PETICIONES que esperan (por persona y en total).
  */
 export class Aprobaciones {
   private readonly vigentes = new Map<string, number>();
   private readonly enEspera = new Map<string, { persona: string; idSistema: string; promesa: Promise<true | string> }>();
+  private readonly esperando = new Map<string, number>();
+  private totalEsperando = 0;
 
   constructor(private readonly reloj: () => number) {}
 
@@ -222,15 +355,32 @@ export class Aprobaciones {
     return true;
   }
 
-  /**
-   * Pide la aprobacion (o se suma a la que esta en espera). `pedir` habla con el agente; un `true` queda vigente
-   * 10 minutos. Si la persona ya tiene ESPERAS_POR_PERSONA esperas distintas, DEMASIADAS sin preguntar.
-   */
+  /** Una peticion mas que espera: true, o DEMASIADAS / OCUPADA si no cabe. Quien entra debe llamar a `salir`. */
+  entrar(persona: string): true | string {
+    if ((this.esperando.get(persona) ?? 0) >= ESPERAS_POR_PERSONA) return DEMASIADAS;
+    if (this.totalEsperando >= ESPERAS_TOTALES) return OCUPADA;
+    this.esperando.set(persona, (this.esperando.get(persona) ?? 0) + 1);
+    this.totalEsperando++;
+    return true;
+  }
+
+  salir(persona: string): void {
+    const n = (this.esperando.get(persona) ?? 1) - 1;
+    if (n <= 0) this.esperando.delete(persona);
+    else this.esperando.set(persona, n);
+    this.totalEsperando = Math.max(0, this.totalEsperando - 1);
+  }
+
+  /** Peticiones esperando (de una persona, o en total). */
+  enCola(persona?: string): number {
+    return persona === undefined ? this.totalEsperando : (this.esperando.get(persona) ?? 0);
+  }
+
+  /** Pide la aprobacion al agente (o se suma al pedido igual en curso). Un `true` queda vigente 10 minutos. */
   pedir(persona: string, idSistema: string, metodo: string, ruta: string, clase: Clase, pedir: () => Promise<true | string>): Promise<true | string> {
     const k = Aprobaciones.llave(persona, idSistema, metodo, ruta, clase);
     const ya = this.enEspera.get(k);
     if (ya) return ya.promesa;
-    if ([...this.enEspera.values()].filter((e) => e.persona === persona).length >= ESPERAS_POR_PERSONA) return Promise.resolve(DEMASIADAS);
     const promesa = pedir()
       .catch(() => 'sin-autoridad')
       .then((r) => {
@@ -246,7 +396,7 @@ export class Aprobaciones {
     return promesa;
   }
 
-  /** Un corte (de una persona, de un sistema o de ambos) borra sus aprobaciones vigentes y en espera. */
+  /** Un corte (de una persona, de un sistema o de ambos) borra sus aprobaciones vigentes y en curso. */
   olvidar(f: { persona?: string; idSistema?: string }): void {
     const cuadra = (persona: string, idSistema: string): boolean =>
       (f.persona === undefined || persona === f.persona) && (f.idSistema === undefined || idSistema === f.idSistema);
@@ -264,28 +414,94 @@ export class Aprobaciones {
 }
 
 /**
- * Espera una aprobacion hasta `ms` (60 s): true, el motivo, o null si `senal` aborto antes (corte, suspension o la
- * persona se fue). Tras null no se reenvia nada.
+ * Espera una aprobacion hasta `ms` (60 s): true, el motivo, o null si `senal` aborto antes (corte o la persona se
+ * fue). `vigilar` se mira cada VIGILANCIA_MS: si devuelve un motivo, la espera termina con el (la suspension).
  */
-export function esperarAprobacion(promesa: Promise<true | string>, ms: number, senal: AbortSignal): Promise<true | string | null> {
+export function esperarAprobacion(promesa: Promise<true | string>, ms: number, senal: AbortSignal, vigilar?: () => string | null): Promise<true | string | null> {
   if (senal.aborted) return Promise.resolve(null);
   return new Promise((resolver) => {
+    let listo = false;
     const fin = (v: true | string | null): void => {
+      if (listo) return;
+      listo = true;
       clearTimeout(reloj);
+      if (guardia) clearInterval(guardia);
       senal.removeEventListener('abort', alAbortar);
       resolver(senal.aborted ? null : v);
     };
     const alAbortar = (): void => fin(null);
     const reloj = setTimeout(() => fin('sin-respuesta'), ms);
+    const guardia = vigilar
+      ? setInterval(() => {
+          const m = vigilar();
+          if (m !== null) fin(m);
+        }, VIGILANCIA_MS)
+      : null;
     senal.addEventListener('abort', alAbortar, { once: true });
     promesa.then(fin, () => fin('sin-autoridad'));
   });
 }
 
-/** La pagina de una aprobacion que no llego (el motivo de Autoridad.ruta o de la espera). */
-export function paginaDeRuta(motivo: string, nombre: string): Pagina {
+/** Lo que una espera necesita de la puerta (el contexto de servidor.ts lo cumple). */
+export interface ParaAprobar {
+  aprobaciones: Aprobaciones;
+  pedirRuta(persona: string, idSistema: string, metodo: string, ruta: string, clase: Clase): Promise<true | string>;
+  suspendida(nombre: string): Pagina | null;
+  esperaAprobacionMs?: number;
+}
+
+/**
+ * La aprobacion del dueño para (persona, sistema, metodo efectivo, ruta canonica, clase), para HTTP y WebSocket:
+ * vigente, o se pide y se espera (hasta 60 s, contando la peticion para los topes). true, el motivo (del agente,
+ * DEMASIADAS, OCUPADA o SUSPENDIDA), o null si `senal` aborto (un corte o la persona que se fue): tras null no se
+ * reenvia nada.
+ */
+export async function aprobarRuta(
+  ctx: ParaAprobar, persona: string, idSistema: string, v: { metodo: string; ruta: string; clase: Clase }, senal: AbortSignal,
+): Promise<true | string | null> {
+  if (ctx.aprobaciones.vigente(persona, idSistema, v.metodo, v.ruta, v.clase)) return true;
+  const turno = ctx.aprobaciones.entrar(persona);
+  if (turno !== true) return turno;
+  try {
+    const espera = ctx.aprobaciones.pedir(persona, idSistema, v.metodo, v.ruta, v.clase, () => ctx.pedirRuta(persona, idSistema, v.metodo, v.ruta, v.clase));
+    const x = await esperarAprobacion(espera, ctx.esperaAprobacionMs ?? ESPERA_APROBACION_MS, senal, () => (ctx.suspendida('') !== null ? SUSPENDIDA : null));
+    if (x === null || senal.aborted) return null;
+    // la suspension tambien se mira al terminar (pudo empezar entre dos vigilancias)
+    if (x === true && ctx.suspendida('') !== null) return SUSPENDIDA;
+    return x;
+  } finally {
+    ctx.aprobaciones.salir(persona);
+  }
+}
+
+/** La pagina de una aprobacion que no llego (el motivo de aprobarRuta). La suspension da la pagina de la puerta. */
+export function paginaDeRuta(motivo: string, nombre: string, suspendida: (nombre: string) => Pagina | null = () => null): Pagina {
+  if (motivo === SUSPENDIDA) return suspendida(nombre) ?? paginas.sinAutoridad();
   if (motivo === 'boveda') return paginas.bovedaCerrada(nombre);
   if (motivo === DEMASIADAS) return paginas.demasiadoRapido(nombre);
+  if (motivo === OCUPADA) return paginas.puertaOcupada();
   if (motivo === 'rechazada' || motivo === 'sin-respuesta') return paginas.noAprobada(nombre);
   return paginas.sinAutoridad();
+}
+
+/** Bytes de cuerpo retenidos para la inspeccion en toda la puerta. */
+export class Retenido {
+  private usados = 0;
+
+  constructor(readonly tope = TOPE_RETENIDO) {}
+
+  /** Toma `n` bytes del tope; false si no caben (no toma nada). */
+  tomar(n: number): boolean {
+    if (this.usados + n > this.tope) return false;
+    this.usados += n;
+    return true;
+  }
+
+  soltar(n: number): void {
+    this.usados = Math.max(0, this.usados - n);
+  }
+
+  get total(): number {
+    return this.usados;
+  }
 }

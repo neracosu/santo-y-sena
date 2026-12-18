@@ -1,7 +1,13 @@
-// Regla «campo de clave» (plan, Task 9): ¿lleva el cuerpo de una peticion un campo cuyo NOMBRE parece de clave?
-// Solo se miran nombres, nunca valores: un comentario que dice «password» pasa. Los nombres se leen ya decodificados,
-// como los leeria el sistema real: urlencoded (`+` y %XX), multipart (`name=` con o sin comillas y `name*=` de
-// RFC 5987) y JSON (claves a cualquier profundidad, con escapes \uXXXX). Funciones puras, sin estado.
+// Lectura de los campos de un cuerpo para las reglas (plan, Task 9): sus NOMBRES (regla del campo de clave) y los
+// valores de unos pocos campos de control (`_method` y los parametros de enrutamiento de las plantillas, reglas.ts).
+// Se leen como los leeria el sistema real, y ante la duda, de todas las formas posibles (falla cerrada):
+// - el Content-Type se corta en `;`, `,` o espacio (como PHP); con varios valores o uno unido con comas, se prueba
+//   cada candidato; un tipo que no se reconoce se lee con las tres sintaxis, salvo los binarios conocidos;
+// - urlencoded: `+` y %XX, separadores `&` y `;`;
+// - multipart: cada aparicion de `boundary` en el tipo (tambien como subcadena, como PHP), `name=` con o sin
+//   comillas, `name*=` de RFC 5987, cabeceras plegadas, y ademas toda cabecera Content-Disposition suelta;
+// - JSON: claves a cualquier profundidad con sus escapes, tambien en un JSON cortado.
+// Funciones puras, sin estado.
 
 /** Sobre NOMBRES de campo, nunca valores. */
 export const NOMBRE_DE_CLAVE = /pass|pwd|clave|contrase/i;
@@ -9,24 +15,48 @@ export const NOMBRE_DE_CLAVE = /pass|pwd|clave|contrase/i;
 /** Cuanto del cuerpo se inspecciona (lo demas pasa sin mirar: hueco declarado en LEEME). */
 export const TOPE_INSPECCION = 256 * 1024;
 
-export type Formato = 'urlencoded' | 'multipart' | 'json' | 'adivinar' | null;
+/** Largo maximo de un valor que se guarda (los de control son cortos). */
+const TOPE_VALOR = 2048;
 
-/** El tipo de medio, sin parametros y en minusculas ('' si no hay). */
+export type Formato = 'urlencoded' | 'multipart' | 'json' | 'adivinar' | null;
+export type Tipo = string | string[] | undefined;
+
+/** El tipo de medio en minusculas, cortado en `;`, `,` o espacio como lo corta PHP ('' si no hay). */
 export function tipoDeMedio(tipo: string | undefined): string {
-  return (tipo ?? '').split(';', 1)[0]!.trim().toLowerCase();
+  return (tipo ?? '').trim().split(/[;,\s]/, 1)[0]!.toLowerCase();
 }
 
+// binarios conocidos: nadie los lee como formulario ni como JSON
+const BINARIO = /^(application\/(octet-stream|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|pdf|wasm)|image\/|audio\/|video\/|font\/)/;
+
 /**
- * Que formato se inspecciona segun el Content-Type. `adivinar`: sin tipo o text/plain, que muchos sistemas leen
- * igual como formulario o JSON (se prueban los tres). null: no se inspecciona (binarios, XML, octet-stream...).
+ * Que formato se inspecciona segun UN Content-Type. `adivinar`: sin tipo, text/plain o un tipo que no se reconoce
+ * (se prueban las tres sintaxis). null: un binario conocido, que no se inspecciona.
  */
 export function formatoDe(tipo: string | undefined): Formato {
   const m = tipoDeMedio(tipo);
   if (m === 'application/x-www-form-urlencoded') return 'urlencoded';
   if (m === 'multipart/form-data') return 'multipart';
   if (m === 'application/json' || m === 'text/json' || /^application\/[a-z0-9.+-]*\+json$/.test(m)) return 'json';
-  if (m === '' || m === 'text/plain') return 'adivinar';
-  return null;
+  if (BINARIO.test(m)) return null;
+  return 'adivinar';
+}
+
+/** Los valores de Content-Type (uno o varios) y cada trozo de uno unido con comas. Sin cabecera: ['']. */
+export function candidatosDeTipo(tipo: Tipo): string[] {
+  const valores = tipo === undefined ? [] : Array.isArray(tipo) ? tipo : [tipo];
+  if (valores.length === 0) return [''];
+  const c = new Set<string>();
+  for (const v of valores) {
+    c.add(v);
+    for (const p of v.split(',')) c.add(p.trim());
+  }
+  return [...c];
+}
+
+/** ¿Hay que inspeccionar un cuerpo con este Content-Type? Si algun candidato no es un binario conocido. */
+export function seInspecciona(tipo: Tipo): boolean {
+  return candidatosDeTipo(tipo).some((t) => formatoDe(t) !== null);
 }
 
 // %XX a bytes; un % que no forma un par queda tal cual (como hacen PHP y la mayoria)
@@ -56,32 +86,48 @@ export function decodificarPorciento(s: string): string {
 
 const esClave = (nombre: string): boolean => NOMBRE_DE_CLAVE.test(nombre);
 
-// cada nombre en su forma cruda y decodificada (una y dos veces): el sistema real puede decodificar de mas
-function algunaForma(nombre: string): boolean {
-  if (esClave(nombre)) return true;
-  const una = decodificarPorciento(nombre);
-  return esClave(una) || esClave(decodificarPorciento(una));
+/** ¿Algun nombre es de clave? Cada uno crudo, decodificado y decodificado dos veces (el sistema puede decodificar de mas). */
+export function hayNombreDeClave(nombres: string[]): boolean {
+  return nombres.some((n) => {
+    if (esClave(n)) return true;
+    const una = decodificarPorciento(n);
+    return esClave(una) || esClave(decodificarPorciento(una));
+  });
 }
 
-/** Nombres de un cuerpo urlencoded (`&` y tambien `;`, que algunos servidores aceptan). */
-export function nombresUrlencoded(texto: string, soloConIgual = false): string[] {
-  const sal: string[] = [];
+/** Un campo con su valor decodificado; `valor` null: no es un texto (un archivo, un objeto JSON, uno sin valor leido). */
+export type Par = { nombre: string; valor: string | null };
+
+/** Lo leido de un cuerpo: todos los nombres (crudos) y los pares nombre/valor ya decodificados. */
+export interface Campos {
+  nombres: string[];
+  pares: Par[];
+}
+
+const recortar = (v: string): string => (v.length > TOPE_VALOR ? v.slice(0, TOPE_VALOR) : v);
+
+/** Pares de un texto urlencoded (`&` y tambien `;`); `soloConIgual`: se saltan los que no traen `=`. */
+export function leerUrlencoded(texto: string, soloConIgual = false): Campos {
+  const c: Campos = { nombres: [], pares: [] };
   for (const par of texto.split(/[&;]/)) {
     if (par === '') continue;
     const i = par.indexOf('=');
     if (i < 0 && soloConIgual) continue;
-    sal.push((i < 0 ? par : par.slice(0, i)).replace(/\+/g, ' '));
+    const nombre = (i < 0 ? par : par.slice(0, i)).replace(/\+/g, ' ');
+    c.nombres.push(nombre);
+    c.pares.push({ nombre: decodificarPorciento(nombre), valor: i < 0 ? '' : recortar(decodificarPorciento(par.slice(i + 1).replace(/\+/g, ' '))) });
   }
-  return sal;
+  return c;
 }
 
-function urlencodedConClave(texto: string, soloConIgual = false): boolean {
-  return nombresUrlencoded(texto, soloConIgual).some(algunaForma);
+/** Nombres de un cuerpo urlencoded (crudos, con `+` como espacio). */
+export function nombresUrlencoded(texto: string, soloConIgual = false): string[] {
+  return leerUrlencoded(texto, soloConIgual).nombres;
 }
 
-// parametros `name` y `name*` de una cabecera Content-Disposition (todas sus apariciones)
-function nombresDeDisposicion(valor: string): string[] {
-  const sal: string[] = [];
+// parametros `name` y `name*` de una cabecera Content-Disposition (todas sus apariciones), y si trae `filename`
+function disposicion(valor: string): { nombres: string[]; archivo: boolean } {
+  const nombres: string[] = [];
   const re = /(?:^|;)\s*(name\*?)\s*=\s*("(?:[^"\\]|\\.)*"?|[^;]*)/gi;
   for (let m = re.exec(valor); m !== null; m = re.exec(valor)) {
     let v = m[2]!.trim();
@@ -91,51 +137,109 @@ function nombresDeDisposicion(valor: string): string[] {
       const partes = v.split("'");
       v = partes.length >= 3 ? partes.slice(2).join("'") : v;
     }
-    sal.push(v);
+    // los nombres van en UTF-8 dentro del cuerpo (leido como latin1): se releen asi
+    const u = Buffer.from(v, 'latin1').toString('utf8');
+    nombres.push(u.includes('\ufffd') ? v : u);
   }
-  return sal;
+  return { nombres, archivo: /(?:^|;)\s*filename\*?\s*=/i.test(valor) };
 }
 
-/** Nombres de los campos de un multipart/form-data (sin frontera, se miran todas las cabeceras de parte). */
-export function nombresMultipart(cuerpo: Buffer, tipo: string | undefined): string[] {
-  const texto = cuerpo.toString('latin1');
-  const m = /;\s*boundary\s*=\s*("([^"]*)"|[^;\s]+)/i.exec(tipo ?? '');
-  const frontera = m ? (m[2] ?? m[1]!) : null;
-  const sal: string[] = [];
-  const deCabeceras = (bloque: string): void => {
-    // se despliegan las lineas continuadas (obs-fold)
-    for (const linea of bloque.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
-      const d = /^\s*content-disposition\s*:(.*)$/i.exec(linea);
-      if (d) sal.push(...nombresDeDisposicion(d[1]!));
+const desplegar = (t: string): string => t.replace(/\r?\n[ \t]+/g, ' ');
+
+/**
+ * Las fronteras posibles de un multipart en estos Content-Type: cada aparicion de `boundary` (tambien dentro de otra
+ * palabra, como `xboundary`, porque PHP toma la primera subcadena) hasta el `=` siguiente, entre comillas o hasta
+ * `,`/`;` (y tambien hasta un espacio).
+ */
+export function fronteras(tipo: Tipo): string[] {
+  const sal = new Set<string>();
+  for (const v of candidatosDeTipo(tipo)) {
+    const minus = v.toLowerCase();
+    for (let i = minus.indexOf('boundary'); i >= 0; i = minus.indexOf('boundary', i + 1)) {
+      const j = v.indexOf('=', i + 8);
+      if (j < 0) break;
+      const resto = v.slice(j + 1);
+      for (const r of [resto, resto.replace(/^\s+/, '')]) {
+        if (r.startsWith('"')) {
+          const k = r.indexOf('"', 1);
+          sal.add(k < 0 ? r.slice(1) : r.slice(1, k));
+        }
+        sal.add(r.split(/[,;]/, 1)[0]!); // como PHP
+        sal.add(r.split(';', 1)[0]!.trim()); // como los que solo cortan en `;`
+        sal.add(r.split(/[,;\s]/, 1)[0]!);
+      }
     }
-  };
-  if (frontera !== null && frontera !== '') {
+  }
+  sal.delete('');
+  return [...sal];
+}
+
+/** Campos de un multipart/form-data: las partes de cada frontera posible y toda cabecera de parte suelta. */
+export function leerMultipart(cuerpo: Buffer, tipo: Tipo): Campos {
+  const texto = cuerpo.toString('latin1');
+  const c: Campos = { nombres: [], pares: [] };
+  for (const frontera of fronteras(tipo)) {
     const partes = texto.split(`--${frontera}`);
     for (const p of partes.slice(1)) {
       const sinSalto = p.replace(/^\r?\n/, '');
       const fin = /\r?\n\r?\n/.exec(sinSalto);
-      deCabeceras(fin ? sinSalto.slice(0, fin.index) : sinSalto);
+      const cabeceras = desplegar(fin ? sinSalto.slice(0, fin.index) : sinSalto);
+      const valor = fin ? sinSalto.slice(fin.index + fin[0].length).replace(/\r?\n$/, '') : null;
+      for (const linea of cabeceras.split(/\r?\n/)) {
+        const d = /^\s*content-disposition\s*:(.*)$/i.exec(linea);
+        if (!d) continue;
+        const { nombres, archivo } = disposicion(d[1]!);
+        for (const n of nombres) {
+          c.nombres.push(n);
+          const texto = valor === null || archivo ? null : Buffer.from(valor, 'latin1').toString('utf8');
+          c.pares.push({ nombre: n, valor: texto === null ? null : recortar(texto) });
+        }
+      }
     }
   }
-  // ademas, cualquier cabecera de parte suelta (frontera mal declarada, o una que el sistema lea distinto)
-  for (const d of texto.matchAll(/(?:^|\n)[ \t]*content-disposition[ \t]*:([^\r\n]*)/gi)) sal.push(...nombresDeDisposicion(d[1]!));
-  // los nombres van en UTF-8 dentro del cuerpo: se releen asi
-  return sal.map((n) => {
-    const u = Buffer.from(n, 'latin1').toString('utf8');
-    return u.includes('\ufffd') ? n : u;
-  });
+  // cualquier cabecera de parte suelta (frontera mal declarada, o una que el sistema lea distinto), ya desplegada
+  for (const d of desplegar(texto).matchAll(/(?:^|\n)[ \t]*content-disposition[ \t]*:([^\r\n]*)/gi)) {
+    c.nombres.push(...disposicion(d[1]!).nombres);
+  }
+  return c;
 }
 
-function multipartConClave(cuerpo: Buffer, tipo: string | undefined): boolean {
-  return nombresMultipart(cuerpo, tipo).some(algunaForma);
+/** Nombres de los campos de un multipart/form-data. */
+export function nombresMultipart(cuerpo: Buffer, tipo: Tipo): string[] {
+  return leerMultipart(cuerpo, tipo).nombres;
+}
+
+// lee una cadena JSON que empieza en `i` (en la comilla); devuelve su valor y donde termina, o null si no cierra
+function cadenaJson(texto: string, i: number): { valor: string; fin: number } | null {
+  const n = texto.length;
+  let j = i + 1;
+  let valor = '';
+  while (j < n) {
+    const c = texto[j]!;
+    if (c === '"') return { valor, fin: j };
+    if (c === '\\' && j + 1 < n) {
+      const e = texto[j + 1]!;
+      if (e === 'u' && /^[0-9a-fA-F]{4}$/.test(texto.slice(j + 2, j + 6))) {
+        valor += String.fromCharCode(parseInt(texto.slice(j + 2, j + 6), 16));
+        j += 6;
+        continue;
+      }
+      valor += ({ n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' } as Record<string, string>)[e] ?? e;
+      j += 2;
+      continue;
+    }
+    valor += c;
+    j++;
+  }
+  return null;
 }
 
 /**
- * Claves de objeto de un JSON, a cualquier profundidad, con sus escapes ya resueltos. Lector tolerante: sirve con
- * un JSON cortado (los primeros 256 KiB de uno mayor); una cadena seguida de `:` es una clave.
+ * Pares clave/valor de un JSON, a cualquier profundidad, con sus escapes resueltos. Lector tolerante: sirve con un
+ * JSON cortado; una cadena seguida de `:` es una clave, y su valor es la cadena que sigue (null si no es una cadena).
  */
-export function clavesJson(texto: string): string[] {
-  const sal: string[] = [];
+export function paresJson(texto: string): Par[] {
+  const sal: Par[] = [];
   const n = texto.length;
   let i = 0;
   while (i < n) {
@@ -143,74 +247,66 @@ export function clavesJson(texto: string): string[] {
       i++;
       continue;
     }
-    let j = i + 1;
-    let valor = '';
-    let cerrada = false;
-    while (j < n) {
-      const c = texto[j]!;
-      if (c === '"') {
-        cerrada = true;
-        break;
-      }
-      if (c === '\\' && j + 1 < n) {
-        const e = texto[j + 1]!;
-        if (e === 'u' && /^[0-9a-fA-F]{4}$/.test(texto.slice(j + 2, j + 6))) {
-          valor += String.fromCharCode(parseInt(texto.slice(j + 2, j + 6), 16));
-          j += 6;
-          continue;
-        }
-        valor += ({ n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' } as Record<string, string>)[e] ?? e;
-        j += 2;
-        continue;
-      }
-      valor += c;
-      j++;
-    }
-    if (!cerrada) break;
-    let k = j + 1;
+    const cad = cadenaJson(texto, i);
+    if (cad === null) break;
+    let k = cad.fin + 1;
     while (k < n && /\s/.test(texto[k]!)) k++;
-    if (texto[k] === ':') sal.push(valor);
-    i = j + 1;
+    if (texto[k] === ':') {
+      let v = k + 1;
+      while (v < n && /\s/.test(texto[v]!)) v++;
+      const val = texto[v] === '"' ? cadenaJson(texto, v) : null;
+      sal.push({ nombre: cad.valor, valor: val === null ? null : recortar(val.valor) });
+    }
+    i = cad.fin + 1;
   }
   return sal;
 }
 
-function jsonConClave(texto: string): boolean {
-  return clavesJson(texto).some(algunaForma);
+/** Claves de un JSON (ver paresJson). */
+export function clavesJson(texto: string): string[] {
+  return paresJson(texto).map((p) => p.nombre);
+}
+
+function sumar(a: Campos, b: Campos): void {
+  a.nombres.push(...b.nombres);
+  a.pares.push(...b.pares);
 }
 
 /**
- * ¿Lleva el cuerpo (sus primeros bytes, hasta TOPE_INSPECCION) un campo con nombre de clave? urlencoded, multipart y
- * JSON segun el Content-Type (sin importar mayusculas ni parametros como charset); sin tipo o con text/plain se
- * prueban los tres. Otros tipos (octet-stream, imagenes, XML...) no se inspeccionan: false.
+ * Todos los campos de los primeros bytes de un cuerpo (hasta TOPE_INSPECCION), leidos con cada formato que pueda
+ * aplicar segun los candidatos de su Content-Type. Sin formato (binarios conocidos): vacio.
  */
-export function campoDeClaveEn(tipo: string | undefined, primeros: Buffer): boolean {
+export function leerCampos(tipo: Tipo, primeros: Buffer): Campos {
   const cuerpo = primeros.length > TOPE_INSPECCION ? primeros.subarray(0, TOPE_INSPECCION) : primeros;
-  const formato = formatoDe(tipo);
-  if (formato === null) return false;
+  const formatos = new Set(candidatosDeTipo(tipo).map(formatoDe));
+  const c: Campos = { nombres: [], pares: [] };
   const texto = cuerpo.toString('utf8').replace(/^\ufeff/, '');
-  switch (formato) {
-    case 'urlencoded':
-      return urlencodedConClave(texto);
-    case 'multipart':
-      return multipartConClave(cuerpo, tipo);
-    case 'json':
-      return jsonConClave(texto);
-    case 'adivinar': {
-      // sin tipo declarado el sistema puede leerlo de cualquier forma: se prueban todas las que apliquen. Un texto
-      // libre no es un formulario: en urlencoded cuentan solo los pares con `=` (un texto que dice «password» pasa)
-      const inicio = texto.trimStart();
-      if ((inicio.startsWith('{') || inicio.startsWith('[')) && jsonConClave(texto)) return true;
-      if (inicio.startsWith('--') && multipartConClave(cuerpo, tipo)) return true;
-      return urlencodedConClave(texto, true);
-    }
+  if (formatos.has('urlencoded')) sumar(c, leerUrlencoded(texto));
+  if (formatos.has('multipart') || formatos.has('adivinar')) sumar(c, leerMultipart(cuerpo, tipo));
+  if (formatos.has('json') || formatos.has('adivinar')) {
+    const p = paresJson(texto);
+    sumar(c, { nombres: p.map((x) => x.nombre), pares: p });
   }
+  // un texto libre no es un formulario: en urlencoded adivinado cuentan solo los pares con `=`
+  if (formatos.has('adivinar') && !formatos.has('urlencoded')) sumar(c, leerUrlencoded(texto, true));
+  return c;
+}
+
+/**
+ * ¿Lleva el cuerpo (sus primeros bytes, hasta TOPE_INSPECCION) un campo con nombre de clave? Con cada formato que
+ * pueda aplicar (ver leerCampos). Los binarios conocidos no se inspeccionan: false.
+ */
+export function campoDeClaveEn(tipo: Tipo, primeros: Buffer): boolean {
+  return hayNombreDeClave(leerCampos(tipo, primeros).nombres);
+}
+
+/** La consulta de una ruta (sin `?` ni fragmento), o ''. */
+export function consultaDe(ruta: string): string {
+  const q = ruta.indexOf('?');
+  return q < 0 ? '' : ruta.slice(q + 1).split('#', 1)[0]!;
 }
 
 /** ¿Algun parametro de la consulta tiene nombre de clave? (`?password=...` tambien lo acepta mas de un sistema) */
 export function consultaConClave(ruta: string): boolean {
-  const q = ruta.indexOf('?');
-  if (q < 0) return false;
-  const consulta = ruta.slice(q + 1).split('#', 1)[0]!;
-  return urlencodedConClave(consulta);
+  return hayNombreDeClave(leerUrlencoded(consultaDe(ruta)).nombres);
 }
