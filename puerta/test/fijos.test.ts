@@ -236,9 +236,15 @@ describe('panelClasico: el resto de rutas', () => {
     expect(await mala.text()).toContain('incorrectos');
     const buena = await post('secreta');
     expect(buena.status).toBe(302);
-    expect(buena.headers.get('location')).toBe('/');
     const cookie = buena.headers.getSetCookie()[0]!;
     expect(cookie).toMatch(/^sesion=ok-[0-9a-f]{24}; HttpOnly; Path=\/; SameSite=Lax$/);
+    const valor = cookie.split(';')[0]!.slice('sesion='.length);
+    // pasa por la API, que pone la misma cookie en su origen, y vuelve a /
+    expect(buena.headers.get('location')).toBe(`${a.urlApi}/api/marcar?s=${valor}`);
+    const marcar = await fetch(buena.headers.get('location')!, { redirect: 'manual' });
+    expect(marcar.status).toBe(302);
+    expect(marcar.headers.get('location')).toBe(`${a.url}/`);
+    expect(marcar.headers.getSetCookie()[0]).toBe(cookie);
     expect((await fetch(`${a.urlApi}/api/datos`, { headers: { cookie: cookie.split(';')[0]! } })).status).toBe(200);
   });
   it('sin la opcion, GET /entrar sigue poniendo la cookie sin pedir nada', async () => {

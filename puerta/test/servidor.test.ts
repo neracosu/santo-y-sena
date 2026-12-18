@@ -713,9 +713,12 @@ describe('servidor: salto entre hermanos (appDeUnaPagina)', () => {
       await r.body.dump();
       const linea = String(r.headers['set-cookie']).split(';')[0]!;
       const [name, value] = linea.split('=') as [string, string];
+      // la entrada pasa por la API (otro puerto), que pone la misma cookie: queda atada a los dos puertos
+      const loc = r.headers.location;
+      const puertos = [new URL(base).port, ...(typeof loc === 'string' && /^https?:/.test(loc) ? [new URL(loc).port] : [])];
       return {
         ok: true,
-        cookies: [{ name, value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false }],
+        cookies: [{ name, value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, puertos }],
         ua: 'UA-prueba',
         llegada: `${base}/`,
         receta: null,

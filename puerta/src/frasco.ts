@@ -10,6 +10,7 @@ export interface CookieExportada {
   httpOnly: boolean;
   secure: boolean;
   sameSite?: string;
+  puertos?: string[]; // puertos de los origenes que se vieron poner esta cookie; sin esto, el de la llegada
 }
 
 // Nombre del pase propio de la puerta: jamas entra, sale ni se reenvia desde el frasco.
@@ -17,44 +18,71 @@ const PASE = '__Host-sys-pase';
 
 const CAPITAL: Record<string, string> = { lax: 'Lax', strict: 'Strict', none: 'None' };
 
-// Rechaza lo que inyectaria pares o atributos al reenviar (; , espacios, controles).
+// Rechaza lo que inyectaria pares o atributos al reenviar. El nombre es un token (sin ; , espacios ni
+// controles); en el valor bastan ; y controles: comas y espacios son legitimos y no parten la cabecera Cookie.
 const PELIGRO = /[;,\s\x00-\x1F\x7F]/;
+const PELIGRO_VALOR = /[;\x00-\x1F\x7F]/;
 function valida(x: CookieExportada): boolean {
   const path = x.path || '/';
   return (
     x.name !== '' &&
     !PELIGRO.test(x.name) &&
-    !PELIGRO.test(x.value) &&
+    !PELIGRO_VALOR.test(x.value) &&
     path.startsWith('/') &&
     !/[;\x00-\x1F\x7F]/.test(path)
   );
 }
 
+// Puerto efectivo de una URL (443 u 80 si no lo dice).
+export function puertoDe(url: string): string {
+  const u = new URL(url);
+  return u.port !== '' ? u.port : u.protocol === 'https:' || u.protocol === 'wss:' ? '443' : '80';
+}
+
 // Frasco: todas las cookies del sistema real de UNA sesion, solo en memoria.
 // Regla central: una cookie HttpOnly del sistema real nunca llega al navegador.
+// Cada cookie queda atada al puerto del origen que la puso (un almacen por puerto): los navegadores no
+// distinguen puertos, la puerta si, para que la sesion de host:2083 nunca viaje a host:443.
 export class Frasco {
-  private jar = this.nuevo();
+  private readonly jars = new Map<string, CookieJar>();
 
-  private nuevo(): CookieJar {
-    return new CookieJar(undefined, { rejectPublicSuffixes: true, looseMode: true });
+  private jar(puerto: string): CookieJar {
+    let j = this.jars.get(puerto);
+    if (!j) this.jars.set(puerto, (j = new CookieJar(undefined, { rejectPublicSuffixes: true, looseMode: true })));
+    return j;
   }
 
   private aplican(urlReal: string): Cookie[] {
-    return this.jar.getCookiesSync(urlReal).filter((c) => c.key !== PASE);
+    const j = this.jars.get(puertoDe(urlReal));
+    return j ? j.getCookiesSync(urlReal).filter((c) => c.key !== PASE) : [];
+  }
+
+  private todas(): Cookie[] {
+    return [...this.jars.values()].flatMap((j) => j.serializeSync().cookies.map((c) => Cookie.fromJSON(c)).filter((c): c is Cookie => c !== null));
   }
 
   guardar(setCookie: string[], urlReal: string): void {
+    const j = this.jar(puertoDe(urlReal));
     for (const linea of setCookie) {
       const c = Cookie.parse(linea, { loose: true });
       if (!c || !c.key || c.key === PASE) continue;
-      this.jar.setCookieSync(c, urlReal, { ignoreError: true });
+      j.setCookieSync(c, urlReal, { ignoreError: true });
     }
   }
 
-  importar(cookies: CookieExportada[]): void {
+  // `llegada`: la pagina a la que llego la entrada; da el puerto de las cookies sin `puertos`.
+  importar(cookies: CookieExportada[], llegada: string): void {
+    const porDefecto = puertoDe(llegada);
     for (const x of cookies) {
       if (x.name === PASE || !valida(x)) continue;
       const host = x.domain.replace(/^\./, '');
+      const puertos = x.puertos && x.puertos.length > 0 ? x.puertos.filter((p) => /^\d{1,5}$/.test(p)) : [porDefecto];
+      for (const puerto of puertos) this.importarUna(x, host, puerto);
+    }
+  }
+
+  private importarUna(x: CookieExportada, host: string, puerto: string): void {
+    {
       const c = new Cookie({
         key: x.name,
         value: x.value,
@@ -66,7 +94,7 @@ export class Frasco {
         expires: x.expires > 0 ? new Date(x.expires * 1000) : 'Infinity',
         sameSite: x.sameSite ? x.sameSite.toLowerCase() : undefined,
       });
-      this.jar.setCookieSync(c, `https://${host}${c.path}`, { ignoreError: true });
+      this.jar(puerto).setCookieSync(c, `https://${host}${c.path}`, { ignoreError: true });
     }
   }
 
@@ -108,7 +136,7 @@ export class Frasco {
       const copia = actual.clone();
       if (!copia) continue;
       copia.value = valor;
-      this.jar.setCookieSync(copia, urlReal, { ignoreError: true });
+      this.jar(puertoDe(urlReal)).setCookieSync(copia, urlReal, { ignoreError: true });
     }
   }
 
@@ -117,9 +145,7 @@ export class Frasco {
   // Borrar se define por la vigencia vencida (Max-Age<=0 o Expires pasado), no por el valor.
   perdioSesion(setCookie: string[]): boolean {
     const ahora = Date.now();
-    const httpOnly = new Set(
-      this.jar.serializeSync().cookies.filter((c) => c.httpOnly).map((c) => c.key),
-    );
+    const httpOnly = new Set(this.todas().filter((c) => c.httpOnly).map((c) => c.key));
     for (const linea of setCookie) {
       const c = Cookie.parse(linea, { loose: true });
       if (!c || !httpOnly.has(c.key)) continue;
@@ -132,7 +158,15 @@ export class Frasco {
     return false;
   }
 
+  // Valores de las cookies HttpOnly (de 16 o mas caracteres) de todos los puertos: los que se tachan de
+  // los cuerpos que van a la persona. Los mas cortos darian falsos positivos en cualquier texto.
+  secretos(): string[] {
+    const ahora = new Date();
+    return [...new Set(this.todas().filter((c) => c.httpOnly && c.value.length >= 16 && c.TTL(ahora.getTime()) > 0).map((c) => c.value))];
+  }
+
   vaciar(): void {
-    this.jar.removeAllCookiesSync();
+    for (const j of this.jars.values()) j.removeAllCookiesSync();
+    this.jars.clear();
   }
 }

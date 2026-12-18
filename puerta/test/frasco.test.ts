@@ -66,15 +66,16 @@ describe('Frasco', () => {
   it('el pase nunca se guarda ni sale, venga de donde venga', () => {
     const f = new Frasco();
     f.guardar(['__Host-sys-pase=malo; Path=/'], URL_PANEL);
-    f.importar([exp({ name: '__Host-sys-pase', value: 'peor' })]);
+    f.importar([exp({ name: '__Host-sys-pase', value: 'peor' })], URL_PANEL);
     expect(f.cabecera(URL_PANEL)).toBe('');
     expect(f.paraNavegador(URL_PANEL)).toEqual([]);
   });
 
-  it('Domain=.cliente.com puesta por panel viaja a api; sin Domain no', () => {
+  it('Domain=.cliente.com puesta por panel viaja a api (en el mismo puerto); sin Domain no', () => {
     const f = new Frasco();
     f.guardar(['amplia=1; Domain=.cliente.com; Path=/', 'local=2; Path=/'], URL_PANEL);
-    expect(f.cabecera(URL_API)).toBe('amplia=1');
+    expect(f.cabecera('https://api.cliente.com:2083/v1')).toBe('amplia=1');
+    expect(f.cabecera(URL_API)).toBe('');
     expect(f.cabecera(URL_PANEL)).toContain('local=2');
   });
 
@@ -83,7 +84,7 @@ describe('Frasco', () => {
     f.importar([
       exp({ name: 'vieja', value: '1', expires: Math.floor(Date.now() / 1000) - 100 }),
       exp({ name: 'viva', value: '2', expires: Math.floor(Date.now() / 1000) + 1000 }),
-    ]);
+    ], URL_PANEL);
     expect(f.cabecera(URL_PANEL)).toBe('viva=2');
   });
 
@@ -99,7 +100,7 @@ describe('Frasco', () => {
     f.importar([
       exp({ name: 'sid', value: 's', domain: '.cliente.com', httpOnly: true }),
       exp({ name: 'tema', value: 'oscuro', domain: '.cliente.com' }),
-    ]);
+    ], URL_API);
     expect(f.cabecera(URL_API)).toBe('sid=s; tema=oscuro');
     const sal = f.paraNavegador(URL_API);
     expect(sal).toHaveLength(1);
@@ -109,7 +110,7 @@ describe('Frasco', () => {
 
   it('perdioSesion: true si borran una HttpOnly importada', () => {
     const f = new Frasco();
-    f.importar([exp({ name: 'sid', value: 's', httpOnly: true })]);
+    f.importar([exp({ name: 'sid', value: 's', httpOnly: true })], URL_PANEL);
     expect(f.perdioSesion(['sid=; Max-Age=0; Path=/'])).toBe(true);
     expect(f.perdioSesion(['sid=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/'])).toBe(true);
   });
@@ -119,7 +120,7 @@ describe('Frasco', () => {
     f.importar([
       exp({ name: 'sid', value: 's', httpOnly: true }),
       exp({ name: 'tema', value: 't' }),
-    ]);
+    ], URL_PANEL);
     expect(f.perdioSesion(['sid=nuevo; Path=/'])).toBe(false);
     expect(f.perdioSesion(['tema=; Max-Age=0'])).toBe(false);
     expect(f.perdioSesion(['otra=; Max-Age=0'])).toBe(false);
@@ -135,7 +136,7 @@ describe('Frasco', () => {
 
   it('perdioSesion: sid=deleted con fecha vencida cuenta como borrado', () => {
     const f = new Frasco();
-    f.importar([exp({ name: 'sid', value: 's', httpOnly: true })]);
+    f.importar([exp({ name: 'sid', value: 's', httpOnly: true })], URL_PANEL);
     expect(
       f.perdioSesion(['sid=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/; HttpOnly']),
     ).toBe(true);
@@ -145,17 +146,56 @@ describe('Frasco', () => {
     const f = new Frasco();
     f.importar([
       exp({ name: 'a', value: '1; sid=inj' }),
-      exp({ name: 'b', value: 'x y' }),
       exp({ name: 'c d', value: '1' }),
       exp({ name: 'e;f', value: '1' }),
-      exp({ name: 'g', value: 'a,b' }),
       exp({ name: 'h', value: 'a\r\nb' }),
+      exp({ name: 'h2', value: 'a\tb' }),
       exp({ name: 'i', value: '1', path: 'sin-barra' }),
       exp({ name: 'j', value: '1', path: '/a; Domain=x' }),
       exp({ name: 'k', value: 'bueno' }),
-    ]);
+    ], URL_PANEL);
     expect(f.cabecera(URL_PANEL)).toBe('k=bueno');
     expect(f.paraNavegador(URL_PANEL)).toHaveLength(1);
+  });
+
+  it('importar acepta comas y espacios en el valor (solo ; y controles se rechazan)', () => {
+    const f = new Frasco();
+    f.importar([exp({ name: 'b', value: 'x y', httpOnly: true }), exp({ name: 'g', value: 'a,b' })], URL_PANEL);
+    expect(f.cabecera(URL_PANEL)).toBe('b=x y; g=a,b');
+  });
+
+  it('una cookie queda atada al puerto del origen que la puso: la de :2083 no va a :443 ni al reves', () => {
+    const f = new Frasco();
+    f.guardar(['cpsession=s2083; Path=/; HttpOnly; Secure'], 'https://panel.cliente.com:2083/login');
+    f.guardar(['web=s443; Path=/; HttpOnly; Secure'], 'https://panel.cliente.com/');
+    expect(f.cabecera('https://panel.cliente.com:2083/x')).toBe('cpsession=s2083');
+    expect(f.cabecera('https://panel.cliente.com/x')).toBe('web=s443');
+    expect(f.cabecera('https://panel.cliente.com:443/x')).toBe('web=s443');
+    // tambien con Domain: otro host del dominio, mismo puerto si; otro puerto no
+    f.guardar(['amplia=1; Domain=.cliente.com; Path=/'], 'https://panel.cliente.com:2083/');
+    expect(f.cabecera('https://api.cliente.com:2083/')).toBe('amplia=1');
+    expect(f.cabecera('https://api.cliente.com/')).toBe('');
+  });
+
+  it('importar ata al puerto de la llegada, o a los puertos que se vieron poner la cookie', () => {
+    const f = new Frasco();
+    f.importar([
+      exp({ name: 'sid', value: 's', httpOnly: true }),
+      exp({ name: 'dos', value: 'd', puertos: ['2083', '443'] }),
+    ], 'https://panel.cliente.com:2083/sess1/inicio');
+    expect(f.cabecera('https://panel.cliente.com:2083/')).toBe('sid=s; dos=d');
+    expect(f.cabecera('https://panel.cliente.com/')).toBe('dos=d');
+    expect(f.perdioSesion(['sid=; Max-Age=0'])).toBe(true);
+    f.vaciar();
+    expect(f.cabecera('https://panel.cliente.com:2083/')).toBe('');
+    expect(f.cabecera('https://panel.cliente.com/')).toBe('');
+  });
+
+  it('secretos: los valores HttpOnly de 16 o mas caracteres, de todos los puertos', () => {
+    const f = new Frasco();
+    f.guardar(['a=0123456789abcdef; HttpOnly; Path=/', 'corta=123; HttpOnly; Path=/', 'legible=0123456789abcdefXYZ; Path=/'], 'https://panel.cliente.com:2083/');
+    f.guardar(['b=fedcba9876543210ff; HttpOnly; Path=/'], 'https://panel.cliente.com/');
+    expect(f.secretos().sort()).toEqual(['0123456789abcdef', 'fedcba9876543210ff']);
   });
 
   it('paraNavegador: HttpOnly y legible con el mismo nombre en rutas distintas emite solo la legible', () => {

@@ -154,7 +154,7 @@ export class Sesiones {
     c.rechazos = 0;
     c.noAntesDe = 0;
     const frasco = new Frasco();
-    frasco.importar(r.cookies);
+    frasco.importar(r.cookies, r.llegada);
     if (r.receta) c.receta = r.receta;
     const sesion: Sesion = { frasco, ua: r.ua, llegada: r.llegada, entrada: r.entrada ?? c.sesion?.entrada ?? sinConsulta(s.inicio) };
     c.sesion = sesion;

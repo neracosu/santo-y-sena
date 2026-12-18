@@ -37,6 +37,14 @@ describe('repetir (receta)', () => {
     expect(panel.vistos.map((v) => `${v.metodo} ${v.ruta.replace(/sess\d+/, 'sess')}`)).toEqual(['GET /', 'POST /login', 'GET /sess/inicio']);
   });
 
+  it('cada cookie lleva el puerto del origen que la puso (el frasco la ata a el)', async () => {
+    panel = await panelClasico();
+    const r = await repetir(recetaDe(panel.url), buena, sistema(panel.url));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.cookies.find((c) => c.name === 'sesion')?.puertos).toEqual([new URL(panel.url).port]);
+  });
+
   it('con la clave mala es rechazada', async () => {
     panel = await panelClasico();
     expect(await repetir(recetaDe(panel.url), { usuario: USUARIO, clave: 'mala' }, sistema(panel.url))).toEqual({ ok: false, motivo: 'rechazada' });

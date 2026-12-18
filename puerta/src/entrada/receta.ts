@@ -1,6 +1,6 @@
 import { CookieJar } from 'tough-cookie';
 import { request } from 'undici';
-import type { CookieExportada } from '../frasco.js';
+import { puertoDe, type CookieExportada } from '../frasco.js';
 import { hostPermitido } from '../origenes.js';
 import { salidaPara } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
@@ -56,9 +56,11 @@ function ocultosDe(html: string, campos: Receta['campos']): Array<[string, strin
   return null;
 }
 
-function exportar(jar: CookieJar): CookieExportada[] {
+// `vistas`: nombre=valor -> puertos de los origenes que pusieron la cookie (el frasco la ata a ellos)
+function exportar(jar: CookieJar, vistas: Map<string, Set<string>>): CookieExportada[] {
   return jar.serializeSync().cookies.flatMap((c) => {
     if (!c.key || !c.domain) return [];
+    const puertos = vistas.get(`${c.key}=${String(c.value ?? '')}`);
     const exp = typeof c.expires === 'string' && c.expires !== 'Infinity' ? Date.parse(c.expires) : NaN;
     return [{
       name: c.key,
@@ -69,6 +71,7 @@ function exportar(jar: CookieJar): CookieExportada[] {
       httpOnly: !!c.httpOnly,
       secure: !!c.secure,
       ...(c.sameSite ? { sameSite: String(c.sameSite) } : {}),
+      ...(puertos ? { puertos: [...puertos] } : {}),
     }];
   });
 }
@@ -80,6 +83,7 @@ const firmaHttpOnly = (jar: CookieJar): Set<string> =>
 export async function repetir(r: Receta, c: Clave, s: Sistema, ua: string = UA_POR_DEFECTO): Promise<ResultadoEntrada> {
   const dispatcher = salidaPara(s);
   const jar = new CookieJar(undefined, { rejectPublicSuffixes: true, looseMode: true });
+  const vistas = new Map<string, Set<string>>();
   const signal = AbortSignal.timeout(TOPE_MS);
   const verificar = (u: URL): void => {
     if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !hostPermitido(s, u.hostname)) throw new Rechazo();
@@ -105,7 +109,14 @@ export async function repetir(r: Receta, c: Clave, s: Sistema, ua: string = UA_P
         ...(m === 'POST' && datos !== undefined ? { body: datos } : {}),
       });
       const sc = res.headers['set-cookie'];
-      for (const linea of Array.isArray(sc) ? sc : sc ? [sc] : []) jar.setCookieSync(linea, url.href, { ignoreError: true });
+      for (const linea of Array.isArray(sc) ? sc : sc ? [sc] : []) {
+        const puesta = jar.setCookieSync(linea, url.href, { ignoreError: true });
+        if (!puesta) continue;
+        const k = `${puesta.key}=${puesta.value}`;
+        let v = vistas.get(k);
+        if (!v) vistas.set(k, (v = new Set()));
+        v.add(puertoDe(url.href));
+      }
       const loc = res.headers['location'];
       if (res.statusCode >= 300 && res.statusCode < 400 && typeof loc === 'string') {
         await res.body.dump();
@@ -144,7 +155,7 @@ export async function repetir(r: Receta, c: Clave, s: Sistema, ua: string = UA_P
     // la llegada y las cookies legibles terminan en el navegador: nunca con la clave
     const llegada = llegadaSinClave(final.url, c);
     if (llegada === null) return { ok: false, motivo: 'rechazada' };
-    return { ok: true, cookies: cookiesSinClave(exportar(jar), c), ua, llegada, receta: r };
+    return { ok: true, cookies: cookiesSinClave(exportar(jar, vistas), c), ua, llegada, receta: r };
   } catch (e) {
     // sin detalle del error: podria arrastrar la direccion o el cuerpo de la peticion
     return { ok: false, motivo: signal.aborted || (e instanceof Error && e.name === 'TimeoutError') ? 'tiempo' : 'rechazada' };

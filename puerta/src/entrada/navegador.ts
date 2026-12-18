@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { chromium as playwright, type BrowserContext, type BrowserServer, type ElementHandle, type Page } from 'playwright-core';
 import { Secret, TOTP } from 'otpauth';
-import type { CookieExportada } from '../frasco.js';
+import { puertoDe, type CookieExportada } from '../frasco.js';
 import { hostPermitido } from '../origenes.js';
 import { canonica, direccionesPropias, verificarDestinos } from '../salida.js';
 import type { Clave, Sistema } from '../tipos.js';
@@ -50,6 +50,49 @@ const sinConsulta = (url: string): string => {
 
 async function resolverPorDefecto(host: string): Promise<string[]> {
   return (await lookup(host, { all: true })).map((r) => r.address);
+}
+
+// Puertos de los origenes cuyas respuestas pusieron cada cookie (por nombre y valor). Playwright exporta
+// las cookies sin puerto; el frasco las ata al puerto que las puso (las de JavaScript, al de la llegada).
+interface CookiesVistas {
+  puertos(nombre: string, valor: string): string[] | undefined;
+  listas(): Promise<void>;
+}
+
+function vigilarCookies(ctx: BrowserContext): CookiesVistas {
+  const vistas = new Map<string, Set<string>>();
+  const pendientes = new Set<Promise<void>>();
+  ctx.on('response', (r) => {
+    const p = (async () => {
+      try {
+        const sc = await r.headerValue('set-cookie');
+        if (!sc) return;
+        const puerto = puertoDe(r.url());
+        for (const linea of sc.split('\n')) {
+          const par = linea.split(';', 1)[0]!;
+          const i = par.indexOf('=');
+          if (i <= 0) continue;
+          const k = `${par.slice(0, i).trim()}=${par.slice(i + 1).trim()}`;
+          let v = vistas.get(k);
+          if (!v) vistas.set(k, (v = new Set()));
+          v.add(puerto);
+        }
+      } catch {
+        // una respuesta que ya no existe no aporta nada
+      }
+    })();
+    pendientes.add(p);
+    void p.finally(() => pendientes.delete(p));
+  });
+  return {
+    puertos: (nombre, valor) => {
+      const v = vistas.get(`${nombre}=${valor}`);
+      return v ? [...v] : undefined;
+    },
+    listas: async () => {
+      await Promise.all([...pendientes]);
+    },
+  };
 }
 
 // Entra a un sistema real con un Chromium nuevo por cada entrada. La clave solo se escribe
@@ -150,7 +193,7 @@ export class Entradas {
       const ctx = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block', permissions: [] });
       try {
         await this.vigilarRed(ctx, s);
-        return await this.flujo(ctx, s, c);
+        return await this.flujo(ctx, s, c, vigilarCookies(ctx));
       } finally {
         await ctx.close().catch(() => undefined);
       }
@@ -280,7 +323,7 @@ export class Entradas {
     }
   }
 
-  private async flujo(ctx: BrowserContext, s: Sistema, c: Clave): Promise<ResultadoEntrada> {
+  private async flujo(ctx: BrowserContext, s: Sistema, c: Clave, vistas: CookiesVistas): Promise<ResultadoEntrada> {
     const page = await ctx.newPage();
     page.on('dialog', (d) => void d.dismiss().catch(() => undefined));
     page.on('download', (d) => void d.cancel().catch(() => undefined));
@@ -304,7 +347,7 @@ export class Entradas {
       } else if (campos.usuario && ultimo === 'usuario') {
         return { ok: false, motivo: 'rechazada' };
       } else {
-        return this.exito(ctx, page, entrada, envios === 1 ? candidata : null, firma, c);
+        return this.exito(ctx, page, entrada, envios === 1 ? candidata : null, firma, c, vistas);
       }
       if (envios >= MAX_ENVIOS) return { ok: false, motivo: 'rechazada' };
 
@@ -359,16 +402,20 @@ export class Entradas {
     return new Set((await ctx.cookies()).filter((k) => k.httpOnly).map((k) => `${k.domain}|${k.path}|${k.name}=${k.value}`));
   }
 
-  private async exito(ctx: BrowserContext, page: Page, entrada: string, receta: Receta | null, antes: Set<string>, c: Clave): Promise<ResultadoEntrada> {
+  private async exito(ctx: BrowserContext, page: Page, entrada: string, receta: Receta | null, antes: Set<string>, c: Clave, vistas: CookiesVistas): Promise<ResultadoEntrada> {
     // sin una cookie HttpOnly nueva o cambiada por el ultimo envio no hay prueba de sesion (p. ej. una pagina de error)
     if (![...(await this.firmas(ctx))].some((f) => !antes.has(f))) return { ok: false, motivo: 'rechazada' };
     // la llegada y las cookies legibles terminan en el navegador: nunca con la clave
     const llegada = llegadaSinClave(page.url(), c);
     if (llegada === null) return { ok: false, motivo: 'rechazada' };
-    const cookies: CookieExportada[] = cookiesSinClave((await ctx.cookies()).map((k) => ({
-      name: k.name, value: k.value, domain: k.domain, path: k.path, expires: k.expires,
-      httpOnly: k.httpOnly, secure: k.secure, sameSite: k.sameSite,
-    })), c);
+    await vistas.listas();
+    const cookies: CookieExportada[] = cookiesSinClave((await ctx.cookies()).map((k) => {
+      const puertos = vistas.puertos(k.name, k.value);
+      return {
+        name: k.name, value: k.value, domain: k.domain, path: k.path, expires: k.expires,
+        httpOnly: k.httpOnly, secure: k.secure, sameSite: k.sameSite, ...(puertos ? { puertos } : {}),
+      };
+    }), c);
     const ua = await page.evaluate(() => navigator.userAgent);
     return { ok: true, cookies, ua, llegada, receta, entrada };
   }

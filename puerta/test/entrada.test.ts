@@ -7,7 +7,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { buscarCampos } from '../src/entrada/campos.js';
 import { Entradas, esquemaPermitido } from '../src/entrada/navegador.js';
 import type { Sistema } from '../src/tipos.js';
-import { CLAVE, USUARIO, panelClasico, type SistemaDeMentira } from './fijos/sistemas.js';
+import { CLAVE, USUARIO, appDeUnaPagina, panelClasico, type SistemaDeMentira } from './fijos/sistemas.js';
 
 const CHROME = join(homedir(), '.cache/ms-playwright/chromium-1243/chrome-linux64/chrome');
 
@@ -226,6 +226,19 @@ describe('Entradas', () => {
     expect(await nueva().entrar(sistema(p.url), { usuario: USUARIO, clave: 'mala' })).toEqual({ ok: false, motivo: 'rechazada' });
     const buena2 = await entradas.entrar(sistema(p.url), buena);
     expect(buena2.ok).toBe(true);
+  });
+
+  it('cada cookie lleva los puertos de los origenes que la pusieron (entrada que pasa por otro puerto)', async () => {
+    const app = await appDeUnaPagina({ conFormulario: true });
+    try {
+      const r = await nueva().entrar(sistema(`${app.url}/entrar`), buena);
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.llegada).toBe(`${app.url}/`);
+      expect(r.cookies.find((k) => k.name === 'sesion')?.puertos?.sort()).toEqual([new URL(app.url).port, new URL(app.urlApi).port].sort());
+    } finally {
+      await app.cerrar();
+    }
   });
 
   it('formulario GET: la llegada no lleva la clave y una cookie legible con ella queda HttpOnly', async () => {

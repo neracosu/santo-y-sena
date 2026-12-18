@@ -782,6 +782,10 @@ navegador bajo ese prefijo que la puerta no conozca recibe 404 de la puerta, no 
 - Toda cookie que la puerta deja pasar al navegador va **sin `Domain`**, para que quede atada al subdominio opaco.
 - Las cookies `HttpOnly` del sistema real **nunca** pasan: la puerta las guarda en su propio almacén y las
   presenta ella al sistema real.
+- En ese almacén cada cookie queda atada al **puerto** del origen que la puso: a diferencia de un navegador, la
+  puerta nunca manda a `host:443` una cookie que puso `host:2083` (ni al revés), aunque el dominio coincida. Las
+  cookies que llegan de la entrada con Chromium se atan a los puertos cuyas respuestas las pusieron; las que puso
+  JavaScript, al puerto de la página de llegada.
 
 ### 12.6 Tiempos hacia el sistema real
 

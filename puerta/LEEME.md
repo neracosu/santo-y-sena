@@ -25,6 +25,14 @@ Estado: entrega 1 en construcción. Reglas y valores del pase, el vale y los sub
 - Límite conocido: una racha de más de ~1 KB de caracteres de URL sin ningún separador no es texto
   normal; ahí se corta por ventana y un origen que justo la cruce podría quedar sin traducir.
 
+## El frasco (`src/frasco.ts`)
+
+- Un almacén de cookies por puerto: una cookie queda atada al puerto del origen que la puso y nunca viaja a
+  otro puerto del mismo host (la `cpsession` de `host:2083` no va a `host:443`). Un sistema cuya API viva en
+  otro puerto necesita que ese origen ponga su propia cookie (en las pruebas, `appDeUnaPagina` pasa por
+  `/api/marcar`).
+- `importar` acepta comas y espacios en el valor de una cookie; solo rechaza `;` y controles.
+
 ## El calce (`calce/calce.ts`)
 
 Script sin dependencias que la puerta inyecta al inicio de cada página HTML. `node calce/construir.mjs` lo

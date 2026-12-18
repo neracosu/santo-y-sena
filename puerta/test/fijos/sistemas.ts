@@ -43,8 +43,10 @@
 //   (`admin` / `secreta`, como el panel; campos `usuario` y `clave`) y `POST /entrar` con credenciales buenas pone
 //   la misma cookie y redirige a `/`; con credenciales malas vuelve a mostrar el formulario (200). Sin la opcion,
 //   `GET /entrar` pone la cookie sin pedir nada (comportamiento por defecto).
-//   url = origen de la pagina, urlApi = segundo servidor http en otro puerto (mismo host 127.0.0.1, asi que
-//   el navegador manda las mismas cookies a ambos).
+//   url = origen de la pagina, urlApi = segundo servidor http en otro puerto (mismo host 127.0.0.1). El
+//   navegador manda las mismas cookies a ambos, pero la puerta ata cada cookie al puerto que la puso: por eso
+//   la entrada pasa por `urlApi`/api/marcar, que pone la misma cookie en el segundo origen (como un SSO).
+//   En `urlApi`: GET /api/marcar?s=<valor>  pone `sesion=<valor>` (HttpOnly) y 302 a `url`/
 //   En `url`:
 //     GET /entrar                  pone la cookie `sesion` (HttpOnly) y 302 a /
 //     GET /                        HTML minimo que llama a `urlApi`/api/datos con credenciales
@@ -441,7 +443,13 @@ export async function appDeUnaPagina(opts: { conFormulario?: boolean } = {}): Pr
   };
   const conSesion = (req: IncomingMessage): boolean => (cookiesDe(req.headers).sesion ?? '').startsWith('ok-');
 
-  const cookieNueva = (): string[] => [`sesion=ok-${randomBytes(12).toString('hex')}; HttpOnly; Path=/; SameSite=Lax`];
+  const valorNuevo = (): string => `ok-${randomBytes(12).toString('hex')}`;
+  const cookieDe = (v: string): string[] => [`sesion=${v}; HttpOnly; Path=/; SameSite=Lax`];
+  // entra en `url` y pasa por la API para que el segundo origen ponga la misma cookie
+  const entrarYMarcar = (res: ServerResponse): void => {
+    const v = valorNuevo();
+    redirigir(res, `${urlApi}/api/marcar?s=${v}`, cookieDe(v));
+  };
   const formularioApp = (error = ''): string => `<!doctype html><html><head><meta charset="utf-8"><title>Entrar a la app</title></head><body>
 <h1>Entrar a la app</h1>${error ? `<p class="error">${error}</p>` : ''}
 <form method="post" action="/entrar"><label>Usuario <input name="usuario" type="text"></label><label>Clave <input name="clave" type="password"></label><button type="submit">Entrar</button></form>
@@ -454,12 +462,12 @@ export async function appDeUnaPagina(opts: { conFormulario?: boolean } = {}): Pr
       if (req.method !== 'POST') return html(res, 200, formularioApp());
       void leerCuerpo(req).then((c) => {
         const f = new URLSearchParams(c.toString('utf8'));
-        if (f.get('usuario') === USUARIO && f.get('clave') === CLAVE) redirigir(res, '/', cookieNueva());
+        if (f.get('usuario') === USUARIO && f.get('clave') === CLAVE) entrarYMarcar(res);
         else html(res, 200, formularioApp('Usuario o clave incorrectos.'));
       }, () => res.destroy());
       return;
     }
-    if (ruta === '/entrar') return redirigir(res, '/', cookieNueva());
+    if (ruta === '/entrar') return entrarYMarcar(res);
     if (ruta === '/eventos') {
       if (!conSesion(req)) {
         res.writeHead(401, { 'content-type': 'text/plain' });
@@ -510,7 +518,12 @@ export async function appDeUnaPagina(opts: { conFormulario?: boolean } = {}): Pr
       res.end();
       return;
     }
-    const ruta = new URL(req.url ?? '/', 'http://x').pathname;
+    const u = new URL(req.url ?? '/', 'http://x');
+    const ruta = u.pathname;
+    if (ruta === '/api/marcar') {
+      const v = u.searchParams.get('s') ?? '';
+      return redirigir(res, `${url}/`, /^ok-[0-9a-f]{24}$/.test(v) ? cookieDe(v) : []);
+    }
     if (ruta === '/api/datos') {
       if (!conSesion(req)) {
         res.writeHead(401, { ...cors, 'content-type': 'application/json' });
