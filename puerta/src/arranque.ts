@@ -248,6 +248,7 @@ export async function arrancar(c: OpcionesArranque, x: ExtrasArranque = {}): Pro
       propias: [...new Set([...direccionesPropias(), ...c.propias])],
       chromium: c.chromium,
       ...(c.sandbox ? { sandbox: true } : {}),
+      comprobarChromium: true,
       dirCalce,
       registro: join(c.estado, 'registro.jsonl'),
     });

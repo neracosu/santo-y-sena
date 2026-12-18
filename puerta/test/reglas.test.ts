@@ -13,7 +13,7 @@ import type { ResultadoEntrada } from '../src/entrada/navegador.js';
 import { INCLUIDAS } from '../src/incluidas.js';
 import {
   alResponder, antesDeReenviar, Aprobaciones, DEMASIADAS, ESPERAS_POR_PERSONA, ESPERAS_TOTALES, esperarAprobacion, metodoEfectivo, OCUPADA,
-  parametrosDeRuta, Retenido, Ritmo, rutaCanonica,
+  caminoConPuntos, parametrosDeRuta, Retenido, Ritmo, rutaCanonica,
 } from '../src/reglas.js';
 import { crearPuerta } from '../src/servidor.js';
 import type { Sistema } from '../src/tipos.js';
@@ -82,7 +82,7 @@ describe('antesDeReenviar', () => {
     for (const r of ['/password', '/user/passwd', '/SECURITY', '/2fa', '/twofactor/x', '/email/cambiar', '/api-token', '/x/api_token', '/users/new', '/wp/user-new']) {
       expect(antesDeReenviar(s, 'p', 'GET', r, ritmoLibre()), r).toMatchObject({ que: 'pide', clase: 'sensible', regla: 'sensible' });
     }
-    expect(antesDeReenviar(s, 'p', 'POST', '/x/../pass%77ord/;y?q=1', ritmoLibre())).toEqual({ que: 'pide', clase: 'sensible', regla: 'sensible', ruta: '/password/', camino: '/password/', metodo: 'POST' });
+    expect(antesDeReenviar(s, 'p', 'POST', '/x/pass%77ord/;y?q=1', ritmoLibre())).toEqual({ que: 'pide', clase: 'sensible', regla: 'sensible', ruta: '/x/password/', camino: '/x/password/', metodo: 'POST' });
     expect(antesDeReenviar(s, 'p', 'GET', '/inicio?password_hint=1', ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'clave' });
     expect(antesDeReenviar(s, 'p', 'GET', '/inicio?accion=password', ritmoLibre())).toEqual({ que: 'pasa' });
     expect(antesDeReenviar(sis({ plantilla: 'cpanel' }), 'p', 'GET', '/frontend/jupiter/contact/index.html', ritmoLibre())).toMatchObject({ que: 'pide' });
@@ -92,6 +92,18 @@ describe('antesDeReenviar', () => {
     // la consulta previa de CORS no se pregunta; la clave en su consulta igual se bloquea
     expect(antesDeReenviar(s, 'p', 'OPTIONS', '/password', ritmoLibre())).toEqual({ que: 'pasa' });
     expect(antesDeReenviar(s, 'p', 'OPTIONS', '/x?pwd=1', ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'clave' });
+  });
+  it('un segmento de punto (., .., .;x, ..;x, %2e) se rechaza: 400 con la regla ruta (Ruling 47)', () => {
+    const wp = sis({ plantilla: 'wordpress' });
+    for (const r of [
+      '/wp-admin/profile.php/..;/x', '/wp-admin/user-edit.php/..;x/y?user_id=1', '/wp-admin/export.php/..;/a?download=true',
+      '/a/%2e%2e;b/c', '/a/./b', '/a/../b', '/a/%2E%2e/b', '/a/%2e/b', '/a/.;x/b', '/a/%2e;x/b', '/a/..', '/a/%252e%252e/b', '/./',
+    ]) {
+      expect(antesDeReenviar(wp, 'p', 'GET', r, ritmoLibre()), r).toMatchObject({ que: 'bloquea', regla: 'ruta' });
+      expect(caminoConPuntos(r), r).toBe(true);
+    }
+    // un punto que no es un segmento entero sigue pasando, y en la consulta no cuenta
+    for (const r of ['/a/.b/c', '/a/b../c', '/a/...;x', '/a/b.php', '/x?volver=/a/../b', '/.well-known/x']) expect(caminoConPuntos(r), r).toBe(false);
   });
   it('descargas por ruta de la plantilla: bloquear, pedir o permitir', () => {
     const r = '/cpsess0123456789/backup/descargar';
@@ -412,7 +424,7 @@ describe('rutas sensibles', () => {
     m.agente.esperaRuta = null;
     m.agente.respuestaRuta = 'rechazada'; // si volviera a preguntar, se notaria
     // la misma (persona, sistema, metodo, ruta), escrita de otra forma, pasa sin pedir durante 10 minutos
-    expect((await m.pedir('/%73ecurity//./ajustes;x=1', { metodo: 'POST', cuerpo: 'dato=2', tipo: FORM })).estado).toBe(404);
+    expect((await m.pedir('/%73ecurity//ajustes;x=1', { metodo: 'POST', cuerpo: 'dato=2', tipo: FORM })).estado).toBe(404);
     expect(m.agente.cuenta('puerta.ruta')).toBe(1);
     expect(m.real.vistos.filter((v) => v.ruta === '/security/ajustes').length).toBe(2);
     // otro metodo es otra aprobacion
@@ -444,11 +456,10 @@ describe('rutas sensibles', () => {
   it('la ruta aprobada es la canonica y es la que se reenvia; una barra codificada no pasa', async () => {
     const m = await montar();
     const casos: Array<[string, string]> = [
-      ['/otra/../Security/./x', '/Security/x'],
+      ['/Security//x', '/Security/x'],
       ['/security//y', '/security/y'],
       ['/%73ecurity/z?q=1', '/security/z'],
       ['/security;jsessionid=1/w', '/security/w'],
-      ['/x/%2e%2e/security/v', '/security/v'],
     ];
     for (const [c] of casos) expect(await crudo(m, c), c).toBe(404);
     expect(m.agente.rutas.map((x) => x.ruta)).toEqual(casos.map(([, c]) => c));
@@ -459,6 +470,21 @@ describe('rutas sensibles', () => {
     }
     expect(await crudo(m, '/a%2fsecurity')).toBe(400);
     expect(m.real.vistos.some((v) => v.ruta.includes('%2f'))).toBe(false);
+  });
+
+  it('un segmento de punto no llega al sistema real ni pide: 400 en HTTP y en el WebSocket (Ruling 47)', async () => {
+    const m = await montar();
+    const antes = m.real.vistos.length;
+    for (const r of ['/wp-admin/profile.php/..;/x', '/a/%2e%2e;b/c', '/a/./b', '/security/..;/x', '/x/%2e%2e/security/v']) {
+      expect(await crudo(m, r), r).toBe(400);
+      expect(await crudoCon(m, 'POST', r, [`content-type: ${FORM}`], 'dato=1'), r).toBe(400);
+    }
+    const ws = await abrirWs(m.puerta.puerto, m.host, { ruta: '/security/..;/ws', cookie: `${PASE}=${m.c.cookie(m.host, PASE)}`, ip: IP });
+    expect(ws.estado).toBe(400);
+    ws.destruir();
+    expect(m.real.vistos.length).toBe(antes);
+    expect(m.agente.rutas).toEqual([]);
+    expect(lineasRegistro(m.registro).filter((l) => l.regla === 'ruta').length).toBe(11);
   });
 
   it('un corte mientras espera la aborta y no se reenvia nada despues; tambien si la persona se va', async () => {
@@ -503,7 +529,7 @@ describe('rutas sensibles', () => {
     expect(m.agente.rutas).toEqual([{ idPersona: m.persona, idSistema: 'a', metodo: 'GET', ruta: '/security/ws', clase: 'sensible' }]);
     expect(m.vio('/security/ws')).toBe(0);
     m.agente.respuestaRuta = true;
-    const ws2 = await abrirWs(m.puerta.puerto, m.host, { ruta: '/./security//ws?x=1', cookie: `${PASE}=${m.c.cookie(m.host, PASE)}`, ip: IP });
+    const ws2 = await abrirWs(m.puerta.puerto, m.host, { ruta: '/security//ws?x=1', cookie: `${PASE}=${m.c.cookie(m.host, PASE)}`, ip: IP });
     ws2.destruir();
     // aprobada, el upgrade llega al sistema real con la ruta canonica (el panel de mentira no hace WebSocket)
     await hasta(() => m.vio('/security/ws') === 1);

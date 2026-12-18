@@ -166,8 +166,13 @@ interface Montaje {
   host2: string; // sistema b (otro panel, tambien en modo persona)
   c1: Cliente;
   c2: Cliente;
+  // volver a entrar desde el portal: un vale firmado nuevo canjeado por ese cliente
+  volver(c: Cliente, persona: string, id: string, h: string): Promise<void>;
   cerrar(): Promise<void>;
 }
+
+// las reglas por defecto con la ruta de salida del panel de mentira
+const REGLAS_SALIR: SistemaGuardado['reglas'] = { sensibles: [], descargas: 'permitir', ritmoPorMin: 600, salir: '/salir' };
 
 const abiertos: Montaje[] = [];
 afterEach(async () => {
@@ -209,6 +214,7 @@ async function montar(opts: OpcionesPanel = {}, clave = CLAVE, extra: Partial<Si
   await canjear(c2, p2, 'a', host);
   const m: Montaje = {
     agente, real, real2, puerta, registro, p1, p2, host, host2, c1, c2,
+    volver: canjear,
     async cerrar() {
       await http.close();
       await puerta.cerrar();
@@ -351,18 +357,21 @@ describe('escalon 4 a traves de la puerta', () => {
     expect(m.real.vistos.find((v) => v.ruta === '/login')!.cuerpo.toString()).toBe(`usuario=${USUARIO}&clave=clave-que-no-sirve`);
     expect(r.texto).toContain('La clave «[oculto]» no es correcta.');
     expect(r.texto).not.toContain('clave-que-no-sirve');
-    // el formulario que volvio trae otra ficha
-    const otra = configDe(r).entrada!.ficha;
-    expect(otra).not.toBe(ficha);
+    // el formulario que volvio pide la clave otra vez: es un rechazo, y esa sesion no recibe otra ficha (Ruling 48)
+    expect(configDe(r).entrada).toBeUndefined();
     await hasta(() => m.agente.avisos.some((a) => a.clase === 'entrada-fallida' && a.idSistema === 'a'));
-    // durante la espera por el rechazo, el envio no llega al sistema
-    const e = await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${otra}`);
-    expect(e.estado).toBe(503);
+    expect(configDe(await m.c1.pedir(`https://${m.host}/`)).entrada).toBeUndefined();
+    // otro intento es volver a entrar desde el portal; durante la espera por el rechazo, nada llega al sistema
+    const vistosAntes = m.real.vistos.length;
+    await m.volver(m.c1, m.p1, 'a', m.host);
+    const e = await m.c1.pedir(`https://${m.host}/`);
+    expect(e.estado).toBe(502);
+    expect(m.real.vistos.length).toBe(vistosAntes);
     expect(logins(m)).toBe(1);
   });
 
-  it('con errorAlRechazar: la clave mala no deja sesion, la cookie legible pasa y la entrada sigue pendiente', async () => {
-    const m = await montar({ errorAlRechazar: true }, 'otra-clave-mala');
+  it('con errorAlRechazar (302 a /error, sin campo de clave): no se sabe si entro y queda como entrada, sin aviso; volver a entrar desde el portal da otra sesion con ficha', async () => {
+    const m = await montar({ errorAlRechazar: true }, 'otra-clave-mala', { reglas: REGLAS_SALIR });
     const pagina = await m.c1.pedir(`https://${m.host}/`);
     expect(m.c1.cookie(m.host, 'visita')).toBe('1');
     const r = await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${configDe(pagina).entrada!.ficha}`);
@@ -372,8 +381,74 @@ describe('escalon 4 a traves de la puerta', () => {
     const error = await m.c1.pedir(destino.href);
     expect(error.estado).toBe(200);
     expect(error.texto).not.toContain('otra-clave-mala');
-    // sin sesion: la pagina de entrada se sigue mostrando, con ficha nueva
-    expect(configDe(await m.c1.pedir(`https://${m.host}/`)).entrada?.ficha).toMatch(FICHA);
+    // una sola ficha por sesion: ya no hay otra, y no se avisa ni se espera por un rechazo que no se vio (Ruling 48)
+    expect(configDe(error).entrada).toBeUndefined();
+    await espera(100);
+    expect(m.agente.avisos.some((a) => a.clase === 'entrada-fallida')).toBe(false);
+    expect(m.puerta.contexto.sesiones.restanteRechazo(m.p1, 'a')).toBe(0);
+    // volver a entrar desde el portal: la sesion vieja sale del sistema real con lo que la puerta sabia de ella
+    await m.volver(m.c1, m.p1, 'a', m.host);
+    await hasta(() => m.real.vistos.some((v) => v.ruta === '/salir' && String(v.cabeceras.cookie).includes('visita=1')));
+    const nueva = await m.c1.pedir(`https://${m.host}/`);
+    expect(nueva.estado).toBe(200);
+    expect(configDe(nueva).entrada?.ficha).toMatch(FICHA);
+  });
+
+  it('la pagina de entrada con ficha no se sirve desde cache: sin validadores hacia el sistema y no-store hacia el navegador', async () => {
+    const m = await montar({ cache: true });
+    const r = await m.c1.pedir(`https://${m.host}/`, { cabeceras: { 'if-none-match': '"v1"', 'if-modified-since': 'Mon, 01 Jan 2024 00:00:00 GMT' } });
+    expect(r.estado).toBe(200);
+    expect(configDe(r).entrada?.ficha).toMatch(FICHA);
+    const visto = m.real.vistos.find((v) => v.metodo === 'GET' && v.ruta === '/')!;
+    expect(visto.cabeceras['if-none-match']).toBeUndefined();
+    expect(visto.cabeceras['if-modified-since']).toBeUndefined();
+    expect(r.cabeceras['cache-control']).toBe('no-store');
+    for (const h of ['etag', 'last-modified', 'expires']) expect(r.cabeceras[h], h).toBeUndefined();
+    // y con ella se entra
+    expect((await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${configDe(r).entrada!.ficha}`)).estado).toBe(302);
+  });
+
+  it('un sistema que no pone cookie HttpOnly al entrar (PHP): la persona queda dentro sin aviso; sin mas fichas, el campo de clave se bloquea y el corte sale del sistema real', async () => {
+    const m = await montar({ php: true }, CLAVE, { reglas: REGLAS_SALIR });
+    const ficha = await fichaDe(m.c1, m.host);
+    const id = m.c1.cookie(m.host, 'PHPSESSID');
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    const r = await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${ficha}`);
+    expect(r.estado).toBe(302);
+    expect(m.real.dentro!(id!)).toBe(true);
+    const dentro = await m.c1.pedir(new URL(String(r.cabeceras.location), `https://${m.host}/`).href);
+    expect(dentro.texto).toContain('Dentro del panel php');
+    // la pagina de dentro trae un campo de clave: ni ficha ni clave para el
+    expect(configDe(dentro).entrada).toBeUndefined();
+    const confirmar = await enviar(m.c1, m.host, 'clave=cualquiera', FORM, '/dentro/confirmar');
+    expect(confirmar.estado).toBe(403);
+    expect(m.real.vistos.some((v) => v.ruta === '/dentro/confirmar')).toBe(false);
+    await espera(100);
+    expect(m.agente.avisos.some((a) => a.clase === 'entrada-fallida')).toBe(false);
+    const entradas = readFileSync(m.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.evento === 'entrada');
+    expect(entradas.map((l) => l.motivo)).toEqual(['ok']);
+    // el corte sale del sistema real con la cookie que la persona tambien tenia
+    m.agente.cortar(m.p1, 'a');
+    await hasta(() => !m.real.dentro!(id!));
+    expect(m.real.vistos.some((v) => v.ruta === '/salir' && String(v.cabeceras.cookie).includes(id!))).toBe(true);
+  });
+
+  it('una sola ficha por sesion: con la clave rechazada, la otra ficha viva no sale y el corte igual intenta la salida real', async () => {
+    const m = await montar({ php: true }, 'clave-mala', { reglas: REGLAS_SALIR });
+    const f1 = await fichaDe(m.c1, m.host);
+    const f2 = await fichaDe(m.c1, m.host);
+    const id = m.c1.cookie(m.host, 'PHPSESSID')!;
+    const r = await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${f1}`);
+    expect(r.estado).toBe(200);
+    expect(r.texto).toContain('Usuario o clave incorrectos.');
+    expect(configDe(r).entrada).toBeUndefined();
+    await hasta(() => m.agente.avisos.some((a) => a.clase === 'entrada-fallida' && a.idSistema === 'a'));
+    const otra = await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${f2}`);
+    expect(otra.estado).toBe(403);
+    expect(logins(m)).toBe(1);
+    // la sesion pudo quedar dentro: el corte intenta salir con todo lo que la puerta sabe de ella
+    m.agente.cortar(m.p1, 'a');
+    await hasta(() => m.real.vistos.some((v) => v.ruta === '/salir' && String(v.cabeceras.cookie).includes(id)));
   });
 
   it('sin jornada: faltaJornada al abrir el sistema y al enviar, y el sistema no recibe la clave', async () => {

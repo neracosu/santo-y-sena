@@ -58,6 +58,9 @@ export interface Sesion {
   // se usa el del navegador de la persona hasta que entra
   porEntrar?: boolean;
   usuario?: string;
+  // escalon 4 (Ruling 48): un envio con ficha ya salio hacia el sistema real. Una sola ficha por sesion: desde aqui no
+  // hay mas fichas, y la sesion cuenta como «posiblemente dentro» (al cerrarla siempre se intenta la salida real)
+  fichaEnviada?: boolean;
 }
 
 const sinConsulta = (url: string): string => {
@@ -286,6 +289,8 @@ export class Sesiones {
   // usuario que el calce escribe y para la huella con que se tacha; no se guarda.
   private sesionVacia(c: Casilla, s: Sistema, clave: Clave): Sesion {
     if (c.cerrada) throw new ErrorEntrada('cerrada');
+    // la sesion que reemplaza pudo quedar dentro del sistema real (Ruling 48): se intenta su salida
+    if (c.sesion?.fichaEnviada) this.soltarPosible(c);
     const entrada = sinConsulta(s.inicio);
     const sesion: Sesion = {
       frasco: new Frasco(), ua: '', llegada: s.inicio, entrada, compartida: true, huella: huellaDeClave(clave), porEntrar: true, usuario: clave.usuario,
@@ -317,8 +322,41 @@ export class Sesiones {
   }
 
   /**
+   * El envio con ficha de esta sesion sale ahora hacia el sistema real (Ruling 48): true solo para el primero, con la
+   * sesion `porEntrar` instalada; desde aqui la sesion no recibe mas fichas y ningun otro envio con ficha sale.
+   */
+  fichaSale(persona: string, idSistema: string, sesion: Sesion): boolean {
+    const c = this.casillas.get(this.llave(persona, idSistema));
+    if (!c || c.cerrada || c.sesion !== sesion || !sesion.porEntrar || sesion.fichaEnviada) return false;
+    sesion.fichaEnviada = true;
+    return true;
+  }
+
+  /**
+   * La persona volvio a entrar desde el portal (un vale firmado canjeado): si su sesion del escalon 4 ya gasto su
+   * ficha, se suelta (con su intento de salida real) y la proxima peticion arma una nueva. La espera por rechazos de
+   * la casilla sigue contando.
+   */
+  nuevaEntrada(persona: string, idSistema: string): void {
+    const c = this.casillas.get(this.llave(persona, idSistema));
+    if (!c || c.cerrada || c.entrando || !c.sesion?.fichaEnviada) return;
+    this.soltarPosible(c);
+    c.sesion = null;
+    c.caida = false;
+  }
+
+  // Sale del sistema real con todo lo que la puerta sabe de una sesion que pudo quedar dentro, y vacia su frasco.
+  private soltarPosible(c: Casilla): void {
+    const vieja = c.sesion;
+    if (!vieja) return;
+    this.salirDelReal(c.sistema, vieja.frasco, vieja.ua);
+    vieja.frasco.vaciar();
+  }
+
+  /**
    * El sistema contesto el envio con la ficha. `ok`: la sesion queda como cualquier otra (adentro, con `llegada` y el
-   * `ua` del navegador); si no, es un rechazo como el de la entrada con Chromium: espera creciente y aviso.
+   * `ua` del navegador); si no (la respuesta volvio a pedir la clave), es un rechazo como el de la entrada con
+   * Chromium: espera creciente y aviso. La sesion rechazada no recibe otra ficha: se vuelve a entrar desde el portal.
    */
   trasFicha(persona: string, idSistema: string, sesion: Sesion, r: { ok: true; llegada: string; ua: string } | { ok: false }): void {
     const c = this.casillas.get(this.llave(persona, idSistema));
@@ -373,9 +411,9 @@ export class Sesiones {
       const [p, id] = k.split('\u0000');
       if (p !== persona || (idSistema !== undefined && id !== idSistema)) continue;
       c.cerrada = true;
-      // primero se toma lo que la salida necesita; despues el frasco se vacia (el pase ya murio: esto no frena nada)
-      // (sin entrar todavia, escalon 4, no hay sesion real que cerrar)
-      if (c.sesion && !c.caida && !c.sesion.porEntrar) this.salirDelReal(c.sistema, c.sesion.frasco, c.sesion.ua);
+      // primero se toma lo que la salida necesita; despues el frasco se vacia (el pase ya murio: esto no frena nada).
+      // Escalon 4: sin ficha enviada no hay sesion real que cerrar; con ella, siempre se intenta (Ruling 48)
+      if (c.sesion && (c.sesion.fichaEnviada || (!c.caida && !c.sesion.porEntrar))) this.salirDelReal(c.sistema, c.sesion.frasco, c.sesion.ua);
       c.sesion?.frasco.vaciar();
       this.casillas.delete(k);
       if (c.entrando) {

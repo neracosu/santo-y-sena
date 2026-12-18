@@ -42,6 +42,9 @@ export interface OpcionesPuerta {
   chromium: string;
   // false (por defecto) lanza Chromium con --no-sandbox; true lo deja con su sandbox (el arranque del servicio lo pide)
   sandbox?: boolean;
+  // al arrancar, lanzar Chromium una vez con esta configuracion (el arranque del servicio lo pide): su resultado es el
+  // campo `chromium` de /__puerta/salud. Sin comprobar, `chromium` es false (no se sabe) y la salud no dice `ok`
+  comprobarChromium?: boolean;
   dirCalce: string;
   registro: string; // ruta del JSONL
   esquema?: 'https' | 'http';
@@ -238,6 +241,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     ...(o.soloPruebas?.permitirInternos === true ? { internosDePrueba: true } : {}),
   });
   const ajustes = new Ajustes(reloj);
+  let chromiumListo = false; // la comprobacion de Chromium al arrancar (antes de escuchar)
   const registro = new Registro(o.registro);
   const anotar = (l: LineaRegistro): void => registro.anotar(l);
   // con la autoridad, la clave es de una persona en un sistema y la da el agente (puerta.clave)
@@ -716,6 +720,8 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         return enviar(res, paginas.sinPase(sistema.nombre));
       }
       evento('canje', v.persona, v.idSistema, volver === null ? 204 : 302, 'ok');
+      // escalon 4 (Ruling 48): volver a entrar desde el portal es el otro intento; la sesion que gasto su ficha se suelta
+      if (vf !== null) sesiones.nuevaEntrada(v.persona, v.idSistema);
       const cab = { 'set-cookie': pases.cabeceraSetCookie(pase), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
       if (volver === null) res.writeHead(204, cab);
       else res.writeHead(302, { ...cab, location: volver, 'content-length': '0' });
@@ -851,8 +857,9 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     if (host === `salud.${dominio}`) {
       req.resume();
       if (url.pathname !== '/__puerta/salud' || metodo !== 'GET') return enviar(res, paginas.noEncontrado());
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ ok: true, sesiones: sesiones.activas(), rss: process.memoryUsage().rss }));
+      // sin un Chromium que se pudo lanzar al arrancar, la puerta no puede entrar a nada: no esta bien (503)
+      res.writeHead(chromiumListo ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: chromiumListo, chromium: chromiumListo, sesiones: sesiones.activas(), rss: process.memoryUsage().rss }));
       return;
     }
 
@@ -912,6 +919,10 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       res,
     ).catch(() => fallo(res));
   };
+
+  // ¿Chromium se lanza con la configuracion real (sandbox incluido)? Una vez, antes de escuchar (A5)
+  const comprobar = (entradas as Partial<Entradas>).comprobarNavegador;
+  chromiumListo = o.comprobarChromium === true && typeof comprobar === 'function' ? await comprobar.call(entradas) : false;
 
   // requestTimeout 0: una subida grande y lenta no se corta a los 300 s; headersTimeout sigue en 60 s
   const servidor = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, atenderSeguro);

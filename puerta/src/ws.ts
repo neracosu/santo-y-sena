@@ -9,7 +9,7 @@ import { haciaReal } from './cabeceras.js';
 import { fichasEnTexto } from './ficha.js';
 import { origenDelSistema, paginaDeFallo } from './reenvio.js';
 import { rutaParaRegistro, type ReglaRegistro } from './registro.js';
-import { aprobarRuta, CABECERAS_DE_METODO, decidirPeticion, paginaDeRuta, porRitmo } from './reglas.js';
+import { aprobarRuta, CABECERAS_DE_METODO, caminoConPuntos, decidirPeticion, paginaDeRuta, porRitmo } from './reglas.js';
 import { autenticar, hostDe, prefijoReservado, type ContextoPuerta } from './servidor.js';
 import { mapaDe } from './traducir.js';
 
@@ -198,6 +198,12 @@ export async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabez
       for (const f of fichas) ctx.fichas.usar(f, persona, sistema.id);
       regla = 'ficha';
       return negar(403);
+    }
+
+    // un segmento de punto no se reescribe ni se reenvia (Ruling 47, como en HTTP)
+    if (caminoConPuntos(crudo)) {
+      regla = 'ruta';
+      return negar(400);
     }
 
     const esquema = ctx.opciones.esquema ?? 'https';

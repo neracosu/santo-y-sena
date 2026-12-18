@@ -159,6 +159,30 @@ export class Entradas {
   }
 
   /**
+   * Al arrancar el servicio: ¿Chromium se lanza con la configuracion real (sandbox incluido) y abre una pagina en
+   * blanco? Toma un cupo como una entrada; nunca toca la red ni un sistema. Nunca lanza: false ante cualquier fallo.
+   */
+  async comprobarNavegador(tiempoMs = 30_000): Promise<boolean> {
+    if (!(await this.adquirir())) return false;
+    const vacio: Sistema = { id: 'comprobar', nombre: 'comprobar', inicio: 'about:blank', alias: 'comprobar' };
+    try {
+      return await this.lanzar<boolean>(
+        vacio,
+        tiempoMs,
+        async (ctx) => {
+          const page = await ctx.newPage();
+          return (await page.evaluate(() => 1 + 1)) === 2;
+        },
+        () => false,
+      );
+    } catch {
+      return false;
+    } finally {
+      this.liberar();
+    }
+  }
+
+  /**
    * Entrada de la prueba de salud: igual que `entrar`, pero primero toma un cupo de sondeo (nunca mas de la mitad de
    * los cupos de Chromium), para que las entradas de personas no esperen por ella.
    */

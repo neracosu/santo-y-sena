@@ -120,6 +120,24 @@ export function rutaCanonica(crudo: string): RutaCanonica | null {
   return { ruta, formas: [...new Set([decodificada, conParametros, dosVeces])] };
 }
 
+/**
+ * Ruling 47: el camino crudo trae un segmento `.` o `..`, o uno que empieza por `.;` o `..;` (parametros de matriz
+ * sobre un segmento de punto), tambien codificados (%2e, en mayusculas o minusculas, una o dos veces). La puerta no
+ * reescribe la ruta: la rechaza (400, regla `ruta`), asi lo que se decide es siempre lo que se reenvia. Falla cerrada:
+ * tambien la barra invertida y la barra codificada parten segmentos aqui.
+ */
+export function caminoConPuntos(crudo: string): boolean {
+  const camino = crudo.split(/[?#]/, 1)[0]!;
+  const una = bytesDe(camino).toString('latin1');
+  for (const t of [camino, una, bytesDe(una).toString('latin1')]) {
+    for (const seg of t.split(/[/\\]/)) {
+      const base = seg.split(';', 1)[0];
+      if (base === '.' || base === '..') return true;
+    }
+  }
+  return false;
+}
+
 function contiene(r: { formas: string[] }, palabras: string[]): boolean {
   return palabras.some((p) => p !== '' && r.formas.some((f) => f.includes(p)));
 }
@@ -264,6 +282,7 @@ export interface Analisis {
 
 /** 'ruta': la ruta es ilegible; 'metodo': `_method` no sirve. */
 export function analizar(s: SistemaGuardado, metodo: string, ruta: string, campos: Campos | null, efectivo = true): Analisis | 'ruta' | 'metodo' {
+  if (caminoConPuntos(ruta)) return 'ruta';
   const r = rutaCanonica(ruta);
   if (r === null) return 'ruta';
   const real = metodo.toUpperCase();

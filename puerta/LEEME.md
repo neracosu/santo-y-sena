@@ -142,7 +142,8 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 
 - Rutas propias bajo `/__puerta/`: `canjear` (sin `volver` responde 204; con `volver`, que debe ser una ruta
   local, 302), `salto?a=<host hermano>`, `calce.<hash>.js`, `reporte` (POST, hasta 4 KiB, solo cuenta) y
-  `salud` (solo en `salud.<dominio>`). Cualquier otra ruta bajo el prefijo da 404 de la puerta.
+  `salud` (solo en `salud.<dominio>`: `{ok, chromium, sesiones, rss}`; 200 solo si `chromium` es `true`, si no 503
+  con `ok: false`). Cualquier otra ruta bajo el prefijo da 404 de la puerta.
 - La IP del pase sale de `ipDe`: la última de `X-Forwarded-For` solo si el par del socket es local.
 - Los cuerpos van en flujo (`pipeline`), en los dos sentidos. Si la persona se va, se aborta la petición al
   sistema real; si el sistema se corta a medio cuerpo, se corta también la conexión con la persona.
@@ -244,9 +245,15 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
 Solo para los sistemas que vienen del agente (`Sistema.guardado`); los fijos de la entrega 1 no tienen reglas. Se
 aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `upgrade` de WebSocket.
 
+- **Segmentos de punto (Ruling 47):** la puerta no reescribe la ruta. Toda petición (HTTP y WebSocket, en todo
+  sistema) cuyo camino crudo tenga un segmento `.` o `..`, o uno que empiece por `.;` o `..;` (parámetros de matriz
+  sobre un segmento de punto), también codificados (`%2e`, en cualquier capitalización, una o dos veces), da 400
+  (regla `ruta`) y no llega al sistema real (`caminoConPuntos`). Así lo que se decide es siempre lo que se reenvía:
+  `/wp-admin/profile.php/..;/x` no puede esconder `profile.php` de las reglas y llegar igual a PHP como `PATH_INFO`.
+  Un navegador resuelve `.`, `..` y `%2e` antes de mandar la ruta; `.;x` y `..;x` solo llegan si alguien los escribe.
 - **Ruta canónica** (`rutaCanonica` y `analizar`): la única forma de leer una ruta para decidir, pedir la aprobación,
-  llevar la cuenta de lo aprobado, mostrarle al dueño y reenviar. Es el camino normalizado (cada segmento sin
-  `;parámetros`, con `.`, `..` (también `%2e`, `..;x`) y `//` resueltos y el `%XX` normalizado) **más** `?k=v` por
+  llevar la cuenta de lo aprobado y mostrarle al dueño. Es el camino normalizado (cada segmento sin
+  `;parámetros`, con `//` resueltos y el `%XX` normalizado; los segmentos de punto ya se rechazaron) **más** `?k=v` por
   cada parámetro de enrutamiento de la plantilla presente (`INCLUIDAS[plantilla].parametrosDeRuta`: en WordPress
   `rest_route`, `action` y `page`; en cPanel y WHM `cpanel_jsonapi_module`, `cpanel_jsonapi_func`,
   `cpanel_jsonapi_apiversion` y `api.version`) y, si cambia el método, `_method=` con el método efectivo (ver
@@ -262,8 +269,9 @@ aplican después del control de CSRF y antes de `sesiones.de`, en HTTP y en el `
   la API 1 de WHM (`/json-api/funcion`) llevan el módulo y la función en el camino, que ya se mira. Una ruta con
   `%2F`, `%5C`, `%00`, un `%` mal formado o controles da 400 (Apache, delante, también rechaza `%2F`). Las palabras
   se buscan en minúsculas en el camino decodificado, con sus `;parámetros` y decodificado dos veces, y en cada `k=v`
-  de enrutamiento (también con el valor decodificado y, si es una ruta, resuelto). Se reenvía el camino normalizado
-  con la consulta original.
+  de enrutamiento (también con el valor decodificado y, si es una ruta, resuelto). Lo que pasa sin preguntar se
+  reenvía tal como llegó; lo aprobado, con el camino normalizado (el que vio el dueño) y la consulta original. Como no
+  hay segmentos de punto, los dos se leen igual para las reglas.
 - **Nombres de parámetro** (`nombrePhp`): todo nombre que se compara (`_method`, los de enrutamiento y los de clave)
   se lee, ya decodificado, como lo registra PHP 8 (`php_register_variable_ex`): se corta en el primer NUL, se quitan
   los espacios iniciales y ` ` y `.` pasan a `_` hasta el primer `[`; con un `]` después es un arreglo y cuenta el
@@ -413,12 +421,24 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
   aparece queda gastada, sirva o no. Lo que pasa en flujo (cuerpos que no se inspeccionan y lo que sigue a los primeros
   256 KiB, en todo sistema) va por un vigía que retiene 31 bytes: si aparece una ficha, no sale ni a medias, la
   petición al sistema real se corta y la persona recibe el 403. La ficha nunca queda en el registro.
-- **Tras el envío:** si el sistema pone una cookie HttpOnly nueva o cambiada y su respuesta no vuelve a mostrar un
-  campo de clave, la persona entró: la sesión queda como cualquier otra (cookies en el frasco, llegada = la `Location`
-  del mismo origen o la página del envío, sin la clave; el agente de usuario es el del navegador de la persona). Si no,
-  es un rechazo como en la entrada con Chromium: espera creciente (60 s, doblando hasta 15 min; durante ella el envío
-  no llega al sistema y la persona ve la página 503 de sesión vencida) y aviso `entrada-fallida`. Nunca `clave-cambiada`:
-  la puerta no sabe si falló la clave o el CAPTCHA.
+- **Una sola ficha por sesión (Ruling 48):** desde que un envío con ficha sale hacia el sistema real, esa sesión no
+  recibe más fichas (ni el calce escribe ninguna) y ningún otro envío con ficha sale, sea cual sea la respuesta. La
+  exención de la regla del campo de clave vale solo para ese envío. Para otro intento (CAPTCHA mal escrito, clave
+  rechazada) la persona vuelve a entrar desde el portal: al canjear un vale firmado nuevo, la sesión que ya gastó su
+  ficha se suelta (con su intento de salida real) y la siguiente página trae una sesión nueva con ficha.
+- **Tras el envío:** solo es un rechazo si la respuesta vuelve a mostrar un campo de clave: espera creciente (60 s,
+  doblando hasta 15 min; durante ella la sesión nueva no se arma y la persona ve «No pudimos entrar») y aviso
+  `entrada-fallida`. Nunca `clave-cambiada`: la puerta no sabe si falló la clave o el CAPTCHA. En cualquier otro caso,
+  o si no se puede saber, la persona entró: la sesión queda como cualquier otra (cookies en el frasco, llegada = la
+  `Location` del mismo origen o la página del envío, sin la clave; el agente de usuario es el del navegador de la
+  persona; vale la regla del campo de clave), **haya o no** una cookie HttpOnly nueva: un PHP con su configuración por
+  defecto (`PHPSESSID` legible y sin regenerar) o una entrada en dos pasos no la ponen. Sin aviso.
+- **Posiblemente dentro:** desde que el envío con ficha salió, al cerrar o cortar esa sesión (también si se rechazó, o
+  si se suelta al volver a entrar desde el portal) **siempre** se intenta la salida real del sistema con todas las
+  cookies que la puerta conoce de ella (`reglas.salir` o la de la plantilla; sin ruta de salida no hay intento).
+- **Sin caché:** mientras la sesión está por entrar, la puerta quita `If-None-Match` e `If-Modified-Since` hacia el
+  sistema real (un 304 dejaría en el navegador una página con una ficha vieja), y la página en la que escribe una ficha
+  sale con `Cache-Control: no-store` y sin `ETag`, `Last-Modified` ni `Expires`.
 - **Tachado:** la clave se tacha en los cuerpos de texto de las respuestas de ese sistema mientras dura la sesión
   (también la página de entrada), con el tachador en flujo de la entrega 1 y la huella de la clave; con algo que tachar,
   un `Content-Encoding` que la puerta no sabe abrir da 502.
@@ -434,8 +454,12 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
   la recibiría ahí. Las rutas sensibles (`password`, `security`, ...) siguen pidiendo la aprobación del dueño.
 - El vigía en flujo busca la ficha cruda: escrita con %XX después de los primeros 256 KiB, en un cuerpo comprimido de
   un sistema sin reglas (con reglas, un cuerpo comprimido da 415) o en un mensaje de WebSocket no se ve.
-- El éxito se decide como en la entrada con Chromium: un sistema que renueva su cookie HttpOnly en cada intento y
-  contesta un error sin campo de clave cuenta como entrada buena (la sesión se cae después y vuelve a pedir la entrada).
+- **Límite que queda (decisión abierta con Neri):** si el sistema entrega su sesión en una cookie legible (el caso
+  PHP) o en un token del cuerpo, esa sesión vive también en el navegador de la persona, que puede copiarla y usarla
+  directo contra el sistema real, sin reglas ni registro; un corte no la saca del sistema real más allá del intento de
+  salida (y sin ruta de salida, ni eso). Un error sin campo de clave cuenta como entrada (la sesión se cae después o la
+  persona vuelve a entrar desde el portal). **El escalón 4 no debe usarse con sistemas reales hasta decidirlo con
+  Neri.**
 - El JavaScript de la página real puede leer la ficha (no la clave): no le sirve a nadie más que a esa persona, una vez.
 
 ## Prueba diaria de salud y campaña de medición (entrega 2, `src/salud.ts`, `campana/`)
@@ -459,13 +483,6 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
 
 ## Huecos conocidos de la entrega 1
 
-- **Chromium sin sandbox:** el Chromium de la entrada corre con `--no-sandbox` y con el mismo usuario del
-  sistema operativo que la puerta, que tiene en memoria todos los frascos y pide las claves. Un fallo del
-  motor explotado por la página de entrada de un sistema comprometido llegaría a las sesiones de los demás.
-  La separación (un usuario aparte para Chromium, o su sandbox de espacios de nombres si el VPS lo permite)
-  llega con la instalación de la entrega 2; mientras tanto, solo cuentas desechables.
-- **El vale no se ata al navegador que lo pidió:** quien tenga un vale propio puede hacer que otra persona lo
-  canjee y trabaje, sin saberlo, en la sesión del primero. Lo resuelve el protocolo de la entrega 2.
 - **Cookies con `Domain=<dominio de la puerta>`:** una cookie que el JavaScript de un sistema ponga con el
   dominio de la puerta llega a los hosts de los demás sistemas, y `sincronizar` la acepta como valor nuevo de
   una cookie legible homónima; también permite llenar de cookies a los demás («bomba de cookies»). Es la
@@ -500,6 +517,11 @@ entorno**; no acepta argumentos (un secreto en la línea de comandos lo ve `ps`)
 - `<estado>`: si no existe se crea con modo `700`; si existe y tiene acceso de grupo u otros, el arranque falla.
 - `<estado>/registro.jsonl`: modo `600`. No lleva secretos. El panel del dueño lee de ahí sus últimas 50 filas
   (evento `registro` del socket, §13.7), filtradas por persona o por sistema.
+- Al arrancar, antes de escuchar, la puerta lanza Chromium una vez con su configuración real (`PUERTA_CHROMIUM`,
+  `PUERTA_SANDBOX`) y abre una página en blanco, sin red (`comprobarChromium`, plazo de 30 s). El resultado es el campo
+  `chromium` de `/__puerta/salud`: si no se pudo lanzar (por ejemplo, el sandbox bloqueado por el filtro de llamadas de
+  la unidad), la salud da 503 y `ok: false`, y las entradas con Chromium, `campos` y `probar` no van a funcionar. Sin
+  esa opción (las pruebas) la salud tampoco dice que está bien.
 - SIGTERM y SIGINT cierran limpio: las sesiones salen de los sistemas reales (6 s como máximo), se cierra Chromium
   y se suelta el socket; si todo eso pasa de 20 s, el proceso sale igual con código 1. Un fallo de arranque sale
   con código 2 y un mensaje en español.

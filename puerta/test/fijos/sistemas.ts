@@ -14,7 +14,12 @@
 //   `venceMs` = vida de la sesion (por defecto una hora). `errorAlRechazar` = GET / pone la cookie `visita`
 //   (legible) y una clave mala en /login da 302 a /error (pagina 200 sin formulario). `ecoAlRechazar` = una clave
 //   mala en /login da 200 con el formulario y la clave recibida escrita en el mensaje de error (un sistema que hace
-//   eco de lo enviado); gana sobre `errorAlRechazar`.
+//   eco de lo enviado); gana sobre `errorAlRechazar`. `php` = como un PHP con su configuracion por defecto: GET /
+//   pone `PHPSESSID` (legible, sin HttpOnly) y la clave buena en /login autentica ESA cookie sin poner otra (302 a
+//   /dentro); GET /dentro con ella da una pagina con un formulario «confirma con tu clave» (POST /dentro/confirmar),
+//   sin ella 302 a /. `dentro(id)` dice si ese PHPSESSID sigue autenticado; GET /salir lo desautentica.
+//   `cache` = GET / sale con ETag, Last-Modified, Expires y `Cache-Control: max-age=3600`, y contesta 304 a un
+//   If-None-Match o If-Modified-Since (como un login.html estatico detras de Apache).
 //   Rutas publicas:
 //     GET  /                       formulario usuario/clave (con dosPasos, solo usuario)
 //     POST /login                  entrada normal (usuario + clave) -> 302 /sess<10 digitos>/inicio
@@ -85,6 +90,7 @@ export interface SistemaDeMentira {
   url: string;
   cerrar(): Promise<void>;
   vistos: PeticionVista[];
+  dentro?: (phpsessid: string) => boolean; // solo panelClasico con `php`
 }
 
 export interface OpcionesPanel {
@@ -95,6 +101,8 @@ export interface OpcionesPanel {
   errorAlRechazar?: boolean;
   ecoAlRechazar?: boolean;
   raro?: boolean | 'cpanel'; // `panelRaro`: el formulario no tiene <input> ni campo de clave (textareas y un enlace con JavaScript)
+  php?: boolean;
+  cache?: boolean;
   // detras de un terminador TLS (e2e/test/equipo.test.ts): el panel se enlaza y se compara (Host, Origin) con este origen
   origenPublico?: string;
 }
@@ -173,6 +181,7 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
   const vistos: PeticionVista[] = [];
   const sesiones = new Map<string, Sesion>();
   const previas = new Set<string>(); // usuario y clave bien, falta el codigo
+  const phpDentro = new Set<string>(); // `php`: los PHPSESSID autenticados
   const venceMs = opts.venceMs ?? 3_600_000;
   let origen = '';
   let host = '';
@@ -279,6 +288,27 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
     const form = new URLSearchParams(cuerpo.toString('utf8'));
     const cookies = cookiesDe(cabeceras);
 
+    if (opts.php && metodo === 'GET' && ruta === '/') {
+      return html(res, 200, formulario(), cookies.PHPSESSID ? {} : { 'set-cookie': `PHPSESSID=${randomBytes(16).toString('hex')}; Path=/` });
+    }
+    if (opts.php && ruta === '/dentro') {
+      if (!cookies.PHPSESSID || !phpDentro.has(cookies.PHPSESSID)) return redirigir(res, '/');
+      return html(res, 200, '<!doctype html><html><head><meta charset="utf-8"><title>Dentro</title></head><body><h1>Dentro del panel php</h1>'
+        + '<form method="post" action="/dentro/confirmar"><label>Confirma con tu clave <input name="clave" type="password"></label><button>Borrar la cuenta</button></form></body></html>');
+    }
+    if (opts.php && metodo === 'POST' && ruta === '/login' && credencialesBuenas(form.get('usuario'), form.get('clave'))) {
+      if (cookies.PHPSESSID) phpDentro.add(cookies.PHPSESSID);
+      return redirigir(res, '/dentro');
+    }
+    if (opts.cache && metodo === 'GET' && ruta === '/') {
+      const val = { etag: '"v1"', 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT', expires: 'Thu, 01 Jan 2099 00:00:00 GMT', 'cache-control': 'max-age=3600' };
+      if (cabeceras['if-none-match'] !== undefined || cabeceras['if-modified-since'] !== undefined) {
+        res.writeHead(304, val);
+        res.end();
+        return;
+      }
+      return html(res, 200, formulario(), val);
+    }
     if (metodo === 'GET' && ruta === '/') return html(res, 200, formulario(), opts.errorAlRechazar ? { 'set-cookie': 'visita=1; Path=/' } : {});
     if (metodo === 'GET' && ruta === '/error') return html(res, 200, '<!doctype html><h1>Error</h1><p>No se pudo entrar.</p>');
     if (metodo === 'POST' && ruta === '/login' && !opts.dosPasos) {
@@ -309,6 +339,7 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
     }
     if (metodo === 'GET' && ruta === '/salir') {
       if (cookies.sesion) sesiones.delete(cookies.sesion);
+      if (cookies.PHPSESSID) phpDentro.delete(cookies.PHPSESSID);
       return redirigir(res, '/', ['sesion=; Path=/; HttpOnly; Max-Age=0']);
     }
     if (metodo === 'GET' && ruta === '/bajar') {
@@ -410,7 +441,7 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
   const puerto = await escuchar(servidor);
   host = opts.origenPublico ? new URL(opts.origenPublico).host : `127.0.0.1:${puerto}`;
   origen = opts.origenPublico ? new URL(opts.origenPublico).origin : `http://${host}`;
-  return { url: `http://127.0.0.1:${puerto}`, vistos, cerrar: () => cerrarServidor(servidor) };
+  return { url: `http://127.0.0.1:${puerto}`, vistos, cerrar: () => cerrarServidor(servidor), dentro: (id) => phpDentro.has(id) };
 }
 
 // ---------------------------------------------------------------------------------------------

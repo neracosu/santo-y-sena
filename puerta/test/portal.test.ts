@@ -2,8 +2,10 @@
 // La computadora y el telefono son dos clientes con IP distinta; el telefono firma de verdad con un autenticador de
 // software y el agente falso verifica la asercion.
 import { b64u } from '@santo-y-sena/nucleo/primitivas';
+import QRCode from 'qrcode';
 import { describe, expect, it } from 'vitest';
 import { CABECERAS_PAGINA } from '../src/paginas.js';
+import { ENLACE_APP } from '../src/portal.js';
 import { Cliente, DOMINIO } from './ayuda.js';
 import { ESPERA, IP_OTRA, IP_PC, IP_TEL, montar, numeroDe, pcYQr, PASE, RAIZ, type Montaje } from './fijos/montaje-portal.js';
 
@@ -30,6 +32,23 @@ describe('portal: entrada qr', () => {
     // recargar con la cookie no crea otra
     await pc.pedir(`${RAIZ}/`);
     expect(m.agente.cuenta('puerta.entrada.crear')).toBe(1);
+  });
+
+  it('el QR codifica exactamente ENLACE_APP + el id de la entrada, y ese id es el de la cookie de espera', async () => {
+    const m = await montar();
+    const pc = m.pc();
+    const r = await pc.pedir(`${RAIZ}/`);
+    const id = pc.cookie(DOMINIO, ESPERA)!;
+    expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    const svg = /<div class="qr">([\s\S]*?)<\/div>/.exec(r.texto)![1]!;
+    const opciones = { type: 'svg', margin: 2, errorCorrectionLevel: 'M' } as const;
+    expect(svg).toBe(await QRCode.toString(`${ENLACE_APP}${id}`, opciones));
+    // otro id u otro enlace dan otro dibujo
+    expect(svg).not.toBe(await QRCode.toString(`${ENLACE_APP}${id.slice(0, -1)}${id.endsWith('A') ? 'B' : 'A'}`, opciones));
+    expect(ENLACE_APP).toBe('https://santoysena.app/app/#e=');
+    // y es la entrada que el agente creo: el telefono la abre con ese id
+    const ab = await m.api(m.pc(IP_TEL), 'POST', `entrada/${id}/abrir`, { credId: b64u(m.miembro.credId) });
+    expect(ab.json.ok).toBe(true);
   });
 
   it('recorrido completo: el numero y el pase solo los recibe la computadora con la cookie', async () => {

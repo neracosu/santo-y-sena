@@ -362,11 +362,13 @@ describe('servidor: camino feliz con panelClasico', () => {
     expect(m.puerta.reportes().get('panel')).toBe(antes + 1);
   });
 
-  it('salud solo en salud.<dominio>', async () => {
+  it('salud solo en salud.<dominio>; sin comprobar Chromium al arrancar no dice que esta bien', async () => {
     const r = await c.pedir('https://salud.puerta.test/__puerta/salud');
-    expect(r.estado).toBe(200);
-    const j = JSON.parse(r.texto) as { ok: boolean; sesiones: number; rss: number };
-    expect(j.ok).toBe(true);
+    expect(r.estado).toBe(503);
+    const j = JSON.parse(r.texto) as { ok: boolean; chromium: boolean; sesiones: number; rss: number };
+    expect(j.ok).toBe(false);
+    expect(j.chromium).toBe(false);
+    expect(Object.keys(j).sort()).toEqual(['chromium', 'ok', 'rss', 'sesiones']);
     expect(j.sesiones).toBe(1);
     expect(j.rss).toBeGreaterThan(0);
     expect((await c.pedir(`https://${H}/__puerta/salud`)).estado).toBe(404);
@@ -447,6 +449,23 @@ describe('servidor: arranque', () => {
     const base = { dominio: 'puerta.test', puerto: 0, secreto: new Uint8Array(32), fuente: { obtener: async () => ({ usuario: 'u', clave: 'c' }) }, chromium: '/no', dirCalce: DIR_CALCE, registro };
     await expect(crearPuerta({ ...base, sistemas: [{ id: 'x', nombre: 'X', inicio: 'http://panel.ejemplo.com/', alias: 'x' }] })).rejects.toThrow(/https/);
     expect(existsSync(registro)).toBe(false); // se nego antes de abrir nada
+  });
+
+  it('comprobarChromium: la salud dice chromium true si se lanzo con la configuracion real; con uno que no arranca, 503 y false', async () => {
+    const real = await panelClasico();
+    const bien = await montar([{ id: 'panel', real }], { comprobarChromium: true });
+    const mal = await montar([{ id: 'panel', real }], { comprobarChromium: true, chromium: '/no-hay-chromium' });
+    try {
+      const rb = await bien.cliente().pedir('https://salud.puerta.test/__puerta/salud');
+      expect(rb.estado).toBe(200);
+      expect(JSON.parse(rb.texto)).toMatchObject({ ok: true, chromium: true });
+      const rm = await mal.cliente().pedir('https://salud.puerta.test/__puerta/salud');
+      expect(rm.estado).toBe(503);
+      expect(JSON.parse(rm.texto)).toMatchObject({ ok: false, chromium: false });
+    } finally {
+      await bien.cerrar();
+      await mal.puerta.cerrar();
+    }
   });
 
   it('enlaceDeEntrada: un vale de 60 s para el origen de inicio, que se canjea una vez', async () => {
