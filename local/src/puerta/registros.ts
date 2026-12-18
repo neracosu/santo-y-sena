@@ -74,15 +74,15 @@ export function reglasPorDefecto(plantilla: SistemaGuardado['plantilla']): Regla
 const aMinutos = (h: string): number => Number(h.slice(0, 2)) * 60 + Number(h.slice(3));
 
 /** El dia (0 = domingo) en que empieza la ventana que contiene a `ahora`, o null si esta fuera. */
-function diaDeVentana(h: Horario, ahora: number): { inicio: Date; cruza: boolean; enTramoTarde: boolean } | null {
+function diaDeVentana(h: Horario, ahora: number): { cruza: boolean; enTramoTarde: boolean } | null {
   const f = new Date(ahora);
   const m = f.getHours() * 60 + f.getMinutes();
   const d = aMinutos(h.desde);
   const a = aMinutos(h.hasta);
-  if (d < a) return h.dias.includes(f.getDay()) && m >= d && m < a ? { inicio: f, cruza: false, enTramoTarde: false } : null;
+  if (d < a) return h.dias.includes(f.getDay()) && m >= d && m < a ? { cruza: false, enTramoTarde: false } : null;
   // cruza la medianoche: el dia listado es el que empieza la ventana
-  if (m >= d && h.dias.includes(f.getDay())) return { inicio: f, cruza: true, enTramoTarde: true };
-  if (m < a && h.dias.includes((f.getDay() + 6) % 7)) return { inicio: f, cruza: true, enTramoTarde: false };
+  if (m >= d && h.dias.includes(f.getDay())) return { cruza: true, enTramoTarde: true };
+  if (m < a && h.dias.includes((f.getDay() + 6) % 7)) return { cruza: true, enTramoTarde: false };
   return null;
 }
 

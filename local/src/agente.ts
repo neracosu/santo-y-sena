@@ -153,7 +153,17 @@ const zPlantillaHttp = z.strictObject({
     z.strictObject({ forma: z.literal('query'), parametro: zTexto }),
   ]),
 });
-const zPlantillaWeb = z.strictObject({ inicio: zTexto.regex(/^https:\/\//), usuario: zTexto });
+// misma regla que sistemaValido: https sin usuario, sin espacios ni caracteres enganosos
+const zInicioWeb = zTexto.refine((x) => {
+  if (!x.startsWith('https://') || /\s/.test(x) || tieneEnganosos(x)) return false;
+  try {
+    const u = new URL(x);
+    return u.protocol === 'https:' && u.username === '' && u.password === '' && u.hostname !== '';
+  } catch {
+    return false;
+  }
+});
+const zPlantillaWeb = z.strictObject({ inicio: zInicioWeb, usuario: zTexto });
 const zSecreto = z.string().min(1).max(512 * 1024);
 const zEntrada = z.discriminatedUnion('tipo', [
   z.strictObject({ alias: zAlias, tipo: z.literal('ssh'), secreto: zSecreto, plantilla: zPlantillaSsh }),
@@ -258,6 +268,19 @@ const TIPO_DE_USO: Record<UsoTipo, Tipo> = {
   mysqldump: 'mysql',
   http: 'http',
 };
+
+// Lo que el tachador busca en la salida: la copia del secreto y, en una web, la clave y la semilla sueltas.
+function secretosParaTachar(e: EntradaMem): Uint8Array[] {
+  if (e.tipo !== 'web') return [e.secreto.slice()];
+  try {
+    const j = JSON.parse(dec.decode(e.secreto)) as { clave?: unknown; totp?: unknown };
+    const sueltos = [j.clave, j.totp].filter((x): x is string => typeof x === 'string' && x !== '').map((x) => cod.encode(x));
+    if (sueltos.length > 0) return sueltos;
+  } catch {
+    // no es JSON: se tacha entero
+  }
+  return [e.secreto.slice()];
+}
 
 export function destino(e: Pick<Entrada, 'tipo' | 'plantilla'>): string {
   if (e.tipo === 'ssh') {
@@ -706,7 +729,7 @@ export class Agente {
       desbloqueada,
       bloqueaA: b === null ? null : new Date(b).toISOString(),
       permisos: [...this.permisos.keys()].map((alias) => ({ alias, vence: this.venceIso(alias) })),
-      secretosCortos: (this.entradas ?? []).filter((e) => e.secreto.length < 8).map((e) => e.alias),
+      secretosCortos: (this.entradas ?? []).filter((e) => secretosParaTachar(e).some((x) => x.length < 8)).map((e) => e.alias),
       creada: this.creada(),
     };
   }
@@ -1545,7 +1568,7 @@ export class Agente {
     const fila = { hora: new Date(this.ahora()).toISOString(), alias: p.alias, uso: p.uso, destino: destino(mem), origen: p.origen };
     this.ultimoUso = this.ahora();
     // copias propias: si la boveda se bloquea a mitad, el tachado de este uso sigue sirviendo
-    const secretos = (this.entradas ?? [mem]).map((e) => e.secreto.slice());
+    const secretos = (this.entradas ?? [mem]).flatMap((e) => secretosParaTachar(e));
     const entrada = {
       alias: mem.alias,
       tipo: mem.tipo,

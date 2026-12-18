@@ -716,6 +716,52 @@ describe('tachado por defecto', () => {
   });
 });
 
+describe('credencial web y el tachado', () => {
+  const CLAVE_WEB = 'clave-web-inventada-8080';
+  const SEMILLA = 'JBSWY3DPEHPK3PXP';
+  const WEB: Entrada = {
+    alias: 'panel',
+    tipo: 'web',
+    secreto: JSON.stringify({ clave: CLAVE_WEB, totp: SEMILLA }),
+    plantilla: { inicio: 'https://panel.ejemplo.test/entrar', usuario: 'ana' },
+  };
+
+  it('la salida de otro alias no deja ver la clave ni la semilla de una web', async () => {
+    await arrancar({
+      http: async (_e, _a, f) => {
+        f.salida(new TextEncoder().encode(`a=${CLAVE_WEB} b=${SEMILLA}`));
+        f.error(new TextEncoder().encode(`c=${CLAVE_WEB}`));
+        return 0;
+      },
+    });
+    await preparar([ENT_HTTP, WEB]);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 10 })).ok).toBe(true);
+    const res = await usar('api');
+    expect(res.salida).toBe('a=**** b=****');
+    expect(res.error).not.toContain(CLAVE_WEB);
+  });
+
+  it('secretosCortos mira la clave de la web, no el largo del JSON', async () => {
+    await arrancar();
+    await preparar([{ ...WEB, secreto: JSON.stringify({ clave: 'corta' }) }]);
+    const e = (await op({ op: 'estado' })) as { datos: { secretosCortos: string[] } };
+    expect(e.datos.secretosCortos).toEqual(['panel']);
+    await op({ op: 'quitar', frase: FRASE, alias: 'panel' });
+    await op({ op: 'agregar', frase: FRASE, entrada: WEB });
+    expect(((await op({ op: 'estado' })) as { datos: { secretosCortos: string[] } }).datos.secretosCortos).toEqual([]);
+  });
+
+  it('el socket rechaza un inicio con usuario o con espacios', async () => {
+    await arrancar();
+    await preparar([]);
+    for (const inicio of ['https://u:p@panel.ejemplo.test/', 'https://panel.ejemplo.test/a b', 'http://panel.ejemplo.test/']) {
+      const x = await op({ op: 'agregar', frase: FRASE, entrada: { ...WEB, plantilla: { inicio, usuario: 'ana' } } });
+      expect(x.ok).toBe(false);
+    }
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: WEB })).ok).toBe(true);
+  });
+});
+
 describe('lista, agregar, revocar y quitar', () => {
   it('lista devuelve alias, tipo, destino y vencimiento, sin secretos', async () => {
     await arrancar();
