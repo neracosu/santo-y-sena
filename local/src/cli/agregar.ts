@@ -1,12 +1,12 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { BASE_VALIDA } from '../usos/mysql.js';
 import { execFile } from 'node:child_process';
-import type { Entrada, PlantillaHttp, PlantillaMysql, PlantillaSsh } from '../boveda.js';
+import type { Entrada, PlantillaHttp, PlantillaMysql, PlantillaSsh, PlantillaWeb } from '../boveda.js';
 import { ErrorCli, esSi, hayTelefono, linea, pedirConTelefono, pedirOk, validarAlias, type IoCompleta } from './comun.js';
 import { lineasKeyscan, prepararLlave } from './llave.js';
 import { detectarDesdeTexto, detectarDestino, expandirHome, leerMyCnf, leerSshConfig, puedeOfrecerBorrar, sugerirAlias } from './importar.js';
 
-const USO = 'santo agregar <ssh|mysql|http> <alias> [--archivo ruta]  |  santo agregar [<alias>] [--desde <ruta>[:<entrada>]]';
+const USO = 'santo agregar <ssh|mysql|http|web> <alias> [--archivo ruta]  |  santo agregar [<alias>] [--desde <ruta>[:<entrada>]]';
 const HOST = /^[A-Za-z0-9._:%-]+$/;
 const FORMAS = ['bearer', 'cpanel', 'basic', 'cabecera', 'query'] as const;
 
@@ -147,6 +147,28 @@ async function plantillaHttp(io: IoCompleta, preBase?: string): Promise<Plantill
   }
 }
 
+// Credencial para la puerta: direccion de inicio, usuario, clave y semilla TOTP opcional (spec 13.1).
+async function plantillaWeb(io: IoCompleta): Promise<PlantillaWeb> {
+  const inicio = requerido(await io.preguntar('Dirección de inicio (https://host/ruta): '), 'la dirección');
+  let u: URL;
+  try {
+    u = new URL(inicio);
+  } catch {
+    throw new ErrorCli('La dirección no es una URL válida.');
+  }
+  if (u.protocol !== 'https:' || !inicio.startsWith('https://')) throw new ErrorCli('La dirección debe usar https; no se agregó nada.');
+  if (u.username !== '' || u.password !== '' || /\s/.test(inicio)) throw new ErrorCli('La dirección no puede llevar usuario ni espacios; no se agregó nada.');
+  return { inicio, usuario: requerido(await io.preguntar('Usuario: '), 'el usuario') };
+}
+
+// secreto = JSON {clave, totp?}: la clave y la semilla se escriben sin eco
+async function secretoWeb(io: IoCompleta): Promise<string> {
+  const clave = await io.leerOculto('Clave del sistema (no se mostrará): ');
+  if (clave === '') throw new ErrorCli('La clave está vacía.');
+  const totp = (await io.leerOculto('Semilla TOTP en base32 (opcional, Enter = ninguna; no se mostrará): ')).trim();
+  return JSON.stringify({ clave, ...(totp !== '' ? { totp } : {}) });
+}
+
 // Con la boveda abierta y un telefono emparejado lo aprueba el telefono; si no (o si el relevo falla), la frase.
 async function guardar(entrada: Entrada, io: IoCompleta): Promise<void> {
   if (!(await hayTelefono({ abierta: true })) || !(await pedirConTelefono({ op: 'agregar', entrada }, io))) {
@@ -164,7 +186,7 @@ async function guardar(entrada: Entrada, io: IoCompleta): Promise<void> {
 
 export async function agregar(args: string[], io: IoCompleta): Promise<number> {
   const tipo = args[0];
-  if (tipo !== 'ssh' && tipo !== 'mysql' && tipo !== 'http') return agregarGuiado(args, io);
+  if (tipo !== 'ssh' && tipo !== 'mysql' && tipo !== 'http' && tipo !== 'web') return agregarGuiado(args, io);
   let archivo: string | undefined;
   const resto: string[] = [];
   for (let i = 1; i < args.length; i++) {
@@ -173,7 +195,6 @@ export async function agregar(args: string[], io: IoCompleta): Promise<number> {
       if (archivo === undefined) throw new ErrorCli(`--archivo necesita una ruta. Uso: ${USO}`, 2);
     } else resto.push(args[i]!);
   }
-  if (tipo !== 'ssh' && tipo !== 'mysql' && tipo !== 'http') throw new ErrorCli(`Tipo no válido. Uso: ${USO}`, 2);
   const alias = validarAlias(resto[0], USO);
   if (resto.length > 1) throw new ErrorCli(`Sobran argumentos. Uso: ${USO}`, 2);
 
@@ -186,6 +207,10 @@ export async function agregar(args: string[], io: IoCompleta): Promise<number> {
   } else if (tipo === 'mysql') {
     const plantilla = await plantillaMysql(io);
     entrada = { alias, tipo, secreto: await secretoDeUnaLinea(io, archivo, 'Contraseña de MySQL (no se mostrará): '), plantilla };
+  } else if (tipo === 'web') {
+    if (archivo !== undefined) throw new ErrorCli('Una credencial web no se lee de un archivo; la clave se escribe en la terminal.', 2);
+    const plantilla = await plantillaWeb(io);
+    entrada = { alias, tipo, secreto: await secretoWeb(io), plantilla };
   } else {
     const plantilla = await plantillaHttp(io);
     entrada = { alias, tipo, secreto: await secretoDeUnaLinea(io, archivo, 'Token o clave (no se mostrará): '), plantilla };

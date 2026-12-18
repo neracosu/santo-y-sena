@@ -153,11 +153,13 @@ const zPlantillaHttp = z.strictObject({
     z.strictObject({ forma: z.literal('query'), parametro: zTexto }),
   ]),
 });
+const zPlantillaWeb = z.strictObject({ inicio: zTexto.regex(/^https:\/\//), usuario: zTexto });
 const zSecreto = z.string().min(1).max(512 * 1024);
 const zEntrada = z.discriminatedUnion('tipo', [
   z.strictObject({ alias: zAlias, tipo: z.literal('ssh'), secreto: zSecreto, plantilla: zPlantillaSsh }),
   z.strictObject({ alias: zAlias, tipo: z.literal('mysql'), secreto: zSecreto, plantilla: zPlantillaMysql }),
   z.strictObject({ alias: zAlias, tipo: z.literal('http'), secreto: zSecreto, plantilla: zPlantillaHttp }),
+  z.strictObject({ alias: zAlias, tipo: z.literal('web'), secreto: zSecreto, plantilla: zPlantillaWeb }),
 ]);
 const zUso = z.enum(['ssh', 'ssh-envoltura', 'mysql', 'mysqldump', 'http']);
 // nombre que la persona le da al telefono: sin controles ni marcas de direccion
@@ -267,6 +269,7 @@ export function destino(e: Pick<Entrada, 'tipo' | 'plantilla'>): string {
     if (p.socket) return p.socket;
     return `${p.host ?? 'localhost'}${p.puerto !== undefined ? ':' + p.puerto : ''}/${p.bases.join(',')}`;
   }
+  if (e.tipo === 'web') return (e.plantilla as Extract<Entrada, { tipo: 'web' }>['plantilla']).inicio;
   return (e.plantilla as Extract<Entrada, { tipo: 'http' }>['plantilla']).base;
 }
 
@@ -1264,6 +1267,12 @@ export class Agente {
       }
       case 'generar':
         return this.generarAprobado(v, tel, generacion);
+      // provisional: la siguiente tarea los atiende
+      case 'persona':
+      case 'sistema':
+      case 'jornada':
+      case 'ruta-web':
+        return 'Este agente todavía no sabe hacer eso';
     }
   }
 

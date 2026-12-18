@@ -7,9 +7,11 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo desbloquear [--frase]           abre la bóveda (se bloquea sola a las 8 h o tras 2 h sin uso); con
                                         un teléfono emparejado lo apruebas en el teléfono, sin frase
   santo bloquear                        la cierra, borra los permisos y corta los usos en curso
-  santo agregar <ssh|mysql|http> <alias> [--archivo ruta]
+  santo agregar <ssh|mysql|http|web> <alias> [--archivo ruta]
                                         agrega una credencial; el secreto se escribe sin eco o se lee
-                                        del archivo (después ofrece borrarlo)
+                                        del archivo (después ofrece borrarlo). «web» (para la puerta)
+                                        pide dirección https, usuario, clave y semilla TOTP opcional;
+                                        no se usa con santo ssh/mysql/http
   santo agregar [<alias>] [--desde <ruta>[:<entrada>]]
                                         deduce el tipo: --desde ~/.my.cnf[:grupo] (mysql), --desde
                                         ~/.ssh/config:<Host> (ssh con su llave), --desde <llave privada>;

@@ -887,6 +887,38 @@ describe('agregar aprobado por el telefono', () => {
   });
 });
 
+describe('solicitudes de la puerta aun sin atender', () => {
+  it.each(['persona', 'sistema', 'jornada', 'ruta-web'] as const)('una %s aprobada responde que el agente no sabe y no cambia nada', async (tipo) => {
+    const t = await emparejar();
+    const antes = (await abrirConFrase(r.boveda, FRASE)).contenido;
+    const aprob = (agente as unknown as { aprob: Aprobaciones }).aprob;
+    const ac = new AbortController();
+    const pedida = aprob.pedir(tipo, { nombre: 'Ana' }, 'panel@prueba', 8000, ac.signal);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe(tipo);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(await pedida).toEqual({ ok: false, motivo: 'fallo', detalle: 'Este agente todavía no sabe hacer eso' });
+    expect((await abrirConFrase(r.boveda, FRASE)).contenido).toEqual(antes);
+  });
+
+  it('una credencial web se agrega por el teléfono con tipo web en el detalle, sin secreto', async () => {
+    const t = await emparejar();
+    const web: Entrada = {
+      alias: 'panel',
+      tipo: 'web',
+      secreto: JSON.stringify({ clave: 'clave-web-inventada-123', totp: 'JBSWY3DPEHPK3PXP' }),
+      plantilla: { inicio: 'https://panel.ejemplo.test/entrar', usuario: 'ana' },
+    };
+    const d = await conexion({ op: 'agregar', entrada: web });
+    const p = await solicitudNueva(t.tel);
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'panel', tipo: 'web', destino: 'https://panel.ejemplo.test/entrar' });
+    expect(Buffer.from(p.canonica).includes(Buffer.from('clave-web-inventada'))).toBe(false);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: true });
+    expect((await abrirConFrase(r.boveda, FRASE)).contenido.entradas.find((e) => e.alias === 'panel')).toEqual(web);
+  });
+});
+
 // ---------- CLI y MCP ----------
 
 class Recolector extends Writable {

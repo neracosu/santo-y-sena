@@ -249,7 +249,7 @@ describe('iniciar y desbloquear', () => {
     const otra = await op({ op: 'iniciar', frase: 'otra frase bastante larga' });
     expect(otra.ok).toBe(false);
     // la boveda original sigue abriendo con su frase
-    await expect(abrirBoveda(r.boveda, FRASE)).resolves.toEqual({ entradas: [] });
+    await expect(abrirBoveda(r.boveda, FRASE)).resolves.toEqual({ entradas: [], personas: [], sistemas: [] });
   });
 
   it('iniciar exige una frase de al menos 12 caracteres', async () => {
@@ -749,7 +749,7 @@ describe('lista, agregar, revocar y quitar', () => {
   it('agregar guarda la boveda con la misma frase', async () => {
     await arrancar();
     await preparar([ENT_HTTP, ENT_SSH]);
-    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP, ENT_SSH] });
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP, ENT_SSH], personas: [], sistemas: [] });
   });
 
   it('revocar no pide frase', async () => {
@@ -768,7 +768,7 @@ describe('lista, agregar, revocar y quitar', () => {
     avanzar(1000); // pasa la demora tras el fallo
     expect((await op({ op: 'quitar', alias: 'api' })).ok).toBe(false);
     expect((await op({ op: 'quitar', frase: FRASE, alias: 'api' })).ok).toBe(true);
-    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_SQL] });
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_SQL], personas: [], sistemas: [] });
     const l = (await op({ op: 'lista' })) as { datos: { alias: string }[] };
     expect(l.datos.map((e) => e.alias)).toEqual(['bd']);
     expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { permisos: [] } });
@@ -844,7 +844,7 @@ describe('boveda v2 y DK en memoria', () => {
     const res = await agente!.agregarAprobado(ENT_SQL);
     respuestas.push(res);
     expect(res.ok).toBe(true);
-    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP, ENT_SQL] });
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP, ENT_SQL], personas: [], sistemas: [] });
     const l = (await op({ op: 'lista' })) as { datos: { alias: string }[] };
     expect(l.datos.map((e) => e.alias)).toEqual(['api', 'bd']);
     // el alias repetido se rechaza
@@ -864,7 +864,7 @@ describe('boveda v2 y DK en memoria', () => {
     const k = new Uint8Array(32).fill(7);
     await agregarRanuraTel(r.boveda, dkDe(agente!)!, 'tel1', k);
     expect((await agente!.agregarAprobado(ENT_SQL)).ok).toBe(true);
-    expect((await abrirConTelefono(r.boveda, 'tel1', k)).contenido).toEqual({ entradas: [ENT_HTTP, ENT_SQL] });
+    expect((await abrirConTelefono(r.boveda, 'tel1', k)).contenido).toEqual({ entradas: [ENT_HTTP, ENT_SQL], personas: [], sistemas: [] });
   });
 
   it('bloquear pone DK en cero y despues agregarAprobado falla con el mensaje de bloqueada', async () => {
@@ -880,7 +880,7 @@ describe('boveda v2 y DK en memoria', () => {
     expect(dk!.every((x) => x === 0)).toBe(true);
     expect(dkDe(agente!)).toBeNull();
     expect(await agente!.agregarAprobado(ENT_SQL)).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
-    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP] });
+    expect(await abrirBoveda(r.boveda, FRASE)).toEqual({ entradas: [ENT_HTTP], personas: [], sistemas: [] });
   });
 
   it('el bloqueo por tiempo tambien pone DK en cero', async () => {

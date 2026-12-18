@@ -67,7 +67,7 @@ export async function quitar(args: string[], io: IoCompleta): Promise<number> {
 export type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null };
 
 export function textoLista(filas: FilaLista[]): string {
-  if (filas.length === 0) return 'No hay credenciales. Agrega una con: santo agregar <ssh|mysql|http> <alias>';
+  if (filas.length === 0) return 'No hay credenciales. Agrega una con: santo agregar <ssh|mysql|http|web> <alias>';
   return filas
     .map((f) => `${f.alias}  ${f.tipo}  ${f.destino}  ${f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso'}`)
     .join('\n');

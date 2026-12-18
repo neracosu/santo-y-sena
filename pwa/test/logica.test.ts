@@ -77,6 +77,12 @@ const sol = (tipo: Solicitud['tipo'], detalle: object, quien = 'mcp@vps1'): Soli
 });
 
 describe('textos de las solicitudes', () => {
+  it('los tipos de la puerta aun no explicados dicen que no se entienden', () => {
+    for (const t of ['persona', 'sistema', 'jornada', 'ruta-web'] as const) {
+      expect(textoSolicitud(sol(t, { nombre: 'x' }))).toEqual({ titulo: 'Solicitud que este teléfono no entiende', lineas: [] });
+    }
+  });
+
   it('cada tipo tiene su frase', () => {
     expect(textoSolicitud(sol('desbloquear', {})).titulo).toBe('Abrir la bóveda');
     expect(textoSolicitud(sol('desbloquear', { alias: 'prod-db' })).titulo).toBe('Abrir la bóveda y permitir usar «prod-db»');

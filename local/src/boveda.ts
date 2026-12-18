@@ -4,7 +4,12 @@ import { existsSync } from 'node:fs';
 import { open, readFile, rename, copyFile, unlink, chmod } from 'node:fs/promises';
 import { dirname, basename, join } from 'node:path';
 
-export type Tipo = 'ssh' | 'mysql' | 'http';
+import type { Persona, SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
+
+// Los tipos de la puerta viven en nucleo (los usan tres paquetes); aqui se reexportan (spec 13.1).
+export type { Horario, Persona, Reglas, RecetaEnsenada, SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
+
+export type Tipo = 'ssh' | 'mysql' | 'http' | 'web';
 
 export type PlantillaSsh = { host: string; puerto: number; usuario: string; huellaHost: string };
 export type PlantillaMysql = {
@@ -25,12 +30,16 @@ export type PlantillaHttp = {
     | { forma: 'query'; parametro: string };
 };
 
+export type PlantillaWeb = { inicio: string; usuario: string };
+
 export type Entrada =
   | { alias: string; tipo: 'ssh'; secreto: string; plantilla: PlantillaSsh }
   | { alias: string; tipo: 'mysql'; secreto: string; plantilla: PlantillaMysql }
-  | { alias: string; tipo: 'http'; secreto: string; plantilla: PlantillaHttp };
+  | { alias: string; tipo: 'http'; secreto: string; plantilla: PlantillaHttp }
+  // secreto = JSON.stringify({ clave, totp? }); solo lo lee la puerta (spec 13.1)
+  | { alias: string; tipo: 'web'; secreto: string; plantilla: PlantillaWeb };
 
-export type Contenido = { entradas: Entrada[] };
+export type Contenido = { entradas: Entrada[]; personas?: Persona[]; sistemas?: SistemaGuardado[] };
 
 export class ErrorFrase extends Error {
   constructor(msg = 'La frase no abre la boveda') {
@@ -159,7 +168,7 @@ function abrirV1(b: Bytes, frase: string): Contenido {
   let plano: Bytes | undefined;
   try {
     plano = descifrar(clave, nonce, cifrado, cab);
-    return JSON.parse(new TextDecoder().decode(plano)) as Contenido;
+    return conListas(JSON.parse(new TextDecoder().decode(plano)) as Contenido);
   } catch {
     throw new ErrorFrase();
   } finally {
@@ -259,9 +268,16 @@ function descifrarContenido(a: ArchivoV2, dk: Bytes): Bytes {
   }
 }
 
+// Una boveda de la 1b no trae personas ni sistemas: ausentes equivalen a la lista vacia (spec 13.1).
+function conListas(c: Contenido): Contenido {
+  c.personas ??= [];
+  c.sistemas ??= [];
+  return c;
+}
+
 function aContenido(plano: Bytes): Contenido {
   try {
-    return JSON.parse(new TextDecoder().decode(plano)) as Contenido;
+    return conListas(JSON.parse(new TextDecoder().decode(plano)) as Contenido);
   } catch {
     throw new ErrorFrase(INVALIDO);
   } finally {

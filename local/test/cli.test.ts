@@ -763,6 +763,52 @@ describe('agregar mysql y http', () => {
     expect(c.entradas[0]!.plantilla).toEqual({ base: 'https://servidor.ejemplo.test:2083/execute', auth: { forma: 'cpanel', usuario: 'neri' } });
   });
 
+  it('web pide direccion, usuario, clave y semilla; lista muestra la direccion y ningun secreto', async () => {
+    await preparar();
+    const r = await correr(['agregar', 'web', 'panel'], {
+      preguntas: ['https://panel.ejemplo.test/entrar', 'ana'],
+      ocultos: ['clave-web-inventada-424', 'JBSWY3DPEHPK3PXP', FRASE],
+    });
+    expect(r.error).toBe('');
+    expect(r.codigo).toBe(0);
+    const c = await abrirBoveda(join(dir, 'boveda.syb'), FRASE);
+    expect(c.entradas[0]).toEqual({
+      alias: 'panel',
+      tipo: 'web',
+      secreto: JSON.stringify({ clave: 'clave-web-inventada-424', totp: 'JBSWY3DPEHPK3PXP' }),
+      plantilla: { inicio: 'https://panel.ejemplo.test/entrar', usuario: 'ana' },
+    });
+    const l = await correr(['lista']);
+    expect(l.salida).toContain('panel  web  https://panel.ejemplo.test/entrar');
+    for (const x of [l.salida, r.salida, r.error]) {
+      expect(x).not.toContain('clave-web-inventada-424');
+      expect(x).not.toContain('JBSWY3DP');
+    }
+  });
+
+  it('web sin semilla guarda solo la clave y rechaza una direccion que no es https', async () => {
+    await preparar();
+    const r = await correr(['agregar', 'web', 'panel'], {
+      preguntas: ['https://panel.ejemplo.test/', 'ana'],
+      ocultos: ['clave-web-inventada-425', '', FRASE],
+    });
+    expect(r.codigo).toBe(0);
+    const c = await abrirBoveda(join(dir, 'boveda.syb'), FRASE);
+    expect(c.entradas[0]!.secreto).toBe(JSON.stringify({ clave: 'clave-web-inventada-425' }));
+    const m = await correr(['agregar', 'web', 'otro'], { preguntas: ['http://panel.ejemplo.test/'], ocultos: [] });
+    expect(m.codigo).toBe(1);
+    expect(m.error).toMatch(/https/);
+  });
+
+  it('santo http sobre un alias web responde el error de tipo', async () => {
+    await preparar();
+    await correr(['agregar', 'web', 'panel'], { preguntas: ['https://panel.ejemplo.test/', 'ana'], ocultos: ['clave-web-inventada-426', '', FRASE] });
+    await permitir('panel');
+    const r = await correr(['http', 'panel', 'GET', '/']);
+    expect(r.codigo).toBe(1);
+    expect(r.error).toContain('es de tipo web; no sirve para http');
+  });
+
   it('http con una base que no es https se rechaza al agregar', async () => {
     await preparar();
     const r = await correr(['agregar', 'http', 'api'], {

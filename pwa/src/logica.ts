@@ -281,6 +281,12 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
         titulo: `Crear el usuario MySQL «${texto(d, 'usuario')}» con ${texto(d, 'permisos')} en «${texto(d, 'base')}»`,
         lineas: [['Con la credencial de cPanel', texto(d, 'admin')]],
       };
+    // provisional: una tarea posterior los explica
+    case 'persona':
+    case 'sistema':
+    case 'jornada':
+    case 'ruta-web':
+      return { titulo: 'Solicitud que este teléfono no entiende', lineas: [] };
   }
 }
 

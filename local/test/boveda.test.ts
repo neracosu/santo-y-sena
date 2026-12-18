@@ -31,6 +31,9 @@ function contenido(secreto = SECRETO): Contenido {
     entradas: [
       { alias: 'api', tipo: 'http', secreto, plantilla: { base: 'https://ejemplo.test/v1', auth: { forma: 'bearer' } } },
     ],
+    // al abrir, lo ausente queda como lista vacia
+    personas: [],
+    sistemas: [],
   };
 }
 
@@ -43,6 +46,32 @@ beforeEach(() => {
 });
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe('personas y sistemas en la boveda', () => {
+  const persona = {
+    id: 'AAAAAAAAAAA', nombre: 'Ana', credId: 'Y3JlZA', spki: 'c3BraQ', contador: 0,
+    sistemas: ['panel'], horario: null, maxMinutos: null, creada: '2026-12-17T00:00:00.000Z',
+  };
+
+  it('una boveda sin personas ni sistemas abre con listas vacias', async () => {
+    await crearBoveda(ruta, FRASE);
+    const a = await abrirConFrase(ruta, FRASE);
+    expect(a.contenido.personas).toEqual([]);
+    expect(a.contenido.sistemas).toEqual([]);
+  });
+
+  it('al guardar una credencial conserva las personas que tenia', async () => {
+    await crearBoveda(ruta, FRASE);
+    const a = await abrirConFrase(ruta, FRASE);
+    await guardarConDk(ruta, a.dk, { entradas: [], personas: [persona] });
+    const b = await abrirConFrase(ruta, FRASE);
+    b.contenido.entradas.push(contenido().entradas[0]!);
+    await guardarConDk(ruta, b.dk, b.contenido);
+    const c = await abrirConFrase(ruta, FRASE);
+    expect(c.contenido.personas).toEqual([persona]);
+    expect(c.contenido.entradas).toHaveLength(1);
+  });
 });
 
 describe('boveda v2', () => {
@@ -304,7 +333,7 @@ describe('vectores de la boveda v2 (protocolo/vectores-v1.json)', () => {
     const conFrase = await abrirConFrase(ruta, v.frase as string);
     expect(conFrase.migrada).toBe(false);
     expect(Buffer.from(conFrase.dk).toString('hex')).toBe(v.dk);
-    expect(conFrase.contenido).toEqual(JSON.parse(v.contenido as string));
+    expect(conFrase.contenido).toEqual({ personas: [], sistemas: [], ...JSON.parse(v.contenido as string) });
     const conTel = await abrirConTelefono(ruta, v.idTel as string, deHex(v.k_tel));
     expect(Buffer.from(conTel.dk).toString('hex')).toBe(v.dk);
     expect(await ranuras(ruta)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: v.idTel }]);
