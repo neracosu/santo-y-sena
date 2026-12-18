@@ -15,7 +15,10 @@ if (process.env.RELEVO_VAPID) {
   vapidPublica = v.publicKey;
 }
 
-const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica });
+// https://<dominio de la puerta>, solo si la app del miembro habla con ella (CSP connect-src)
+const origenPuerta = process.env.RELEVO_PUERTA || undefined;
+
+const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta });
 await r.escuchar();
 for (const s of ['SIGTERM', 'SIGINT']) {
   process.on(s, () => r.cerrar().then(() => process.exit(0)));

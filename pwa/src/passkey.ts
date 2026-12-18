@@ -121,3 +121,58 @@ export async function crearPasskey(c: Credenciales, o: { userId: Bytes; nombre: 
   }
   return { credId, spki: bytes(spkiAb), prf: primero };
 }
+
+// ---------- passkey del miembro: sin PRF, solo prueba quien es (13.4 y 13.5) ----------
+
+export type PasskeyMiembro = { credId: Bytes; spki: Bytes };
+
+/** Crea la passkey del miembro con los parametros de 11.3 pero sin la extension PRF. */
+export async function crearPasskeySinPrf(c: Credenciales, o: { userId: Bytes; nombre: string; challenge: Bytes }): Promise<PasskeyMiembro> {
+  const opciones = {
+    publicKey: {
+      rp: { id: RP_ID, name: 'Santo y Seña' },
+      user: { id: ab(o.userId), name: o.nombre, displayName: o.nombre },
+      challenge: ab(o.challenge),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      hints: ['client-device'],
+      attestation: 'none',
+      timeout: 120_000,
+    },
+  } as unknown as CredentialCreationOptions;
+  const cred = await llamar(() => c.create(opciones));
+  if (!cred) throw new ErrorPasskey('cancelada', CANCELADA);
+  const pk = cred as unknown as {
+    rawId: ArrayBuffer;
+    response: { getPublicKey(): ArrayBuffer | null; getPublicKeyAlgorithm(): number };
+  };
+  const credId = bytes(pk.rawId);
+  const spkiAb = pk.response.getPublicKey();
+  if (pk.response.getPublicKeyAlgorithm() !== -7 || !spkiAb || spkiAb.byteLength !== 91 || credId.length < 1 || credId.length > 1023) {
+    throw new ErrorPasskey('formato', 'La llave creada no tiene el formato esperado (ES256).');
+  }
+  return { credId, spki: bytes(spkiAb) };
+}
+
+/** Aserción sin PRF: firma `challenge` con la passkey `credId` (una huella). */
+export async function afirmarSinPrf(c: Credenciales, credId: Bytes, challenge: Bytes): Promise<AsercionBytes> {
+  const cred = await llamar(() =>
+    c.get({
+      publicKey: {
+        rpId: RP_ID,
+        challenge: ab(challenge),
+        allowCredentials: [{ type: 'public-key', id: ab(credId) }],
+        userVerification: 'required',
+        timeout: 120_000,
+      },
+    }),
+  );
+  if (!cred) throw new ErrorPasskey('cancelada', CANCELADA);
+  const pk = cred as unknown as { rawId: ArrayBuffer; response: RespuestaAsercion };
+  return {
+    credId: bytes(pk.rawId),
+    authenticatorData: bytes(pk.response.authenticatorData),
+    clientDataJSON: bytes(pk.response.clientDataJSON),
+    firma: bytes(pk.response.signature),
+  };
+}

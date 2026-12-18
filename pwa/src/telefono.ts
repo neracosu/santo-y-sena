@@ -65,6 +65,9 @@ export type Dependencias = {
   fetch?: typeof fetch;
 };
 
+/** Las claves del almacen que son del telefono aprobador (el dueno). */
+export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'solicitudes', 'ultimoTs'] as const;
+
 const TOPE_PENDIENTES = 20;
 const TOPE_GENERADAS = 10;
 const TOPE_RESUELTAS = 200;
@@ -199,7 +202,8 @@ export class Telefono {
     this.prfEmparejo = null;
     this.cliente = null;
     this.registrado = false;
-    await this.d.almacen.vaciar();
+    // solo lo suyo: el modo miembro ('miembro', 'miembroAlta') es de otra parte de la app y queda
+    for (const k of CLAVES_TELEFONO) await this.d.almacen.borrar(k);
   }
 
   /**

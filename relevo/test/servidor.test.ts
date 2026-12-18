@@ -17,7 +17,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function levantar(extra: { reloj?: { t: number }; datos?: string; pushes?: unknown[]; fallo?: number; topes?: Partial<TopesRelevo> } = {}) {
+async function levantar(extra: { origenPuerta?: string; reloj?: { t: number }; datos?: string; pushes?: unknown[]; fallo?: number; topes?: Partial<TopesRelevo> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rl-'));
   const dirPwa = join(dir, 'dist');
   mkdirSync(dirPwa);
@@ -33,6 +33,7 @@ async function levantar(extra: { reloj?: { t: number }; datos?: string; pushes?:
     dirPwa,
     reloj: () => reloj.t,
     ...(extra.topes ? { topes: extra.topes } : {}),
+    ...(extra.origenPuerta !== undefined ? { origenPuerta: extra.origenPuerta } : {}),
     push: async (sub, carga) => {
       pushes.push({ sub, carga });
       if (extra.fallo) throw Object.assign(new Error('x'), { statusCode: extra.fallo });
@@ -353,6 +354,25 @@ describe('relevo', () => {
       });
       expect(st).toBe(404);
     }
+  });
+
+  it('con origenPuerta la CSP agrega ese origen a connect-src y nada mas', async () => {
+    const s = await levantar({ origenPuerta: 'https://puerta.example.com' });
+    const r = await fetch(`${s.base}/app/`);
+    expect(r.headers.get('content-security-policy')).toBe(
+      "default-src 'self'; script-src 'self'; connect-src 'self' https://puerta.example.com; img-src 'self' data:; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    );
+  });
+
+  it('un origenPuerta que no es un origen https bien formado impide arrancar', () => {
+    for (const mal of [
+      'http://puerta.example.com', 'https://puerta.example.com/', 'https://puerta.example.com/ruta', 'https://*.example.com', '*',
+      'https://puerta.example.com?x=1', 'https://puerta.example.com#x', 'https://u:p@puerta.example.com', 'https://puerta.example.com; script-src *',
+      'puerta.example.com', '', 'https://', 'https://puerta.example.com:99999', 'https://Puerta.Example.com', 'https://puerta.example.com:443',
+    ]) {
+      expect(() => crearRelevo({ datos: '/tmp/no-se-usa.json', puerto: 0, dirPwa: '/tmp', origenPuerta: mal }), mal).toThrow();
+    }
+    expect(() => crearRelevo({ datos: join(tmpdir(), `rl-${Date.now()}.json`), puerto: 0, dirPwa: '/tmp', origenPuerta: 'https://puerta.example.com:8443' })).not.toThrow();
   });
 
   it('no registra cuerpos', async () => {

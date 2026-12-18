@@ -2,9 +2,11 @@
 // La logica vive en telefono.ts; aqui solo hay pegamento con el navegador.
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
-import { AVISO_RESUELTA, AVISO_VENCIDA, leerEnlace, type Enlace } from './logica.js';
+import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, TEXTO_GENERICO, type Enlace } from './logica.js';
+import { ErrorMiembro, Miembro, type ParaTelefono } from './miembro.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
+import * as M from './pantallas-miembro.js';
 import { ErrorRelevo } from './relevo.js';
 import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
 
@@ -18,9 +20,19 @@ type Vista =
   | { v: 'emparejado' }
   | { v: 'inicio' }
   | { v: 'detalle'; id: string }
-  | { v: 'generada'; id: string };
+  | { v: 'generada'; id: string }
+  | { v: 'sin-equipo' }
+  | { v: 'invalido-miembro' }
+  | { v: 'alta-miembro'; invitacion: { idInv: Uint8Array; secreto: Uint8Array; pkAgente: Uint8Array; dominio: string } }
+  | { v: 'codigo-miembro'; codigo: string }
+  | { v: 'miembro' }
+  | { v: 'entrada'; id: string; p: ParaTelefono }
+  | { v: 'resultado'; ok: boolean; texto: string };
 
-const tel = new Telefono({ almacen: new AlmacenIndexado(), credenciales: navigator.credentials });
+const almacen = new AlmacenIndexado();
+const tel = new Telefono({ almacen, credenciales: navigator.credentials });
+// el modo miembro habla directo con la puerta por HTTPS: nunca por el relevo
+const miembro = new Miembro({ almacen, credenciales: navigator.credentials });
 const raiz = document.getElementById('app')!;
 let vista: Vista = { v: 'sin-enlace' };
 
@@ -28,7 +40,7 @@ const GENERICO = 'Algo salió mal. Vuelve a intentar.';
 
 /** Solo mensajes propios llegan a la pantalla; lo demas (errores del navegador en ingles) se resume. */
 function propio(e: unknown): Error {
-  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono) return e;
+  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro) return e;
   return new Error(GENERICO);
 }
 
@@ -69,6 +81,63 @@ const activarAvisos = accion(async () => {
   P.avisar('Avisos activados.');
   await pintar();
 });
+
+/** El texto que se le muestra a la persona por un fallo del modo miembro: siempre uno propio. */
+function textoDe(e: unknown): string {
+  return e instanceof ErrorMiembro || e instanceof ErrorPasskey ? e.message : TEXTO_GENERICO;
+}
+
+function seccionMiembro(dominio: string): HTMLElement {
+  return M.seccionMiembro({ dominio, alEntrar: entrarAqui, alOlvidar: olvidarMiembro });
+}
+
+// modo telefono: crear, abrir y aprobar la entrada con una huella; despues la app va al canje de la puerta
+const entrarAqui = accion(async () => {
+  const { url } = await miembro.entrarAqui();
+  location.assign(url);
+});
+
+const olvidarMiembro = accion(async () => {
+  if (!window.confirm('¿Olvidar tu equipo en este teléfono? Dejarás de entrar a sus sistemas con esta huella. Para volver tendrás que pedir otra invitación.')) return;
+  await miembro.olvidar();
+  await inicioSegunFase();
+});
+
+/** Adonde se vuelve despues de una entrada o un olvido: lo que corresponda a lo que este telefono es. */
+async function inicioSegunFase(): Promise<void> {
+  const f = await tel.fase();
+  if (f === 'listo') return ir({ v: 'inicio' });
+  if (f === 'nuevo' && (await miembro.fase()) === 'listo') return ir({ v: 'miembro' });
+  ir(f === 'nuevo' ? { v: 'sin-enlace' } : f === 'esperando-ktel' ? { v: 'esperando' } : { v: 'falta-huella' });
+}
+
+// Sondeo del alta del miembro: cada 3 s como minimo (la puerta limita los sondeos mas rapidos), solo con la app a la vista.
+const SONDEO_ALTA_MS = 3500;
+let sondeandoAlta = false;
+async function sondearAlta(): Promise<void> {
+  if (sondeandoAlta) return;
+  sondeandoAlta = true;
+  try {
+    while (document.visibilityState === 'visible' && (await miembro.fase()) === 'esperando') {
+      try {
+        const e = await miembro.revisarAlta();
+        if (e === 'lista') {
+          P.avisar('Listo. Ya puedes entrar a los sistemas de tu equipo.');
+          return await inicioSegunFase();
+        }
+        if (e === 'vencida') {
+          P.avisar('La invitación venció o no fue aprobada. Pide una nueva.');
+          return await inicioSegunFase();
+        }
+      } catch {
+        // sin red o la puerta ocupada: se reintenta
+      }
+      await dormir(SONDEO_ALTA_MS);
+    }
+  } finally {
+    sondeandoAlta = false;
+  }
+}
 
 function ir(v: Vista): void {
   vista = v;
@@ -121,8 +190,8 @@ async function pintar(): Promise<void> {
     case 'emparejado':
       n = P.pantallaEmparejado({ avisos: avisosPosibles(), alAvisos: activarAvisos, alSeguir: () => ir({ v: 'inicio' }) });
       break;
-    case 'inicio':
-      n = P.pantallaInicio({
+    case 'inicio': {
+      const inicio = P.pantallaInicio({
         pendientes: await tel.solicitudes(),
         estado: await tel.estado(),
         generadas: await tel.generadas(),
@@ -145,10 +214,15 @@ async function pintar(): Promise<void> {
           );
           if (!ok) return;
           await tel.olvidar();
-          ir({ v: 'sin-enlace' });
+          ir({ v: (await miembro.fase()) === 'listo' ? 'miembro' : 'sin-enlace' });
         }),
       });
+      // un mismo telefono puede ser dueno y miembro: el inicio muestra las dos partes
+      const dom = await miembro.dominio();
+      if (dom) inicio.append(seccionMiembro(dom));
+      n = inicio;
       break;
+    }
     case 'detalle': {
       const p = await tel.solicitud(v.id);
       if (!p) {
@@ -185,6 +259,52 @@ async function pintar(): Promise<void> {
         }),
         alVolver: () => ir({ v: 'inicio' }),
       });
+      break;
+    case 'sin-equipo':
+      n = M.pantallaSinEquipo();
+      break;
+    case 'invalido-miembro':
+      n = M.pantallaEnlaceMiembroInvalido();
+      break;
+    case 'alta-miembro':
+      n = M.pantallaAltaMiembro({
+        dominio: v.invitacion.dominio,
+        alCrear: accion(async () => {
+          const { codigo } = await miembro.darseDeAlta(v.invitacion);
+          ir({ v: 'codigo-miembro', codigo });
+          void sondearAlta();
+        }),
+      });
+      break;
+    case 'codigo-miembro':
+      n = M.pantallaCodigoMiembro(v.codigo);
+      break;
+    case 'miembro': {
+      const dom = await miembro.dominio();
+      if (!dom) return ir({ v: 'sin-equipo' });
+      n = M.pantallaInicioMiembro({
+        dominio: dom,
+        alEntrar: entrarAqui,
+        alOlvidar: olvidarMiembro,
+      });
+      break;
+    }
+    case 'entrada':
+      n = M.pantallaEntrada({
+        p: v.p,
+        alVolver: () => void inicioSegunFase(),
+        alElegir: async (numero) => {
+          try {
+            await miembro.aprobar(v.id, v.p, numero);
+            ir({ v: 'resultado', ok: true, texto: 'Listo. Vuelve a la computadora.' });
+          } catch (e) {
+            ir({ v: 'resultado', ok: false, texto: textoDe(e) });
+          }
+        },
+      });
+      break;
+    case 'resultado':
+      n = M.pantallaResultado({ ok: v.ok, texto: v.texto, alVolver: () => void inicioSegunFase() });
       break;
   }
   if (vista === v) raiz.replaceChildren(n);
@@ -234,6 +354,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     void pintar();
     void bucle();
+    void sondearAlta();
   } else {
     sondeo?.abort();
     sondeo = null;
@@ -247,12 +368,32 @@ async function desdeEnlace(): Promise<boolean> {
   if (!h) return false;
   // el secreto no se queda en la barra ni en el historial
   history.replaceState(null, '', location.pathname + location.search);
-  try {
-    ir({ v: 'emparejar', enlace: leerEnlace(h) });
-  } catch {
-    ir({ v: 'invalido' });
+  const c = clasificarEnlace(h);
+  switch (c.tipo) {
+    case 'emparejar':
+      ir({ v: 'emparejar', enlace: c.enlace });
+      break;
+    case 'miembro':
+      ir({ v: 'alta-miembro', invitacion: c.invitacion });
+      break;
+    case 'entrada':
+      await abrirEntrada(c.idEntrada);
+      break;
+    case 'invalido':
+      ir(h.startsWith('#m=') || h.startsWith('#e=') ? { v: 'invalido-miembro' } : { v: 'invalido' });
+      break;
   }
   return true;
+}
+
+// QR de una computadora: sin ser miembro no hay nada que hacer; con un equipo, se abre la entrada en la puerta
+async function abrirEntrada(id: string): Promise<void> {
+  if ((await miembro.fase()) !== 'listo') return ir({ v: 'sin-equipo' });
+  try {
+    ir({ v: 'entrada', id, p: await miembro.abrirEntrada(id) });
+  } catch (e) {
+    ir({ v: 'resultado', ok: false, texto: textoDe(e) });
+  }
 }
 
 async function iniciar(): Promise<void> {
@@ -261,7 +402,12 @@ async function iniciar(): Promise<void> {
   }
   if (!(await desdeEnlace())) {
     const f = await tel.fase();
-    ir(f === 'nuevo' ? { v: 'sin-enlace' } : f === 'esperando-ktel' ? { v: 'esperando' } : f === 'falta-huella' ? { v: 'falta-huella' } : { v: 'inicio' });
+    const mf = await miembro.fase();
+    if (f === 'nuevo' && mf === 'esperando') {
+      ir({ v: 'codigo-miembro', codigo: (await miembro.codigoPendiente()) ?? '' });
+      void sondearAlta();
+    } else if (f === 'nuevo' && mf === 'listo') ir({ v: 'miembro' });
+    else ir(f === 'nuevo' ? { v: 'sin-enlace' } : f === 'esperando-ktel' ? { v: 'esperando' } : f === 'falta-huella' ? { v: 'falta-huella' } : { v: 'inicio' });
     if (f === 'listo' && 'Notification' in window && Notification.permission === 'granted') {
       // el relevo pudo perder la suscripcion: se vuelve a mandar sin preguntar
       suscribir(false).catch(() => undefined);

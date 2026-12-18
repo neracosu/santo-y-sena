@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
 import { Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
-import { servirEstatico } from './estaticos.js';
+import { cspDe, origenPuertaValido, servirEstatico } from './estaticos.js';
 import { CARGA_PUSH, CARGA_PUSH_AVISO, CARGA_PUSH_GENERADA, suscripcionValida, type EnviarPush } from './push.js';
 
 export const PUERTO_DEFECTO = 3050;
@@ -34,6 +34,8 @@ export interface OpcionesRelevo {
   vapidPublica?: string;
   /** Para las pruebas: otros topes. */
   topes?: Partial<TopesRelevo>;
+  /** https://<dominio de la puerta>: la app del miembro habla con ella directo; solo agrega ese origen a connect-src. */
+  origenPuerta?: string;
 }
 
 /**
@@ -127,6 +129,7 @@ function tamano(cuerpo: unknown): number {
 }
 
 export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cerrar(): Promise<void> } {
+  const csp = cspDe(o.origenPuerta === undefined ? undefined : origenPuertaValido(o.origenPuerta));
   const reloj = o.reloj ?? (() => Date.now());
   const topes: TopesRelevo = { ...TOPES_RELEVO, ...o.topes };
   const buzones = new Buzones(o.datos, reloj, topes);
@@ -200,7 +203,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
 
     if (ruta === '/app' || ruta.startsWith('/app/')) {
       if (metodo !== 'GET' && metodo !== 'HEAD') return json(res, 405, { error: 'Método no permitido.' });
-      return servirEstatico(o.dirPwa, ruta, res, metodo === 'HEAD');
+      return servirEstatico(o.dirPwa, ruta, res, metodo === 'HEAD', csp);
     }
 
     if (ruta === '/api/salud' && metodo === 'GET') return json(res, 200, { ok: true });

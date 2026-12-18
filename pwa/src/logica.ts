@@ -2,6 +2,7 @@
 // Sin DOM ni WebAuthn: se prueba en Node. Formatos segun protocolo/ESPECIFICACION.md seccion 11.
 import { b64u, concatenar, deB64u, sha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { CARACTERES_ENGANOSOS, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
+import { leerEnlaceMiembro } from '@santo-y-sena/nucleo/puerta';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const ETIQUETA_RELEVO = 'SyS v1 relevo';
@@ -312,4 +313,52 @@ export function vigencia(s: Solicitud, ahora: number): Vigencia {
 export function hora(ms: number): string {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+// ---------- modo miembro: enlaces y textos ----------
+
+export type EnlaceClasificado =
+  | { tipo: 'emparejar'; enlace: Enlace }
+  | { tipo: 'miembro'; invitacion: { idInv: Bytes; secreto: Bytes; pkAgente: Bytes; dominio: string } }
+  | { tipo: 'entrada'; idEntrada: string }
+  | { tipo: 'invalido' };
+
+/** Distingue `#p=` (emparejar al dueno), `#m=` (invitacion de miembro) y `#e=` (QR de una entrada). Estricto: lo demas es invalido. */
+export function clasificarEnlace(hash: string): EnlaceClasificado {
+  try {
+    if (hash.startsWith('#e=')) {
+      const id = hash.slice(3);
+      if (id.length !== 22 || b64u(deB64u(id)) !== id) return { tipo: 'invalido' };
+      return { tipo: 'entrada', idEntrada: id };
+    }
+    if (hash.startsWith('#m=')) {
+      const i = leerEnlaceMiembro(hash);
+      return i ? { tipo: 'miembro', invitacion: i } : { tipo: 'invalido' };
+    }
+    if (hash.startsWith('#p=')) return { tipo: 'emparejar', enlace: leerEnlace(hash) };
+  } catch {
+    // cae abajo
+  }
+  return { tipo: 'invalido' };
+}
+
+const TEXTO_MOTIVO: Record<string, string> = {
+  desconocida: 'Esa entrada ya no existe. Pide otro código en la computadora.',
+  cortada: 'Tu acceso fue cortado. Habla con quien administra tu equipo.',
+  'fuera-de-horario': 'Ahora estás fuera de tu horario de entrada.',
+  boveda: 'La bóveda está bloqueada. Avisa a quien administra tu equipo.',
+  'sin-acceso': 'No tienes acceso a ese sistema.',
+  vencida: 'Venció. Pide otro código en la computadora.',
+  numero: 'No coincidió. Pide otro código en la computadora.',
+  firma: 'No se pudo verificar tu huella. Vuelve a intentarlo.',
+  resuelta: 'Esa entrada ya se resolvió. Pide otro código en la computadora.',
+  limite: 'Demasiados intentos. Espera un minuto y vuelve a intentar.',
+  'sin-autoridad': 'La puerta no pudo hablar con el servidor. Intenta de nuevo en un momento.',
+  red: 'No se pudo hablar con la puerta. Revisa la conexión y vuelve a intentar.',
+};
+export const TEXTO_GENERICO = 'No se pudo completar la entrada. Vuelve a intentar.';
+
+/** Texto propio de cada motivo; uno desconocido da el generico (nunca el motivo crudo). */
+export function textoMotivo(motivo: string): string {
+  return Object.hasOwn(TEXTO_MOTIVO, motivo) ? TEXTO_MOTIVO[motivo]! : TEXTO_GENERICO;
 }
