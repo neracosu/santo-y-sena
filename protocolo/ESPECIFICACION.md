@@ -734,8 +734,8 @@ vector con la frase y con `K_tel`.
 
 La puerta es un proxy inverso (`puerta/`) que deja a una persona usar un sistema web sin que la contraseña ni la
 cookie de sesión real lleguen a su navegador. Esta sección fija los valores y las invariantes de la entrega 1. El
-protocolo con el agente y con el teléfono (quién pide la entrada, quién la aprueba y cómo viaja el vale) llega en la
-entrega 2, con su modelo ProVerif; aquí la puerta se prueba sola, contra sistemas de mentira.
+protocolo con el agente y con el teléfono (quién pide la entrada, quién la aprueba y cómo viaja el vale) es el de la
+entrega 2, con su modelo ProVerif (§13).
 
 ### 12.1 Subdominio opaco
 
@@ -809,9 +809,369 @@ Conexión **10 s**; cabeceras de respuesta **60 s**; flujo sin actividad **120 s
    `Sec-Fetch-Dest: document`); si no, 403. No hay excepciones por tipo de recurso. Un `Origin` ajeno nunca se
    traduce al origen del sistema real: se quita.
 
-### 12.8 Lo que queda fuera de la entrega 1
+### 12.8 Pruebas de la entrega 1
 
-El protocolo con el agente y el teléfono (cómo se pide, se aprueba y se entrega el vale) y su modelo formal en
-ProVerif llegan en la entrega 2. Mientras tanto, la entrega 1 se prueba con sistemas de mentira en puertos al
-azar (`puerta/test/fijos/sistemas.ts`) y cuentas desechables; el archivo de claves de prueba vive fuera del repo
-con modo `600` y la puerta se niega a leerlo con otro modo.
+La entrega 1 se prueba sola, sin el agente: con sistemas de mentira en puertos al azar
+(`puerta/test/fijos/sistemas.ts`) y cuentas desechables. El archivo de claves de prueba vive fuera del repo con
+modo `600`, y la puerta se niega a leerlo con otro modo. Sin una `autoridad` (§13), la puerta sigue funcionando
+como en la entrega 1, con el vale aleatorio de §12.3. Con ella, el canje acepta además el vale firmado de §13.6.
+
+## 13. La puerta, entrega 2
+
+Esta sección fija cómo una persona del equipo (un **miembro**) entra a un sistema por la puerta con la passkey de
+su teléfono, o con un QR desde una computadora; cómo la puerta obtiene la clave del sistema a través del agente,
+con un permiso por jornada del dueño; y cómo el dueño administra personas, sistemas y reglas desde su teléfono.
+La autoridad vive en el agente: personas y sistemas se guardan dentro de la bóveda, y todo lo que da acceso lo
+aprueba el dueño con su huella (solicitudes de §11.5 con tipos nuevos). La puerta habla con el agente por un socket
+propio (§13.7); el teléfono del miembro habla con la puerta por HTTPS y **nunca** con el relevo; el teléfono del
+dueño sigue hablando con el agente por los buzones del relevo (§11.8). Modelo formal: `protocolo/proverif/puerta-miembros.pv`
+(§13.9). **Esta sección manda sobre el plan de construcción** si difieren.
+
+Valen las convenciones de §11.2: `campo(x) = uint16_be(|x|) ‖ x`, tiempos en milisegundos `uint64_be`, base64url sin
+relleno con el decodificador estricto de §3.
+
+Etiquetas nuevas (cadenas ASCII exactas, sin byte nulo final):
+
+| Etiqueta | Uso |
+|---|---|
+| `SyS v1 miembro` | prefijo del mensaje del `mac` del alta; `info` del HKDF del código del alta; prefijo del `info` del HPKE del alta (seguido de `idInv`) |
+| `SyS v1 entrar` | prefijo del `reto` que firma la passkey del miembro para entrar |
+| `SyS v1 vale` | prefijo de lo que firma `skVales` en un vale |
+
+`SyS v1 miembro` se usa en tres primitivas distintas (HMAC, HKDF y HPKE), como `SyS v1 relevo` en §11.2: ninguna
+entrada de un uso puede tomarse por la de otro.
+
+Tipos HPKE nuevos entre buzones (§11.8): `panel`, `panel-r` y `aviso`. `panel` es prefijo de `panel-r`, pero
+ninguno de los dos lleva nada después de `t` en el `info`, así que sus `info` son distintos y no se confunden; los
+tipos que sí llevan bytes después de `t` (`ktel`, `generada`) no son prefijo de ningún otro ni tienen a otro de prefijo.
+
+### 13.1 Identificadores y registros de la bóveda
+
+- `idPersona`: 8 bytes al azar en base64url (11 caracteres). `idSistema`: `[a-z0-9-]{1,32}`, nunca `portal`.
+  `idEntrada`, `idVale` e `idInv`: 16 bytes al azar.
+- El `Contenido` de la bóveda (§11.9) gana dos campos opcionales: `personas` y `sistemas`. Ausentes equivalen a la
+  lista vacía, así que una bóveda de la 1b se lee sin migrar. Los tipos se definen y exportan en
+  `nucleo/src/puerta.ts` (los usan el agente, la puerta y la PWA); su forma es esta:
+
+```ts
+type Horario = { dias: number[]; desde: string; hasta: string };   // dias 0 = domingo .. 6; "HH:MM" en la hora del servidor
+type Persona = { id: string; nombre: string; credId: string; spki: string; contador: number;
+  sistemas: string[]; horario: Horario | null; maxMinutos: number | null /* 15..480 */; creada: string };
+type Reglas = { sensibles: string[]; descargas: 'permitir' | 'pedir' | 'bloquear'; ritmoPorMin: number; salir: string | null };
+type RecetaEnsenada = { usuario: string; clave: string; boton: string; totp: string | null };   // selectores CSS
+type SistemaGuardado = { id: string; nombre: string; inicio: string; alias: string; permitidos: string[];
+  plantilla: 'cpanel' | 'whm' | 'wordpress' | null; entrada: 'puerta' | 'persona';
+  reglas: Reglas; receta: RecetaEnsenada | null };
+type Contenido = { entradas: Entrada[]; personas?: Persona[]; sistemas?: SistemaGuardado[] };
+```
+
+- Topes, que el agente DEBE hacer cumplir al guardar: 64 personas y 32 sistemas; `nombre` de 1 a 64 caracteres y
+  sin caracteres engañosos (`tieneEnganosos` de `nucleo`); `inicio` empieza por `https://` y no lleva usuario;
+  `reglas.sensibles` tiene hasta 16 cadenas de 1 a 64 caracteres; `ritmoPorMin` va de 30 a 6000 (por defecto 600);
+  `reglas.descargas` vale `permitir` por defecto, salvo con plantilla `cpanel` o `whm`, donde vale `pedir`.
+- **Credencial `web`**: `{ alias; tipo: 'web'; secreto: string; plantilla: { inicio: string; usuario: string } }`,
+  con `secreto = JSON.stringify({ clave, totp? })`, donde `totp` es la semilla en base32. No tiene uso por
+  `santo <uso>`: solo la lee `puerta.clave` (§13.7).
+- Fuera de la bóveda quedan solo dos archivos, ambos con modo `600`: `cortadas.json` (los `idPersona` cortados) y
+  `firma-puerta.json` (la clave Ed25519 de los vales, §13.6).
+
+### 13.2 Solicitudes nuevas al teléfono del dueño
+
+Usan el formato de §11.5 sin cambios: los mismos campos, el mismo `challenge`, la misma respuesta (§11.6) y las
+mismas reglas del agente (§11.7), incluido el «un solo uso» y la antifatiga. El campo `tipo` admite además estos
+valores:
+
+| `tipo` | `detalle` | Al aceptar |
+|---|---|---|
+| `persona` | `{"accion":"confirmar","nombre","codigo"}` | guarda la `Persona` de esa invitación (`sistemas: []`) y consume la invitación |
+| `persona` | `{"accion":"cambiar","id","nombre","sistemas":[…],"horario","maxMinutos"}` | reemplaza esos campos y quita `id` de `cortadas.json` |
+| `persona` | `{"accion":"quitar","id","nombre"}` | borra la persona |
+| `sistema` | `{"accion":"guardar","sistema":<SistemaGuardado>}` | crea o reemplaza por `id`; exige que `alias` exista y sea `web` |
+| `sistema` | `{"accion":"quitar","id","nombre"}` | borra el sistema y lo quita de toda persona |
+| `jornada` | `{"sistemas":["<idSistema>",…]}` | la puerta puede pedir la clave de esos sistemas **hasta que la bóveda se bloquee** |
+| `ruta-web` | `{"persona","idPersona","sistema","idSistema","metodo","ruta","clase":"sensible"\|"descarga"}` | esa combinación de (persona, sistema, método, ruta) pasa durante **10 minutos** |
+
+- La solicitud `persona`/`confirmar` solo la crea el agente, al recibir un alta válida (§13.4). El `idInv`, el `credId`
+  y el `spki` de esa alta **no van en `detalle`**: el agente los guarda como datos internos de la solicitud viva, en
+  memoria, y los usa al aceptarla. El teléfono del dueño muestra solo el nombre y el código, que es lo que compara.
+- `desbloquear` acepta además `{"jornada":[…]}`: aprobarlo abre la bóveda **y** da la jornada de esos sistemas.
+  `agregar` acepta `tipo: "web"`.
+- `quien` (§11.5) vale `panel@<nombre del teléfono>` si lo pidió el panel (§13.3) y `puerta@<máquina>` si lo disparó
+  la puerta.
+- Tras cada cambio de personas o de sistemas, el agente manda `{t:'config'}` por `puerta.escuchar` (§13.7). Si un
+  `quitar` o un `cambiar` le quita sistemas a una persona, manda además `{t:'cortar', idPersona, idSistema?}`.
+- Bajar privilegios no cuesta huella; subirlos sí. Dar de alta, dar un sistema, cambiar una regla, dar la jornada y
+  aprobar una ruta exigen la aserción del dueño de §11.7. Cortar a una persona, bloquear y revocar van firmados con
+  la llave de lectura (§13.3, §11.8).
+
+### 13.3 Panel del dueño
+
+El teléfono del dueño administra por su buzón y el del agente, con la llave de lectura de §11.3.
+
+**Teléfono → agente.** Se deja en el buzón del agente `{"t":"panel","enc","ct"}`, con
+`enc, ct = HPKE.SealBase(pkR = pkAgente, info = "SyS v1 relevo" ‖ "panel", aad = vacío, pt = JSON)`, como los demás
+mensajes de §11.8. El JSON interior es:
+
+```
+{"t": "panel", "ts", "cuerpo", "firmaLectura"}
+bytesPanel(ts, cuerpo) = "SyS v1 relevo" ‖ uint64_be(ts) ‖ campo("panel") ‖ campo(UTF-8(cuerpo))
+firmaLectura           = ECDSA-P256-SHA256(llave de lectura, bytesPanel(ts, cuerpo))      (IEEE P1363, 64 bytes)
+```
+
+`cuerpo` es una cadena que contiene un objeto JSON `{"op", …}`. La firma se calcula sobre esa misma cadena, sin
+volver a serializarla. `ts` sigue las reglas de los mensajes de control (§11.8): ±120 s respecto del reloj del agente
+y mayor que el último `ts` aceptado de ese teléfono. El contador es el mismo de `bloquear` y `revocar`. Los bytes
+firmados tienen la forma de los de `bloquear` y `revocar`, con `t = "panel"`, así que no se confunden con ellos.
+El agente DEBE descartar, sin responder, un `panel` de un teléfono no emparejado, con la firma mala o con un `ts`
+fuera de regla.
+
+**Operaciones** (`op`):
+
+| `op` | Campos | Qué hace |
+|---|---|---|
+| `resumen` | — | el estado (abajo) |
+| `registro` | `persona?`, `sistema?`, `limite` (1 a 200) | filas del registro de la puerta (evento `registro`, §13.7) |
+| `invitar` | `nombre` | crea una invitación (§13.4); **no** pide huella: no da nada hasta `confirmar` |
+| `pedir` | `tipo`, `detalle` | crea una solicitud de §13.2 con `tipo` `persona` (solo `cambiar` y `quitar`), `sistema` o `jornada` |
+| `agregar-web` | `alias`, `inicio`, `usuario`, `clave`, `totp?` | dispara un `agregar` con `tipo: "web"` |
+| `cortar` | `idPersona` | **no** pide huella: agrega a `cortadas.json` y manda `{t:'cortar', idPersona}` a la puerta |
+| `campos` | `inicio` | la puerta lee los campos de la página de inicio (evento `campos`) |
+| `probar` | `idSistema` | la puerta prueba la entrada al sistema (evento `probar`) |
+
+`pedir` con `persona`/`confirmar` DEBE rechazarse: esa solicitud solo nace de un alta (§13.4).
+
+**Agente → teléfono.** Se deja `{"t":"panel-r","enc","ct"}` en el buzón del teléfono, con
+`SealAuth(pkR = pkLecturaX25519, skS = skAgente, info = "SyS v1 relevo" ‖ "panel-r")`. El texto es
+`{"t":"panel-r","ts":<el del pedido>,"ok":true,"datos":…}` o `{"t":"panel-r","ts","ok":false,"mensaje"}`. El texto
+mide como máximo **60 000 bytes**; si `registro` no cabe, se recortan filas hasta que quepa.
+
+- `resumen` devuelve `{puerta: {conectada, dominio|null}, jornada: [idSistema], personas: [Persona sin credId ni
+  spki, más cortada: bool], sistemas: [SistemaGuardado más salud: {ok, hora, nota}|null], invitaciones: [{nombre,
+  vence}]}`. Con la bóveda bloqueada responde `ok:false` con «La bóveda está bloqueada».
+- `invitar` responde `{enlace, vence}`.
+
+**Aviso.** Se deja `{"t":"aviso","enc","ct"}` (`SealAuth`, `info = "SyS v1 relevo" ‖ "aviso"`), con este texto:
+`{"t":"aviso","clase":"ritmo"|"clave-cambiada"|"entrada-fallida"|"salud","persona":<nombre|null>,"sistema":<nombre|null>,"hora":<ISO>}`.
+El relevo lo trata como una `solicitud` para el aviso push, con la carga `{"t":"aviso"}` y el texto «Hay un aviso de
+la puerta»; `panel-r` no avisa. El agente manda como máximo un aviso por (clase, persona, sistema) cada **10 minutos**.
+
+### 13.4 Alta de un miembro
+
+1. **Invitación.** Con `invitar`, el agente crea `idInv` (16 bytes) y `secreto` (32 bytes) al azar. La invitación
+   vive **72 h**, solo en memoria; puede haber hasta **8** a la vez. El enlace es:
+
+   ```
+   https://santoysena.app/app/#m=<idInv>.<secreto>.<pkAgente>.<dominio de la puerta>
+   ```
+
+   `idInv`, `secreto` y `pkAgente` van en base64url (22, 43 y 43 caracteres); `pkAgente` es la X25519 del agente,
+   la misma de §11.4. El dominio cumple `[a-z0-9.-]{1,253}`. La lectura es estricta, como la del enlace de §11.4:
+   cualquier desviación es «enlace inválido». Si no hay una puerta conectada (`puerta.escuchar`), `invitar` responde
+   «La puerta no está encendida».
+2. **Teléfono del miembro.** Crea una passkey con los parámetros de §11.3, pero **sin** la extensión PRF: esta passkey
+   no abre nada, solo prueba quién es. Después calcula:
+
+   ```
+   transcripcion = idInv ‖ spki ‖ credId                                   (16 + 91 + |credId| bytes)
+   mac           = HMAC-SHA256(clave = secreto, mensaje = "SyS v1 miembro" ‖ transcripcion)
+   codigo        = uint32_be(HKDF-SHA256(ikm = secreto, salt = SHA-256(transcripcion), info = "SyS v1 miembro", L = 4)) mod 1000000
+   ```
+
+   El código se muestra con 6 dígitos, como en §11.4. El alta viaja **sellada para el agente**:
+
+   ```
+   enc, ct = HPKE.SealBase(pkR = pkAgente, info = "SyS v1 miembro" ‖ idInv, aad = vacío,
+                           pt = campo(spki) ‖ campo(credId) ‖ campo(mac) ‖ campo(ASCII(dominio)))
+   ```
+
+   El teléfono manda `POST https://<dominio>/__puerta/api/alta` con `{inv, enc, ct}` (`inv = idInv`) y muestra el
+   código. **El sello existe porque** quien tiene el enlace y además ve el alta (la red entre el teléfono y la puerta,
+   o la puerta misma) podría probar `credId` propios sin conexión hasta que su código de 6 dígitos coincida con el
+   del miembro; sellada, nadie salvo el agente conoce la transcripción del miembro (mutante del modelo, §13.9).
+3. **Agente.** La puerta pasa `{inv, enc, ct}` tal cual (`puerta.alta`, §13.7). El agente abre el sello con el `info`
+   armado con el `idInv` de esa invitación y DEBE comprobar todo esto: que la invitación esté viva, que el sello abra
+   y su texto tenga exactamente los cuatro campos (sin bytes de más), los largos (`spki` de 91 bytes y `credId` de
+   1 a 1023), que `spki` sea P-256 (el prefijo SPKI fijo de §11.2), que ninguna persona use ya ese `credId`, que el
+   `mac` coincida (en tiempo constante) y que `dominio` sea el que la puerta declaró en `puerta.hola`. Si algo falla,
+   no crea nada. La **primera** transcripción válida queda fijada para esa invitación; cualquier otra distinta se
+   descarta. Con la bóveda abierta crea la solicitud `persona`/`confirmar` (§13.2) con ese `codigo`; con la bóveda
+   bloqueada responde `boveda`. La misma transcripción puede volver a pedirla si la solicitud venció.
+4. **Dueño.** El miembro le dice su nombre y su código al dueño, de viva voz o por una llamada. El dueño compara ese
+   código con el de la solicitud y aprueba con su huella; si no coinciden, rechaza. Mientras tanto, el teléfono del
+   miembro pregunta cada 3 s `GET /__puerta/api/alta/<inv>`, que responde `{"estado":"esperando"|"lista"|"vencida"}`
+   (`puerta.alta-estado`).
+
+El `mac` impide que alguien **sin** el enlace complete un alta. El código lo impide **aunque** el enlace se haya
+filtrado: un alta ajena da otro código, y el dueño rechaza.
+
+### 13.5 Entrada de un miembro
+
+```
+entradaCanonica = campo(idEntrada) ‖ campo(credId) ‖ campo(ASCII(idSistema) o vacío) ‖ campo(UTF-8(desde))
+                  ‖ campo(elegido: 1 byte, o vacío) ‖ campo(creada) ‖ campo(vence)          vence = creada + 120000
+reto            = SHA-256("SyS v1 entrar" ‖ entradaCanonica)
+```
+
+- `desde = "<navegador> · <ip>"`, de hasta 255 bytes. `navegador` es una etiqueta fija que la puerta deduce del
+  `User-Agent` (`Chrome en Windows`, `Safari en iPhone`, …, `Otro navegador`). La IP es la de §12.2.
+- La passkey firma `reto` como `challenge` de `navigator.credentials.get` (§11.6, sin la extensión PRF), con
+  `allowCredentials` igual a su `credId`.
+- **Modo `qr`** (desde una computadora):
+  1. La puerta pide `puerta.entrada.crear {modo:"qr", idSistema|null, ip, navegador}` y muestra el QR de
+     `https://santoysena.app/app/#e=<idEntrada>`.
+  2. El teléfono manda `POST /__puerta/api/entrada/<id>/abrir {credId}`. El agente fija ese `credId` (una sola vez;
+     un segundo `abrir` se rechaza), elige `numero` al azar entre 10 y 99 y otros dos números distintos de él, y le
+     responde a la puerta `{paraTelefono: {persona, sistema|null, idSistema|null, desde, creada, vence,
+     opciones:[a,b,c] en orden al azar}, numero}`.
+  3. La puerta le entrega `paraTelefono` al teléfono y muestra `numero` **solo** en la computadora que creó la
+     entrada.
+  4. El teléfono muestra el sistema y `desde` y pide tocar uno de los tres números. Arma `entradaCanonica` con ese
+     `elegido`, firma `reto` con la passkey y manda `POST …/aprobar {asercion, elegido}`. En este flujo el teléfono
+     DEBE exigir exactamente tres opciones: si `paraTelefono` llega sin ellas, no firma.
+- **Modo `telefono`** (la app es el navegador): la app manda `POST /__puerta/api/entrada {modo:"telefono"}`. No hay
+  número: `elegido` va vacío y el agente DEBE rechazar un `elegido` que no lo esté. El resultado vuelve en la
+  respuesta de `aprobar` y nunca llega a otro navegador.
+- **El agente acepta** una aprobación solo si se cumple todo esto:
+  - la entrada es suya, está abierta y viva;
+  - la aserción cumple §11.7 (puntos 2 a 5) con el `spki` y el contador de **esa persona**;
+  - el `reto` verifica calculado con **sus** valores (los que él fijó al crear y al abrir) y con el `elegido`
+    recibido;
+  - en modo `qr`, `elegido = numero`;
+  - la persona existe, no está cortada, está dentro de su horario, y la bóveda está abierta.
+
+  **Un solo intento:** el primer `aprobar` con una aserción válida resuelve la entrada, acierte o no el número. Una
+  aserción inválida responde `firma` y la entrada sigue abierta.
+- **Resultado:** `{idPersona, nombre, tope, sistemas:[{id,nombre}], vf}`.
+  - `vf` es el vale de §13.6 para el `host` y la `ip` que mandó la puerta en `aprobar`: en modo `qr`, los de la
+    computadora que creó la entrada; en modo `telefono`, los de la petición `aprobar`. Es el vale del sistema si la
+    entrada traía uno, o el del portal si no.
+  - `tope` es lo primero que ocurra entre `creada + 8 h`, `creada + maxMinutos` y el fin del horario de hoy.
+  - La entrada aprobada sirve para pedir vales (`puerta.vale`) hasta `tope`.
+- **Motivos de rechazo**, fijos: `desconocida`, `cortada`, `fuera-de-horario`, `boveda`, `sin-acceso`, `vencida`,
+  `numero`, `firma` y `resuelta`. Con `boveda`, el agente le pide además un `desbloquear` al dueño, sujeto a la
+  antifatiga de §11.7.
+
+### 13.6 Vale firmado y pase
+
+```
+valeCanonico = campo(idVale) ‖ campo(ASCII(host)) ‖ campo(ASCII(idPersona)) ‖ campo(ASCII(idSistema) o vacío = portal)
+               ‖ campo(ASCII(ip)) ‖ campo(vence) ‖ campo(tope)                               vence = ahora + 60000
+firma        = Ed25519(skVales, "SyS v1 vale" ‖ valeCanonico)
+vf           = base64url(valeCanonico) ‖ "." ‖ base64url(firma)
+```
+
+- `skVales` es una clave Ed25519 propia en `<estado>/firma-puerta.json` (modo `600`), distinta de la del relevo. La
+  puerta recibe la pública (`pkVales`) en `puerta.hola`.
+- El agente solo firma un vale si la entrada está aprobada, `ahora ≤ tope`, la persona sigue activa y sin cortar, y
+  tiene ese sistema (el portal lo tiene toda persona).
+- La puerta canjea `GET /__puerta/canjear?vf=…[&volver=…]` solo si se cumple todo esto:
+  - la firma verifica con `pkVales`;
+  - `ahora ≤ vence`;
+  - `host` e `ip` son los de la petición;
+  - el `idSistema` es el del host (vacío solo en el dominio raíz);
+  - el `idVale` no se usó antes (la puerta lo recuerda en memoria hasta `vence`).
+
+  El pase (§12.2) nace con el `tope` del vale y atado a su IP. El vale local de `salto` (§12.3) no cambia.
+- En modo `qr`, la computadora que creó la entrada se identifica con la cookie `__Host-sys-espera`
+  (`HttpOnly; Secure; SameSite=Lax; Path=/`, 120 s), que guarda el `idEntrada`. Solo la petición que trae esa cookie
+  ve el número y recibe la redirección al canje.
+
+### 13.7 Socket de la puerta
+
+`/run/santo/puerta.sock`, con dueño `santo:santo-puerta` y modo `0660`; `micuenta` no está en ese grupo. Habla NDJSON
+como el socket del agente, con una conexión por pedido salvo `puerta.escuchar`. Ninguna operación `puerta.*` se
+acepta por `/run/santo/agente.sock`, y ninguna operación de la 1a ni de la 1b se acepta por el socket de la puerta.
+
+| `op` | Pedido | `datos` |
+|---|---|---|
+| `puerta.hola` | `{dominio}` | `{pkVales, abierta}` |
+| `puerta.sistemas` | — | `{sistemas: SistemaGuardado[]}`; con la bóveda bloqueada, `motivo:'boveda'` |
+| `puerta.entrada.crear` | `{modo, idSistema, ip, navegador}` | `{id, creada, vence}` |
+| `puerta.entrada.abrir` | `{id, credId}` | `{paraTelefono, numero}` |
+| `puerta.entrada.aprobar` | `{id, asercion, elegido, host?, ip?}` | el resultado de §13.5 |
+| `puerta.vale` | `{idEntrada, idSistema, host, ip}` | `{vf}` |
+| `puerta.alta` | `{inv, enc, ct}` | `{}` |
+| `puerta.alta-estado` | `{inv}` | `{estado}` |
+| `puerta.clave` | `{idSistema, idPersona}` | `{usuario, clave, totp?}`; motivos `boveda`, `jornada` y `sin-acceso` |
+| `puerta.ruta` | `{idPersona, idSistema, metodo, ruta, clase}` | `{}` tras la aprobación (espera hasta 60 s); motivos `rechazada`, `sin-respuesta` y `boveda` |
+| `puerta.aviso` | `{clase, idPersona?, idSistema?}` | `{}` |
+| `puerta.resultado` | `{n, datos}` | `{}` (la respuesta a un evento que trae `n`) |
+| `puerta.escuchar` | — | flujo de eventos: `{t:'config'}`, `{t:'cortar', idPersona, idSistema?}`, `{t:'bloqueada'}`, `{t:'registro', n, filtro}`, `{t:'campos', n, inicio}`, `{t:'probar', n, idSistema}` |
+
+- Un `puerta.clave` sin jornada crea, una sola vez y sujeta a la antifatiga, una solicitud `jornada` con todos los
+  sistemas que tengan alguna persona, y responde `jornada` sin esperar. Cada `puerta.clave` aceptada anota una fila
+  en el registro del agente (`uso: 'web'`, `origen: 'puerta'`).
+- Con la bóveda bloqueada nadie entra a un sistema nuevo; las sesiones reales vivas siguen hasta vencer.
+
+### 13.8 Lo que ve la puerta y lo que no cubre
+
+**La puerta ve** las claves de los sistemas con jornada, en cada entrada en la que pone la clave, y las cookies de
+sesión de los sistemas reales (§12.5). También ve los nombres de las personas, los `credId`, las aserciones, el
+`desde` y las IP. **No ve** la transcripción del alta (va sellada para el agente), el código de alta, la bóveda, `DK`
+ni nada del teléfono del dueño.
+
+**El relevo no ve nada de los miembros**: el teléfono del miembro habla solo con la puerta. Del panel del dueño ve lo
+mismo que en §11.10: el tipo `t` (`panel`, `panel-r`, `aviso`), los tamaños y las horas; el contenido va sellado.
+
+**Un `credId` conocido no basta para nada** sin la passkey. Sirve, como mucho, para llamar a `abrir` sobre una
+entrada ajena antes que su dueño y fijarle ese `credId`. Eso es negación de servicio sobre esa entrada: la
+computadora pide otra.
+
+Supuestos del modelo (§13.9):
+
+- la puerta y el agente son honestos;
+- el canal de voz entre el miembro y el dueño es auténtico: el dueño sabe con quién habla;
+- el enlace de invitación llega intacto al miembro, aunque otros lo hayan leído;
+- el atacante no manda peticiones desde la IP de una computadora honesta;
+- en modo `telefono`, el TLS entre el teléfono y la puerta es auténtico. La app es el navegador que recibe el pase:
+  si esa red fuera del atacante, se llevaría la cookie misma. En modo `qr`, en cambio, el `abrir` y el `aprobar`
+  del teléfono pasan por el atacante.
+
+No cubre:
+
+- **Una puerta comprometida**: tiene las claves de los sistemas con jornada y los pases.
+- **Un enlace de invitación alterado** (no solo leído) en el camino del dueño al miembro. Quien cambia `pkAgente`
+  y el dominio ve la transcripción del miembro y vuelve al caso de la fuerza bruta sobre el código. El dominio dentro
+  del sello solo detecta un enlace al que le cambiaron el dominio y nada más.
+- **Adivinar**: el código del alta, con el enlace filtrado, 1 en 10⁶ por invitación. El número, si el miembro aprueba
+  un QR ajeno teniendo delante su propia computadora (que muestra otro número), 1 en 90. **Un miembro que aprueba un
+  QR sin tener una computadora delante** y toca un número cualquiera acierta 1 de cada 3 veces: la guía debe decir
+  que solo se aprueba el QR de la pantalla que uno tiene delante.
+- **Una IP compartida** (misma red o NAT): ahí la atadura a la IP no separa a nadie, y lo que protege es la cookie
+  `__Host-sys-espera` y que el `vf` solo viaja por TLS. Es un argumento en papel; el modelo no le da al atacante
+  las IP honestas.
+- **Un dueño que aprueba sin comparar el código**, o **el teléfono de un miembro robado y desbloqueado**.
+- Lo que ya declara §11.10 para el teléfono del dueño.
+
+### 13.9 Propiedades y modelo formal
+
+`protocolo/proverif/puerta-miembros.pv` toma como atacante al relevo, a la IA y a la red entre el teléfono y la
+puerta. Además, el atacante tiene los enlaces de invitación, sus propias computadoras y la passkey de una persona
+deshonesta, Eva, que tiene un solo sistema. La puerta es honesta. El código de 6 dígitos se modela con fuerza bruta,
+como en `apertura-aprobada-codigo-corto.pv`: quien conoce una transcripción puede buscar un `credId` que dé el código
+que quiera. El modelo verifica:
+
+- **(a) Alta**: el agente da de alta `(nombre, spki)` solo si el dueño confirmó el código de esa `spki` para ese
+  nombre, y solo si esa passkey la creó el miembro de ese nombre.
+- **(b) Entrada, inyectiva**: cada pase de una persona honesta para un sistema y una IP sale de una aprobación
+  distinta de esa persona, para ese sistema y con `desde` de esa IP.
+- **(c) Número**: el pase llega solo a la IP de la computadora cuyo número tocó el miembro (en modo `telefono`, a la
+  del teléfono).
+- **(d) Secreto** de la clave del sistema.
+- **(e) Acceso**: el pase de un sistema solo nace para una persona a la que el dueño le dio ese sistema.
+
+Cada mutante (`protocolo/proverif/mutantes/puerta-*.pv`) quita un control y hace caer una de estas propiedades:
+
+| Mutante | Control que quita | Cae |
+|---|---|---|
+| `puerta-sin-codigo-alta` | la comparación del código del alta | (a) |
+| `puerta-alta-sin-sello` | el sello del alta | (a) |
+| `puerta-sin-numero` | la comparación del número | (c) |
+| `puerta-vale-sin-host` | el host en el vale y su comparación al canjear | (e) |
+| `puerta-entrada-sin-un-solo-uso` | el «un solo uso» de la entrada | la inyectiva de (b) |
+
+Los dos mutantes del alta no llevan (b) ni (c): caen como consecuencia de (a), pero ProVerif no reconstruye esa traza.
+`puerta-sin-numero` quita el número en un escenario menor, en el que el teléfono sigue exigiendo las tres opciones.
+`protocolo/proverif/alcance-puerta.pv` comprueba que la corrida honesta llega al alta, a la aprobación y al pase de la
+computadora y del teléfono. Todos se corren con `protocolo/proverif/verificar.sh`, y el detalle de cada uno está en
+`protocolo/proverif/LEEME.md`.

@@ -1,8 +1,9 @@
-# Modelo formal en ProVerif: «apertura aprobada» v1 y «aprobación local» v1
+# Modelo formal en ProVerif: «apertura aprobada» v1, «aprobación local» v1 y la puerta
 
 Modelos de los protocolos de `protocolo/ESPECIFICACION.md` (§4–§8, apertura aprobada; §11, aprobación local de la
-fase 1b) para el verificador [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) 2.05. La aprobación local
-tiene su propia sección: [Aprobación local v1](#aprobación-local-v1-fase-1b).
+fase 1b; §13, la puerta, entrega 2) para el verificador [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/)
+2.05. La aprobación local y la puerta tienen su propia sección: [Aprobación local v1](#aprobación-local-v1-fase-1b) y
+[La puerta, entrega 2](#la-puerta-entrega-2-miembros).
 
 | Archivo | Qué es | Secreto | P2 |
 |---|---|---|---|
@@ -17,6 +18,7 @@ tiene su propia sección: [Aprobación local v1](#aprobación-local-v1-fase-1b).
 | `mutantes/sin-id-en-info.pv` | El `info` de HPKE no incluye `id`. | `true` | `true` |
 | `alcance.pv` | Control de alcance: la corrida honesta llega al final. | | |
 | `aprobacion-local.pv` y `mutantes/local-*.pv`, `alcance-local.pv` | Aprobación local v1 (§11): ver su sección. | | |
+| `puerta-miembros.pv` y `mutantes/puerta-*.pv`, `alcance-puerta.pv` | La puerta, entrega 2 (§13): ver su sección. | | |
 | `verificar.sh` | Corre todo y compara cada `RESULT` con lo esperado. | | |
 
 ## Cómo correrlo
@@ -26,7 +28,8 @@ protocolo/proverif/verificar.sh
 ```
 
 Imprime `OK` o `FALLA` por archivo (con el `diff` de las líneas `RESULT`) y sale con `1` si algo difiere.
-Todo junto tarda unos 12 segundos. Un archivo suelto:
+Todo junto tarda unos dos minutos y medio; casi todo ese tiempo es de los modelos de la puerta (ningún archivo pasa
+de un minuto). Un archivo suelto:
 
 ```sh
 proverif -lib protocolo/proverif/comun.pvl protocolo/proverif/apertura-aprobada.pv | grep RESULT
@@ -237,6 +240,164 @@ RESULT not event(AgenteDesbloquea(i)) is false.
 
 `AgenteDesbloquea` llega solo si el agente abrió la ranura con el `K_tel` que le selló el teléfono: la corrida honesta
 completa existe.
+
+## La puerta, entrega 2 (miembros)
+
+Modelo de la §13 de la especificación: el alta de un miembro del equipo, su entrada a un sistema (con QR desde una
+computadora o desde el teléfono), el vale firmado que la puerta canjea por el pase, y la clave del sistema.
+
+| Archivo | Qué es | (a1) | (a2) | (b) | (c) | (d) | (e) |
+|---|---|---|---|---|---|---|---|
+| `puerta-miembros.pv` | El protocolo. | `true` | `true` | `true` | `true` | `true` | `true` |
+| `mutantes/puerta-sin-codigo-alta.pv` | El dueño aprueba el alta sin comparar el código. | `false` | `false` | (sin consulta) | (sin consulta) | `true` | `true` |
+| `mutantes/puerta-alta-sin-sello.pv` | El alta viaja en claro, sin el sello para `pkAgente`. | `true` | `false` | (sin consulta) | (sin consulta) | `true` | `true` |
+| `mutantes/puerta-sin-numero.pv` | Sin número: el agente no lo compara y el teléfono no lo exige (escenario menor). | `true` | `true` | `true` | `false` | `true` | `true` |
+| `mutantes/puerta-vale-sin-host.pv` | El vale no lleva `host` y el canje no compara el destino. | `true` | `true` | `true` | `true` | `true` | `false` |
+| `mutantes/puerta-entrada-sin-un-solo-uso.pv` | El agente acepta varios `aprobar` por entrada. | `true` | `true` | `false` (la no inyectiva sigue `true`) | `true` | `true` | `true` |
+| `alcance-puerta.pv` | Control de alcance: alta, aprobación y pase de la computadora y del teléfono. | | | | | | |
+
+Las consultas:
+
+- **(a1)** `AgenteDaDeAlta(nombre, spki, codigo) ⇒ DuenoConfirma(nombre, codigo)`: el agente da de alta solo lo que
+  el dueño confirmó con el código que le dictó ese miembro.
+- **(a2)** `AgenteDaDeAlta(nombre, spki, codigo) ⇒ MiembroCrea(nombre, spki)`: la passkey dada de alta es la que creó
+  el miembro de ese nombre. (a1) sola no basta: si el atacante logra que su código coincida con el del miembro, el
+  dueño sí confirma ese código y (a1) sigue cierta mientras su passkey queda dada de alta (`puerta-alta-sin-sello`).
+- **(b)**, inyectiva: `PuertaDaPase(persona, sistema, ip) ⇒ MiembroAprueba(persona, idEntrada, sistema, (navegador,
+  ip), numero) ∨ Corrupta(persona)`. Cada pase sale de una aprobación distinta de esa persona, para ese sistema, con
+  un `desde` de esa IP.
+- **(c)** `PuertaDaPase(persona, sistema, ip) ⇒ MiembroMira(persona, ip) ∨ TelefonoPide(persona, ip) ∨
+  Corrupta(persona)`. El pase llega solo a la IP de la computadora que el miembro tenía delante cuando tocó el
+  número (en modo `telefono`, a la del teléfono).
+- **(d)** el secreto de la clave del sistema.
+- **(e)** `PuertaDaPase(persona, sistema, ip) ⇒ DuenoDaSistema(persona, sistema)`: el pase de un sistema solo nace
+  para quien el dueño le dio ese sistema.
+
+`Corrupta(eva)` excluye de (b) y (c) a Eva, la persona deshonesta: sus aprobaciones las firma el atacante y no son
+eventos. Para (e) Eva no tiene excepción.
+
+Cada archivo tarda menos de un minuto: `puerta-miembros.pv` unos 12 s, `puerta-sin-codigo-alta.pv` unos 50 s y los
+demás menos de 20 s.
+
+### Qué modela
+
+- **Atacante** (canal `c`): el relevo, la IA y **la red entre el teléfono del miembro y la puerta**. Además:
+  - Recibe **cada enlace de invitación completo**: `idInv`, `secreto`, `pkAgente` y el dominio.
+  - Ve todos los QR (el `idEntrada` de cada computadora) y le hace escanear al teléfono el que quiera: un QR
+    reenviado.
+  - El `abrir` y el `aprobar` del modo `qr` pasan por él, que los cambia, los repite o los inventa.
+  - Tiene sus propias computadoras: manda a la puerta lo que quiera desde IP suyas (`RelevoIP`), pero nunca desde
+    la IP de una computadora honesta.
+  - Tiene la passkey de **Eva**, una persona dada de alta con un solo sistema: un miembro deshonesto del equipo.
+  - Tiene la bóveda en disco.
+- **El código de alta, con fuerza bruta**: como `forjar_nR` en `apertura-aprobada-codigo-corto.pv`. Quien conoce el
+  `secreto`, el `idInv` y un código objetivo obtiene un `credId` que da ese código:
+
+  ```
+  equation corto(codigo_alta(s, (i, k, forjar_cred(s, i, k, t)))) = t.
+  ```
+
+  Con el alta sellada para `pkAgente`, el atacante nunca ve la transcripción del miembro ni su código (va por la
+  voz y en la solicitud sellada para el dueño), así que no tiene objetivo. En claro sí lo tiene
+  (`puerta-alta-sin-sello`).
+- **Canales privados**:
+  - `red`: el TLS entre cada cliente honesto y la puerta. Lleva la IP de origen y un canal de respuesta nuevo por
+    pedido.
+  - `pantalla_pc`: lo que el miembro ve en la computadora que tiene delante (la IP de esa computadora y su número).
+  - `voz`: el miembro le dicta su nombre y su código al dueño.
+  - `mensajeria`: el dueño le da el enlace al miembro. Llega intacto, aunque también se filtre.
+  - `sistema_real`: la puerta con el sistema real.
+- **El agente y la puerta** son un solo proceso honesto: hablan por un socket que ni la IA ni el relevo alcanzan
+  (§13.7). Las personas y los accesos son tablas.
+  - **Alta.** Por cada invitación acepta cualquier número de altas selladas con `mac` válido y el dominio de la
+    puerta. La especificación fija la primera; aceptar todas le da más al atacante. Por cada una manda una
+    solicitud `persona`/`confirmar` sellada para el dueño, acepta **una** respuesta y verifica la firma de su passkey.
+  - **Entrada `qr`.** Crea la entrada y la cookie de espera. Fija el `credId` con **un** `abrir`, elige el número y
+    otros dos, muestra el número solo a la cookie y acepta **un** `aprobar`. Verifica la firma sobre el `reto` con
+    sus valores, compara el número, mira el acceso, firma el vale para la IP de la computadora y se lo da solo a la
+    cookie.
+  - **Entrada `telefono`.** Exige `elegido` vacío y firma el vale para la IP del `aprobar`.
+  - **Canje.** Un solo canje por vale. Verifica la firma, el `host`, que el sistema sea el del host y la IP.
+- **El dueño**: aprueba `persona`/`confirmar` solo si el nombre y el código son los que le dictó ese miembro.
+- **El miembro**: crea su passkey y manda el alta sellada.
+  - En modo `qr` escanea lo que le den, exige tres opciones y toca el número que ve en la computadora que tiene
+    delante, si está entre ellas.
+  - En modo `telefono` hace todo por su TLS. La app es el navegador que recibe el pase: si esa red fuera del
+    atacante, se llevaría la cookie misma (§13.8).
+- **La clave**: el dueño la manda en `agregar-web`, sellada para el agente y firmada dentro del sellado con su llave
+  de lectura. El agente la guarda en la bóveda (en disco) y la puerta la usa solo hacia el sistema real.
+
+### Qué abstrae
+
+- **Lo que es papel, no modelo**:
+  - Acertar el código de alta sin ver la transcripción: 1 en 10⁶ por invitación.
+  - Acertar el número: 1 en 90 con la propia computadora delante, y 1 de cada 3 sin computadora delante (§13.8). El
+    número es un valor al azar sin colisiones.
+- **La IP**: el atacante no usa las IP honestas. Con una IP compartida (NAT), lo que protege es la cookie de espera y
+  que el `vf` solo viaje por TLS; es un argumento en papel.
+- **Tiempos y estados**: vencimientos, `tope`, horario, personas cortadas, la bóveda bloqueada, la jornada, la
+  antifatiga y el contador de la passkey no se modelan. El agente acepta sin límite, lo que le da más al atacante.
+- **Lo que se simplifica**:
+  - Los sistemas que el dueño les da a los miembros honestos los elige el atacante (`persona`/`cambiar` sin la
+    aprobación).
+  - `invitar` llega al agente como un pedido auténtico (el panel va firmado con la llave de lectura).
+  - El modo `telefono` siempre entra al portal.
+  - `puerta.vale` (pasar del portal a un sistema) no se modela: lo pide solo la puerta honesta, para una
+    computadora que ya tiene un pase de esa entrada, con las mismas reglas del vale y del canje.
+- **WebAuthn**, como en la aprobación local: una firma de la passkey sobre `(et_webauthn, reto)`.
+- **HPKE**: el modo auth de la solicitud al dueño se modela en modo base; para el secreto del código da lo mismo.
+- **`set preciseActions = true.`**: sin esta opción ProVerif no reconstruye las trazas de los mutantes (la computadora
+  y el teléfono reciben varias respuestas de la puerta) y se queda probando. No oculta ataques reales.
+
+### Mutantes: qué consulta cae
+
+| Mutante | Cae | Por qué |
+|---|---|---|
+| `puerta-sin-codigo-alta` | (a1) y (a2). | El enlace se filtró: el atacante manda su propia alta con un `mac` válido y el dueño la aprueba al oír el nombre. El `mac` solo protege si el enlace no se filtró. |
+| `puerta-alta-sin-sello` | (a2); (a1) sigue `true`. | Es el ataque que se encontró al modelar (ver abajo). El atacante lee el alta del miembro, calcula su código con el `secreto`, busca un `credId` propio que dé el mismo código (`forjar_cred`) y manda su alta primero. El dueño confirma el código correcto, y la passkey que queda dada de alta es la del atacante. Por eso el alta va sellada para `pkAgente` (§13.4). |
+| `puerta-sin-numero` | Solo (c). | El atacante abre una entrada en su computadora y le hace escanear su QR al miembro, que tiene delante otra computadora. El miembro aprueba y el pase va a la IP del atacante. (b) sigue cierta: el miembro sí aprobó esa entrada, con su `desde`; el número es lo único que la ata a la computadora que tiene delante. |
+| `puerta-vale-sin-host` | Solo (e). | Eva canjea el vale de una entrada suya (del portal o de su sistema) en el host de un sistema que no tiene. Un vale sin `host` solo puede usarlo quien lo tiene, y el único que lo tiene es el navegador para el que se emitió: el `host` protege contra la propia persona, no contra un tercero. Por eso no caen (b) ni (c). |
+| `puerta-entrada-sin-un-solo-uso` | Solo la inyectiva de (b). | El atacante repite el `aprobar` del teléfono y la computadora recibe dos vales, o sea dos pases por una aprobación. La no inyectiva sigue cierta. |
+
+**Los mutantes del alta no llevan las consultas (b) ni (c).** Con la passkey del atacante dada de alta como el
+miembro, las dos caen como consecuencia: el atacante entra como él. Pero ProVerif no reconstruye esas trazas y
+responde «cannot be proved», y (a2) ya muestra el ataque. Es lo mismo que pasa con la consulta de la clave generada
+en `local-sin-autenticar-solicitud`.
+
+**`puerta-sin-numero` usa un escenario menor.** Quitar solo la comparación del agente hace caer (c), pero el ataque
+necesita dos sesiones del teléfono: en una el atacante aprende el número de la computadora honesta por las
+opciones, y en la otra lo pone entre las opciones de su propia entrada. ProVerif no reconstruye esa traza («cannot be
+proved» tras dos minutos). En el mutante:
+
+- el teléfono sigue exigiendo tres opciones, pero no compara con ellas lo que el miembro ve;
+- la pantalla de la computadora solo dice cuál tiene delante (su IP), con un valor que no es vacío.
+
+Si fuera vacío, el teléfono firmaría un `elegido` vacío, que es justo el del modo `telefono`. El atacante podría
+entonces darle a firmar una entrada `telefono` suya y mandar el `aprobar` desde otra IP, y caería también (b). Ese
+caso lo impiden en el protocolo dos reglas de §13.5: el teléfono exige las tres opciones, y el agente exige
+`elegido` vacío en modo `telefono`.
+
+### El hallazgo del alta
+
+El plan de construcción mandaba el alta en claro: `{inv, spki, credId, mac}`. Con el enlace filtrado y la red entre el
+teléfono y la puerta en manos del atacante, el código de 6 dígitos no frenaba nada: el atacante ve la transcripción
+del miembro, calcula su código y busca sin conexión un `credId` propio que dé el mismo, unas 10⁶ pruebas. En la 1b
+eso no pasa porque `emparejar` va sellado para `pkAgente` (§11.4). La §13.4 sella el alta igual y agrega el dominio de
+la puerta dentro del sello. `puerta-alta-sin-sello` es ese protocolo anterior.
+
+### Control de alcance
+
+`alcance-puerta.pv` es el modelo con consultas de alcanzabilidad. Cada una da «A trace has been found»:
+
+```
+RESULT not event(AgenteDaDeAlta(nom,k,cod_2)) is false.
+RESULT not event(MiembroAprueba(nom,e,s_5,d_2,num)) is false.
+RESULT not event(NavegadorEntra(ip_1)) is false.
+RESULT not event(TelefonoEntra(ip_1)) is false.
+```
+
+`NavegadorEntra` y `TelefonoEntra` se emiten cuando la computadora honesta y el teléfono honesto reciben su pase. La
+corrida honesta completa existe en los dos modos.
 
 ## Instalación (sin root)
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Corre todos los modelos ProVerif (apertura aprobada y aprobacion local) y
+# Corre todos los modelos ProVerif (apertura aprobada, aprobacion local y la
+# puerta) y
 # compara cada linea RESULT con la esperada. Sale con 1 si algo difiere.
 # Uso: protocolo/proverif/verificar.sh   (PROVERIF=/ruta/proverif opcional)
 set -u
@@ -100,6 +101,44 @@ verificar alcance-local.pv "$(printf '%s\n' \
   'RESULT not event(TelefonoAprueba(i,t,d_2)) is false.' \
   'RESULT not event(AgenteAcepta(i,t,d_2)) is false.' \
   'RESULT not event(AgenteDesbloquea(i)) is false.')"
+
+# ---------- La puerta, entrega 2 (ESPECIFICACION.md, seccion 13) ----------
+
+pa1='RESULT event(AgenteDaDeAlta(nom,k,cod_2)) ==> event(DuenoConfirma(nom,cod_2)) is'
+pa2='RESULT event(AgenteDaDeAlta(nom,k,cod_2)) ==> event(MiembroCrea(nom,k)) is'
+pb='RESULT inj-event(PuertaDaPase(p_2,s_5,ip_1)) ==> inj-event(MiembroAprueba(p_2,e,s_5,(nv,ip_1),num)) || event(Corrupta(p_2)) is'
+pbn='event(PuertaDaPase(p_2,s_5,ip_1)) ==> event(MiembroAprueba(p_2,e,s_5,(nv,ip_1),num)) || event(Corrupta(p_2)) is'
+pc='RESULT event(PuertaDaPase(p_2,s_5,ip_1)) ==> event(MiembroMira(p_2,ip_1)) || event(TelefonoPide(p_2,ip_1)) || event(Corrupta(p_2)) is'
+pd='RESULT not attacker(clave_web[]) is'
+pe='RESULT event(PuertaDaPase(p_2,s_5,ip_1)) ==> event(DuenoDaSistema(p_2,s_5)) is'
+
+# esperado_puerta <a1> <a2> <b> <b no inyectiva> <c> <d> <e>; "-" en b y c las
+# omite (los mutantes del alta no las llevan, ver LEEME.md)
+esperado_puerta() {
+  printf '%s %s.\n%s %s.\n' "$pa1" "$1" "$pa2" "$2"
+  if [ "$3" != - ]; then
+    printf '%s %s.\n' "$pb" "$3"
+    if [ "$3" = false ]; then
+      if [ "$4" = false ]; then printf 'RESULT (even %s %s.)\n' "$pbn" "$4"
+      else printf 'RESULT (but %s %s.)\n' "$pbn" "$4"; fi
+    fi
+  fi
+  if [ "$5" != - ]; then printf '%s %s.\n' "$pc" "$5"; fi
+  printf '%s %s.\n%s %s.\n' "$pd" "$6" "$pe" "$7"
+}
+
+verificar puerta-miembros.pv                          "$(esperado_puerta true true true true true true true)"
+verificar mutantes/puerta-sin-codigo-alta.pv          "$(esperado_puerta false false - - - true true)"
+verificar mutantes/puerta-alta-sin-sello.pv           "$(esperado_puerta true false - - - true true)"
+verificar mutantes/puerta-sin-numero.pv               "$(esperado_puerta true true true true false true true)"
+verificar mutantes/puerta-vale-sin-host.pv            "$(esperado_puerta true true true true true true false)"
+verificar mutantes/puerta-entrada-sin-un-solo-uso.pv  "$(esperado_puerta true true false true true true true)"
+
+verificar alcance-puerta.pv "$(printf '%s\n' \
+  'RESULT not event(AgenteDaDeAlta(nom,k,cod_2)) is false.' \
+  'RESULT not event(MiembroAprueba(nom,e,s_5,d_2,num)) is false.' \
+  'RESULT not event(NavegadorEntra(ip_1)) is false.' \
+  'RESULT not event(TelefonoEntra(ip_1)) is false.')"
 
 if [ "$fallos" -ne 0 ]; then
   echo "Hay resultados distintos de los esperados."
