@@ -478,7 +478,15 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
     await sincronizar();
     escucha = autoridad.escuchar(alEvento, () => void sincronizar());
     // cada 30 s: los sistemas (si la boveda estaba bloqueada) y vigentes (los cortes que se perdieron)
-    periodico = setInterval(() => void sincronizar(), o.soloPruebas?.resincronizarMs ?? RESINCRONIZAR_MS);
+    // y si ya pasaron 90 s sin sincronizar, lo que esta en vuelo (SSE, long-poll) se corta como un WebSocket en su
+    // revision: no se sirve nada mas sin saber quien sigue adentro (las sesiones se guardan)
+    periodico = setInterval(() => {
+      if (suspendida('') !== null) {
+        contexto.enVuelo.cerrar({});
+        contexto.ws.cerrar({});
+      }
+      void sincronizar();
+    }, o.soloPruebas?.resincronizarMs ?? RESINCRONIZAR_MS);
     periodico.unref();
   }
 

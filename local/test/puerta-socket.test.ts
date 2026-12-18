@@ -645,6 +645,17 @@ describe('vigentes', () => {
     expect(motivo(await rp({ op: 'puerta.vigentes', x: 1 }))).toBe(undefined);
   });
 
+  it('con la boveda abierta y las personas ilegibles: rechazo boveda (no personas: null)', async () => {
+    await persona({ sistemas: ['uno'] });
+    const espia = vi.spyOn(A(), 'registros').mockRejectedValueOnce(new Error('ilegible'));
+    try {
+      expect(motivo(await rp({ op: 'puerta.vigentes' }))).toBe('boveda');
+    } finally {
+      espia.mockRestore();
+    }
+    expect(datos<Vigentes>(await rp({ op: 'puerta.vigentes' })).personas).not.toBeNull();
+  });
+
   it('con cortadas.json ilegible: todas cortadas', async () => {
     writeFileSync(r.cortadas!, '{roto', { mode: 0o600 });
     await agente!.cerrar();

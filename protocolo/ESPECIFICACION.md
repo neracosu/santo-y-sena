@@ -1116,7 +1116,7 @@ acepta por `/run/santo/agente.sock`, y ninguna operación de la 1a ni de la 1b s
 | `puerta.ruta` | `{idPersona, idSistema, metodo, ruta, clase}` | `{}` tras la aprobación (espera hasta 60 s); motivos `rechazada`, `sin-respuesta` y `boveda` |
 | `puerta.aviso` | `{clase, idPersona?, idSistema?}` | `{}` |
 | `puerta.resultado` | `{n, datos}` | `{}` (la respuesta a un evento que trae `n`) |
-| `puerta.vigentes` | — | `{personas: [{id, sistemas: [idSistema], cortada}] \| null, cortadas: [idPersona], todas}`; solo ids; `personas` es `null` con la bóveda bloqueada; `todas` si `cortadas.json` no se pudo leer |
+| `puerta.vigentes` | — | `{personas: [{id, sistemas: [idSistema], cortada}] \| null, cortadas: [idPersona], todas}`; solo ids; `personas` es `null` con la bóveda bloqueada (con ella abierta y las personas ilegibles, rechazo `boveda`); `todas` si `cortadas.json` no se pudo leer |
 | `puerta.escuchar` | — | flujo de eventos: `{t:'config'}`, `{t:'cortar', idPersona, idSistema?}`, `{t:'bloqueada'}`, `{t:'registro', n, filtro}`, `{t:'campos', n, inicio}`, `{t:'probar', n, idSistema}` |
 
 - `puerta.clave {idSistema, n}` es la clave para una prueba de entrada, sin persona ni jornada: `n` es el de un evento

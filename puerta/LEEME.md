@@ -71,7 +71,10 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   en el frasco como `HttpOnly` (el sistema la recibe, el navegador no); lo mismo si el sistema la pone después
   de la entrada. La sesión no guarda la clave: guarda su «huella» (`huellaDeClave`): por cada forma, un hash
   rodante con base al azar (filtro) y un HMAC con una llave al azar de la sesión (confirmación). Con eso se
-  reconoce y se tacha la clave en cookies, cabeceras y cuerpos en flujo, sin poder reconstruirla.
+  reconoce y se tacha la clave en cookies, cabeceras (antes de derivar nada de ellas, como la página de «quiere
+  llevarte») y cuerpos en flujo. Después de la entrada la puerta no guarda ninguna copia de la clave, solo esa huella
+  con llave para reconocerla; quien obtenga un volcado de su memoria (huella y llave) podría probar contra ella
+  claves adivinadas.
   La receta no guarda un formulario cuya dirección la lleve.
 - Las redirecciones del navegador se siguen a mano: 301/302/303 pasan a GET sin cuerpo; 307/308 solo
   conservan el cuerpo dentro del mismo origen.

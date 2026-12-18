@@ -21,6 +21,7 @@ import { Agent } from 'undici';
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const USUARIO = 'ana';
 const CLAVE = 'clave-de-prueba-larga-1234';
+const CLAVE_N = 'contraseña-de-prueba-ñandú-99';
 const IP = '203.0.113.7';
 const PASE = '__Host-sys-pase';
 const espera = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -119,6 +120,19 @@ async function sistemaReal(): Promise<Real> {
       res.writeHead(200, { 'content-type': 'application/json', 'x-eco': `u=${USUARIO}&p=${CLAVE}` });
       return void res.end(JSON.stringify({ clave: CLAVE }));
     }
+    if (ruta === '/fuera-con-clave') {
+      res.writeHead(302, { location: `https://fuera.ejemplo.com/volver?u=${USUARIO}&p=${encodeURIComponent(CLAVE)}&q=${CLAVE}` });
+      return void res.end();
+    }
+    if (ruta === '/recarga-con-clave') {
+      res.writeHead(200, { 'content-type': 'text/html', refresh: `0; url=https://fuera.ejemplo.com/?p=${CLAVE}` });
+      return void res.end('<p>ya</p>');
+    }
+    if (ruta === '/eco-n') {
+      // la clave con «ñ» en crudo: los bytes UTF-8 en la cabecera (undici los entrega como latin1)
+      res.writeHead(200, { 'content-type': 'text/plain', 'x-eco': Buffer.from(`p=${CLAVE_N}`, 'utf8').toString('latin1') });
+      return void res.end('ok');
+    }
     if (ruta === '/ir-con-clave') {
       res.writeHead(302, { location: `/destino?p=${encodeURIComponent(CLAVE)}` });
       return void res.end();
@@ -164,7 +178,7 @@ const entradas = {
   claves: [] as string[],
   async entrar(s: Sistema, c: { usuario: string; clave: string }): Promise<ResultadoEntrada> {
     this.claves.push(c.clave);
-    if (c.clave !== CLAVE) return { ok: false, motivo: 'rechazada' };
+    if (c.clave !== CLAVE && c.clave !== CLAVE_N) return { ok: false, motivo: 'rechazada' };
     const base = new URL(s.inicio).origin;
     const r = await request(`${base}/entrar`);
     await r.body.dump();
@@ -886,5 +900,89 @@ describe('ronda 1: respuestas en vuelo y tachado en flujo', () => {
     expect(r.texto).toContain('Sistema a');
     // y al sistema real se le pidio solo lo que la puerta sabe abrir
     expect(m.reales[0]!.vistos.at(-1)!.cabeceras['accept-encoding']).toBe('gzip, br');
+  });
+});
+
+describe('ronda 2: cabeceras tachadas antes de derivar, suspension y vigentes con la boveda bloqueada', () => {
+  const sinClave = (r: { texto: string; cabeceras: Record<string, unknown> }, clave = CLAVE): void => {
+    const todo = r.texto + JSON.stringify(r.cabeceras);
+    for (const f of [clave, encodeURIComponent(clave), Buffer.from(clave, 'utf8').toString('latin1')]) expect(todo).not.toContain(f);
+  };
+
+  it('una Location hacia fuera con la clave: la pagina «quiere llevarte» muestra la direccion tachada', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const r = await c.pedir(`https://${h}/fuera-con-clave`);
+    expect(r.texto).toContain('quiere llevarte');
+    expect(r.texto).toContain('fuera.ejemplo.com');
+    expect(r.texto).toContain('[oculto]');
+    sinClave(r);
+  });
+
+  it('un Refresh hacia fuera con la clave: la pagina propia muestra la direccion tachada', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const r = await c.pedir(`https://${h}/recarga-con-clave`);
+    expect(r.texto).toContain('quiere llevarte');
+    expect(r.texto).toContain('[oculto]');
+    sinClave(r);
+  });
+
+  it('una clave con «ñ» que llega cruda (bytes UTF-8) en una cabecera se tacha', async () => {
+    const m = await montar();
+    const realN = await sistemaReal();
+    m.reales.push(realN);
+    m.agente.personas.get(m.persona)!.sistemas.push('n');
+    m.agente.jornada.add('n');
+    m.agente.ponerSistema(sistemaGuardado('n', `${realN.url}/`), { usuario: USUARIO, clave: CLAVE_N });
+    await hasta(() => m.puerta.origenes.sistema('n') !== undefined);
+    const c = m.cliente();
+    expect((await m.entrar(c, 'n')).estado).toBe(302);
+    const r = await c.pedir(`https://${m.host('n')}/eco-n`);
+    expect(r.estado).toBe(200);
+    expect(r.cabeceras['x-eco']).toBe('p=[oculto]');
+    sinClave(r, CLAVE_N);
+  });
+
+  it('al quedar suspendida (mas de 90 s sin sincronizar) se corta un SSE en vuelo; la sesion se guarda', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const f = await abrirFlujo(m, c, h, '/sse');
+    await hasta(() => m.reales[0]!.sse.size === 1);
+    await m.socket.cerrar();
+    m.reloj.t += 91_000;
+    expect(await f.fin).toBe('cortado');
+    await hasta(() => m.reales[0]!.sseCerrados === 1, 1000);
+    expect(m.puerta.contexto.enVuelo.total()).toBe(0);
+    expect(m.puerta.sesiones.activas()).toBe(1);
+  });
+
+  it('con la boveda bloqueada (personas: null), una cortada que llega solo por vigentes se cierra y nadie mas', async () => {
+    const m = await montar();
+    const c = m.cliente();
+    const h = m.host('a');
+    await m.entrar(c, 'a');
+    const otra = idPersonaAlAzar();
+    m.agente.ponerPersona({ id: otra, nombre: 'Beto', sistemas: ['a'] });
+    const c2 = m.cliente('198.51.100.30');
+    await m.entrar(c2, 'a', { persona: otra, ip: '198.51.100.30' });
+    expect((await c.pedir(`https://${h}/`)).estado).toBe(200);
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
+    // bloqueada sin evento, y el corte sin evento: solo lo trae puerta.vigentes
+    m.agente.abierta = false;
+    m.agente.cortadas.add(m.persona);
+    const antes = m.agente.cuenta('puerta.vigentes');
+    await hasta(() => m.puerta.sesiones.activas() === 1);
+    expect(m.agente.cuenta('puerta.vigentes')).toBeGreaterThan(antes);
+    // sin pase: ya no llega al sistema (la puerta la manda al portal)
+    expect((await c.pedir(`https://${h}/`)).estado).not.toBe(200);
+    expect((await c2.pedir(`https://${h}/`)).estado).toBe(200);
+    expect(m.puerta.pases.pares()).toEqual([[otra, 'a']]);
   });
 });

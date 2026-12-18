@@ -409,9 +409,15 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   }
 
   const nonce = randomBytes(16).toString('base64');
-  const { cabeceras, fuera } = haciaPersona(resp.headers, { mapa, nonceCalce: nonce, origenReal });
-  // ninguna cabecera lleva a la persona la sesion real ni la clave (un eco en una cabecera, una Location con la clave)
+  // ninguna cabecera lleva a la persona la sesion real ni la clave (un eco en una cabecera, una Location o un
+  // Refresh con la clave): se tachan ANTES de derivar nada de ellas, asi la pagina de «quiere llevarte» tambien
+  // ve el valor tachado. Set-Cookie no: ya se guardo en el frasco y no sale a la persona.
   const secretos = sesion.frasco.secretos();
+  const tachadas: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(resp.headers)) if (v !== undefined && k !== 'set-cookie') tachadas[k] = v;
+  tacharCabeceras(tachadas, secretos, sesion);
+  const { cabeceras, fuera } = haciaPersona(tachadas, { mapa, nonceCalce: nonce, origenReal });
+  // y otra vez lo que sale, por si la traduccion arma una forma nueva
   tacharCabeceras(cabeceras, secretos, sesion);
   const cookies = [paseRenovado, ...cookiesParaNavegador(sesion, urlReal, req.headers.cookie, leido.setCookie)];
 
@@ -525,7 +531,9 @@ function tacharCabeceras(cab: Record<string, string | string[]>, secretos: strin
   const largos = secretos.filter((x) => x.length >= 16);
   const uno = (v: string): string => {
     let t = sesion.huella.tachar(v, TACHADO);
-    for (const x of largos) t = t.split(x).join(TACHADO).split(encodeURIComponent(x)).join(TACHADO);
+    for (const x of largos) {
+      for (const f of [x, encodeURIComponent(x)]) t = t.split(f).join(TACHADO).split(Buffer.from(f, 'utf8').toString('latin1')).join(TACHADO);
+    }
     return t;
   };
   for (const [k, v] of Object.entries(cab)) cab[k] = Array.isArray(v) ? v.map(uno) : uno(v);

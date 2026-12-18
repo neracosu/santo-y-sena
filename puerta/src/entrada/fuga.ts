@@ -57,8 +57,8 @@ export function cookiesSinClave(cookies: CookieExportada[], c: Clave): CookieExp
 //
 // Despues de entrar la clave ya no esta en la puerta: la sesion guarda solo una huella de cada forma de la clave
 // (y de la semilla TOTP): un hash rodante con base al azar (filtro barato) y un HMAC con una llave al azar de la
-// sesion (confirmacion). Con eso se reconoce y se tacha una forma de la clave en cualquier texto, en flujo, sin
-// poder reconstruirla. Lo que no cubre: otras codificaciones que no estan en `formas` (entidades HTML, JSON con
+// sesion (confirmacion). Con eso se reconoce y se tacha una forma de la clave en cualquier texto, en flujo. No
+// guarda copia de la clave; con un volcado de memoria (huella y llave) se podrian probar claves adivinadas. Lo que no cubre: otras codificaciones que no estan en `formas` (entidades HTML, JSON con
 // \uXXXX, mayusculas cambiadas).
 
 const P = 67_108_859; // primo < 2^26: base * valor < 2^52, exacto en un double
@@ -146,7 +146,7 @@ export class Huella {
 export interface HuellaClave {
   /** ¿lleva el texto alguna forma de la clave (tambien tras decodificarlo)? */
   lleva(texto: string): boolean;
-  /** el texto con cada forma de la clave cambiada por `tachado` */
+  /** el texto con cada forma de la clave cambiada por `tachado` (en texto JS o en bytes UTF-8 vistos en latin1) */
   tachar(texto: string, tachado: string): string;
   /** la misma huella sobre la vista latin1 de los bytes UTF-8 (cuerpos) */
   bytes: Huella;
@@ -161,8 +161,10 @@ export function huellaDeClave(c: Clave): HuellaClave {
   if (c.totp && c.totp.length >= 8) lista.push(c.totp, c.totp.replace(/=+$/, ''));
   const texto = new Huella(lista);
   const bytes = new Huella(lista.map((f) => Buffer.from(f, 'utf8').toString('latin1')));
-  const tachar = (t: string, tachado: string): string => {
-    const tr = texto.tramos(t);
+  // en texto JS y, por si llega como bytes UTF-8 leidos en latin1 (una cabecera de undici), tambien en esa vista
+  const tachar = (t: string, tachado: string): string => tacharCon(bytes, tacharCon(texto, t, tachado), tachado);
+  const tacharCon = (h: Huella, t: string, tachado: string): string => {
+    const tr = h.tramos(t);
     if (tr.length === 0) return t;
     let s = '';
     let desde = 0;
