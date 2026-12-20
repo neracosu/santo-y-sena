@@ -16,6 +16,10 @@ export default defineConfig({
         find: /^@santo-y-sena\/nucleo\/enlaces$/,
         replacement: fileURLToPath(new URL('../nucleo/src/enlaces.ts', import.meta.url)),
       },
+      {
+        find: /^@santo-y-sena\/nucleo\/equipos$/,
+        replacement: fileURLToPath(new URL('../nucleo/src/equipos.ts', import.meta.url)),
+      },
     ],
   },
 });

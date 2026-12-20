@@ -14,6 +14,7 @@ export default defineConfig({
       { find: /^@santo-y-sena\/nucleo\/aprobacion-local$/, replacement: nucleo('aprobacion-local') },
       { find: /^@santo-y-sena\/nucleo\/puerta$/, replacement: nucleo('puerta') },
       { find: /^@santo-y-sena\/nucleo\/enlaces$/, replacement: nucleo('enlaces') },
+      { find: /^@santo-y-sena\/nucleo\/equipos$/, replacement: nucleo('equipos') },
     ],
   },
 });

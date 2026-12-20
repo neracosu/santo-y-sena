@@ -20,6 +20,10 @@
     "./enlaces": {
       "types": "./src/enlaces.ts",
       "default": "./dist/enlaces.js"
+    },
+    "./equipos": {
+      "types": "./src/equipos.ts",
+      "default": "./dist/equipos.js"
     }
   },
   "scripts": {
