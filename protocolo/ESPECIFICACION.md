@@ -1239,17 +1239,24 @@ hace S en esta sección es una defensa de la que dependan P1, P2 o P3.
 
   | `codigo` | Estado | Cuándo |
   |---|---|---|
-  | `vencida` | 404 | la invitación venció, no existe, ya no tiene `c`, o el testigo no sirve |
+  | `vencida` | 404 | la invitación venció, no existe, ya no tiene `c`, o el testigo no sirve; también una ruta de E con `<id>` sin firma válida |
   | `ocupada` | 409 | ya hay una solicitud abierta («posiblemente filtrada») |
   | `orden` | 409 | mensaje fuera de orden (§6): se descarta sin cambiar nada |
   | `existe` | 409 | `registro` de un `id` que ya está |
   | `invalido` | 400 | cuerpo o parámetro mal formado |
-  | `firma` | 401 | falta la firma de E o no vale |
+  | `firma` | 401 | falta la firma de E o no vale (`registro` y rutas `emisor/<ik_e>`) |
   | `limite` | 429 | un tope de S (14.6) |
   | `grande` | 413 | cuerpo demasiado grande |
 
 - Un `id` que no existe (o que no tiene la forma de un `id`) recibe **la misma respuesta, byte a byte,** que uno
-  vencido (§7), también en las rutas de E: en ellas `vencida` se decide antes de mirar la firma.
+  vencido (§7), también en las rutas de E. En las rutas de E con `<id>`, una petición sin firma válida del `IK_E`
+  guardado (ausente, de otra llave, fuera de la ventana o repetida) recibe esa misma respuesta `vencida`, exista
+  o no el `id` y esté viva, usada o destruida la invitación: quien no es el dueño no distingue un caso de otro.
+  El dueño, con su firma, sí recibe la respuesta propia de cada estado.
+- El `existe` del `registro` sí le dice a cualquier llave que ese `id` está ocupado. Se deja así: para preguntarlo
+  hay que conocer el `id` (16 bytes al azar que solo viajan en el enlace), y quien lo conoce ya puede pedir
+  `GET /api/enlaces/<id>` (14.4), que dice lo mismo. Sin esa respuesta E no sabría que su `registro` repetido ya
+  había entrado.
 
 ### 14.2 Autenticación de E y testigo de R
 
@@ -1257,7 +1264,7 @@ hace S en esta sección es una defensa de la que dependan P1, P2 o P3.
   §11.8, con Ed25519: `Sign(IK_E, "SyS v1 relevo" || método || ruta || uint64_be(ms) || SHA-256(cuerpo))`, donde
   `ruta` no incluye la consulta. S acepta una hora a ±120 s de la suya y cada firma una sola vez dentro de esa
   ventana. La firma del `registro` se verifica con el `ik_e` del cuerpo; las de las demás rutas, con el `ik_e`
-  guardado de esa invitación o con el de la ruta.
+  guardado de esa invitación (si no vale: `vencida`, 14.1) o con el de la ruta (si no vale: `firma`).
 - **R** no se autentica. Al aceptar su `solicitud`, S le da un **testigo** de 16 bytes al azar (22 caracteres) que
   va en la ruta de sus peticiones siguientes. El testigo solo identifica esa solicitud ante S; no entra en
   ningún cálculo de §5. Cuando la solicitud se cierra (rechazo, descarte de E o caducidad) el testigo deja de

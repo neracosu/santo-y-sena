@@ -273,12 +273,15 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     responder(res, 204);
   };
 
-  /** Rutas de E sobre una invitacion: se verifican con el ik_e guardado. Inexistente o vencida: `vencida`. */
+  /**
+   * Rutas de E sobre una invitacion: se verifican con el ik_e guardado. Inexistente o vencida: `vencida`. Sin una
+   * firma valida de ese ik_e la respuesta es la misma `vencida`, byte a byte: quien no es el dueno no distingue un
+   * id que existe (vivo, usado o destruido) de uno que no.
+   */
   const deEmisor = async (req: IncomingMessage, res: ServerResponse, metodo: string, ruta: string, id: string, accion: string | undefined): Promise<void> => {
     const cuerpo = metodo === 'DELETE' ? Buffer.alloc(0) : await leerCuerpo(req, TOPE_MENSAJE);
     const ikE = almacen.emisorDe(id);
-    if (ikE === undefined) return fallo(res, 'vencida');
-    if (!firmaDeE(req, ikE, metodo, ruta, cuerpo)) return fallo(res, 'firma');
+    if (ikE === undefined || !firmaDeE(req, ikE, metodo, ruta, cuerpo)) return fallo(res, 'vencida');
     if (accion === undefined) {
       almacen.cancelar(id);
       return responder(res, 204);

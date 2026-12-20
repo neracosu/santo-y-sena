@@ -254,7 +254,7 @@ describe('enlaces: registro y firma de E', () => {
     expect((await estado(s, e)).invitaciones).toEqual([]);
   });
 
-  it('firma: ausente, de otra llave, fuera de ventana y repetida dan 401', async () => {
+  it('firma: ausente, de otra llave, fuera de ventana y repetida dan 401; en las rutas con id, lo mismo que un id que no existe', async () => {
     const s = await levantar();
     const e = emisorNuevo();
     const inv = crearInvitacion('x', e, s.reloj.t);
@@ -266,25 +266,26 @@ describe('enlaces: registro y firma de E', () => {
     expect((await E(s, e, 'POST', '/api/enlaces', cuerpo, { ts: s.reloj.t - 119_000 })).status).toBe(201);
     const id = inv.registro.id;
 
-    // las rutas con id se verifican con el ik_e guardado
+    // las rutas con id se verifican con el ik_e guardado; sin firma valida responden como si el id no existiera
     const ajeno = emisorNuevo();
-    expect(await codigoDe(await E(s, ajeno, 'POST', `/api/enlaces/${id}/liberar`, { version: 1, id }))).toBe('401 firma');
-    expect(await codigoDe(await E(s, ajeno, 'DELETE', `/api/enlaces/${id}`))).toBe('401 firma');
-    expect(await codigoDe(await R(s, 'POST', `/api/enlaces/${id}/reto`, codificarReto(id, nE())))).toBe('401 firma');
+    expect(await codigoDe(await E(s, ajeno, 'POST', `/api/enlaces/${id}/liberar`, { version: 1, id }))).toBe('404 vencida');
+    expect(await codigoDe(await E(s, ajeno, 'DELETE', `/api/enlaces/${id}`))).toBe('404 vencida');
+    expect(await codigoDe(await R(s, 'POST', `/api/enlaces/${id}/reto`, codificarReto(id, nE())))).toBe('404 vencida');
+    expect((await R(s, 'GET', `/api/enlaces/${id}`)).status).toBe(200); // nada de eso la borro
     expect(await codigoDe(await E(s, ajeno, 'GET', `/api/enlaces/emisor/${e.ik}`))).toBe('401 firma');
     expect(await codigoDe(await R(s, 'GET', `/api/enlaces/emisor/${e.ik}`))).toBe('401 firma');
     // firmada para otra ruta o con otro cuerpo
     const ts = s.reloj.t + 5000;
     const texto = JSON.stringify({ version: 1, id });
     const r1 = await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto, headers: { 'x-santo-firma': firmaDe(e, 'POST', `/api/enlaces/${id}/rechazo`, ts, texto) } });
-    expect(await codigoDe(r1)).toBe('401 firma');
+    expect(await codigoDe(r1)).toBe('404 vencida');
     const r2 = await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto + ' ', headers: { 'x-santo-firma': firmaDe(e, 'POST', `/api/enlaces/${id}/liberar`, ts, texto) } });
-    expect(await codigoDe(r2)).toBe('401 firma');
+    expect(await codigoDe(r2)).toBe('404 vencida');
 
     // la misma firma sirve una sola vez
     const cab = { 'x-santo-firma': firmaDe(e, 'POST', `/api/enlaces/${id}/liberar`, ts, texto) };
     expect((await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto, headers: cab })).status).toBe(204);
-    expect(await codigoDe(await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto, headers: cab }))).toBe('401 firma');
+    expect(await codigoDe(await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto, headers: cab }))).toBe('404 vencida');
     const g = { 'x-santo-firma': firmaDe(e, 'GET', `/api/enlaces/emisor/${e.ik}`, ts, '') };
     expect((await fetch(`${s.base}/api/enlaces/emisor/${e.ik}`, { headers: g })).status).toBe(200);
     expect(await codigoDe(await fetch(`${s.base}/api/enlaces/emisor/${e.ik}`, { headers: g }))).toBe('401 firma');
@@ -593,6 +594,48 @@ describe('enlaces: inexistente es igual que vencida', () => {
     }
     expect((await estado(s, a.e)).invitaciones).toEqual([]);
     expect(readFileSync(s.archivo, 'utf8')).toContain(a.id); // seguia en el archivo: nada de lo anterior fue por la purga
+  });
+
+  it('sin firma valida, las rutas de E responden lo mismo, byte a byte, exista o no el id: viva, usada, destruida o inexistente', async () => {
+    const s = await levantar({ topes: { solicitudesPorIpMin: 100 } });
+    const viva = await registrar(s);
+    const usada = await hastaAprobada(s);
+    expect((await R(s, 'POST', `/api/enlaces/${usada.id}/solicitud/${usada.testigo}/acuse`, codificarAcuse(usada.id))).status).toBe(204);
+    const destruida = await registrar(s);
+    for (let n = 0; n < 5; n++) {
+      expect((await solicitar(s, destruida.id)).r.status).toBe(201);
+      expect((await rechazo(s, destruida.e, destruida.id)).status).toBe(200);
+    }
+    const fantasma = b64u(new Uint8Array(16).fill(0xab));
+    const casos: Array<[string, string, Emisor | undefined]> = [
+      ['viva', viva.id, viva.e], ['usada', usada.id, usada.e], ['destruida', destruida.id, destruida.e], ['inexistente', fantasma, undefined],
+    ];
+    const estados = (await Promise.all(casos.slice(0, 3).map(async ([, id, e]) => (await estado(s, e!)).invitaciones.find((i) => i.id === id)!.estado)));
+    expect(estados).toEqual(['abierta', 'usada', 'destruida']);
+    const ajeno = emisorNuevo();
+    const texto = async (r: Response, id: string) => `${r.status} ${r.headers.get('content-type')} ${(await r.text()).replaceAll(id, 'ID')}`;
+    const ESPERADO = '404 application/json; charset=utf-8 {"error":"Este enlace ya no está disponible.","codigo":"vencida"}';
+    for (const [nombre, id, dueno] of casos) {
+      const rutasE: Array<[string, string, unknown?]> = [
+        ['POST', `/api/enlaces/${id}/reto`, { ...codificarReto(id, nE()), compromiso: b64u(new Uint8Array(32)) }],
+        ['POST', `/api/enlaces/${id}/aprobacion`, codificarAprobacion(id, ENTREGA)],
+        ['POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo')],
+        ['POST', `/api/enlaces/${id}/liberar`, { version: 1, id }],
+        ['DELETE', `/api/enlaces/${id}`],
+      ];
+      for (const [m, ruta, cuerpo] of rutasE) {
+        const marca = `${nombre}: ${m} ${ruta.replace(id, 'ID')}`;
+        // sin firma, con la firma de otra llave, y con la del dueno fuera de la ventana
+        expect(await texto(await R(s, m, ruta, cuerpo), id), `${marca} sin firma`).toBe(ESPERADO);
+        expect(await texto(await E(s, ajeno, m, ruta, cuerpo), id), `${marca} otra llave`).toBe(ESPERADO);
+        expect(await texto(await E(s, dueno ?? ajeno, m, ruta, cuerpo, { ts: s.reloj.t - 120_001 }), id), `${marca} fuera de ventana`).toBe(ESPERADO);
+      }
+    }
+    // nada de eso cambio nada: el dueno, con su firma, si ve la diferencia (y solo el)
+    expect((await estado(s, viva.e)).invitaciones[0]).toMatchObject({ estado: 'abierta', fallos: 0 });
+    expect(await codigoDe(await rechazo(s, usada.e, usada.id))).toBe('409 orden');
+    expect(await codigoDe(await rechazo(s, destruida.e, destruida.id))).toBe('409 orden');
+    expect((await E(s, destruida.e, 'DELETE', `/api/enlaces/${destruida.id}`)).status).toBe(204);
   });
 
   it('1 s antes de vencer todavia sirve', async () => {
