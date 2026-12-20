@@ -549,6 +549,43 @@ describe('E: reintentos de red sin efectos dobles', () => {
 });
 
 describe('E: lo que diga S no manda', () => {
+  it('si S contesta el rechazo con un 4xx y sigue mostrando la misma solicitud, E no la vuelve a retar', async () => {
+    let mentir = true;
+    const retos: string[] = [];
+    const f: typeof fetch = async (u, init) => {
+      const url = String(u);
+      if (url.endsWith('/reto')) retos.push((JSON.parse(new TextDecoder().decode(init!.body as ArrayBuffer)) as { n_e: string }).n_e);
+      // un S que no aplica el rechazo: responde 409 y deja la solicitud como estaba
+      if (mentir && url.endsWith('/rechazo')) return new Response(JSON.stringify({ error: 'x', codigo: 'orden' }), { status: 409 });
+      return fetch(u, init);
+    };
+    const { e, s, almacen } = await montar({ fetch: f });
+    const { id, enlace } = await e.crear('secreto', {});
+    const { r, codigo } = await hastaElCodigo(s, e, enlace);
+    await expect(e.aprobar(id, otroCodigo(codigo))).rejects.toThrow('El código no coincide.');
+    expect(retos).toHaveLength(1);
+    // S sigue con la misma solicitud (mismo C, ya revelada): E no genera otro n_E para ella ni la da por nueva
+    for (let n = 0; n < 3; n++) expect((await e.sincronizar()).nuevas).toEqual([]);
+    expect(retos).toHaveLength(1);
+    expect((await guardadoDe(almacen, id))!.solicitudActiva).toBeNull();
+    expect(await visto(e, id)).toMatchObject({ estado: 'abierta', fallos: 1 });
+    expect((await r.paso()).paso).toBe(2);
+    // con el codigo bueno tampoco se aprueba esa solicitud: ya fue rechazada aqui
+    await expect(e.aprobar(id, codigo)).rejects.toThrow('No hay una solicitud abierta.');
+    expect((await visto(e, id)).fallos).toBe(1);
+    // cuando S por fin la cierra y llega otra, E la atiende normal
+    mentir = false;
+    const ik = await identidadDe(almacen);
+    expect((await firmada(s, ik, 'POST', `/api/enlaces/${id}/rechazo`, { version: 1, id, motivo: 'codigo' })).status).toBe(200);
+    await e.sincronizar();
+    const otra = await hastaElCodigo(s, e, enlace);
+    expect(retos).toHaveLength(2);
+    expect(retos[1]).not.toBe(retos[0]);
+    await e.aprobar(id, otra.codigo);
+    expect(await otra.r.abrir()).toBe('secreto');
+    expect((await guardadoDe(almacen, id))!.fallos).toBe(1);
+  });
+
   it('un estado mal formado no rompe ni cambia nada', async () => {
     let basura: unknown = null;
     const f: typeof fetch = async (u, init) => {

@@ -76,6 +76,11 @@ interface Guardada {
   // Lo que ya se decidio aqui y S todavia no confirmo: se repite hasta que conteste (S es por estado: repetir no duplica).
   aprobacion: CableAprobacion | null;
   rechazo: { motivo: MotivoRechazo; compromiso: string } | null;
+  /**
+   * El C (base64url) de la ultima solicitud que E rechazo. Mientras S siga mostrando esa misma, E no la vuelve a
+   * retar (no genera otro n_E para un compromiso ya rechazado); se olvida cuando S muestra otra o ninguna.
+   */
+  rechazado?: string | null;
   liberar: boolean;
   cancelar: boolean;
 }
@@ -265,6 +270,7 @@ export class Emisor {
       retoEntregado: false,
       aprobacion: null,
       rechazo: null,
+      rechazado: null,
       liberar: false,
       cancelar: false,
     };
@@ -433,6 +439,8 @@ export class Emisor {
 
       // 2. lo que dice S, que solo avisa: las decisiones salen del estado propio
       if (!item) continue;
+      // la solicitud que E rechazo ya no es la que S muestra: se olvida
+      if (typeof g.rechazado === 'string' && item.solicitud?.compromisoTexto !== g.rechazado) g.rechazado = null;
       if (item.estado === 'usada' || item.estado === 'destruida') {
         // el acuse (o el tope de fallos de S): k_aprob se borra y el enlace queda cerrado
         olvidarAprobacion(gd);
@@ -451,6 +459,8 @@ export class Emisor {
         continue;
       }
       if (item.estado === 'aprobada' || gd.aprobadaPara !== null) continue;
+      // S sigue con una solicitud que E ya rechazo (no aplico el rechazo): no se le da otro reto
+      if (s.compromisoTexto === g.rechazado) continue;
       const act = gd.solicitudActiva;
       if (act === null || !iguales(act.compromiso, s.compromiso)) {
         let nE: Bytes;
@@ -475,6 +485,7 @@ export class Emisor {
         rechazarNucleo(gd);
         this.trasFallo(g);
         g.rechazo = { motivo: 'codigo', compromiso: s.compromisoTexto };
+        g.rechazado = s.compromisoTexto;
         await this.guardarLista(lista);
         const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
         if (r.status >= 500) throw new ErrorRelevo(r.status);
@@ -555,6 +566,7 @@ export class Emisor {
         if (e instanceof ErrorCodigo && (e.motivo === 'no-coincide' || e.motivo === 'compromiso')) {
           this.trasFallo(g);
           g.rechazo = { motivo: 'codigo', compromiso };
+          g.rechazado = compromiso;
           await this.guardarLista(lista);
           // si no llega ahora, sincronizar lo repite; el fallo ya esta contado aqui, que es lo que vale
           try {
@@ -603,6 +615,7 @@ export class Emisor {
       rechazarNucleo(g.guardado);
       this.trasFallo(g);
       g.rechazo = { motivo: 'rechazado-por-emisor', compromiso };
+      g.rechazado = compromiso;
       await this.guardarLista(lista);
       const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'rechazado-por-emisor'));
       if (r.status >= 500) throw new ErrorRelevo(r.status);
