@@ -1424,8 +1424,11 @@ entregar: la entrega no la aprueba nadie, y ese es su límite declarado (§15.6)
 Las credenciales `programa` NO se guardan en la bóveda (§11.9). Viven en la **caja de programas**: dos archivos
 en la carpeta de estado del agente, los dos con modo `0600` y del usuario del agente.
 
-- `programas.llave`: 32 bytes al azar, `K_prog`. Se crea la primera vez que el agente arranca sin llave **y sin
-  caja**. Si hay caja y no hay llave, el agente NO DEBE crear una llave nueva.
+- `programas.llave`: 32 bytes al azar, `K_prog`, seguidos de un byte opcional de marca `0x01`. Se crea (de 32
+  bytes) la primera vez que el agente arranca sin llave **y sin caja**. Si hay caja y no hay llave, el agente NO
+  DEBE crear una llave nueva. La marca dice que la caja ya se escribió alguna vez: el agente la agrega, sin
+  cambiar los 32 bytes de `K_prog`, después de escribir `programas.syp` (nunca antes) y al abrir una caja cuya
+  llave no la tenga.
 - `programas.syp`: `"SYSP1" ‖ nonce(24) ‖ XChaCha20-Poly1305(K_prog, nonce, claro, aad = "SYSP1")`. `claro` es
   el JSON `{"programas":[{"alias","valor","pausada","creada","cambiada"}]}`, con `valor` en base64 estándar y
   `creada` y `cambiada` en ms Unix. El archivo no existe mientras no haya ninguna credencial.
@@ -1434,11 +1437,15 @@ Reglas:
 
 - El agente abre la caja al arrancar, sin frase ni teléfono, y la mantiene abierta aunque la bóveda esté
   bloqueada. `bloquear` no la cierra.
-- Cada cambio se escribe entero en un temporal `0600` del mismo directorio, con `fsync`, y se pone en su lugar
-  con `rename`. Primero el disco y después la memoria.
-- Si la llave no mide 32 bytes, falta habiendo caja, o la caja no descifra o no cumple el formato, la caja
-  queda **no disponible**: el agente sigue atendiendo todo lo demás, `entregar` responde `no-disponible` y
-  ningún cambio se acepta. El agente NO DEBE escribir sobre una caja que no pudo leer.
+- Cada cambio se escribe entero en un temporal `0600` del mismo directorio, con `fsync`, se pone en su lugar
+  con `rename` y se hace `fsync` del directorio. Primero el disco y después la memoria.
+- Si la llave no mide 32 bytes (o 33 con la marca `0x01`), falta habiendo caja, o la caja no descifra o no
+  cumple el formato, la caja queda **no disponible**: el agente sigue atendiendo todo lo demás, `entregar`
+  responde `no-disponible` y ningún cambio se acepta. El agente NO DEBE escribir sobre una caja que no pudo leer.
+- Si la llave lleva la marca y `programas.syp` no existe, la caja queda **no disponible**: es una caja perdida,
+  no una vacía. (Quitar la última credencial deja el archivo, con la lista vacía.)
+- Mientras la caja no esté disponible, el agente NO DEBE agregar credenciales a la bóveda (`agregar`, lo aprobado
+  por el teléfono, `generar`): no puede comprobar la regla de §15.1 de que un alias no se repita.
 - `K_prog` no deriva de la frase ni de ninguna llave del teléfono. Quien lee los dos archivos lee los valores
   (§15.6).
 
@@ -1459,7 +1466,6 @@ Respuesta, una línea, sin campo `t`:
 | `no-disponible` | La caja de programas no está disponible (§15.2). Se comprueba antes que el alias. |
 | `no-existe` | No hay credencial `programa` con ese alias. |
 | `pausada` | Existe y está en pausa (§15.4). |
-| `demasiadas` | Se pasó el tope (§15.5). |
 
 Reglas:
 
@@ -1471,8 +1477,11 @@ Reglas:
 - Un pedido cuyo `alias` no es un texto de hasta 256 caracteres recibe la respuesta de pedido inválido del
   socket (`{"t":"respuesta","ok":false,"mensaje":…}`).
 - Quien pide DEBE tratar como error de protocolo una respuesta sin fin de línea, que no sea un objeto JSON, o
-  con `ok:true` y un `valor` que no sea base64 estándar. NO DEBE copiar a sus mensajes de error nada de lo
-  recibido.
+  con `ok:true` y un `valor` que no sea base64 estándar, y PUEDE tratar igual una clave de `error` que no
+  conozca. NO DEBE copiar a sus mensajes de error nada de lo recibido.
+- Quien pide DEBE leer la respuesta en seguida. El agente espera como mucho 5 s a que el cliente reciba su
+  respuesta final (la de esta operación y la de cualquier otra del socket); pasado ese plazo corta la conexión y
+  descarta lo que faltaba por mandar. El tamaño máximo del valor sigue siendo el de §15.1.
 
 ### 15.4 Cambios: quién los aprueba
 
@@ -1498,15 +1507,33 @@ Un programa no puede crear ni cambiar credenciales: todo cambio, salvo pausar, l
 - Ninguna operación del socket distinta de `entregar`, ninguna herramienta MCP y ningún subcomando de la línea de
   comandos DEBE devolver o imprimir el valor.
 
-### 15.5 Tope y registro
+### 15.5 Entregas sin tope, y el registro
 
-- Tope: 600 entregas por minuto por alias. La ventana empieza en la primera entrega y dura 60 s; la entrega 601
-  de la ventana y las siguientes reciben `demasiadas`. Solo cuentan las entregas hechas.
-- Cada entrega hecha se anota en el registro del agente con `uso:"entregar"`, el alias, la hora, `origen:"socket"`
-  y `resultado:"ok"`. El valor NO DEBE aparecer en el registro, ni entero ni en parte.
-- Los rechazos se anotan con `resultado:"rechazado"` y la clave del error en `destino`, con dos límites para que
-  quien insiste no llene el registro: como mucho 60 rechazos anotados por minuto en total, y un solo
-  `demasiadas` por alias y por ventana. Un alias que no cumple la forma de los alias del agente se anota como `?`.
+- El agente NO pone tope a las entregas hechas. Un cliente que vive lo que dura una petición web (PHP) pide en
+  cada petición, así que un tope por alias dejaría sin clave a un sitio con visitas; y no protege el valor: a
+  quien puede pedirlo le basta una entrega. (Una versión anterior de esta sección fijaba 600 por minuto y un
+  error `demasiadas`; ya no existen.)
+- Las entregas hechas se anotan agregadas por alias y por ventana de 60 s, que empieza en la primera entrega
+  del alias tras el arranque del agente o tras cerrarse la ventana anterior:
+  - la primera entrega de la ventana se anota al momento: `uso:"entregar"`, el alias, su hora,
+    `destino:"-"`, `origen:"socket"`, `resultado:"ok"`, sin `veces`;
+  - las demás se cuentan en memoria y se anotan en una fila de resumen, igual a la anterior más
+    `veces: <cuántas>` y con la hora de la última entrega contada. El resumen se escribe cuando la ventana se
+    cierra (como tarde, en la siguiente revisión periódica del agente), cuando alguien pide `registro`, al
+    quitar la credencial y al cerrar el agente. Una ventana puede dejar más de una fila de resumen; ninguna
+    entrega se cuenta dos veces. Una ventana con una sola entrega no deja resumen.
+  - el total de entregas de un alias es la suma de `veces` (1 si falta) de sus filas `entregar` con
+    `resultado:"ok"`. Si el agente muere sin cerrar, se pierde lo contado y aún no escrito (nunca la primera
+    entrega de la ventana).
+- El valor NO DEBE aparecer en el registro, ni entero ni en parte.
+- Los rechazos se anotan con `resultado:"rechazado"` y la clave del error en `destino`, con un límite para que
+  quien insiste no llene el registro: como mucho 60 rechazos anotados por minuto en total. Un alias que no
+  cumple la forma de los alias del agente se anota como `?`.
+- El archivo del registro rota por tamaño: antes de anotar, si mide 5 MiB (5 242 880 bytes) o más, se renombra
+  a `<registro>.1` (reemplazando la generación anterior; una sola generación, modo `0600`) y la fila va a un
+  archivo nuevo. La operación `registro` lee solo la cola: hacia atrás desde el final, como mucho 4 MiB por
+  archivo, y completa con `<registro>.1` si el archivo vivo no trae las filas pedidas. El formato de cada fila no
+  cambia; `veces` es el único campo nuevo, y es opcional.
 - Agregar, rotar, pausar, reanudar y quitar una credencial `programa` se anotan con su nombre en `uso` y
   `destino:"programa"`.
 - El registro **no** lleva el PID ni el UID de quien pidió. Una implementación que pueda leerlos del socket
@@ -1521,6 +1548,13 @@ Un programa no puede crear ni cambiar credenciales: todo cambio, salvo pausar, l
 - Quien sea el usuario del agente o root, y quien obtenga una copia de los dos archivos de §15.2, lee todos los
   valores sin la frase y sin el teléfono.
 - El agente no puede retirar un valor ya entregado: pausar y rotar valen para las peticiones siguientes.
+- `pausar` no lleva aprobación (§15.4): cualquier proceso que pueda abrir el socket puede pausar una credencial
+  y dejar sin su valor a los programas que la piden, y `reanudar` exige la frase, es decir, una persona
+  presente. Es una denegación de servicio al alcance de código plantado en ese usuario; no revela nada. La
+  pausa queda en el registro.
+- Los alias de las credenciales `programa` no son secretos para quien puede abrir el socket: `registro` (sin
+  frase) devuelve los alias entregados, y `entregar` y `pausar` distinguen un alias que existe de uno que no,
+  también con la bóveda bloqueada.
 - Lo que el programa haga con el valor (registros propios, errores, cachés) queda fuera.
 
 ### 15.7 Las librerías
@@ -1528,5 +1562,10 @@ Un programa no puede crear ni cambiar credenciales: todo cambio, salvo pausar, l
 `librerias/php/Secreto.php` y `librerias/node/secreto.mjs` son clientes de §15.3 y no agregan nada al protocolo:
 validan el alias con la regla de §15.1 antes de conectar (un alias inválido no se manda), usan
 `/run/santo/agente.sock` o la ruta de la variable de entorno `SANTO_SOCKET`, esperan como mucho 3 s por todo el
-intercambio, piden una vez por proceso y guardan el valor en memoria. A las claves de error de §15.3 suman
-cuatro propias: `alias-invalido`, `sin-agente` (no se pudo conectar), `tiempo` y `protocolo`.
+intercambio, piden una vez por proceso y guardan el valor en memoria (en PHP servido por web un proceso atiende
+una petición y su memoria no pasa a la siguiente: es una vez por petición). A las claves de error de §15.3 suman
+cinco propias: `alias-invalido`, `sin-agente` (no se pudo conectar: no hay socket o nadie escucha), `sin-permiso`
+(el socket existe y el proceso no puede abrirlo: le falta el grupo del socket), `tiempo` y `protocolo`. Una
+clave de `error` que no conocen la dan como `protocolo`. La de PHP pide PHP 8.2 o superior y se niega a cargar
+con uno anterior (antes de 8.2 la traza de una conexión fallida lleva la contraseña); ofrece además
+`Secreto::pdo(dsn, usuario, alias, opciones)`, que abre una conexión PDO sin devolver el valor a quien llama.

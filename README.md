@@ -455,7 +455,8 @@ el valor lo pide el programa a la caja al arrancar y lo recibe en memoria.
 require '/opt/santo/librerias/php/Secreto.php';
 use SantoYSena\Secreto;
 
-$pdo = new PDO($dsn, $usuario, Secreto::get('tienda-db'));   // lanza SantoYSena\ErrorSecreto si no se puede
+$pdo = Secreto::pdo($dsn, $usuario, 'tienda-db');   // la clave no pasa por tu código
+$token = Secreto::get('pasarela');                  // o el valor; lanza SantoYSena\ErrorSecreto si no se puede
 ```
 
 ```js
@@ -482,9 +483,14 @@ santo lista                          # las muestra como «programa», activas o 
   (XChaCha20-Poly1305) con una llave que está en la carpeta de estado del agente (usuario `santo`, modo 600). El
   agente la abre solo al arrancar: un sitio tiene que arrancar después de un reinicio sin que nadie apruebe nada.
 - El programa pide por el socket local del agente (`{"op":"entregar","alias":"…"}`) y recibe el valor. Las
-  librerías piden una vez por proceso y lo guardan en memoria.
-- Agregar, rotar, reanudar y quitar piden a la persona (la frase o el teléfono). Pausar no. Cada entrega queda en
-  `santo registro`, sin el valor, y hay un tope de 600 entregas por minuto por alias.
+  librerías lo guardan en la memoria del proceso: un servicio Node pide una vez por proceso; un sitio PHP, una vez
+  por petición web (PHP empieza de cero en cada una). Por eso **no hay tope de entregas**: tumbaría el sitio con
+  visitas y a quien roba le basta una.
+- Agregar, rotar, reanudar y quitar piden a la persona (la frase o el teléfono). Pausar no. Las entregas quedan en
+  `santo registro`, sin el valor, agrupadas por alias y por minuto; el registro rota solo al llegar a 5 MiB.
+- El proceso que pide tiene que tener el grupo `santo-uso`, y un proceso que ya corría antes de instalar (un
+  gestor de procesos, PHP-FPM) no lo adquiere hasta reiniciarse entero: ver
+  [`librerias/LEEME.md`](librerias/LEEME.md).
 - No hay herramienta MCP ni subcomando que imprima el valor.
 
 **Qué protege y qué NO.** Dicho sin adornos:
@@ -497,10 +503,12 @@ santo lista                          # las muestra como «programa», activas o 
   la frase de la bóveda y el teléfono no la protegen. Tu usuario normal no puede leer el archivo, solo pedir por
   el socket.
 - Tampoco evita que el programa escriba la clave en un registro propio.
+- Pausar no pide frase: código plantado en tu usuario puede pausar la credencial de un sitio y dejarlo sin clave
+  hasta que una persona la reanude con la frase.
 - El registro de entregas no dice qué proceso pidió (ver
   [Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan)).
 
-**Estado.** Construida y probada: el agente, la línea de comandos, las dos librerías (PHP 8.0 o superior, y un
+**Estado.** Construida y probada: el agente, la línea de comandos, las dos librerías (PHP 8.2 o superior, y un
 módulo ESM de Node; las dos sin dependencias) y el instalador, que las deja en `/opt/santo/librerias`. **Sin
 instalar.** La guía de uso está en [`librerias/LEEME.md`](librerias/LEEME.md) y lo normativo en
 [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md), sección 15.

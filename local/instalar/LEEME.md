@@ -97,7 +97,11 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
       error mostrando los dos resultados. Si ya existe `vapid.json`, root solo verifica que sea de
       `santo-relevo` con modo `600` y se detiene si no (nunca lo corrige él). Además crea, igual, el secreto del proxy (`/var/lib/santo-relevo/proxy.secreto`). Para verlo desde internet faltan los `include` de Apache (ver abajo).
    8. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
-      `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`.
+      `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`. Si vas a usar las librerías para tus
+      programas (fase 4) desde dentro de la jaula, también tiene que verse `/opt/santo/librerias`:
+      comprueba como `micuenta` que `ls /opt/santo/librerias` funcione y, si no, agrega la línea
+      `!/opt/santo/librerias` (el `!` la monta de solo lectura) al mismo archivo antes del
+      `--remount-all`.
 
    **Una vez instalado**, el programa en `/opt/santo` y `/usr/local/bin/santo` es de root: un sitio
    comprometido ya no puede cambiarlo para robar la frase. **Al instalar y en cada actualización**, en
@@ -108,6 +112,23 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
 
 3. Sal de la sesión SSH y entra de nuevo: las sesiones abiertas antes del paso 2 no tienen el grupo
    `santo-uso` y no llegan al socket. Lo mismo para Claude Code: ábrelo desde una sesión nueva.
+
+   **Lo mismo vale para todo proceso que ya estaba corriendo**, y esto importa si vas a usar las
+   [claves para tus programas](#claves-para-tus-programas-fase-4): un proceso solo adquiere el grupo
+   cuando arranca desde una sesión nueva, y sus hijos heredan los grupos que él tenga. Un gestor de
+   procesos de Node (PM2 y parecidos) que ya corría, PHP-FPM, lsphp, un `cron` o un `tmux` de antes
+   **no** pueden hablar con el socket, ni lo que ellos lancen, hasta reiniciarse **enteros**: recargar
+   solo una aplicación dentro del gestor no cambia los grupos del gestor. Mientras tanto la librería
+   responde `sin-permiso`.
+
+   - Compruébalo con el PID del proceso: `getent group santo-uso` da el número del grupo, y
+     `grep Groups /proc/<pid>/status` tiene que listarlo.
+   - **Reiniciar un gestor de procesos compartido tumba todo lo que maneja**, no solo el sitio que te
+     interesa. Hazlo planificado: una hora de poco uso, sabiendo qué servicios se van a caer unos
+     segundos, y comprobando después que todos volvieron. El PHP del servidor (PHP-FPM, lsphp) lo
+     reinicia quien administra el servidor.
+   - Con jaula (CageFS), además, `/run/santo` y `/opt/santo/librerias` tienen que verse desde dentro
+     (paso 8 de arriba).
 
 4. **En seguida**, desde esa sesión nueva, crea la bóveda: `/usr/local/bin/santo iniciar`. Mientras
    no exista, cualquier programa de `micuenta` (la IA o un sitio) podría crearla antes con su propia
@@ -314,12 +335,13 @@ santo pausar tienda-db               # deja de entregarla ya (sin frase: cerrar 
 santo reanudar tienda-db             # vuelve a entregarla (pide la frase)
 santo rotar tienda-db                # valor nuevo, sin eco (frase, o teléfono con la bóveda abierta)
 santo quitar tienda-db               # la borra (pide la frase)
-santo registro                       # cada entrega queda anotada: alias y hora, nunca el valor
+santo registro                       # las entregas quedan anotadas: alias y hora, nunca el valor
 ```
 
 ```php
-require '/opt/santo/librerias/php/Secreto.php';
-$pdo = new PDO($dsn, $usuario, SantoYSena\Secreto::get('tienda-db'));
+require '/opt/santo/librerias/php/Secreto.php';          // PHP 8.2 o superior
+$pdo = SantoYSena\Secreto::pdo($dsn, $usuario, 'tienda-db');   // la clave no pasa por tu código
+$token = SantoYSena\Secreto::get('pasarela');                  // o el valor, para lo que no sea PDO
 ```
 
 ```js
@@ -341,14 +363,31 @@ Cómo funciona por dentro, en corto:
 - **Agregar, rotar, reanudar y quitar piden a la persona.** Agregar y rotar: la frase o, con la bóveda
   abierta y un teléfono emparejado, la aprobación en el teléfono (que muestra el alias y el tipo
   «programa», nunca el valor). Reanudar y quitar: la frase. Pausar no pide nada.
-- Tope: 600 entregas por minuto por alias; pasado el tope el agente responde «demasiadas peticiones» hasta
-  el minuto siguiente. Un programa bien hecho pide una vez por proceso (las librerías ya lo hacen).
+- **No hay tope de entregas.** Las librerías guardan el valor en la memoria del proceso, pero en un sitio
+  PHP eso dura una petición web: cada petición que use la clave la pide una vez, y un tope por minuto
+  tumbaría el sitio justo cuando tiene visitas (a quien quiere robar la clave le basta pedirla una vez).
+  Un servicio de larga vida (Node, un `cron`) la pide una vez por proceso.
+- **El registro agrupa las entregas** por alias y por minuto, para no crecer una línea por visita: la
+  primera de cada minuto (y la primera tras un arranque del agente) se anota al momento; las demás salen
+  en una línea de resumen, «N entregas más hasta esa hora». El archivo (`/var/lib/santo/registro.jsonl`)
+  rota solo al llegar a 5 MiB: pasa a `registro.jsonl.1` y se conserva esa única generación. `santo
+  registro [n]` lee solo el final (como mucho 4 MiB de cada uno de los dos archivos).
 - No hay comando ni herramienta MCP que muestre el valor.
-- `santo lista` necesita la bóveda abierta también para estas (así, con la bóveda bloqueada, un programa
-  no puede averiguar qué alias existen). `santo estado` dice cuántas hay.
+- `santo lista` necesita la bóveda abierta también para estas. **Eso no esconde los alias** de un programa
+  de tu usuario: con la bóveda bloqueada, `santo registro` (que no pide frase) muestra los alias que se
+  han entregado, y `entregar` y `pausar` responden distinto para un alias de programa que existe y para
+  uno que no. Los nombres de las credenciales de programa no son un secreto frente a tu propio usuario.
+  `santo estado` dice cuántas hay.
 - Si el archivo de la caja o su llave se dañan, el agente sigue funcionando y a los programas les responde
   `no-disponible`; `santo estado` lo avisa. No se escribe nada encima: restaura los dos archivos de un
-  respaldo o, si no lo hay, bórralos como root y vuelve a agregar las credenciales.
+  respaldo o, si no lo hay, bórralos como root y vuelve a agregar las credenciales. Lo mismo pasa si
+  **falta `programas.syp` y la llave dice que la caja ya tuvo contenido** (la llave mide 33 bytes en vez
+  de 32 desde la primera vez que se guarda algo): el agente no la toma por una caja vacía.
+- Mientras la caja no esté disponible **tampoco se puede agregar nada a la bóveda** (`santo agregar`,
+  `santo generar`): el agente no puede comprobar que el alias nuevo no sea ya el de una credencial de
+  programa. Usar las credenciales que ya están sigue funcionando.
+- El valor es texto. `--archivo` rechaza un archivo que no sea UTF-8 válido (un binario) en vez de
+  guardarlo cambiado: conviértelo antes a texto (por ejemplo base64).
 
 ## Riesgos que quedan
 
@@ -419,9 +458,19 @@ Con las credenciales de programa (fase 4):
   nunca con el valor, pero **sin** el PID ni el usuario de quien pidió: Node no da acceso a esos datos del
   socket (`SO_PEERCRED`) sin un módulo nativo, y no se agregó ninguno. El usuario se sabe de todos modos (al
   socket solo entran los miembros de `santo-uso`, es decir `micuenta`); el proceso, no.
-- **El tope es por alias y la librería guarda el valor en memoria.** Un programa que ya recibió la clave la
-  conserva hasta que termina: pausar o rotar no se la quitan. Tras `santo rotar`, reinicia los servicios de
-  larga vida.
+- **No hay tope de entregas y la librería guarda el valor en memoria.** Quien pueda pedir la clave puede
+  pedirla cuantas veces quiera (con una le basta). Un programa que ya la recibió la conserva hasta que
+  termina: pausar o rotar no se la quitan. Tras `santo rotar`, reinicia los servicios de larga vida.
+- **Pausar no pide frase: cualquier programa de tu usuario puede parar un sitio.** `santo pausar <alias>`
+  (o el pedido `pausar` por el socket) lo acepta el agente de cualquier cliente, sin frase ni teléfono,
+  porque cortar tiene que ser fácil. La otra cara: código plantado en `micuenta` puede pausar las
+  credenciales de tus sitios y dejarlos sin clave, y **reanudar exige una persona con la frase**. No roba
+  nada, pero es una forma de tumbar un sitio hasta que alguien llegue. La pausa queda en `santo registro`.
+- **El registro guarda dos archivos de 5 MiB como mucho.** Al rotar se pierde lo más viejo; y las entregas
+  contadas en el minuto en curso (no la primera, que ya está escrita) se pierden si el agente muere de
+  golpe (`kill -9`, un corte de luz).
+- **Antes de PHP 8.2 una conexión que falla puede dejar la clave en el `error_log`** (la traza de la
+  excepción lleva la contraseña). Por eso la librería PHP no carga con un PHP anterior a 8.2.
 - **Lo que haga tu programa con la clave.** Si la escribe en un registro propio, la muestra en un error o la
   deja en una caché, la caja no puede evitarlo.
 
@@ -431,5 +480,19 @@ Con las credenciales de programa (fase 4):
 - «No se pudo conectar con el agente»: revisa que el servicio esté activo, que `id` muestre
   `santo-uso` (si no, entra de nuevo por SSH) y que `ls -l /run/santo` funcione como `micuenta`
   (si no, es CageFS: ver el paso 8).
+- Tu sitio o servicio recibe `sin-permiso` de la librería aunque en tu terminal `santo estado` funciona:
+  el proceso que lo atiende arrancó antes de que tu usuario tuviera el grupo `santo-uso` (o lo lanzó uno
+  que arrancó antes). Mira `grep Groups /proc/<pid>/status` y compáralo con `getent group santo-uso`. Se
+  arregla reiniciando **entero** el proceso de larga vida desde una sesión nueva: el gestor de procesos
+  de Node (no solo la aplicación), PHP-FPM o lsphp. Reiniciar un gestor compartido tumba unos segundos
+  todo lo que maneja: planifícalo (ver el paso 3).
+- La librería da `sin-agente` con el servicio activo, o PHP no encuentra
+  `/opt/santo/librerias/php/Secreto.php`: el programa corre en una jaula (CageFS) que no ve `/run/santo`
+  o `/opt/santo/librerias`. Ver el paso 8.
+- `Secreto.php` lanza «necesita PHP 8.2 o superior»: el sitio corre con un PHP anterior; cámbiale la
+  versión de PHP.
+- `santo agregar` responde «La caja de programas no está disponible; no se puede comprobar el alias»: la
+  caja de programas o su llave están dañadas o falta `programas.syp` (ver
+  [Claves para tus programas](#claves-para-tus-programas-fase-4)).
 - El relevo: `systemctl status santo-relevo` y `journalctl -u santo-relevo -n 50 --no-pager` (como root);
   `curl -fsS http://127.0.0.1:3050/api/salud` debe dar `{"ok":true}`.
