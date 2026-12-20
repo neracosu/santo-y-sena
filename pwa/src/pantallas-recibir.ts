@@ -14,9 +14,14 @@ const TEXTO_FALLO: Record<'limite' | 'servidor' | 'aprobacion', [string, string]
   aprobacion: ['No se pudo abrir el enlace', 'La aprobación que llegó no es válida, así que no se abrió nada. Pídele a quien te lo envió un enlace nuevo.'],
 };
 
+export const TEXTO_POR_RESPALDO = 'Aprobado por un respaldo de quien te lo envió';
+export const TEXTO_ES_INVITACION = 'Es una invitación a un equipo de Santo y Seña. Cópiala, abre la app en tu teléfono, entra en «Equipo» y pégala en «La invitación».';
+/** Como empieza una invitacion a un equipo (especificacion, «Alta de un miembro»). */
+const RE_INVITACION = /^sys-equipo\.1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
 export const TEXTO_BORRADO = 'Ya se borró del servidor. Si cierras esta página no podrás volver a verlo.';
 
-function abierto(secreto: string, borrado: boolean, o: AccionesReceptor): HTMLElement {
+function abierto(secreto: string, borrado: boolean, porRespaldo: boolean, o: AccionesReceptor): HTMLElement {
   const err = cajaError();
   const lugar = el('p', { class: 'secreto secreto-recibido', 'aria-live': 'polite' }, '••••••••');
   let visible = false;
@@ -39,6 +44,8 @@ function abierto(secreto: string, borrado: boolean, o: AccionesReceptor): HTMLEl
     { class: 'botones' },
     el('p', { class: 'eti' }, 'Aprobado'),
     el('h1', {}, 'Esto es lo que te enviaron'),
+    porRespaldo ? el('p', { class: 'aviso por-respaldo' }, TEXTO_POR_RESPALDO) : null,
+    RE_INVITACION.test(secreto.trim()) ? el('p', { class: 'aviso es-invitacion' }, TEXTO_ES_INVITACION) : null,
     lugar,
     err,
     copiar,
@@ -103,7 +110,7 @@ export function pantallaReceptor(p: PasoR, o: AccionesReceptor): HTMLElement {
         el('p', { class: 'espera' }, 'Esperando su aprobación…'),
       );
     case 'abierto':
-      return abierto(p.secreto, p.borrado, o);
+      return abierto(p.secreto, p.borrado, p.porRespaldo, o);
     case 'rechazado':
       return el(
         'section',

@@ -4,6 +4,7 @@ import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
 import { Emisor, ErrorEnvio } from './enlaces.js';
+import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
@@ -13,9 +14,11 @@ import {
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
 import * as PE from './pantallas-enlaces.js';
+import * as PQ from './pantallas-equipos.js';
 import * as M from './pantallas-miembro.js';
 import * as PP from './pantallas-panel.js';
 import { ErrorRelevo } from './relevo.js';
+import { AVISO_RESPALDO, Respaldos } from './respaldos.js';
 import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
 
 type Vista =
@@ -48,7 +51,14 @@ type Vista =
   | { v: 'enviar' }
   | { v: 'enlace-creado'; enlace: string; vence: number }
   | { v: 'enlaces' }
-  | { v: 'aprobar-enlace'; id: string };
+  | { v: 'aprobar-enlace'; id: string }
+  // equipos de la fase 3 (nada que ver con 'equipo', que es el panel del dueno de la fase 1b)
+  | { v: 'equipo-nuevo' }
+  | { v: 'mi-equipo' }
+  | { v: 'invitacion-equipo'; enlace: string; vence: number }
+  | { v: 'auditoria-equipo' }
+  | { v: 'respaldos' }
+  | { v: 'aprobar-respaldo'; id: string };
 
 const almacen = new AlmacenIndexado();
 const tel = new Telefono({ almacen, credenciales: navigator.credentials });
@@ -56,6 +66,10 @@ const tel = new Telefono({ almacen, credenciales: navigator.credentials });
 const miembro = new Miembro({ almacen, credenciales: navigator.credentials });
 // enviar una clave por un enlace (fase 2): no necesita ni el emparejamiento ni un equipo
 const emisor = new Emisor({ almacen, origen: location.origin });
+// equipos y aprobadores de respaldo (fase 3): solo si el servidor los ofrece; si no, la app no muestra nada de esto
+const equipos = new Equipos({ almacen, emisor });
+const respaldos = new Respaldos({ almacen, equipos });
+let hayEquipos = false;
 const raiz = document.getElementById('app')!;
 let vista: Vista = { v: 'sin-enlace' };
 const edicion = P.vigilarEdicion(raiz);
@@ -64,7 +78,7 @@ const GENERICO = 'Algo salió mal. Vuelve a intentar.';
 
 /** Solo mensajes propios llegan a la pantalla; lo demas (errores del navegador en ingles) se resume. */
 function propio(e: unknown): Error {
-  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro || e instanceof ErrorPanel || e instanceof ErrorEnvio) return e;
+  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro || e instanceof ErrorPanel || e instanceof ErrorEnvio || e instanceof ErrorEquipos) return e;
   return new Error(GENERICO);
 }
 
@@ -110,8 +124,22 @@ const activarAvisos = accion(async () => {
 
 const VISTAS_PORTADA = ['sin-enlace', 'inicio', 'miembro'];
 
-function seccionEnviar(enlaces: Awaited<ReturnType<Emisor['lista']>>): HTMLElement {
-  return PE.seccionEnviar({ enlaces, alEnviar: () => ir({ v: 'enviar' }), alVer: () => ir({ v: 'enlaces' }) });
+/** Lo que la portada ofrece a cualquiera: enviar una clave y, si el servidor ofrece equipos, el equipo. */
+async function seccionEnviar(): Promise<HTMLElement> {
+  const enviar = PE.seccionEnviar({ enlaces: await emisor.lista(), alEnviar: () => ir({ v: 'enviar' }), alVer: () => ir({ v: 'enlaces' }) });
+  if (!hayEquipos) return enviar;
+  const equipo = await equipos.ver();
+  return P.el(
+    'div',
+    { class: 'botones' },
+    enviar,
+    PQ.seccionEquipo({
+      equipo,
+      respaldos: await respaldos.lista(),
+      alAbrir: () => ir(equipo ? { v: 'mi-equipo' } : { v: 'equipo-nuevo' }),
+      alRespaldos: () => ir({ v: 'respaldos' }),
+    }),
+  );
 }
 
 /** La suscripcion de este navegador tambien avisa de los enlaces. S solo la guarda mientras haya alguno. */
@@ -186,6 +214,71 @@ async function bucleEnlaces(): Promise<void> {
     if (sondeoEnlaces === ctl) sondeoEnlaces = null;
   }
 }
+
+// ---------- equipos y aprobadores de respaldo (fase 3) ----------
+
+const VISTAS_RESPALDO = ['respaldos', 'aprobar-respaldo', 'mi-equipo'];
+
+// Sondeo de lo que este telefono custodia como respaldo (espera larga), mientras la app esta a la vista y tenga
+// equipo. Quien espera a que lo incorporen pregunta de vez en cuando si ya entro.
+let sondeoRespaldos: AbortController | null = null;
+async function bucleRespaldos(): Promise<void> {
+  if (sondeoRespaldos || !hayEquipos) return;
+  const ctl = new AbortController();
+  sondeoRespaldos = ctl;
+  let pausa = 0;
+  try {
+    while (!ctl.signal.aborted && document.visibilityState === 'visible') {
+      const fase = (await equipos.ver())?.fase;
+      if (fase !== 'miembro' && fase !== 'pendiente') break;
+      const desde = Date.now();
+      try {
+        if (fase === 'pendiente') {
+          if ((await equipos.actualizar())?.fase === 'miembro') {
+            P.avisar('Ya eres parte del equipo.');
+            if (VISTAS_PORTADA.includes(vista.v) || vista.v === 'mi-equipo') repintarSiLibre();
+          } else await dormir(8000);
+          continue;
+        }
+        const r = await respaldos.sincronizar(25, ctl.signal);
+        pausa = 0;
+        if (r.nuevas.length > 0 && vista.v !== 'aprobar-respaldo') P.avisar(AVISO_RESPALDO);
+        if (r.cambio && (VISTAS_PORTADA.includes(vista.v) || VISTAS_RESPALDO.includes(vista.v))) repintarSiLibre();
+        if (Date.now() - desde < 1000) await dormir(1000);
+      } catch {
+        if (ctl.signal.aborted) break;
+        pausa = Math.min(pausa ? pausa * 2 : 2000, 30_000);
+        await dormir(pausa);
+      }
+    }
+  } finally {
+    if (sondeoRespaldos === ctl) sondeoRespaldos = null;
+  }
+}
+
+/** Guarda un texto como archivo. Un enlace con `download` a un Blob: sin HTML interpretado y sin salir del origen. */
+function descargar(nombre: string, texto: string): void {
+  const url = URL.createObjectURL(new Blob([texto], { type: 'text/csv;charset=utf-8' }));
+  const a = P.el('a', { href: url, download: nombre });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+/** Una accion sobre el equipo que termina repintando «Mi equipo» con un aviso breve. */
+const enEquipo = <A extends unknown[]>(f: (...a: A) => Promise<unknown>, listo: string) =>
+  accion(async (...a: A) => {
+    await f(...a);
+    P.avisar(listo);
+    await pintar();
+  });
+
+const olvidarEquipo = accion(async () => {
+  await respaldos.olvidarTodo();
+  await equipos.olvidar();
+  await inicioSegunFase();
+});
 
 /** El texto que se le muestra a la persona por un fallo del modo miembro: siempre uno propio. */
 function textoDe(e: unknown): string {
@@ -336,7 +429,7 @@ async function pintar(): Promise<void> {
   switch (v.v) {
     case 'sin-enlace':
       // sin emparejar tambien se puede enviar una clave
-      n = P.el('div', { class: 'botones' }, seccionEnviar(await emisor.lista()), P.pantallaSinEnlace());
+      n = P.el('div', { class: 'botones' }, await seccionEnviar(), P.pantallaSinEnlace());
       break;
     case 'invalido':
       n = P.pantallaEnlaceInvalido();
@@ -416,7 +509,7 @@ async function pintar(): Promise<void> {
       if (avisosPuerta) inicio.prepend(avisosPuerta);
       inicio.append(PP.seccionPanel({ alIr: (d) => ir(d === 'registro' ? { v: 'registro', persona: '', sistema: '' } : { v: d }) }));
       // un mismo telefono puede ser dueno y miembro: el inicio muestra las dos partes
-      inicio.append(seccionEnviar(await emisor.lista()));
+      inicio.append(await seccionEnviar());
       const dom = await miembro.dominio();
       if (dom) inicio.append(seccionMiembro(dom));
       n = inicio;
@@ -641,7 +734,7 @@ async function pintar(): Promise<void> {
         'div',
         { class: 'botones' },
         M.pantallaInicioMiembro({ dominio: dom, alEntrar: entrarAqui, alOlvidar: olvidarMiembro }),
-        seccionEnviar(await emisor.lista()),
+        await seccionEnviar(),
       );
       break;
     }
@@ -666,8 +759,18 @@ async function pintar(): Promise<void> {
       break;
     case 'enviar':
       n = PE.pantallaCrearEnlace({
+        // la opcion de respaldo solo existe para quien esta en un equipo: los companeros salen de la nomina verificada
+        ...(hayEquipos ? { respaldo: await equipos.candidatos() } : {}),
         alCrear: accion(async (f: PE.FormEnlace) => {
           const r = await emisor.crear(f.secreto, { nota: f.nota, vigencia: f.vigencia });
+          if (f.respaldos.length > 0) {
+            try {
+              await equipos.delegar(r.id, f.respaldos);
+            } catch (e) {
+              // el enlace ya existe y sirve; lo que no quedo fue (todo o parte de) el respaldo, y se dice
+              P.avisar(`El enlace se creó, pero no se pudo nombrar el respaldo. ${propio(e).message}`);
+            }
+          }
           avisosDeEnlacesSiHayPermiso();
           ir({ v: 'enlace-creado', enlace: r.enlace, vence: r.vence });
           void bucleEnlaces();
@@ -738,6 +841,141 @@ async function pintar(): Promise<void> {
       });
       break;
     }
+    case 'equipo-nuevo':
+      if (!hayEquipos) return void inicioSegunFase();
+      if (await equipos.ver()) return ir({ v: 'mi-equipo' });
+      n = PQ.pantallaEquipoNuevo({
+        alCrear: accion(async (nombre: string) => {
+          await equipos.crear(nombre);
+          P.avisar('Equipo creado. Invita a tus compañeros.');
+          void bucleRespaldos();
+          ir({ v: 'mi-equipo' });
+        }),
+        alUnirse: accion(async (invitacion: string, nombre: string) => {
+          await equipos.unirse(invitacion, nombre);
+          ir({ v: 'mi-equipo' });
+          void bucleRespaldos();
+        }),
+        alVolver: () => void inicioSegunFase(),
+      });
+      break;
+    case 'mi-equipo': {
+      let eq = await equipos.ver();
+      if (!hayEquipos || !eq) return ir({ v: 'equipo-nuevo' });
+      // todo lo que se muestra sale de la nomina verificada; si S no cuadra o no contesta, se dice y no se cambia nada
+      let problema: string | null = null;
+      let altas: AltaVista[] = [];
+      try {
+        eq = (await equipos.actualizar()) ?? eq;
+        if (eq.fase === 'miembro' && eq.rol === 'admin' && eq.altas > 0) altas = await equipos.altas();
+      } catch (e) {
+        problema = propio(e).message;
+      }
+      n = PQ.pantallaMiEquipo({
+        equipo: eq,
+        altas,
+        problema,
+        alInvitar: accion(async () => {
+          const r = await equipos.invitar();
+          ir({ v: 'invitacion-equipo', enlace: r.enlace, vence: r.vence });
+          void bucleEnlaces();
+        }),
+        alAprobarAlta: enEquipo((ik: string) => equipos.aprobarAlta(ik), 'Listo: ya es parte del equipo.'),
+        alDescartarAlta: enEquipo((ik: string) => equipos.descartarAlta(ik), 'Solicitud descartada.'),
+        alQuitar: enEquipo((ik: string) => equipos.quitar(ik), 'Quitado del equipo.'),
+        alCambiarRol: enEquipo((ik: string, rol: 'admin' | 'miembro') => equipos.cambiarRol(ik, rol), 'Rol cambiado.'),
+        alAplicarSalidas: enEquipo(() => equipos.aplicarSalidas(), 'Listo.'),
+        alPase: enEquipo((texto: string) => equipos.registrarPase(texto), 'Pase registrado.'),
+        alSalir: accion(async () => {
+          await equipos.salir();
+          await respaldos.olvidarTodo();
+          P.avisar('Saliste del equipo.');
+          await inicioSegunFase();
+        }),
+        alOlvidar: olvidarEquipo,
+        alRepetirAlta: enEquipo(() => equipos.repetirAlta(), 'Solicitud enviada de nuevo.'),
+        alActualizar: accion(() => pintar()),
+        alAuditoria: () => ir({ v: 'auditoria-equipo' }),
+        alVolver: () => void inicioSegunFase(),
+      });
+      break;
+    }
+    case 'invitacion-equipo':
+      n = PE.pantallaEnlaceCreado({
+        enlace: v.enlace,
+        vence: v.vence,
+        alCompartir: typeof navigator.share === 'function' ? compartirEnlace : null,
+        alCopiar: copiarEnlace,
+        alListo: () => ir({ v: 'enlaces' }),
+        textos: {
+          eti: 'Equipo',
+          titulo: 'Invitación creada',
+          lede: 'Mándale este enlace a tu compañero. Cuando lo abra te va a aparecer en «Mis enlaces»: llámalo y aprueba con el código que te dicte. Lo que recibe es la invitación: la pega en su app y después tú lo incorporas desde «Mi equipo».',
+          listo: 'Ir a mis enlaces',
+        },
+      });
+      break;
+    case 'auditoria-equipo': {
+      let a: Awaited<ReturnType<Equipos['auditoria']>>;
+      try {
+        a = await equipos.auditoria();
+      } catch (e) {
+        P.avisar(propio(e).message);
+        return ir({ v: 'mi-equipo' });
+      }
+      const csv = a.csv;
+      n = PQ.pantallaAuditoria({
+        filas: a.filas,
+        dias: (await equipos.ver())?.plan?.diasAuditoria ?? null,
+        alExportar: a.filas.length > 0 ? () => descargar('auditoria-equipo.csv', csv) : null,
+        alVolver: () => ir({ v: 'mi-equipo' }),
+      });
+      break;
+    }
+    case 'respaldos':
+      n = PQ.pantallaRespaldos({
+        solicitudes: await respaldos.lista(),
+        alAtender: accion(async (id: string) => {
+          await respaldos.atender(id);
+          ir({ v: 'aprobar-respaldo', id });
+        }),
+        alAbrir: (id) => ir({ v: 'aprobar-respaldo', id }),
+        alVolver: () => void inicioSegunFase(),
+      });
+      break;
+    case 'aprobar-respaldo': {
+      // la MISMA pantalla y las mismas reglas que quien envia; solo cambia quien firma y que se dice por quien
+      const s = await respaldos.solicitud(v.id);
+      if (!s || !s.e || !s.e.solicitud) return ir({ v: 'respaldos' });
+      n = PE.pantallaAprobarEnlace({
+        e: s.e,
+        porQuien: s.de,
+        alAprobar: accion(async (codigo: string) => {
+          try {
+            await respaldos.aprobar(v.id, codigo);
+          } catch (err) {
+            if ((await respaldos.solicitud(v.id))?.e?.solicitud) throw err;
+            P.avisar(propio(err).message);
+            return ir({ v: 'respaldos' });
+          }
+          P.avisar(`Aprobado por ${s.de}. Cuando termine de abrirlo se borra del servidor.`);
+          ir({ v: 'respaldos' });
+        }),
+        alRechazar: accion(async () => {
+          await respaldos.rechazar(v.id);
+          P.avisar('Rechazado.');
+          ir({ v: 'respaldos' });
+        }),
+        alDescartar: accion(async () => {
+          await respaldos.descartar(v.id);
+          P.avisar('Solicitud descartada. La otra persona puede abrir el enlace de nuevo.');
+          ir({ v: 'respaldos' });
+        }),
+        alCancelar: null,
+        alVolver: () => ir({ v: 'respaldos' }),
+      });
+      break;
+    }
   }
   if (vista === v) {
     edicion.limpiar();
@@ -795,11 +1033,14 @@ document.addEventListener('visibilitychange', () => {
     void bucle();
     void sondearAlta();
     void bucleEnlaces();
+    void bucleRespaldos();
   } else {
     sondeo?.abort();
     sondeo = null;
     sondeoEnlaces?.abort();
     sondeoEnlaces = null;
+    sondeoRespaldos?.abort();
+    sondeoRespaldos = null;
   }
 });
 
@@ -863,6 +1104,13 @@ async function iniciar(): Promise<void> {
     avisosDeEnlacesSiHayPermiso();
     void bucleEnlaces();
   }
+  // equipos: se le pregunta al servidor una vez, sin frenar la portada; si no los ofrece, no aparece nada
+  void equipos.disponible().then((hay) => {
+    hayEquipos = hay;
+    if (!hay) return;
+    if (VISTAS_PORTADA.includes(vista.v)) repintarSiLibre();
+    void bucleRespaldos();
+  });
 }
 
 window.addEventListener('hashchange', () => void desdeEnlace());

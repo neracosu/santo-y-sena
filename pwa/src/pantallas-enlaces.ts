@@ -2,11 +2,18 @@
 // El secreto solo vive en el campo mientras se escribe: nunca en un atributo, y el campo se vacia al crear.
 import { boton, cajaError, el } from './dom.js';
 import { VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
+import type { MiembroVisto } from './equipos.js';
 
 export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
 export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
 export const TEXTO_CREADO = 'Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.';
 export const AVISO_ABIERTO = 'Alguien abrió tu enlace: falta tu aprobación.';
+export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
+/** Los limites de un respaldo, dichos en pantalla (asi lo pide el diseno de la fase 3). */
+export const TEXTO_RESPALDO_PERSONA = 'Un respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes cancelar el enlace.';
+export const TEXTO_RESPALDO_INTENTOS = 'Con respaldos, cada teléfono cuenta sus propios 5 intentos y el servidor lleva la cuenta de los intentos de todos juntos. Si el servidor hiciera trampa, podrían probarse más códigos que sin respaldos.';
+
+const textoTope = (n: number): string => `Tu plan permite ${n} ${n === 1 ? 'respaldo' : 'respaldos'} por enlace.`;
 
 function volver(alVolver: () => void): HTMLButtonElement {
   const b = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
@@ -37,10 +44,39 @@ export interface FormEnlace {
   secreto: string;
   nota: string;
   vigencia: Vigencia;
+  /** las ik (base64url) de los companeros elegidos como respaldo; vacio si la opcion quedo apagada */
+  respaldos: string[];
 }
 
-export function pantallaCrearEnlace(o: { alCrear: (f: FormEnlace) => Promise<void>; alVolver: () => void }): HTMLElement {
+export function pantallaCrearEnlace(o: {
+  alCrear: (f: FormEnlace) => Promise<void>;
+  alVolver: () => void;
+  /** Solo si esta persona esta en un equipo: sus companeros (de la nomina verificada) y el tope que dijo el servidor. */
+  respaldo?: { candidatos: MiembroVisto[]; tope: number | null };
+}): HTMLElement {
   const err = cajaError();
+  const r = o.respaldo && o.respaldo.candidatos.length > 0 ? o.respaldo : null;
+  const interruptor = el('input', { type: 'checkbox', class: 'campo-respaldo' });
+  const casillas = (r?.candidatos ?? []).map((m) => ({ m, caja: el('input', { type: 'checkbox', class: 'campo-companero', value: m.ik }) }));
+  const zona = el(
+    'div',
+    { class: 'respaldos botones' },
+    el('p', { class: 'aviso' }, TEXTO_RESPALDO_PERSONA),
+    el('p', { class: 'nota' }, TEXTO_RESPALDO_INTENTOS),
+    r && r.tope !== null ? el('p', { class: 'nota' }, textoTope(r.tope)) : null,
+    ...casillas.map((c) => el('label', { class: 'casilla' }, c.caja, el('span', {}, c.m.nombre))),
+  );
+  zona.hidden = true;
+  interruptor.addEventListener('change', () => {
+    zona.hidden = !interruptor.checked;
+  });
+  const elegidos = (): string[] => {
+    if (!r || !interruptor.checked) return [];
+    const ik = casillas.filter((c) => c.caja.checked).map((c) => c.m.ik);
+    if (ik.length === 0) throw new Error('Elige al menos un compañero, o apaga la opción de respaldo.');
+    if (r.tope !== null && ik.length > r.tope) throw new Error(textoTope(r.tope));
+    return ik;
+  };
   const secreto = el('textarea', { class: 'campo-secreto', rows: '4', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
   const nota = el('input', { type: 'text', class: 'campo-nota', maxlength: '80', autocomplete: 'off' });
   const vigencia = el(
@@ -61,13 +97,15 @@ export function pantallaCrearEnlace(o: { alCrear: (f: FormEnlace) => Promise<voi
     el('label', { class: 'campo' }, el('span', {}, 'La clave o el texto (hasta 64 KiB)'), secreto),
     el('label', { class: 'campo' }, el('span', {}, 'Nota para ti (opcional; se queda en este teléfono)'), nota),
     el('label', { class: 'campo' }, el('span', {}, 'El enlace dura'), vigencia),
+    r ? el('label', { class: 'casilla' }, interruptor, el('span', {}, TEXTO_OPCION_RESPALDO)) : null,
+    r ? zona : null,
     el('p', { class: 'nota' }, 'Si borras los datos de este navegador pierdes tus enlaces pendientes.'),
     err,
     boton(
       'Crear el enlace',
       'btn',
       async () => {
-        await o.alCrear({ secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia });
+        await o.alCrear({ secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia, respaldos: elegidos() });
         // creado: lo escrito no se queda en el formulario
         secreto.value = '';
       },
@@ -84,6 +122,8 @@ export function pantallaEnlaceCreado(o: {
   alCompartir: ((enlace: string) => Promise<void>) | null;
   alCopiar: (enlace: string) => Promise<void>;
   alListo: () => void;
+  /** Para la invitacion a un equipo, que viaja por un enlace igual que cualquier clave. */
+  textos?: { eti: string; titulo: string; lede: string; listo: string };
 }): HTMLElement {
   const err = cajaError();
   const copiar = boton(
@@ -99,15 +139,15 @@ export function pantallaEnlaceCreado(o: {
   return el(
     'section',
     { class: 'botones' },
-    el('p', { class: 'eti' }, 'Enviar una clave'),
-    el('h1', {}, 'Enlace creado'),
-    el('p', { class: 'lede' }, TEXTO_CREADO),
+    el('p', { class: 'eti' }, o.textos?.eti ?? 'Enviar una clave'),
+    el('h1', {}, o.textos?.titulo ?? 'Enlace creado'),
+    el('p', { class: 'lede' }, o.textos?.lede ?? TEXTO_CREADO),
     el('p', { class: 'secreto enlace-creado enlace-invitacion' }, o.enlace),
     el('p', { class: 'nota' }, `Vence el ${fechaHora(o.vence * 1000)}. El enlace solo se muestra ahora: no queda guardado en este teléfono.`),
     err,
     compartir ? boton('Compartir', 'btn', () => compartir(o.enlace), err) : null,
     copiar,
-    boton('Ir a mis enlaces', 'btn btn-b', o.alListo),
+    boton(o.textos?.listo ?? 'Ir a mis enlaces', 'btn btn-b', o.alListo),
   );
 }
 
@@ -130,6 +170,9 @@ export function pantallaEnlaces(o: {
       el('p', {}, el('span', { class: esperaAprobacion(e) ? 'est esp' : e.estado === 'usada' ? 'est ok' : 'est' }, e.texto)),
       el('p', { class: 's' }, `Creado el ${fechaHora(e.creada * 1000)}${e.viva ? ` · vence el ${fechaHora(e.vence * 1000)}` : ''}`),
       e.fallos > 0 ? el('p', { class: 's' }, `${e.fallos} de 5 intentos fallidos`) : null,
+      e.respaldos > 0
+        ? el('p', { class: 's' }, e.respaldos === 1 ? 'Puede aprobarlo 1 compañero de respaldo' : `Pueden aprobarlo ${e.respaldos} compañeros de respaldo`)
+        : null,
       esperaAprobacion(e) ? boton('Revisar y aprobar', 'btn', () => o.alAbrir(e.id)) : null,
       e.viva || e.estado === 'cancelando'
         ? boton('Cancelar', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
@@ -154,8 +197,11 @@ export function pantallaAprobarEnlace(o: {
   alAprobar: (codigo: string) => Promise<void>;
   alRechazar: () => Promise<void>;
   alDescartar: () => Promise<void>;
-  alCancelar: () => Promise<void>;
+  /** null para un respaldo: el enlace no es suyo y no lo puede cancelar */
+  alCancelar: (() => Promise<void>) | null;
   alVolver: () => void;
+  /** Cuando aprueba un respaldo: el nombre (de la nomina verificada) de quien envio el enlace. */
+  porQuien?: string;
 }): HTMLElement {
   const err = cajaError();
   const s = o.e.solicitud;
@@ -169,8 +215,9 @@ export function pantallaAprobarEnlace(o: {
     'section',
     { class: 'botones' },
     volver(o.alVolver),
-    el('p', { class: 'eti' }, 'Enviar una clave'),
-    el('h1', {}, 'Alguien abrió tu enlace'),
+    el('p', { class: 'eti' }, o.porQuien === undefined ? 'Enviar una clave' : 'Respaldo'),
+    el('h1', {}, o.porQuien === undefined ? 'Alguien abrió tu enlace' : `Alguien abrió un enlace de ${o.porQuien}`),
+    o.porQuien === undefined ? null : el('p', { class: 'aviso por-quien' }, `Vas a aprobar por ${o.porQuien}. Hazlo solo si la persona que llama es quien ${o.porQuien} esperaba.`),
     el(
       'dl',
       { class: 'filas caja' },
@@ -184,7 +231,7 @@ export function pantallaAprobarEnlace(o: {
           { class: 'alerta botones filtrada' },
           el('p', {}, TEXTO_FILTRADA),
           boton('Descartar esta solicitud', 'btn btn-b', o.alDescartar, err),
-          boton('Cancelar el enlace', 'btn btn-r', o.alCancelar, err),
+          o.alCancelar ? boton('Cancelar el enlace', 'btn btn-r', o.alCancelar, err) : null,
         )
       : null,
     el('p', { class: 'aviso' }, TEXTO_LLAMADA),

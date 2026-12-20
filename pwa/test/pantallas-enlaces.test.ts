@@ -65,7 +65,7 @@ describe('E: crear', () => {
     nota.value = 'para Santiago';
     vigencia.value = '7d';
     await botonCon(p, 'Crear el enlace')!.click();
-    expect(enviados).toEqual([{ secreto: 'clave-123', nota: 'para Santiago', vigencia: '7d' }]);
+    expect(enviados).toEqual([{ secreto: 'clave-123', nota: 'para Santiago', vigencia: '7d', respaldos: [] }]);
     expect(secreto.value).toBe('');
     // el secreto nunca queda en un atributo
     expect(JSON.stringify(todos(p).map((x) => x.attrs))).not.toContain('clave-123');

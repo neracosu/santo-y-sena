@@ -173,3 +173,14 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .codigo-escrito{font-size:30px;letter-spacing:.3em;text-align:center}
 .secreto-recibido{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;max-height:50vh;overflow:auto}
 .filtrada .btn{background:#0b1813}
+/* equipos y aprobadores de respaldo (fase 3) */
+[hidden]{display:none!important}
+.casilla{display:flex;gap:10px;align-items:center;font-size:16px}
+.casilla input{width:22px;height:22px;flex:none}
+.respaldos{border-left:3px solid var(--line);padding-left:12px}
+.miembro,.alta,.custodia,.registro{display:grid;gap:8px}
+.miembro .t,.alta .t,.custodia .t,.registro .t{margin:0;font-weight:700;overflow-wrap:anywhere}
+.miembro .s,.alta .s,.custodia .s,.registro .s{margin:0;font-size:14px;color:var(--mut);overflow-wrap:anywhere}
+.custodia .est{white-space:normal;border-radius:6px}
+.confirmar{display:grid;gap:8px}
+.campo-invitacion,.campo-pase{overflow-wrap:anywhere}

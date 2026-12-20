@@ -10,6 +10,7 @@ import {
 } from '@santo-y-sena/nucleo/enlaces';
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
+import type { Extension } from '../../relevo/src/extensiones.js';
 import type { TopesEnlaces } from '../../relevo/src/rutas-enlaces.js';
 
 export const T0 = 1_800_000_000_000;
@@ -24,7 +25,7 @@ export interface S {
 }
 
 /** Un S propio; nunca el del servidor. El reloj es el de la prueba. */
-export async function levantarS(o: { topes?: Partial<TopesEnlaces>; reloj?: { t: number } } = {}): Promise<S> {
+export async function levantarS(o: { topes?: Partial<TopesEnlaces>; reloj?: { t: number }; extensiones?: Extension[] } = {}): Promise<S> {
   const dir = mkdtempSync(join(tmpdir(), 'pwa-enlaces-'));
   const dirPwa = join(dir, 'dist');
   mkdirSync(dirPwa);
@@ -42,6 +43,7 @@ export async function levantarS(o: { topes?: Partial<TopesEnlaces>; reloj?: { t:
       reloj: () => reloj.t,
       enlaces: archivo,
       vapidPublica: 'VAPIDPUB',
+      ...(o.extensiones ? { extensiones: o.extensiones } : {}),
       topesEnlaces: { creacionesPorIpHora: 1e9, solicitudesPorIpMin: 1e9, ...o.topes },
       push: async (sub, carga) => {
         pushes.push({ sub, carga });
