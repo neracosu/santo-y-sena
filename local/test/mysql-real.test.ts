@@ -1,5 +1,5 @@
 // Pruebas contra el MariaDB real del servidor con el usuario de prueba de solo lectura
-// (micuenta_santolee: SELECT sobre micuenta_santoprueba). Se saltan si no esta su archivo.
+// (<cuenta>_santolee: SELECT sobre <cuenta>_santoprueba). Se saltan si no esta su archivo.
 import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -22,7 +22,8 @@ function leerCnf(): { usuario: string; clave: string } {
   return { usuario: v('user'), clave: v('password') };
 }
 
-const BASE = 'micuenta_santoprueba';
+// la base de prueba lleva el mismo prefijo de cuenta que el usuario del archivo (<cuenta>_santoprueba)
+const BASE = hay ? `${leerCnf().usuario.replace(/_[^_]*$/, '')}_santoprueba` : 'cuenta_santoprueba';
 
 describe.skipIf(!hay)('mysql contra MariaDB real (solo lectura)', () => {
   const { usuario, clave } = hay ? leerCnf() : { usuario: '', clave: '' };
@@ -96,7 +97,7 @@ describe.skipIf(!hay)('mysql contra MariaDB real (solo lectura)', () => {
       process.env.EDITOR = process.env.VISUAL = editor;
       try {
         for (const sql of [
-          'select 1;\n\\r micuenta_santoprueba 127.0.0.2\nselect 2;\n',
+          `select 1;\n\\r ${BASE} 127.0.0.2\nselect 2;\n`,
           `connect ${BASE} 127.0.0.2;\n`,
           'select 1;\n\\e\n',
           `select 1;\n\\! touch ${marca}\n`,

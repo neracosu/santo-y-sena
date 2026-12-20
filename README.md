@@ -9,7 +9,7 @@
 | **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: entregas 1 y 2 construidas, revisadas y probadas de punta a punta (18/12/2026) y sus dos fallas arregladas (19/12/2026); sin instalar ni unir a `main` |
 | **Para quién** | Hoy: una persona técnica que trabaja con una IA en su servidor. Mañana: equipos de pymes que se pasan claves por WhatsApp |
 | **Idioma** | Español de Venezuela en todo lo visible |
-| **Repositorio** | Privado |
+| **Repositorio** | Público: [github.com/neracosu/santo-y-sena](https://github.com/neracosu/santo-y-sena) |
 
 ---
 
@@ -388,10 +388,6 @@ Y falta, con Neri:
 
 Cómo funciona, sus reglas y los huecos que quedan: [`puerta/LEEME.md`](puerta/LEEME.md).
 
-- Diseño: [`docs/superpowers/specs/2026-12-17-puerta-intermediaria-design.md`](docs/superpowers/specs/2026-12-17-puerta-intermediaria-design.md)
-- Planes: [`entrega 1`](docs/superpowers/plans/2026-12-17-puerta-entrega-1.md) y
-  [`entrega 2`](docs/superpowers/plans/2026-12-17-puerta-entrega-2.md)
-
 **No se promete «funciona con todo».** Quedan fuera Google Workspace, Microsoft 365, Shopify, QuickBooks y los
 bancos, que bloquean los navegadores automatizados o atan la sesión al equipo.
 
@@ -443,7 +439,8 @@ protocolo/proverif/verificar.sh       # imprime OK o FALLA por archivo
 - **La especificación manda:** si cambia algo criptográfico, primero cambia `protocolo/ESPECIFICACION.md`, sus
   vectores y su modelo.
 - **`pwa/HASH`** es el hash publicado del build de la app del teléfono. Si cambia la PWA, cambia el HASH.
-- Diseños en `docs/superpowers/specs/`, planes en `docs/superpowers/plans/`.
+- Los diseños y planes de construcción de cada fase son documentos internos y no están en este repositorio; lo
+  que el programa cumple está en `protocolo/ESPECIFICACION.md` y en los LEEME.
 
 ---
 
@@ -481,8 +478,6 @@ cambiarlos justo antes de que root los use.
 | [`local/instalar/LEEME.md`](local/instalar/LEEME.md) | Instalar, usar a diario y los riesgos que quedan |
 | [`puerta/LEEME.md`](puerta/LEEME.md) | La puerta: cómo funciona, sus reglas y sus huecos |
 | [`e2e/LEEME.md`](e2e/LEEME.md) | Las pruebas de punta a punta |
-| [`docs/superpowers/specs/`](docs/superpowers/specs) | Diseños aprobados de cada fase |
-| [`docs/superpowers/plans/`](docs/superpowers/plans) | Planes de construcción de cada fase |
 
 ---
 

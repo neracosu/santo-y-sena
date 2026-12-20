@@ -16,8 +16,8 @@ texto (ningún script se ha ejecutado):
   grupo `santo-puerta`, Chromium, la unidad, `RELEVO_PUERTA` en el relevo y las comprobaciones de abajo.
   No toca Apache, DNS ni certificados.
 - **Cada paso con root de esta guía espera el OK de Neri**: el dominio, el DNS comodín, el certificado comodín por
-  DNS-01, el `include` de Apache y su reinicio. Este VPS tiene otras cuentas cPanel con sitios de clientes en
-  vivo: un error en Apache los tumba. Antes de cada paso se explica la causa y se espera el OK; nada de
+  DNS-01, el `include` de Apache y su reinicio. Si el servidor tiene otras cuentas cPanel con sitios en
+  vivo, un error en Apache los tumba a todos. Antes de cada paso se explica la causa y se espera el OK; nada de
   `restart` a ciegas.
 - **El dominio de la puerta aún no está decidido** (el recomendado era `puertasantoysena.com`). Mientras tanto,
   `<dominio>` en esta guía es un marcador. Tiene que ser un dominio propio, en minúsculas; la puerta usa
@@ -36,9 +36,9 @@ instala las dependencias de producción y deja `puerta/chromium.sha256` (la suma
 ## 2. Instalar (root, con el OK de Neri)
 
 ```bash
-/root/santo-instalar/instalar.sh --puerta <dominio> ~micuenta/.cache/santo-staging
+SANTO_USUARIO_IA=micuenta /root/santo-instalar/instalar.sh --puerta <dominio> ~micuenta/.cache/santo-staging
 # si el servidor esta tras NAT (ver mas abajo):
-/root/santo-instalar/instalar.sh --puerta <dominio> --propias <ip1>,<ip2> ~micuenta/.cache/santo-staging
+SANTO_USUARIO_IA=micuenta /root/santo-instalar/instalar.sh --puerta <dominio> --propias <ip1>,<ip2> ~micuenta/.cache/santo-staging
 ```
 
 Qué hace de más (cada uno es un paso con su confirmación): crea el usuario y grupo `santo-puerta` (el agente deja
@@ -153,8 +153,8 @@ revisarlo: la IP vista sería la suya.
   filtro de llamadas al sistema (que ya deja pasar `chroot` y `seccomp`) o `PrivateDevices` pueden seguir siendo
   demasiado estrictos para su sandbox, que no se ha probado en el servidor real: leer el `journalctl` y relajar
   **solo** lo que indique, con el OK de Neri. No quitar el sandbox (`PUERTA_SANDBOX=0`) sin decirlo.
-- Un 403 en todos los sitios Node tras tocar Apache: `grep EA4 /etc/apache2/logs/error_log` (ver las notas de la
-  cuenta sobre EA4-418).
+- Un 403 en todos los sitios Node tras tocar Apache: `grep EA4 /etc/apache2/logs/error_log` (el cambio
+  EA4-418 de cPanel).
 
 ## Quitar la puerta
 

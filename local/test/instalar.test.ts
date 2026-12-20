@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const leer = (n: string) => readFileSync(new URL(`../instalar/${n}`, import.meta.url), 'utf8');
 const leerRelevo = (n: string) => readFileSync(new URL(`../../relevo/instalar/${n}`, import.meta.url), 'utf8');
@@ -549,5 +551,36 @@ describe('la puerta: plantilla de Apache y guia', () => {
     const l = leer('LEEME.md');
     expect(l).toContain('--puerta');
     expect(l).toContain('puerta/instalar/LEEME.md');
+  });
+});
+
+describe('instalar.sh: el usuario normal del servidor no va escrito en el script', () => {
+  const ruta = fileURLToPath(new URL('../instalar/instalar.sh', import.meta.url));
+  const correr = (usuario?: string) => {
+    const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
+    if (usuario !== undefined) env.SANTO_USUARIO_IA = usuario;
+    return spawnSync('/bin/bash', [ruta, '--si', '/no/existe'], { env, encoding: 'utf8' });
+  };
+
+  it('no trae ninguna cuenta fija: la toma de SANTO_USUARIO_IA', () => {
+    const i = leer('instalar.sh');
+    expect(i).toContain('USUARIO_IA="${SANTO_USUARIO_IA:-}"');
+    expect(i).not.toMatch(/^USUARIO_IA=[a-z]/m);
+  });
+
+  it.each([undefined, '', 'root', 'santo', 'santo-relevo', 'santo-puerta', 'a b', 'a;id', '../x', 'Mayus'])(
+    'se niega antes de hacer nada si SANTO_USUARIO_IA es %j',
+    (u) => {
+      const r = correr(u);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('SANTO_USUARIO_IA=<usuario>');
+      expect(r.stdout).toBe('');
+    },
+  );
+
+  it('con un nombre valido pasa esa comprobacion (y se detiene en la siguiente, sin tocar nada)', () => {
+    const r = correr('micuenta');
+    expect(r.status).not.toBe(0);
+    expect(r.stderr + r.stdout).not.toContain('SANTO_USUARIO_IA=<usuario>');
   });
 });

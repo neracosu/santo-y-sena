@@ -19,7 +19,15 @@
 set -euo pipefail
 umask 022
 
-USUARIO_IA=micuenta
+# el usuario normal del servidor (el de la IA y los sitios; en cPanel, el de la cuenta). Se pasa por el
+# entorno y no va escrito aqui: SANTO_USUARIO_IA=<usuario> instalar.sh ...
+USUARIO_IA="${SANTO_USUARIO_IA:-}"
+case "$USUARIO_IA" in
+  '' | root | santo | santo-* | *[!a-z0-9_-]*)
+    echo "Falta decir cuál es el usuario normal del servidor (el de la IA): SANTO_USUARIO_IA=<usuario> $0 ... No puede ser root ni un usuario de santo." >&2
+    exit 1
+    ;;
+esac
 USUARIO=santo
 GRUPO_USO=santo-uso
 HOGAR=/var/lib/santo

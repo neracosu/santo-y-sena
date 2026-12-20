@@ -2,12 +2,15 @@
 
 Santo guarda tus credenciales en una bóveda cifrada y deja que la IA las **use** (SSH, MySQL, HTTP)
 sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre con su propio usuario,
-`santo`; tú y la IA (usuario `micuenta`) solo hablan con él por un socket.
+`santo`; tú y la IA solo hablan con él por un socket.
+
+En esta guía, `micuenta` es el usuario normal del servidor: el que usan la IA y los sitios web (en cPanel, el
+de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARIO_IA`.
 
 ## Qué protege y qué no (aviso de nivel)
 
 - **Protege los valores.** Ni la IA ni un sitio comprometido (todo lo que corre como `micuenta`,
-  incluidos los sitios de PM2) puede leer la bóveda, la memoria del agente ni ninguna clave.
+  incluidos los sitios web de esa cuenta) puede leer la bóveda, la memoria del agente ni ninguna clave.
 - **No protege el uso indebido durante un permiso vigente.** Mientras `ssh-prod` tenga permiso,
   cualquiera que corra como `micuenta` puede pedir `santo ssh ssh-prod "..."`, igual que la IA. Por
   eso los permisos son cortos (2 h por defecto, 12 h como máximo), van por credencial y todo queda en
@@ -35,7 +38,7 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
    local/instalar/preparar.sh            # o: local/instalar/preparar.sh ~/otra/carpeta
    ```
 
-   La carpeta no puede estar bajo `/tmp`: en este servidor es `noexec` y la prueba no correría.
+   La carpeta no puede estar bajo `/tmp` si está montado `noexec`: la prueba no correría.
 
 2. Como root, primero se pasan los scripts a una carpeta de root. `local/instalar/` es de `micuenta`:
    si algo corriera como `micuenta` (un sitio comprometido, por ejemplo), podría cambiar
@@ -49,7 +52,7 @@ sin ver nunca su valor. La bóveda la guarda un servicio de sistema que corre co
    chown -R root:root /root/santo-instalar
    chmod 700 /root/santo-instalar/*.sh
    less /root/santo-instalar/instalar.sh /root/santo-instalar/desinstalar.sh   # leerlos ahí (la unidad va dentro de instalar.sh)
-   /root/santo-instalar/instalar.sh ~micuenta/.cache/santo-staging
+   SANTO_USUARIO_IA=micuenta /root/santo-instalar/instalar.sh ~micuenta/.cache/santo-staging
    ```
 
    Muestra cada paso y pide confirmación antes de hacerlo (con `--si` no pregunta; úsalo solo si ya
