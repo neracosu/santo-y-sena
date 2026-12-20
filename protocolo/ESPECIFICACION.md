@@ -1401,3 +1401,198 @@ guardada en el mismo archivo, truncado a 22 caracteres. No es anonimato frente a
 sal puede probar direcciones contra la marca; se borra junto con `c`. Con eso S no obtiene `m`, `k_enlace` ni `k_aprob`. Lo que este transporte no
 cubre, además de §9: la página de R la sirve S, así que un S malicioso puede servir otra que robe el fragmento o
 el secreto.
+
+## Equipos: nómina y pase de plan (fase 3)
+
+Dos documentos firmados que S guarda y reparte pero no puede fabricar. No cambian nada de §1 a §14. Los formatos
+son binarios, con **todos los campos de largo fijo** y las convenciones de §3 (`||`, enteros big-endian, Ed25519
+estricto). Etiquetas de dominio nuevas, distintas de las anteriores y sin que una sea prefijo de otra:
+
+| Etiqueta | Uso |
+|---|---|
+| `SyS v1 nomina` | prefijo de lo que firma un administrador |
+| `SyS v1 eslabon` | hash que encadena una nómina con la anterior |
+| `SyS v1 nombres` | `info` del HKDF de la llave de los nombres |
+| `SyS v1 pase-plan` | prefijo de lo que firma la llave de emisión |
+
+### Nómina
+
+Un equipo es un `equipo` (16 bytes al azar) y una lista firmada de miembros. Quien crea el equipo fija dos cosas
+que viajan en la invitación al equipo y que S no conoce o no puede cambiar: su **llave de administración**
+(Ed25519, 32 bytes) y la **llave del equipo** `k_equipo` (32 bytes al azar).
+
+```
+miembro   = ik(32) || hpke(32) || uint8(rol) || nombre_cifrado(105)                    (170 bytes)
+cuerpo    = uint8(version) || equipo(16) || uint64_be(serie) || anterior(32) || firmante(32)
+            || uint16_be(n) || miembro_1 || ... || miembro_n                          (91 + 170·n bytes)
+firma     = Ed25519.Sign(firmante, "SyS v1 nomina" || cuerpo)
+documento = cuerpo || firma                                                           (155 + 170·n bytes)
+eslabon   = SHA-256("SyS v1 eslabon" || documento)
+```
+
+- `version = 1`. `rol`: `1` = `admin`, `2` = `miembro`. `ik` es la llave Ed25519 del miembro (su `IK_E` cuando
+  envía enlaces) y `hpke` su llave pública X25519 de HPKE (§3).
+- `serie` empieza en 1 y sube de uno en uno. En la serie 1, `anterior` son 32 bytes en cero; después es el
+  `eslabon` del documento de la serie anterior.
+- Los miembros van **ordenados por `ik`**, como bytes, en orden ascendente estricto. Así cada contenido tiene una
+  sola codificación y un `ik` repetido es un desorden.
+- `nombre_cifrado = nonce(24) || XChaCha20-Poly1305.Seal(K_nombres, nonce, uint8(L) || nombre || ceros, aad = equipo || ik)`,
+  con `K_nombres = HKDF-SHA256(ikm = k_equipo, salt = equipo, info = "SyS v1 nombres", L = 32)`. El nombre es UTF-8
+  de `L` bytes, `1 <= L <= 64`, rellenado con ceros hasta 64: todo nombre cifrado mide 105 bytes y no revela su
+  largo. Al abrir, `L` fuera de rango, relleno distinto de cero o UTF-8 inválido se rechazan.
+
+**Lectura.** Quien lee un documento DEBE rechazarlo si: mide distinto de `155 + 170·n`; `version` no es 1;
+`serie` es 0 o no cabe en 53 bits; un `rol` no es 1 ni 2; los `ik` no están en orden ascendente estricto (incluye
+el duplicado); o no hay ningún `admin` (incluye `n = 0`). Estas reglas valen aunque la firma sea válida.
+
+**Verificación de la cadena.** El cliente parte de lo que fijó al unirse (`equipo` y la llave de administración)
+y DEBE comprobar, para cada documento que le da S:
+
+1. Serie 1: `equipo` es el fijado; `firmante` es la llave de administración fijada; la firma verifica;
+   `firmante` figura en la lista con rol `admin`; `anterior` es cero.
+2. Cada serie siguiente, contra el documento anterior **ya verificado**: mismo `equipo`; `serie` es exactamente la
+   anterior más 1; `anterior` es el `eslabon` del documento anterior; `firmante` figura con rol `admin` **en la
+   nómina anterior**; la firma verifica.
+
+Los administradores cambian así: una nómina la firma un `admin` de la anterior, que puede nombrar otros, quitarse
+o quitar a los demás, siempre que quede al menos uno. El cliente guarda el último documento verificado y solo
+avanza: nunca acepta una serie menor o igual a la que ya tiene.
+
+**Lo que no cubre.** S ve quién pertenece al equipo (llaves, no nombres), los roles y cada cambio. La cadena no
+impide que S le muestre a un cliente una nómina vieja (no la más reciente), ni detecta dos ramas distintas con
+firmas válidas mostradas a clientes distintos: un administrador quitado puede, de acuerdo con S, firmar una rama
+propia para quien todavía no vio su salida. Quien deja el equipo conserva `k_equipo`: sigue pudiendo leer los
+nombres hasta que el equipo cambie de llave (fuera de esta entrega).
+
+### Pase de plan
+
+Un plan de pago se activa con un pase firmado por la **llave de emisión** del servicio (Ed25519). La privada vive
+fuera de S; S y los clientes solo verifican con la pública.
+
+```
+cuerpo = uint8(version) || equipo(16) || uint8(plan) || uint32_be(cupo) || uint64_be(desde) || uint64_be(hasta)
+         (1 + 16 + 1 + 4 + 8 + 8 = 38 bytes)
+firma  = Ed25519.Sign(llave de emisión, "SyS v1 pase-plan" || cuerpo)
+pase   = cuerpo || firma                                                               (102 bytes)
+```
+
+`version = 1`. `plan`: `1` = `equipo` (el plan gratis no lleva pase). `cupo` es el número de miembros que el plan
+permite. `desde` y `hasta` son segundos Unix; el pase vale en `[desde, hasta)`.
+
+Quien verifica DEBE rechazar el pase si: no mide 102 bytes; la firma no verifica con la llave de emisión;
+`version` no es 1; `plan` es desconocido; `cupo` es 0; `hasta <= desde` o un tiempo no cabe en 53 bits; `equipo`
+no es el del equipo al que se aplica; o la hora actual está fuera de `[desde, hasta)`. Un pase vencido o inválido
+equivale a no tener pase (plan gratis). El plan solo limita **crear** cosas nuevas; nunca corta el acceso a lo
+que ya existe, y nunca limita enviar enlaces.
+
+Vectores de las dos piezas: `protocolo/vectores-fase-3.json` (mismo azar determinista de §10; el orden de
+extracción está en su campo `notas`).
+
+## Aprobadores de respaldo (fase 3)
+
+Extensión **opcional** de la apertura aprobada (§4 a §8): quien envía puede dejar que un compañero de equipo, el
+respaldo B, apruebe por él. **Va apagada por omisión y se enciende por enlace**: si E no firma ninguna delegación
+para una invitación, nada de esta sección aplica a ella y todo queda como en §1 a §10. El enlace no cambia de
+forma.
+
+Actor nuevo: **B**, con una identidad Ed25519 `IK_B` y una llave HPKE X25519 `pk_B`, que E toma de la nómina
+verificada de su equipo (nunca de S). Etiquetas nuevas:
+
+| Etiqueta | Uso |
+|---|---|
+| `SyS v1 delegacion` | prefijo de lo que firma E al delegar |
+| `SyS v1 custodia` | prefijo del `info` de HPKE de la custodia (seguido de `id`) |
+| `SyS v1 respaldo-aprobacion` | prefijo de lo que firma B al aprobar |
+| `SyS v1 respaldo-entrega` | prefijo del `info` de HPKE de la entrega de B a R (seguido de `id`) |
+
+### Delegación y custodia (E)
+
+Al crear la invitación, o después mientras conserve `k_aprob`, E produce para cada respaldo:
+
+```
+D        = uint8(version) || id || IK_E || IK_B || SHA-256(nonce || c) || vence
+           (1 + 16 + 32 + 32 + 32 + 8 = 121 bytes)
+firma_D  = Ed25519.Sign(IK_E, "SyS v1 delegacion" || D)
+enc, ct  = HPKE.SealBase(pkR = pk_B,
+                         info = "SyS v1 custodia" || id,
+                         aad  = D || firma_D,
+                         pt   = k_aprob)
+```
+
+`D` es la **delegación**: «`IK_B` puede aprobar la invitación `id` de `IK_E`, la de este cifrado y este
+vencimiento». `{D, firma_D, enc, ct}` es la **custodia**, que E deja en S para B. Lleva todo lo que §7 exige que
+tenga quien aprueba: `id`, `k_aprob`, `vence` y el hash del cifrado (los tres últimos, dentro de `D`). E NO DEBE
+delegar en sí mismo (`IK_B = IK_E`), ni una invitación vencida, ni una cuyo `k_aprob` ya borró.
+
+### Apertura con respaldo
+
+B, al recibir una custodia de S:
+
+1. Lee `D` (121 bytes, `version = 1`, `IK_B != IK_E`) y comprueba que nombra el `id` de la custodia, **su** `IK_B`
+   y el `IK_E` que él espera (el del compañero, tomado de la nómina verificada). Verifica `firma_D` con ese `IK_E`.
+   Comprueba que `vence` no pasó. Si algo falla, descarta la custodia sin abrirla.
+2. `k_aprob = HPKE.OpenBase(sk_B, enc, info = "SyS v1 custodia" || id, aad = D || firma_D, ct)`; DEBE medir 32 bytes.
+3. Guarda `{id, k_aprob, vence, SHA-256(nonce || c)}` y cumple **todo lo normativo para E de §7** con su propio
+   estado: su propio contador de fallos con tope 5, una sola solicitud activa, las 24 horas de la solicitud, una
+   sola aprobación, y borra `k_aprob` al 5.º fallo, con el acuse o al pasar `vence`.
+
+Los pasos 1 a 4 de §5 son los mismos, con B en el lugar de E: B recibe `C`, solo entonces genera el reto (el `n_E`
+de las fórmulas), verifica la revelación y teclea el código que R le dicta **en una llamada entre R y B**. El
+código se calcula igual, con `IK_E` (no con `IK_B`): R no sabe de antemano quién lo va a atender. En el paso 5, B
+exige que el registro que le sirve S tenga ese `id`, ese `IK_E`, ese `vence` y ese `SHA-256(nonce || c)`,
+construye el mismo `A` de §5 y:
+
+```
+firma    = Ed25519.Sign(IK_B, "SyS v1 respaldo-aprobacion" || A || D)
+enc, ct  = HPKE.SealBase(pkR = pk_R,
+                         info = "SyS v1 respaldo-entrega" || id,
+                         aad  = A || D,
+                         pt   = k_aprob)
+```
+
+R, en el paso 6, acepta una aprobación de respaldo solo si, en este orden:
+
+1. `SHA-256(IK_E)[0..16]` es la huella del enlace (igual que §5).
+2. `A`, reconstruido como en §5 con su `pk_R` y el registro recibido, es igual a `aprobado`.
+3. `D` mide 121 bytes, `version = 1`, `IK_B != IK_E`, y nombra el `id`, el `IK_E`, el `SHA-256(nonce || c)` y el
+   `vence` de ese registro; y `firma_D` verifica con `IK_E` sobre `"SyS v1 delegacion" || D`.
+4. `firma` verifica con el `IK_B` de `D` sobre `"SyS v1 respaldo-aprobacion" || A || D`.
+5. `vence` no ha pasado, y HPKE abre con `info = "SyS v1 respaldo-entrega" || id` y `aad = A || D`.
+
+Lo demás (derivar `K`, descifrar, acuse) es §5. La aprobación de E se verifica como siempre; las dos no se
+confunden, porque cambian la llave que firma, la etiqueta y el `info`. R sabe quién aprobó y DEBE decirlo en
+pantalla cuando fue un respaldo («Aprobado por un respaldo de quien te lo envió»).
+
+### Mensajes nuevos
+
+Con las reglas de §6. Los demás mensajes (`solicitud`, `reto`, `revelacion`, `acuse`, `rechazo`) no cambian.
+
+| Mensaje | De → a | Campos |
+|---|---|---|
+| `custodia` | E → S → B | `version, id, delegacion` (`D`, 121 bytes)`, firma_delegacion, enc, ct` |
+| `aprobacion-respaldo` | B → S → R | `version, id, aprobado, delegacion, firma_delegacion, firma, enc, ct` |
+
+### Qué cambia en las garantías
+
+- **P1** pasa a ser: el atacante que controla S y la red y tiene el enlace no obtiene `m` salvo que apruebe un
+  aprobador autorizado, que es E o un B con delegación firmada por `IK_E` para esa invitación.
+- **P2** pasa a ser: `R_acepta(id, IK_E, pk_R, H) => E_aprueba(id, IK_E, pk_R, H)`, o bien
+  `E_delega(id, IK_E, IK_B, H)` y `B_aprueba(id, IK_E, IK_B, pk_R, H)`. Un miembro sin delegación, o con la
+  delegación de otra invitación, no produce una aprobación que R acepte.
+- **El tope de 5 intentos entre varios aprobadores lo cuenta S. Es un límite declarado.** Cada aprobador cumple su
+  propio tope de 5, pero ninguno ve los fallos de los otros: con S honesto son 5 en total y una sola aprobación;
+  con S malicioso son hasta 5 por aprobador, o sea `5 × (1 + número de respaldos)` intentos de 1 entre 10 000, y
+  una aprobación por aprobador. Por eso la función va apagada por omisión, el número de respaldos por enlace es
+  pequeño y la pantalla de E lo dice al encenderla.
+- **Un respaldo es una persona más que puede aprobar**, y su aparato guarda `k_aprob`: lo que §9 dice del
+  dispositivo de E vale para el de cada respaldo, y la llamada comprometida vale para la llamada con B. La custodia
+  queda en S cifrada para la llave HPKE de larga duración de B: si esa llave se filtra después, quien además tenga
+  la custodia, `c` y el enlace abre `m`.
+- **E no puede retirar una delegación** una vez entregada: B conserva `k_aprob` hasta el acuse, el vencimiento o su
+  5.º fallo. Que S deje de reenviar solicitudes a B es disponibilidad, no una garantía.
+- La custodia va en HPKE modo base: cualquiera puede sellarle a B otro `k_aprob` con una delegación verdadera. Con
+  eso B aprobaría y R no podría descifrar; es denegación de servicio, que S ya tiene (§9).
+- S ve además qué respaldos nombró E para cada invitación (`IK_B`) y quién aprobó.
+
+Modelo formal: `protocolo/proverif/apertura-respaldo.pv` y los archivos `respaldo` de esa carpeta (ver su
+`LEEME.md`). Vectores: `protocolo/vectores-fase-3.json`.
