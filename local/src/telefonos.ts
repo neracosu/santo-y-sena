@@ -64,7 +64,7 @@ export async function guardarTelefonos(ruta: string, lista: TelefonoGuardado[]):
 }
 
 /**
- * Escribe en un temporal 600 del mismo directorio, fsync y lo pone en su lugar. Con `sinPisar`, falla
+ * Escribe en un temporal 600 del mismo directorio, fsync, lo pone en su lugar y fsync del directorio. Con `sinPisar`, falla
  * (EEXIST) si el archivo ya existe en vez de reemplazarlo: dos agentes no se pisan una identidad.
  */
 export async function escribirAtomico600(ruta: string, datos: Uint8Array, o: { sinPisar?: boolean } = {}): Promise<void> {
@@ -90,5 +90,17 @@ export async function escribirAtomico600(ruta: string, datos: Uint8Array, o: { s
   } catch (e) {
     await unlink(tmp).catch(() => {});
     throw e;
+  }
+  // El nombre nuevo solo queda firme cuando el directorio llega al disco. Si esto falla el archivo ya esta en su
+  // lugar: no se informa como error de escritura.
+  try {
+    const d = await open(dirname(ruta), 'r');
+    try {
+      await d.sync();
+    } finally {
+      await d.close();
+    }
+  } catch {
+    // hay sistemas de archivos que no dejan sincronizar un directorio
   }
 }

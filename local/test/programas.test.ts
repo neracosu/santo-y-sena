@@ -110,6 +110,50 @@ describe('caja de programas', () => {
     expect((await abrir()).disponible).toBe(false);
   });
 
+  it('la llave recuerda que la caja ya tuvo contenido: si despues falta programas.syp, no disponible en vez de vacia', async () => {
+    const c = await abrir();
+    // recien creada: 32 bytes, sin marca; sin caja es una caja vacia de verdad
+    expect(readFileSync(rutaLlave).length).toBe(32);
+    expect((await abrir()).disponible).toBe(true);
+    await c.agregar('a', cod.encode('uno'), 1);
+    // al guardar por primera vez la llave gana un byte de marca (0x01); los 32 primeros no cambian
+    const llave = readFileSync(rutaLlave);
+    expect(llave.length).toBe(33);
+    expect(llave[32]).toBe(1);
+    expect(statSync(rutaLlave).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir).sort()).toEqual(['programas.llave', 'programas.syp']);
+    const d = await abrir();
+    expect(d.disponible).toBe(true);
+    expect(dec.decode(d.obtener('a')!.valor)).toBe('uno');
+    // quitar la ultima deja el archivo (vacio por dentro): sigue disponible
+    await d.quitar('a');
+    expect(existsSync(rutaCaja)).toBe(true);
+    expect((await abrir()).disponible).toBe(true);
+    // se pierde el archivo de la caja (un respaldo a medias, un borrado): no es «vacia»
+    rmSync(rutaCaja);
+    const e = await abrir();
+    expect(e.disponible).toBe(false);
+    await expect(e.agregar('b', cod.encode('x'), 2)).rejects.toThrow();
+    expect(existsSync(rutaCaja)).toBe(false);
+    expect(readFileSync(rutaLlave).equals(llave)).toBe(true);
+  });
+
+  it('una llave de 32 bytes de antes (sin marca) con su caja: abre, y queda marcada', async () => {
+    const c = await abrir();
+    await c.agregar('a', cod.encode('uno'), 1);
+    const llave = readFileSync(rutaLlave);
+    writeFileSync(rutaLlave, llave.subarray(0, 32), { mode: 0o600 });
+    const d = await abrir();
+    expect(d.disponible).toBe(true);
+    expect(dec.decode(d.obtener('a')!.valor)).toBe('uno');
+    expect(readFileSync(rutaLlave).equals(llave)).toBe(true);
+    // una marca que no es 0x01, u otro largo: no disponible
+    writeFileSync(rutaLlave, Buffer.concat([llave.subarray(0, 32), Buffer.from([2])]), { mode: 0o600 });
+    expect((await abrir()).disponible).toBe(false);
+    writeFileSync(rutaLlave, Buffer.concat([llave, Buffer.from([1])]), { mode: 0o600 });
+    expect((await abrir()).disponible).toBe(false);
+  });
+
   it('el alias de programa: minusculas, digitos, guion y guion bajo; hasta 64', () => {
     for (const a of ['a', 'tienda-db', 'x_1', '0a', 'a'.repeat(64)]) expect(ALIAS_PROGRAMA.test(a)).toBe(true);
     for (const a of ['', 'A', 'a.b', '-a', '_a', 'a b', 'a'.repeat(65), 'ñ', 'a\n']) expect(ALIAS_PROGRAMA.test(a)).toBe(false);

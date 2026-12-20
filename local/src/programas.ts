@@ -4,6 +4,8 @@
 // arrancar tras un reinicio. Quien sea el usuario del agente o root puede leerla: es el limite declarado (D3).
 //
 // Formato:  "SYSP1" | nonce 24 | cifrado      (aad = "SYSP1")
+// La llave: 32 bytes, o 33 cuando la caja ya se guardo alguna vez (el ultimo es la marca 0x01). Con la marca, que
+// falte el archivo de la caja no es «caja vacia»: es una caja perdida, y queda no disponible.
 // El texto cifrado es JSON: { programas: [ { alias, valor (base64), pausada, creada, cambiada } ] }
 import { cifrar, descifrar, azar, concatenar, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { existsSync } from 'node:fs';
@@ -20,6 +22,7 @@ const dec = new TextDecoder('utf-8', { fatal: true });
 const MAGIA = cod.encode('SYSP1');
 const LARGO_LLAVE = 32;
 const LARGO_NONCE = 24;
+const MARCA_CON_CONTENIDO = 1;
 
 export class ErrorCajaProgramas extends Error {
   constructor() {
@@ -51,6 +54,8 @@ export class CajaProgramas {
   private llave: Bytes | null = null;
   private programas: Programa[] = [];
   private abierta = false;
+  // la llave del disco ya lleva la marca de que la caja tuvo contenido
+  private marcada = false;
 
   constructor(
     private readonly rutaCaja: string,
@@ -78,8 +83,17 @@ export class CajaProgramas {
           if (e.code !== 'EEXIST') throw e;
         });
       }
-      const llave = new Uint8Array(await readFile(this.rutaLlave));
-      if (llave.length !== LARGO_LLAVE) return;
+      const cruda = new Uint8Array(await readFile(this.rutaLlave));
+      const marcada = cruda.length === LARGO_LLAVE + 1 && cruda[LARGO_LLAVE] === MARCA_CON_CONTENIDO;
+      const llave = cruda.slice(0, LARGO_LLAVE);
+      const largoBueno = cruda.length === LARGO_LLAVE || marcada;
+      cruda.fill(0);
+      // otro largo u otra marca; o la caja ya tuvo contenido y su archivo no esta: no es una caja vacia
+      if (!largoBueno || (marcada && !hayCaja)) {
+        llave.fill(0);
+        return;
+      }
+      this.llave = llave;
       let programas: Programa[] = [];
       if (hayCaja) {
         const b = new Uint8Array(await readFile(this.rutaCaja));
@@ -92,9 +106,11 @@ export class CajaProgramas {
           claro.fill(0);
         }
       }
-      this.llave = llave;
       this.programas = programas;
+      this.marcada = marcada;
       this.abierta = true;
+      // una caja de antes de la marca: se marca al abrirla
+      if (hayCaja) await this.marcar();
     } catch {
       this.cerrar();
     }
@@ -107,6 +123,7 @@ export class CajaProgramas {
     for (const p of this.programas) p.valor.fill(0);
     this.programas = [];
     this.abierta = false;
+    this.marcada = false;
   }
 
   lista(): Array<{ alias: string; pausada: boolean }> {
@@ -172,5 +189,19 @@ export class CajaProgramas {
       claro.fill(0);
     }
     this.programas = nuevos;
+    await this.marcar();
+  }
+
+  // Deja en la llave la marca de que la caja ya tuvo contenido. Va despues de escribir la caja: si se corta en el
+  // medio queda una caja sin marca (que abre igual), nunca una marca sin caja. Si falla, se reintenta en el
+  // siguiente cambio o al volver a abrir: lo guardado no depende de la marca.
+  private async marcar(): Promise<void> {
+    if (this.marcada || !this.llave) return;
+    try {
+      await escribirAtomico600(this.rutaLlave, concatenar(this.llave, new Uint8Array([MARCA_CON_CONTENIDO])));
+      this.marcada = true;
+    } catch {
+      // sin marca la caja sigue sirviendo
+    }
   }
 }
