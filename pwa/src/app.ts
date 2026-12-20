@@ -240,6 +240,11 @@ async function bucleRespaldos(): Promise<void> {
           } else await dormir(8000);
           continue;
         }
+        // en cada vuelta se pone al dia la lista del equipo (y, para quien administra, cuantos esperan entrar). Si S
+        // entrega algo que no cuadra no se acepta nada: el motivo se lee en «Mi equipo».
+        const antes = JSON.stringify(await equipos.ver());
+        await equipos.actualizar().catch(() => undefined);
+        if (JSON.stringify(await equipos.ver()) !== antes && VISTAS_PORTADA.includes(vista.v)) repintarSiLibre();
         const r = await respaldos.sincronizar(25, ctl.signal);
         pausa = 0;
         if (r.nuevas.length > 0 && vista.v !== 'aprobar-respaldo') P.avisar(AVISO_RESPALDO);

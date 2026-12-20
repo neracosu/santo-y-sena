@@ -15,6 +15,8 @@ export default defineConfig({
       { find: /^@santo-y-sena\/nucleo\/puerta$/, replacement: nucleo('puerta') },
       { find: /^@santo-y-sena\/nucleo\/enlaces$/, replacement: nucleo('enlaces') },
       { find: /^@santo-y-sena\/nucleo\/equipos$/, replacement: nucleo('equipos') },
+      // solo para respaldo.test.ts: el servidor de equipos (de fuera de este repositorio) importa el relevo asi
+      { find: /^@santo-y-sena\/relevo\/src\/([a-z-]+)\.js$/, replacement: fileURLToPath(new URL('../relevo/src/', import.meta.url)) + '$1.ts' },
     ],
   },
 });

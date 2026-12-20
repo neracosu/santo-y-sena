@@ -197,3 +197,39 @@ Tarda de 40 a 70 s. Usa el certificado de `test/tls-global.ts` y el terminador T
 
 Los avisos push no se prueban aquí (los cubren `relevo/test/enlaces.test.ts` y `pwa/test/enlaces.test.ts`): la app
 ve las solicitudes con su espera larga mientras está a la vista.
+
+# Equipos y aprobadores de respaldo (fase 3)
+
+`test/respaldo.test.ts` recorre la fase 3 con tres navegadores (tres contextos de un Chromium sin ventana): la
+administradora, su compañero y quien recibe. Usa el **relevo** real (`relevo/src`) sirviendo la **app construida**
+(`pwa/dist`) en `https://app.santoysena.app`, con el **servidor de equipos** cargado como extensión.
+
+**El servidor de equipos es de código cerrado y no está en este repositorio.** Por eso la prueba solo corre si la
+variable `SANTO_EQUIPOS` apunta a la carpeta de ese servidor (se importa su `src/extension.ts` y se llama a su
+`crearExtension`); sin la variable, la prueba se salta y el resto de la carpeta corre igual:
+
+```
+cd pwa && node construir.mjs
+cd ../e2e && SANTO_EQUIPOS=<carpeta del servidor de equipos> npx vitest run test/respaldo.test.ts
+```
+
+Lo que no necesita ese servidor se prueba sin él en `pwa/test/equipos.test.ts` y `pwa/test/pantallas-equipos.test.ts`
+(la app no le cree al servidor una lista manipulada ni una que retrocede; sin servidor de equipos no muestra nada de
+equipos; quien recibe acepta la aprobación de un respaldo y rechaza una delegación ajena). El recorrido completo de
+la lógica de la app contra el servidor de verdad (planes, topes y pases incluidos) vive en el repositorio de ese
+servidor.
+
+## Qué recorre
+
+1. La administradora crea el equipo e invita: la invitación viaja por un enlace de la fase 2, que su compañero abre
+   y ella aprueba con el código. El compañero pega la invitación en su app y queda esperando.
+2. La administradora ve la solicitud con el nombre y lo incorpora. El compañero ve la lista del equipo, verificada.
+3. La administradora crea un enlace con «Un compañero puede aprobar por mí» (que llega apagado) y elige a su
+   compañero. Cierra la app. Al compañero le aparece el enlace en «Enlaces de mis compañeros».
+4. Quien recibe abre el enlace. El compañero toca «Atender», ve «Vas a aprobar por Ana», teclea el código que
+   aparece en la página de quien recibe y aprueba. Quien recibe ve el secreto y «Aprobado por un respaldo de quien
+   te lo envió».
+5. La administradora vuelve a abrir la app: su lista dice que lo aprobó un respaldo, y la auditoría dice quién.
+6. Ni el secreto, ni la nota, ni los nombres salieron por la red; ninguna página tuvo errores de consola ni
+   violaciones de la CSP. (Se admite una sola cosa: mientras el compañero espera a que lo incorporen, el servidor le
+   contesta 404 a propósito, y Chromium lo anota en la consola.)

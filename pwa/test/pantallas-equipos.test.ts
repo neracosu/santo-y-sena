@@ -26,7 +26,7 @@ const beto: MiembroVisto = { ik: IK('B'), nombre: 'Beto', rol: 'miembro', yo: fa
 const caro: MiembroVisto = { ik: IK('C'), nombre: 'Carolina <b>Pérez</b>', rol: 'admin', yo: false };
 const equipo = (x: Partial<EquipoVisto> = {}): EquipoVisto => ({
   id: 'E'.repeat(22), fase: 'miembro', nombre: 'Ana', serie: 3, rol: 'admin', miembros: [ana, beto, caro],
-  plan: { plan: 'gratis', miembros: 3, diasAuditoria: 7, respaldosPorEnlace: 1, hasta: null }, altas: 0, salidas: 0, ...x,
+  plan: { plan: 'base', miembros: 6, diasAuditoria: 11, respaldosPorEnlace: 2, hasta: null }, altas: 0, salidas: 0, ...x,
 });
 const enlace = (x: Partial<EnlaceVisto> = {}): EnlaceVisto => ({
   id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: '', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'pendiente', texto: 'Alguien lo abrió: falta tu aprobación',
@@ -159,8 +159,8 @@ describe('Mi equipo', () => {
     const p = ena(Q.pantallaMiEquipo({ equipo: equipo({ rol: 'miembro', miembros: [{ ...beto, yo: true }, { ...ana, yo: false }] }), altas: [], problema: null, ...accionesEquipo }));
     for (const t of ['Invitar a alguien', 'Quitar del equipo', 'Hacer administrador', 'Registrar el pase', 'Ver la auditoría']) expect(botonCon(p, t)).toBeUndefined();
     expect(botonCon(p, 'Salir del equipo')).toBeDefined();
-    expect(conClase(p, 'plan').textContent).toContain('Plan: gratis');
-    expect(conClase(p, 'plan').textContent).toContain('Hasta 3 miembros');
+    expect(conClase(p, 'plan').textContent).toContain('Plan: base');
+    expect(conClase(p, 'plan').textContent).toContain('Hasta 6 miembros');
   }));
 
   it('si la lista del servidor no cuadra, se dice arriba y no se ofrece cambiar nada', conDom(() => {
@@ -195,14 +195,14 @@ describe('auditoria', () => {
   ];
   it('muestra quien y cuando (nunca que), dice hasta cuando guarda el plan y deja exportar', conDom(async () => {
     let exportado = 0;
-    const p = ena(Q.pantallaAuditoria({ filas, dias: 7, alExportar: () => void exportado++, alVolver: () => undefined }));
+    const p = ena(Q.pantallaAuditoria({ filas, dias: 11, alExportar: () => void exportado++, alVolver: () => undefined }));
     const fs = todos(p).filter((e) => (e.attrs.class ?? '').split(' ').includes('registro'));
     expect(fs.length).toBe(2);
     expect(fs[0]!.textContent).toContain('Beto');
     expect(fs[0]!.textContent).toContain('Aprobó un enlace');
     expect(fs[1]!.textContent).toContain('Ana');
     expect(fs[1]!.textContent).toContain('Beto');
-    expect(p.textContent).toContain('los últimos 7 días');
+    expect(p.textContent).toContain('los últimos 11 días');
     expect(p.textContent).toContain('nunca qué se envió');
     await botonCon(p, 'Exportar (CSV)')!.click();
     expect(exportado).toBe(1);

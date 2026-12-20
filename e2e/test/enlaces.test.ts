@@ -138,6 +138,13 @@ describe('enlaces de punta a punta', () => {
   it('sin emparejar nada, la app ofrece «Enviar una clave» y sigue explicando como emparejar', async () => {
     await pagE.getByRole('button', { name: 'Enviar una clave' }).waitFor({ timeout: ESPERA });
     await pagE.getByRole('heading', { name: 'Este teléfono todavía no está emparejado' }).waitFor();
+    // este relevo no tiene servidor de equipos: la app se lo pregunta al arrancar y no muestra nada de equipos
+    const [salud] = await Promise.all([pagE.waitForResponse((r) => r.url().endsWith('/api/salud'), { timeout: ESPERA }), pagE.reload()]);
+    expect(await salud.json()).toEqual({ ok: true });
+    await pagE.getByRole('button', { name: 'Enviar una clave' }).waitFor({ timeout: ESPERA });
+    await pagE.waitForTimeout(500);
+    expect(await pagE.getByRole('heading', { name: 'Equipo', exact: true }).count()).toBe(0);
+    expect(await pagE.getByText(/equipo o unirme/).count()).toBe(0);
   });
 
   it('E crea, R ve el codigo, E lo teclea y aprueba, R ve el secreto y S ya no tiene c', async () => {
