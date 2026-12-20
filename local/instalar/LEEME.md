@@ -16,14 +16,18 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
   eso los permisos son cortos (2 h por defecto, 12 h como máximo), van por credencial y todo queda en
   el registro (`santo registro`). `santo estado` y la descripción del servidor MCP lo recuerdan.
   Al vencer el permiso, con `santo revocar` o con `santo bloquear`, los usos en curso se cortan.
+- **La excepción son las credenciales de tipo `programa` (fase 4).** Son las únicas cuyo valor el agente
+  **entrega**: a cualquier programa que corra como `micuenta`, sin permiso ni aprobación cada vez. Existen
+  para que un sitio o un servicio tuyo pida su clave al arrancar en vez de tenerla en un `.env`. Ver
+  [Claves para tus programas](#claves-para-tus-programas-fase-4).
 - Lo que queda sin cubrir está en [Riesgos que quedan](#riesgos-que-quedan).
 
 ## Los archivos de esta carpeta
 
 | Archivo | Quién lo corre | Qué hace |
 |---|---|---|
-| `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo`, `local` y `relevo`, construye la PWA (`pwa/dist`; se detiene si el build no da el `pwa/HASH` del repositorio) y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/` y solo las dependencias de producción (`npm ci --omit=dev`). Al final prueba `santo ayuda` y que cargue el relevo desde esa carpeta. |
-| `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo`, crea el usuario y el grupo, instala el servicio y lo arranca. Se puede repetir sin daño. |
+| `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo`, `local` y `relevo`, construye la PWA (`pwa/dist`; se detiene si el build no da el `pwa/HASH` del repositorio) y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/`, solo las dependencias de producción (`npm ci --omit=dev`) y las librerías para tus programas (`librerias/`, tal cual están en el repositorio). Al final prueba `santo ayuda` y que cargue el relevo desde esa carpeta. |
+| `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo` (las librerías quedan en `/opt/santo/librerias`, de root y de solo lectura), crea el usuario y el grupo, instala el servicio y lo arranca. Se puede repetir sin daño. |
 | `santo-agente.service` | (referencia) | La unidad de systemd del agente, endurecida. `instalar.sh` lleva una copia fija dentro y nunca lee este archivo; una prueba exige que las dos sean idénticas. |
 | `../../relevo/instalar/santo-relevo.service` | (referencia) | La unidad del relevo (teléfono aprobador), con el mismo endurecimiento y usuario propio `santo-relevo`. Igual que la otra: va fija dentro de `instalar.sh` y una prueba exige que sean idénticas. |
 | `../../relevo/instalar/apache-app-ssl.conf.plantilla` y `apache-app-std.conf` | root | Los `include` de Apache que publican el relevo y la app del teléfono en `https://app.santoysena.app`. `instalar.sh` no los toca: los pone root a mano ([`LEEME-apache.md`](../../relevo/instalar/LEEME-apache.md)). |
@@ -215,6 +219,7 @@ santo revocar ssh-prod         # quita el permiso antes de tiempo y corta sus us
 santo bloquear                 # cierra la bóveda, borra los permisos y corta todos los usos en curso
 santo estado                   # estado de la bóveda y de los permisos
 santo registro                 # los últimos usos
+santo agregar programa tienda-db   # una clave que pide un programa tuyo con la librería (ver más abajo)
 ```
 
 ### El teléfono aprobador
@@ -295,6 +300,56 @@ GIT_SSH_COMMAND="santo ssh-envoltura ssh-prod" GIT_SSH_VARIANT=ssh git pull
 
 `santo ayuda` muestra todos los comandos.
 
+### Claves para tus programas (fase 4)
+
+Un sitio PHP o un servicio Node tuyo necesita una clave para trabajar (la de su base de datos, la de una
+pasarela, un token). En vez de dejarla en un `.env`, se guarda como credencial de tipo `programa` y el
+programa la pide al agente con la librería: en el código queda solo el alias.
+
+```bash
+santo agregar programa tienda-db     # muestra el aviso, lo confirmas y escribes el valor sin eco
+santo agregar programa tienda-db --archivo ~/clave.txt   # o lo lee de un archivo (luego ofrece borrarlo)
+santo lista                          # las muestra como «programa», activas o pausadas (nunca el valor)
+santo pausar tienda-db               # deja de entregarla ya (sin frase: cerrar siempre es fácil)
+santo reanudar tienda-db             # vuelve a entregarla (pide la frase)
+santo rotar tienda-db                # valor nuevo, sin eco (frase, o teléfono con la bóveda abierta)
+santo quitar tienda-db               # la borra (pide la frase)
+santo registro                       # cada entrega queda anotada: alias y hora, nunca el valor
+```
+
+```php
+require '/opt/santo/librerias/php/Secreto.php';
+$pdo = new PDO($dsn, $usuario, SantoYSena\Secreto::get('tienda-db'));
+```
+
+```js
+import { secreto } from '/opt/santo/librerias/node/secreto.mjs';
+const clave = await secreto('tienda-db');
+```
+
+La guía completa de las dos librerías (errores, ejemplos, qué protege y qué no) queda instalada en
+`/opt/santo/librerias/LEEME.md` (en el repositorio, [`librerias/LEEME.md`](../../librerias/LEEME.md)).
+
+Cómo funciona por dentro, en corto:
+
+- Es **el único tipo que se entrega con su valor**. `ssh`, `mysql`, `http` y `web` siguen sin revelarse por
+  ninguna vía: pedir uno de esos alias responde lo mismo que pedir uno que no existe.
+- Viven en una **caja de programas** aparte de la bóveda: `/var/lib/santo/programas.syp`, cifrada con una
+  llave que está al lado (`/var/lib/santo/programas.llave`, usuario `santo`, modo 600). El agente la abre
+  solo al arrancar, aunque la bóveda esté bloqueada: un sitio tiene que poder arrancar tras un reinicio sin
+  que nadie apruebe nada. **Respalda los dos archivos juntos**: la caja sin su llave no se puede leer.
+- **Agregar, rotar, reanudar y quitar piden a la persona.** Agregar y rotar: la frase o, con la bóveda
+  abierta y un teléfono emparejado, la aprobación en el teléfono (que muestra el alias y el tipo
+  «programa», nunca el valor). Reanudar y quitar: la frase. Pausar no pide nada.
+- Tope: 600 entregas por minuto por alias; pasado el tope el agente responde «demasiadas peticiones» hasta
+  el minuto siguiente. Un programa bien hecho pide una vez por proceso (las librerías ya lo hacen).
+- No hay comando ni herramienta MCP que muestre el valor.
+- `santo lista` necesita la bóveda abierta también para estas (así, con la bóveda bloqueada, un programa
+  no puede averiguar qué alias existen). `santo estado` dice cuántas hay.
+- Si el archivo de la caja o su llave se dañan, el agente sigue funcionando y a los programas les responde
+  `no-disponible`; `santo estado` lo avisa. No se escribe nada encima: restaura los dos archivos de un
+  respaldo o, si no lo hay, bórralos como root y vuelve a agregar las credenciales.
+
 ## Riesgos que quedan
 
 Lo que santo **no** cubre en este nivel, dicho sin rodeos:
@@ -346,6 +401,29 @@ Con el teléfono aprobador (fase 1b):
 - **Disponibilidad.** El relevo es público y tiene topes (64 buzones, 50 mensajes por buzón, 30 mensajes
   por minuto por IP): alguien que los llene puede dejar sin avisos al teléfono un rato. La frase sigue
   funcionando siempre.
+
+Con las credenciales de programa (fase 4):
+
+- **Cualquier programa que corra como `micuenta` puede pedirlas.** Una credencial `programa` la puede pedir
+  cualquier programa que corra con tu usuario, incluida la IA y un sitio comprometido de esa cuenta, y sin
+  permiso ni aprobación cada vez (quien controle el usuario puede hablar con el socket directamente). La
+  librería protege contra el repositorio publicado, el respaldo de la carpeta, el archivo leído por error y
+  el historial; **no** contra código plantado en el mismo usuario. Por eso lo que solo usa una persona o la IA
+  se guarda con los otros tipos (`ssh`, `mysql`, `http`), que nunca se revelan. Si sospechas, `santo pausar`
+  corta las entregas al instante; después cambia la clave en el sistema de destino y usa `santo rotar`.
+- **`santo` y root pueden leerlas sin la frase.** La caja de programas se cifra con una llave que está en el
+  mismo servidor, en la carpeta de estado del agente (modo 600): la frase de la bóveda y el teléfono **no**
+  la protegen. Quien sea `santo` o root, o quien se lleve un respaldo de `/var/lib/santo` con los dos
+  archivos, las lee. `micuenta` no puede leer esos archivos; solo pedir por el socket.
+- **El registro no dice qué proceso pidió.** Cada entrega queda en `santo registro` con el alias y la hora,
+  nunca con el valor, pero **sin** el PID ni el usuario de quien pidió: Node no da acceso a esos datos del
+  socket (`SO_PEERCRED`) sin un módulo nativo, y no se agregó ninguno. El usuario se sabe de todos modos (al
+  socket solo entran los miembros de `santo-uso`, es decir `micuenta`); el proceso, no.
+- **El tope es por alias y la librería guarda el valor en memoria.** Un programa que ya recibió la clave la
+  conserva hasta que termina: pausar o rotar no se la quitan. Tras `santo rotar`, reinicia los servicios de
+  larga vida.
+- **Lo que haga tu programa con la clave.** Si la escribe en un registro propio, la muestra en un error o la
+  deja en una caché, la caja no puede evitarlo.
 
 ## Si algo falla
 

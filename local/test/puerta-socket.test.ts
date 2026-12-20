@@ -232,7 +232,7 @@ async function entrarQr(m: Miembro, idSistema: string | null = null) {
 
 describe('dos sockets', () => {
   it('una operacion de la 1a no pasa por el socket de la puerta ni una puerta.* por el del agente', async () => {
-    for (const p of [{ op: 'usar', alias: 'panel', uso: 'http', args: [], origen: 'cli' }, { op: 'estado' }, { op: 'desbloquear', frase: FRASE }, { op: 'bloquear' }]) {
+    for (const p of [{ op: 'usar', alias: 'panel', uso: 'http', args: [], origen: 'cli' }, { op: 'estado' }, { op: 'desbloquear', frase: FRASE }, { op: 'bloquear' }, { op: 'entregar', alias: 'panel' }, { op: 'pausar', alias: 'panel' }]) {
       expect(await rp(p)).toEqual({ t: 'respuesta', ok: false, mensaje: 'Pedido inválido' });
     }
     for (const p of [{ op: 'puerta.clave', idSistema: 'uno', idPersona: 'AAAAAAAAAAA' }, { op: 'puerta.hola', dominio: DOMINIO }, { op: 'puerta.sistemas' }]) {

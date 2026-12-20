@@ -195,7 +195,9 @@ const zEntrada = z.discriminatedUnion('tipo', [
 ]);
 // credencial de programa: alias mas estricto (el que validan las librerias) y sin plantilla
 const zAliasPrograma = z.string().regex(ALIAS_PROGRAMA);
-const zPrograma = z.strictObject({ alias: zAliasPrograma, tipo: z.literal('programa'), secreto: zSecreto });
+// el valor se mide en bytes: en base64 tiene que caber en la linea de respuesta que leen las librerias
+const zValorPrograma = zSecreto.refine((x) => Buffer.byteLength(x, 'utf8') <= 512 * 1024);
+const zPrograma = z.strictObject({ alias: zAliasPrograma, tipo: z.literal('programa'), secreto: zValorPrograma });
 const zUso = z.enum(['ssh', 'ssh-envoltura', 'mysql', 'mysqldump', 'http']);
 // nombre que la persona le da al telefono: sin controles ni marcas de direccion
 const zNombre = z
@@ -213,7 +215,7 @@ const zPedido = z.discriminatedUnion('op', [
   // sin frase: lo aprueba el telefono
   z.object({ op: z.literal('desbloquear'), frase: zFrase.optional() }),
   z.object({ op: z.literal('agregar'), frase: zFrase.optional(), entrada: z.union([zEntrada, zPrograma]) }),
-  z.object({ op: z.literal('rotar'), frase: zFrase.optional(), alias: zAlias, secreto: zSecreto }),
+  z.object({ op: z.literal('rotar'), frase: zFrase.optional(), alias: zAlias, secreto: zValorPrograma }),
   z.object({ op: z.literal('pausar'), alias: zAlias }),
   z.object({ op: z.literal('reanudar'), frase: zFrase, alias: zAlias }),
   // el alias se mira despues: uno con forma invalida responde no-existe, igual que uno que no esta

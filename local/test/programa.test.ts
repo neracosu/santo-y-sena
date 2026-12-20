@@ -119,6 +119,12 @@ describe('agregar una credencial de programa', () => {
     }
     expect(await op({ op: 'agregar', frase: FRASE, entrada: { ...programa('x'), plantilla: { base: 'https://x.test' } } })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
     expect(await op({ op: 'agregar', frase: FRASE, entrada: programa('x', '') })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
+    // el valor: hasta 512 KiB, medidos en bytes (no en caracteres)
+    expect(await op({ op: 'agregar', frase: FRASE, entrada: programa('x', 'ñ'.repeat(256 * 1024 + 1)) })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
+    expect(await op({ op: 'agregar', frase: FRASE, entrada: programa('x', 'ñ'.repeat(256 * 1024)) })).toEqual({ t: 'respuesta', ok: true });
+    expect(await op({ op: 'rotar', frase: FRASE, alias: 'x', secreto: 'a'.repeat(512 * 1024 + 1) })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
+    const e = await entregar('x');
+    expect(e.ok && Buffer.from(e.valor, 'base64').length).toBe(512 * 1024);
   });
 
   it('un alias no se repite entre la boveda y la caja de programas, en ningun sentido', async () => {

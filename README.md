@@ -27,10 +27,11 @@
 10. [Hoja de ruta](#hoja-de-ruta)
 11. [La puerta](#la-puerta)
 12. [Enlaces (fase 2)](#enlaces-fase-2)
-13. [Desarrollo](#desarrollo)
-14. [Instalación](#instalación)
-15. [Documentos](#documentos)
-16. [Licencia](#licencia)
+13. [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4)
+14. [Desarrollo](#desarrollo)
+15. [Instalación](#instalación)
+16. [Documentos](#documentos)
+17. [Licencia](#licencia)
 
 ---
 
@@ -117,6 +118,7 @@ y a tu propia terminal solo les llega el resultado.
 | Importar lo que ya existe (`~/.my.cnf`, `~/.ssh/config`, una llave privada) | `santo agregar --desde` | 1b |
 | Que la IA cree un usuario MySQL sin conocer su clave | `santo generar mysql` | 1b |
 | Revocar un permiso o bloquear la bóveda desde el teléfono | App en `app.santoysena.app/app/` | 1b |
+| Que un programa tuyo (PHP, Node) pida su clave por alias en vez de tenerla en un `.env` | `santo agregar programa` · `Secreto::get('alias')` | 4 (sin instalar) |
 
 ---
 
@@ -167,6 +169,7 @@ santo-y-sena/
 ├── relevo/        El transportista de mensajes cifrados y de avisos al teléfono
 ├── pwa/           La app del teléfono (una página web instalable)
 ├── puerta/        La puerta: entrar a un sistema web sin conocer la clave
+├── librerias/     Las librerías para tus programas: PHP y Node (fase 4)
 ├── e2e/           Pruebas de punta a punta con teléfonos simulados
 └── docs/          Diseños aprobados y planes de construcción
 ```
@@ -179,10 +182,11 @@ santo-y-sena/
 | [`relevo/`](relevo) | Buzones de mensajes opacos, Web Push, servidor de la PWA y servidor de los enlaces de la fase 2 (servicio `santo-relevo`, `127.0.0.1:3050`) | Detrás de Apache, en `app.santoysena.app/api/` | `@santo-y-sena/relevo` |
 | [`pwa/`](pwa) | Emparejar, ver solicitudes, aprobar con la huella, revocar y bloquear; enviar una clave por un enlace y la página de quien la recibe | En el teléfono, desde `app.santoysena.app/app/` | `@santo-y-sena/pwa` |
 | [`puerta/`](puerta) | Proxy inverso con subdominios opacos, entrada con Chromium, reglas, portal con QR y la API de la app del miembro (servicio `santo-puerta`, `127.0.0.1:3060`; sin instalar) | Detrás de Apache, en el dominio de la puerta | `@santo-y-sena/puerta` |
+| [`librerias/`](librerias) | `php/Secreto.php` y `node/secreto.mjs`: piden al agente una credencial de tipo `programa` por su alias. Sin dependencias; sus pruebas están en `local/test/` | En tus programas, cargadas desde `/opt/santo/librerias` | — (no son paquetes) |
 | [`e2e/`](e2e) | Agente, relevo, PWA y puerta reales, con un Chromium que hace de teléfonos y de computadora | Solo en desarrollo | `@santo-y-sena/e2e` |
 
-Cada carpeta es un paquete de Node independiente, con su propio `package.json` y `package-lock.json`. No hay un
-`package.json` en la raíz.
+Cada carpeta es un paquete de Node independiente, con su propio `package.json` y `package-lock.json` (salvo
+`protocolo/` y `librerias/`, que no son paquetes). No hay un `package.json` en la raíz.
 
 ### Quién confía en quién
 
@@ -275,6 +279,7 @@ esperabas una solicitud, recházala.
 | El **valor** de las claves: ni la IA ni un sitio comprometido de tu usuario pueden leer la bóveda ni la memoria del agente | El **uso** durante un permiso vigente: cualquier programa de tu usuario puede usar esa credencial mientras dure |
 | Que el relevo comprometido lea solicitudes, claves o fabrique aprobaciones | Que te roben la frase si tu usuario ya está comprometido (un `santo` falso en el `PATH`) |
 | Que una passkey restaurada en otro aparato abra la bóveda sin emparejar ese aparato | La cuenta de Google tomada **junto con** un teléfono emparejado |
+| Con la librería (fase 4): que la clave de un programa quede en el repositorio, en el respaldo de la carpeta, en un archivo leído por error o en el historial | Las credenciales de tipo `programa` frente a **código plantado en tu mismo usuario**: cualquier programa que corra con tu usuario (también la IA y un sitio comprometido) puede pedirlas, y `santo` y root pueden leerlas sin la frase. Son el único tipo cuyo valor se entrega |
 | Que una aprobación vieja se repita | Una app del teléfono alterada por quien tome **root** o el servicio del relevo. La app vive en su propio origen (`app.santoysena.app`), que Apache publica con una configuración de root: tu usuario normal (un sitio comprometido, la IA) no puede cambiarla ni poner otra página en ese origen. El HASH publicado solo cubre `app.js`, `sw.js` y `recibir.js` y se compara a mano |
 
 La lista completa, sin rodeos, está en
@@ -309,7 +314,7 @@ flowchart LR
     F1b --> P["La puerta<br/>entrar sin conocer la clave"]:::curso
     P --> F2["Fase 2<br/>Enlaces persona a persona"]:::curso
     F2 --> F3["Fase 3<br/>Equipos y plan de pago"]:::pend
-    F3 --> F4["Fase 4<br/>Librería para código"]:::pend
+    F3 --> F4["Fase 4<br/>Librería para código"]:::curso
     classDef hecho fill:#1f7a3a,color:#fff,stroke:#145226
     classDef curso fill:#b7791f,color:#fff,stroke:#7a5114
     classDef pend fill:#4a5568,color:#fff,stroke:#2d3748
@@ -323,7 +328,7 @@ flowchart LR
 | **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas, revisadas y probadas de punta a punta. Faltan dos arreglos, instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
 | **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Primera entrega (texto) construida y probada de punta a punta: servidor, app de quien envía y página de quien recibe. Sin instalar. Faltan los archivos adjuntos y lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
 | **3 · Equipos y pago** | Varias personas, aprobadores de respaldo, plan de pago | ⏳ Pendiente |
-| **4 · Librería** | Usar Santo y Seña desde el código de una aplicación | ⏳ Pendiente |
+| **4 · Librería** | Usar Santo y Seña desde el código de una aplicación: `Secreto::get('alias')` | 🟡 Construida y probada (agente, línea de comandos, librerías PHP y Node, instalador). Sin instalar. No depende de la fase 3. Ver [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4) |
 
 Regla del proyecto: **nada nuevo se construye sin un diseño aprobado.**
 
@@ -437,6 +442,69 @@ enlace reemplazado entero antes de llegar), y además:
 
 ---
 
+## Librería para tus programas (fase 4)
+
+**Qué es.** Un programa tuyo (un sitio PHP, un servicio Node) necesita una clave para trabajar: la de su base de
+datos, la de una pasarela, un token. Hoy esa clave vive en un `.env` o en el código, y se filtra con el
+repositorio, con un respaldo de la carpeta o con un `cat`. Con la librería, en el archivo queda solo un **nombre**;
+el valor lo pide el programa a la caja al arrancar y lo recibe en memoria.
+
+```php
+require '/opt/santo/librerias/php/Secreto.php';
+use SantoYSena\Secreto;
+
+$pdo = new PDO($dsn, $usuario, Secreto::get('tienda-db'));   // lanza SantoYSena\ErrorSecreto si no se puede
+```
+
+```js
+import { secreto } from '/opt/santo/librerias/node/secreto.mjs';
+const clave = await secreto('tienda-db');
+```
+
+**Cómo se usa.** La persona crea la credencial en su terminal; el programa solo puede leerla.
+
+```bash
+santo agregar programa tienda-db     # muestra el aviso, lo confirmas y escribes el valor sin eco
+santo pausar tienda-db               # deja de entregarla al instante (sin frase)
+santo reanudar tienda-db             # vuelve a entregarla (pide la frase)
+santo rotar tienda-db                # valor nuevo; los programas lo reciben en su siguiente petición
+santo lista                          # las muestra como «programa», activas o pausadas; nunca el valor
+```
+
+**Cómo funciona.**
+
+- Hay un tipo nuevo de credencial, `programa`, y es **el único que la caja entrega con su valor**. Los de siempre
+  (`ssh`, `mysql`, `http`) siguen sin revelarse nunca: no hay forma de pedir su valor, y pedirlo responde lo mismo
+  que pedir un alias que no existe.
+- Las credenciales `programa` viven en una **caja de programas** aparte de la bóveda: un archivo cifrado
+  (XChaCha20-Poly1305) con una llave que está en la carpeta de estado del agente (usuario `santo`, modo 600). El
+  agente la abre solo al arrancar: un sitio tiene que arrancar después de un reinicio sin que nadie apruebe nada.
+- El programa pide por el socket local del agente (`{"op":"entregar","alias":"…"}`) y recibe el valor. Las
+  librerías piden una vez por proceso y lo guardan en memoria.
+- Agregar, rotar, reanudar y quitar piden a la persona (la frase o el teléfono). Pausar no. Cada entrega queda en
+  `santo registro`, sin el valor, y hay un tope de 600 entregas por minuto por alias.
+- No hay herramienta MCP ni subcomando que imprima el valor.
+
+**Qué protege y qué NO.** Dicho sin adornos:
+
+- Protege contra el repositorio publicado, el respaldo de la carpeta, el archivo leído por error y el historial.
+- **No** protege contra código plantado en el mismo usuario: una credencial `programa` la puede pedir
+  **cualquier programa que corra con tu usuario**, incluida la IA y un sitio comprometido de esa cuenta. Por eso lo
+  que solo usa una persona o la IA se guarda con los otros tipos.
+- Quien sea `santo` o root en el servidor puede leerlas: la llave de la caja de programas está en el servidor, y
+  la frase de la bóveda y el teléfono no la protegen. Tu usuario normal no puede leer el archivo, solo pedir por
+  el socket.
+- Tampoco evita que el programa escriba la clave en un registro propio.
+- El registro de entregas no dice qué proceso pidió (ver
+  [Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan)).
+
+**Estado.** Construida y probada: el agente, la línea de comandos, las dos librerías (PHP 8.0 o superior, y un
+módulo ESM de Node; las dos sin dependencias) y el instalador, que las deja en `/opt/santo/librerias`. **Sin
+instalar.** La guía de uso está en [`librerias/LEEME.md`](librerias/LEEME.md) y lo normativo en
+[`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md), sección 15.
+
+---
+
 ## Desarrollo
 
 ### Requisitos
@@ -522,6 +590,7 @@ cambiarlos justo antes de que root los use.
 | [`protocolo/proverif/LEEME.md`](protocolo/proverif/LEEME.md) | Qué demuestra el modelo formal y qué no |
 | [`local/instalar/LEEME.md`](local/instalar/LEEME.md) | Instalar, usar a diario y los riesgos que quedan |
 | [`puerta/LEEME.md`](puerta/LEEME.md) | La puerta: cómo funciona, sus reglas y sus huecos |
+| [`librerias/LEEME.md`](librerias/LEEME.md) | Las librerías PHP y Node: cómo se usan, qué protegen y qué no |
 | [`e2e/LEEME.md`](e2e/LEEME.md) | Las pruebas de punta a punta |
 
 ---
