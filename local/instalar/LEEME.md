@@ -10,7 +10,7 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
 ## Qué protege y qué no (aviso de nivel)
 
 - **Protege los valores.** Ni la IA ni un sitio comprometido (todo lo que corre como `micuenta`,
-  incluidos los sitios web de esa cuenta) puede leer la bóveda, la memoria del agente ni ninguna clave.
+  incluidos los sitios web de esa cuenta) puede leer la bóveda, la memoria del agente ni ninguna clave de tipo `ssh`, `mysql`, `http` o `web`.
 - **No protege el uso indebido durante un permiso vigente.** Mientras `ssh-prod` tenga permiso,
   cualquiera que corra como `micuenta` puede pedir `santo ssh ssh-prod "..."`, igual que la IA. Por
   eso los permisos son cortos (2 h por defecto, 12 h como máximo), van por credencial y todo queda en

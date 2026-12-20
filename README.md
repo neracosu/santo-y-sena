@@ -302,6 +302,8 @@ lo apaga para el uso http. No cuentes con él frente a un atacante.
   atacantes. Los «mutantes» (versiones a las que se les quita una defensa) comprueban que el modelo sí detecta el
   fallo. Se corre con `protocolo/proverif/verificar.sh`.
 - **Nunca un secreto** por argumentos de la línea de comandos, en claro en disco, en el registro ni hacia el cliente.
+  La única excepción, declarada, son las credenciales de tipo `programa` de la fase 4: su valor sí se entrega al
+  programa que lo pide (ver [Librería para tus programas](#librería-para-tus-programas-fase-4)).
 
 ---
 
