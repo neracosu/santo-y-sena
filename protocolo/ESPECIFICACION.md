@@ -1322,8 +1322,11 @@ El registro que recibe R no trae `creada` (§5, paso 6). El estado de la solicit
 reto; `paso: 1` con `n_e` (el `reto` de §6); `paso: 2`, revelada; `paso: 3` con `aprobado, firma, enc, ct` (la
 `aprobacion` de §6); `paso: 9` con `motivo`, cerrada. `motivo` es el del `rechazo` de E (`codigo` o
 `rechazado-por-emisor`) o `cerrada` si E la descartó, caducó o ya se acusó. Con `paso` y `espera` (0 a 25 s), S
-retiene la respuesta hasta que el paso supere al pedido. R trata todo lo que llega de S como no confiable:
-verifica la huella, el `reto` y la `aprobacion` como manda §5.
+retiene la respuesta hasta que el paso supere al pedido o la solicitud se cierre; a un testigo ya cerrado
+(`paso: 9`) le responde de inmediato, pida el `paso` que pida. S puede contestar antes de lo pedido (14.6): si la
+respuesta llega sin cambio antes de 1 s, quien pregunta (R aquí, E en 14.3) DEBE dejar pasar al menos 1 s antes de
+volver a preguntar. R trata todo lo que llega de S como no confiable: verifica la huella, el `reto` y la
+`aprobacion` como manda §5.
 
 S comprueba la `revelacion` contra el compromiso de esa solicitud (`SHA-256("SyS v1 compromiso" || pk_R || n_R)
 == C`, §5 paso 3): si no corresponde responde `invalido`, no guarda nada y E no llega a verla. Es defensa contra
@@ -1352,6 +1355,8 @@ Las de §7 («Defensa adicional en S»), más:
 - Topes por omisión (defensa contra abuso, no seguridad): 20 registros por hora y 10 solicitudes por minuto por
   IP (una IPv6 cuenta por su /64); 50 invitaciones con `c` por `IK_E`; 20 000 invitaciones y 32 MiB de cifrados
   en total. Lo vencido se borra del disco cada minuto.
+- Esperas largas abiertas a la vez: 16 por `IK_E`, 16 por invitación (las de R) y 4096 en total. Pasado el tope S
+  responde el estado actual sin esperar.
 
 ### 14.7 Lo que S ve
 

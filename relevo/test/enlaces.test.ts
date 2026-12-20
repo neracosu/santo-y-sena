@@ -803,6 +803,42 @@ describe('enlaces: esperas largas', () => {
   });
 });
 
+describe('enlaces: esperas que no deben retenerse', () => {
+  it('un testigo ya cerrado nunca espera, sea cual sea el paso pedido; y el que espera con un paso alto despierta al cerrarse', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const sol = await solicitar(s, a.id);
+    // abierta, con un paso pedido que nunca llegara: espera, y el cierre la despierta
+    const t0 = Date.now();
+    const espera = paso(s, a.id, sol.testigo, '?paso=50&espera=20');
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await rechazo(s, a.e, a.id)).status).toBe(200);
+    expect((await espera).j).toEqual({ version: 1, id: a.id, paso: 9, motivo: 'codigo' });
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    // ya cerrada: responde de una vez con cualquier paso
+    for (const pedido of [0, 3, 9, 10, 999_999]) {
+      const t1 = Date.now();
+      expect((await paso(s, a.id, sol.testigo, `?paso=${pedido}&espera=20`)).j).toEqual({ version: 1, id: a.id, paso: 9, motivo: 'codigo' });
+      expect(Date.now() - t1, `paso=${pedido}`).toBeLessThan(5000);
+    }
+  });
+
+  it('tope de esperas abiertas por clave: pasado el tope se responde sin esperar', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const sol = await solicitar(s, a.id);
+    const t0 = Date.now();
+    const abiertas = Array.from({ length: 16 }, () => paso(s, a.id, sol.testigo, '?paso=0&espera=6'));
+    await new Promise((r) => setTimeout(r, 500));
+    const t1 = Date.now();
+    expect((await paso(s, a.id, sol.testigo, '?paso=0&espera=6')).j).toEqual({ version: 1, id: a.id, paso: 0 });
+    expect(Date.now() - t1).toBeLessThan(3000);
+    // las 16 primeras si esperaron
+    for (const r of await Promise.all(abiertas)) expect(r.j).toEqual({ version: 1, id: a.id, paso: 0 });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(5900);
+  });
+});
+
 describe('enlaces: aviso push a E', () => {
   it('con suscripcion, cada solicitud nueva avisa con la carga fija; null la quita', async () => {
     const s = await levantar();

@@ -316,8 +316,12 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     const actual = almacen.estadoSolicitud(id, testigo);
     const pedido = segundos(query, 'paso');
     const plazo = plazoDe(query);
-    if (pedido !== undefined && actual.paso <= pedido && plazo > 0 && !cerrado) {
-      const sigue = await esperas.esperar(`r:${id}`, plazo, res, () => almacen.estadoSolicitud(id, testigo).paso > pedido);
+    // un testigo ya cerrado (paso 9) no espera nunca, pida el paso que pida: su estado ya no cambia
+    if (pedido !== undefined && actual.paso !== 9 && actual.paso <= pedido && plazo > 0 && !cerrado) {
+      const sigue = await esperas.esperar(`r:${id}`, plazo, res, () => {
+        const p = almacen.estadoSolicitud(id, testigo).paso;
+        return p === 9 || p > pedido;
+      });
       if (!sigue) return;
     }
     responder(res, 200, { version: 1, id, ...almacen.estadoSolicitud(id, testigo) });

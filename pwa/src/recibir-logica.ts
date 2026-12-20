@@ -47,6 +47,8 @@ export interface OpcionesReceptor {
   esperaS?: number;
   /** Pausa tras un corte de red, en ms (crece hasta 8 veces). */
   pausaMs?: number;
+  /** Tiempo minimo entre dos preguntas por el estado cuando S contesta sin cambio antes de lo pedido, en ms. */
+  pausaSondeoMs?: number;
 }
 
 /** Sale del recorrido con el paso final que hay que mostrar. */
@@ -65,6 +67,7 @@ export class Receptor {
   private readonly reloj: () => number;
   private readonly esperaS: number;
   private readonly pausaMs: number;
+  private readonly pausaSondeoMs: number;
   private corte = new AbortController();
   private vuelta = 0;
 
@@ -74,6 +77,7 @@ export class Receptor {
     this.reloj = o.reloj ?? (() => Date.now());
     this.esperaS = Math.max(0, Math.min(o.esperaS ?? 25, 25));
     this.pausaMs = o.pausaMs ?? 1000;
+    this.pausaSondeoMs = o.pausaSondeoMs ?? 1000;
   }
 
   /** Corta lo que este en curso (la pagina se va o empieza otro intento). */
@@ -151,6 +155,8 @@ export class Receptor {
   /** Espera a que la solicitud pase de `paso`. Un testigo que ya no sirve o un enlace que ya no esta: no disponible. */
   private async esperarPaso(raiz: string, testigo: string, paso: number): Promise<Record<string, unknown>> {
     for (;;) {
+      // tiempo real transcurrido (no el reloj del protocolo, que en las pruebas esta quieto)
+      const desde = Date.now();
       const r = await this.insistir(`${raiz}/solicitud/${testigo}?paso=${paso}&espera=${this.esperaS}`, 'GET');
       if (r.status === 404) throw new Fin({ t: 'no-disponible' });
       if (r.status !== 200) throw new Fin({ t: 'fallo', motivo: 'servidor' });
@@ -158,7 +164,10 @@ export class Receptor {
       if (typeof j.paso !== 'number') throw new Fin({ t: 'fallo', motivo: 'servidor' });
       if (j.paso === 9) throw new Fin({ t: 'rechazado' });
       if (j.paso > paso) return j;
-      if (this.esperaS === 0) await this.dormir(this.pausaMs);
+      // S puede contestar sin esperar (su tope de esperas, un reinicio, o porque quiere): no se le pregunta sin parar
+      const falta = (this.esperaS === 0 ? this.pausaMs : this.pausaSondeoMs) - (Date.now() - desde);
+      if (falta > 0) await this.dormir(falta);
+      if (this.corte.signal.aborted) throw new Fin({ t: 'cargando' });
     }
   }
 

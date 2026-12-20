@@ -206,6 +206,36 @@ describe('R: recorrido feliz', () => {
   });
 });
 
+describe('R: no sondea sin pausa', () => {
+  it('si S contesta la espera larga de inmediato y sin cambio, R deja una pausa minima entre preguntas', async () => {
+    const { s, e } = await montar();
+    const { enlace } = await e.crear('secreto', {});
+    let estados = 0;
+    // un S que no retiene la respuesta (por su tope de esperas, o porque no quiere)
+    const f: typeof fetch = async (u, init) => {
+      const url = String(u);
+      if (/\/solicitud\/[^/]+\?/.test(url)) {
+        estados++;
+        return fetch(url.replace(/espera=\d+/, 'espera=0'), init);
+      }
+      return fetch(u, init);
+    };
+    const pasos: PasoR[] = [];
+    const r = new Receptor({ enlace, base: s.base, fetch: f, reloj: () => s.reloj.t, esperaS: 25, pausaMs: 20, pausaSondeoMs: 250, alCambiar: (p) => pasos.push(p) });
+    cierres.push(async () => r.detener());
+    void r.abrir();
+    await hasta(() => pasos[pasos.length - 1]?.t === 'esperando');
+    estados = 0;
+    await dormir(1100);
+    // con 250 ms de pausa caben 4 o 5 preguntas en 1,1 s; sin pausa serian cientos
+    expect(estados).toBeGreaterThanOrEqual(2);
+    expect(estados).toBeLessThanOrEqual(6);
+    // y sigue vivo: cuando llega el reto, avanza
+    await e.sincronizar();
+    await hasta(() => pasos[pasos.length - 1]?.t === 'codigo');
+  });
+});
+
 describe('R: rechazo y volver a intentar', () => {
   it('codigo equivocado: «no fue concedida»; al intentar de nuevo empieza de cero y abre', async () => {
     const { s, e } = await montar();
