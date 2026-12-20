@@ -28,12 +28,13 @@ export const VIGENCIA_POR_OMISION: Vigencia = '72h';
 const MAX_NOTA = 80;
 const MAX_NAVEGADOR = 60;
 
-export type EstadoVisto = 'abierta' | 'pendiente' | 'filtrada' | 'aprobada' | 'usada' | 'destruida' | 'vencida' | 'cancelando' | 'ausente';
+export type EstadoVisto = 'abierta' | 'pendiente' | 'filtrada' | 'respaldo' | 'aprobada' | 'usada' | 'destruida' | 'vencida' | 'cancelando' | 'ausente';
 
 export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
   abierta: 'Nadie lo ha abierto',
   pendiente: 'Alguien lo abrió: falta tu aprobación',
   filtrada: 'Alguien lo abrió: revisa el aviso antes de aprobar',
+  respaldo: 'Alguien lo abrió: lo está atendiendo un respaldo',
   aprobada: 'Aprobado: falta que termine de abrirse',
   usada: 'Abierto y borrado del servidor',
   destruida: 'Destruido por intentos fallidos',
@@ -41,6 +42,12 @@ export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
   cancelando: 'Cancelado: falta avisarle al servidor',
   ausente: 'El servidor ya no lo tiene',
 };
+/** Cuando quien aprobo fue un respaldo (lo dice S; R lo comprueba por su cuenta con la delegacion firmada). */
+export const TEXTO_APROBADA_RESPALDO = 'Lo aprobó un respaldo: falta que termine de abrirse';
+export const TEXTO_USADA_RESPALDO = 'Abierto con la aprobación de un respaldo y borrado del servidor';
+
+/** Lo que E hace con un enlace que tiene respaldos, para la auditoria del equipo. */
+export type AccionEmisor = 'aprobar' | 'rechazar' | 'cancelar';
 
 /** Lo que la pantalla necesita de cada enlace. `creada` y `vence` en segundos Unix; `desde` en milisegundos. */
 export interface EnlaceVisto {
@@ -53,6 +60,10 @@ export interface EnlaceVisto {
   fallos: number;
   /** todavia se puede abrir (o se esta abriendo): tiene sentido cancelarlo */
   viva: boolean;
+  /** cuantos companeros pueden aprobarlo ademas de E (aprobadores de respaldo); 0 si ninguno */
+  respaldos: number;
+  /** lo aprobo un respaldo (lo dice S, o se deduce de que se abrio sin que E aprobara) */
+  porRespaldo: boolean;
   solicitud?: {
     /** lo dice S a partir de lo que dijo el navegador de quien pide: no es un hecho */
     navegador: string;
@@ -83,12 +94,15 @@ interface Guardada {
   rechazado?: string | null;
   liberar: boolean;
   cancelar: boolean;
+  /** Los IK_B (base64url) de los respaldos en los que E delego este enlace. */
+  respaldos?: string[];
+  porRespaldo?: boolean;
 }
 
 /** Lo que S dice de una invitacion, ya con la forma comprobada. */
 interface ItemS {
   estado: string;
-  solicitud: { compromiso: Bytes; compromisoTexto: string; navegador: string; pkR: Bytes | null; pkRTexto: string | null; nR: Bytes | null } | null;
+  solicitud: { compromiso: Bytes; compromisoTexto: string; navegador: string; pkR: Bytes | null; pkRTexto: string | null; nR: Bytes | null; respaldo: string | null } | null;
 }
 
 /**
@@ -104,7 +118,8 @@ export function candadoDelNavegador(): Candado | null {
   return <T>(nombre: string, f: () => Promise<T>): Promise<T> => locks.request(nombre, f) as Promise<T>;
 }
 
-const SIN_CANDADO: Candado = (_nombre, f) => f();
+/** Sin exclusion: para un navegador sin Web Locks (queda la fusion al guardar). */
+export const SIN_CANDADO: Candado = (_nombre, f) => f();
 const CANDADO_LISTA = 'santo-y-sena:enlaces:lista';
 const CANDADO_IDENTIDAD = 'santo-y-sena:enlaces:identidad';
 /** Tope de cada peticion que se hace con el candado tomado: otra ventana no espera mas que esto por una red colgada. */
@@ -162,6 +177,10 @@ function fundir(g: Guardada, a: Guardada): void {
   if (ag.agotada) mg.agotada = true;
   if (a.fin !== null && g.fin === null) g.fin = a.fin;
   if (ag.aprobadaPara !== null && mg.aprobadaPara === null) mg.aprobadaPara = ag.aprobadaPara;
+  // un respaldo ya nombrado no se pierde, ni que lo aprobo un respaldo
+  const respaldos = [...new Set([...(g.respaldos ?? []), ...(a.respaldos ?? [])])];
+  if (respaldos.length > 0) g.respaldos = respaldos;
+  if (a.porRespaldo) g.porRespaldo = true;
 }
 
 function bytes32(x: unknown): Bytes | null {
@@ -187,7 +206,7 @@ function leerEstado(j: unknown): { v: number; items: Map<string, ItemS> } | null
     let solicitud: ItemS['solicitud'] = null;
     if (i.solicitud !== undefined) {
       if (typeof i.solicitud !== 'object' || i.solicitud === null) continue;
-      const s = i.solicitud as { compromiso?: unknown; navegador?: unknown; pk_r?: unknown; n_r?: unknown };
+      const s = i.solicitud as { compromiso?: unknown; navegador?: unknown; pk_r?: unknown; n_r?: unknown; respaldo?: unknown };
       const compromiso = bytes32(s.compromiso);
       if (!compromiso) continue;
       const pkR = bytes32(s.pk_r);
@@ -200,6 +219,7 @@ function leerEstado(j: unknown): { v: number; items: Map<string, ItemS> } | null
         pkR: revelada ? pkR : null,
         pkRTexto: revelada ? (s.pk_r as string) : null,
         nR: revelada ? nR : null,
+        respaldo: typeof s.respaldo === 'string' && bytes32(s.respaldo) !== null ? s.respaldo : null,
       };
     }
     items.set(i.id, { estado: i.estado, solicitud });
@@ -220,6 +240,11 @@ export class Emisor {
   private items = new Map<string, ItemS>();
   private conocido = false;
   private v = 0;
+  /**
+   * Aviso de lo que E hizo con un enlace que tiene respaldos (aprobar, rechazar, cancelar), para que el equipo lo
+   * anote en su auditoria. No cambia nada del enlace; lo que falle ahi no llega aqui.
+   */
+  alActuar: ((accion: AccionEmisor, id: string) => void) | null = null;
 
   constructor(private readonly o: OpcionesEmisor) {
     this.base = o.base ?? '';
@@ -307,6 +332,53 @@ export class Emisor {
   /** true si hay algo que sondear: algun enlace sin terminar o algo pendiente de avisarle a S. */
   async hayVivos(): Promise<boolean> {
     return (await this.leerCruda()).some((g) => g.fin === null || g.cancelar || g.rechazo !== null);
+  }
+
+  private avisar(g: Guardada, accion: AccionEmisor): void {
+    if ((g.respaldos ?? []).length === 0 || !this.alActuar) return;
+    try {
+      this.alActuar(accion, g.guardado.id);
+    } catch {
+      // la auditoria no detiene nada del enlace
+    }
+  }
+
+  /** true si S dice que esa solicitud la atiende un respaldo en el que E delego este enlace. */
+  private static atiendeRespaldo(g: Guardada, item: ItemS | undefined): boolean {
+    const r = item?.solicitud?.respaldo;
+    return typeof r === 'string' && (g.respaldos ?? []).includes(r);
+  }
+
+  // ---------- aprobadores de respaldo (fase 3): lo que necesita quien arma la custodia ----------
+
+  /**
+   * Lo que hace falta para delegar un enlace vivo en un respaldo: IK_E, lo guardado (con k_aprob) y el registro,
+   * que se le pide a S y NO se le cree: el nucleo (`crearCustodia`) lo compara con lo que E guardo al crear.
+   */
+  async paraCustodia(id: string): Promise<{ emisor: IdentidadEmisor; guardado: GuardadoEmisor; registro: RegistroInvitacion }> {
+    const g = (await this.leerCruda()).find((x) => x.guardado.id === id);
+    if (!g || g.cancelar || g.fin !== null) throw new ErrorEnvio('Ese enlace ya no se puede delegar.');
+    const r = await this.pedirCorta('GET', `/api/enlaces/${id}`, undefined, { firmada: false });
+    if (r.status === 404) throw new ErrorEnvio('El servidor ya no tiene este enlace.');
+    if (r.status !== 200) throw new ErrorRelevo(r.status);
+    let registro: RegistroInvitacion;
+    try {
+      registro = leerRegistroServido(await r.json());
+    } catch {
+      throw new ErrorEnvio('El servidor devolvió datos que no corresponden a este enlace.');
+    }
+    return { emisor: await this.identidad(), guardado: g.guardado, registro };
+  }
+
+  /** Anota que ese enlace quedo delegado en ese respaldo (su IK_B en base64url). */
+  async marcarRespaldo(id: string, ikB: string): Promise<void> {
+    await this.enSerie(async () => {
+      const lista = await this.leerLista();
+      const g = lista.find((x) => x.guardado.id === id);
+      if (!g) return;
+      if (!(g.respaldos ?? []).includes(ikB)) g.respaldos = [...(g.respaldos ?? []), ikB];
+      await this.guardarLista(lista);
+    });
   }
 
   // ---------- red ----------
@@ -427,11 +499,15 @@ export class Emisor {
     if (g.cancelar) estado = 'cancelando';
     else if (g.fin !== null) estado = g.fin;
     else if (gd.aprobadaPara !== null) estado = 'aprobada';
+    else if (g.porRespaldo && item?.estado === 'aprobada') estado = 'aprobada';
     else if (act !== null) estado = filtrada ? 'filtrada' : 'pendiente';
+    else if (Emisor.atiendeRespaldo(g, item)) estado = 'respaldo';
     else estado = this.conocido && !item ? 'ausente' : 'abierta';
+    const porRespaldo = g.porRespaldo === true && gd.aprobadaPara === null;
+    const texto = porRespaldo && estado === 'aprobada' ? TEXTO_APROBADA_RESPALDO : porRespaldo && estado === 'usada' ? TEXTO_USADA_RESPALDO : TEXTO_ESTADO[estado];
     const v: EnlaceVisto = {
-      id: gd.id, nota: g.nota, creada: g.creada, vence: gd.vence, estado, texto: TEXTO_ESTADO[estado], fallos: gd.fallos,
-      viva: g.fin === null && !g.cancelar,
+      id: gd.id, nota: g.nota, creada: g.creada, vence: gd.vence, estado, texto, fallos: gd.fallos,
+      viva: g.fin === null && !g.cancelar, respaldos: (g.respaldos ?? []).length, porRespaldo,
     };
     if ((estado === 'pendiente' || estado === 'filtrada') && act !== null) {
       const s = item?.solicitud;
@@ -567,6 +643,8 @@ export class Emisor {
       // la solicitud que E rechazo ya no es la que S muestra: se olvida
       if (typeof g.rechazado === 'string' && item.solicitud?.compromisoTexto !== g.rechazado) g.rechazado = null;
       if (item.estado === 'usada' || item.estado === 'destruida') {
+        // se abrio sin que E aprobara y E habia delegado: lo aprobo un respaldo
+        if (item.estado === 'usada' && gd.aprobadaPara === null && (g.respaldos ?? []).length > 0) g.porRespaldo = true;
         // el acuse (o el tope de fallos de S): k_aprob se borra y el enlace queda cerrado
         olvidarAprobacion(gd);
         g.fin = item.estado;
@@ -583,7 +661,20 @@ export class Emisor {
         }
         continue;
       }
-      if (item.estado === 'aprobada' || gd.aprobadaPara !== null) continue;
+      if (item.estado === 'aprobada' || gd.aprobadaPara !== null) {
+        if (gd.aprobadaPara === null && Emisor.atiendeRespaldo(g, item)) g.porRespaldo = true;
+        continue;
+      }
+      if (Emisor.atiendeRespaldo(g, item)) {
+        // el reto de esa solicitud lo mando un respaldo (el primer reto gana): E no la atiende. Si E llego tarde con
+        // el suyo, suelta lo que guardo para ella, sin contar fallo.
+        const mia = gd.solicitudActiva;
+        if (alDia && mia !== null && iguales(mia.compromiso, s.compromiso) && !gd.posiblementeFiltrada) {
+          liberarSolicitud(gd);
+          g.retoEntregado = false;
+        }
+        continue;
+      }
       // S sigue con una solicitud que E ya rechazo (no aplico el rechazo): no se le da otro reto
       if (s.compromisoTexto === g.rechazado) continue;
       const act = gd.solicitudActiva;
@@ -612,6 +703,7 @@ export class Emisor {
         g.rechazo = { motivo: 'codigo', compromiso: s.compromisoTexto };
         g.rechazado = s.compromisoTexto;
         await this.guardarLista(lista);
+        this.avisar(g, 'rechazar');
         const r = await this.pedirCorta('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
         if (r.status >= 500) throw new ErrorRelevo(r.status);
         g.rechazo = null;
@@ -693,6 +785,7 @@ export class Emisor {
           g.rechazo = { motivo: 'codigo', compromiso };
           g.rechazado = compromiso;
           await this.guardarLista(lista);
+          this.avisar(g, 'rechazar');
           // si no llega ahora, sincronizar lo repite; el fallo ya esta contado aqui, que es lo que vale
           try {
             const r = await this.pedirCorta('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
@@ -726,6 +819,7 @@ export class Emisor {
       g.aprobacion = null;
       await this.guardarLista(lista);
       if (r.status !== 204) throw new ErrorEnvio('El servidor no aceptó la aprobación: la solicitud ya no estaba abierta.');
+      this.avisar(g, 'aprobar');
     });
   }
 
@@ -742,6 +836,7 @@ export class Emisor {
       g.rechazo = { motivo: 'rechazado-por-emisor', compromiso };
       g.rechazado = compromiso;
       await this.guardarLista(lista);
+      this.avisar(g, 'rechazar');
       const r = await this.pedirCorta('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'rechazado-por-emisor'));
       if (r.status >= 500) throw new ErrorRelevo(r.status);
       g.rechazo = null;
@@ -782,6 +877,7 @@ export class Emisor {
       await this.borrarEnS(id);
       await this.guardarLista(lista.filter((x) => x !== g));
       this.items.delete(id);
+      this.avisar(g, 'cancelar');
     });
   }
 

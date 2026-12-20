@@ -2,9 +2,10 @@
 // Todo queda en memoria: sk_R, el fragmento y el secreto se pierden al cerrar la pagina. Nada de lo que manda S
 // se da por bueno: la huella, el reto y la aprobacion se comprueban con el nucleo antes de mostrar algo.
 import {
-  abrir, codificarAcuse, codificarRevelacion, codificarSolicitud, codigoReceptor, ErrorAprobacion, huella, iniciarApertura, leerAprobacion, leerEnlace,
+  codificarAcuse, codificarRevelacion, codificarSolicitud, codigoReceptor, ErrorAprobacion, huella, iniciarApertura, leerAprobacion, leerEnlace,
   leerRegistroServido, leerReto, type FragmentoEnlace, type RegistroInvitacion,
 } from '@santo-y-sena/nucleo/enlaces';
+import { abrirAprobada, leerAprobacionRespaldo } from '@santo-y-sena/nucleo/equipos';
 
 export type PasoR =
   | { t: 'cargando' }
@@ -19,7 +20,8 @@ export type PasoR =
   /** solicitud enviada: falta el reto del telefono de quien envia */
   | { t: 'esperando' }
   | { t: 'codigo'; codigo: string }
-  | { t: 'abierto'; secreto: string; borrado: boolean }
+  /** `porRespaldo`: lo aprobo un companero de quien envia, con su delegacion firmada (verificada aqui) */
+  | { t: 'abierto'; secreto: string; borrado: boolean; porRespaldo: boolean }
   | { t: 'rechazado' }
   | { t: 'fallo'; motivo: 'limite' | 'servidor' | 'aprobacion' };
 
@@ -278,17 +280,22 @@ export class Receptor {
     // ya hay aprobacion: desde aqui no se suelta nada (S tampoco lo aceptaria)
     if (vuelta === this.vuelta) this.pendiente = null;
     let secreto: string;
+    let porRespaldo: boolean;
     try {
       if (p3.paso !== 3) throw new Error('paso');
-      const ap = leerAprobacion(p3);
+      // la aprobacion de un respaldo trae la delegacion firmada por quien envia; la de quien envia, no. El nucleo
+      // verifica una u otra entera: aqui solo se elige como leerla.
+      const ap = 'delegacion' in p3 ? leerAprobacionRespaldo(p3) : leerAprobacion(p3);
       if (ap.id !== id) throw new Error('id');
-      secreto = await abrir({ registro, fragmento, estado, entrega: ap.entrega, ahora: this.reloj() });
+      const apertura = await abrirAprobada({ registro, fragmento, estado, entrega: ap.entrega, ahora: this.reloj() });
+      secreto = apertura.secreto;
+      porRespaldo = apertura.aprobador === 'respaldo';
     } catch {
       return { t: 'fallo', motivo: 'aprobacion' };
     }
 
     // 6. el acuse: S borra el cifrado. Si no llega a la primera, el secreto ya se muestra y se insiste.
-    return this.acusar(raiz, testigo, id, secreto, decir);
+    return this.acusar(raiz, testigo, id, { secreto, porRespaldo }, decir);
   }
 
   /** Tras un 404 en la revelacion: si la solicitud se cerro (rechazo), lo dice; si no, null. */
@@ -302,19 +309,19 @@ export class Receptor {
     return null;
   }
 
-  private async acusar(raiz: string, testigo: string, id: string, secreto: string, decir: (p: PasoR) => void): Promise<PasoR> {
+  private async acusar(raiz: string, testigo: string, id: string, a: { secreto: string; porRespaldo: boolean }, decir: (p: PasoR) => void): Promise<PasoR> {
     for (let n = 0; n < INTENTOS_ACUSE; n++) {
       if (this.corte.signal.aborted) break;
       try {
         const r = await this.pedir(`${raiz}/solicitud/${testigo}/acuse`, 'POST', codificarAcuse(id));
         // 404: S ya no lo tiene (vencio o se cancelo entre tanto): tampoco queda nada que borrar
-        if (r.status === 204 || r.status === 404) return { t: 'abierto', secreto, borrado: true };
+        if (r.status === 204 || r.status === 404) return { t: 'abierto', ...a, borrado: true };
       } catch {
         // sin red
       }
-      if (n === 0) decir({ t: 'abierto', secreto, borrado: false });
+      if (n === 0) decir({ t: 'abierto', ...a, borrado: false });
       await this.dormir(this.pausaMs * Math.min(2 ** n, 8));
     }
-    return { t: 'abierto', secreto, borrado: false };
+    return { t: 'abierto', ...a, borrado: false };
   }
 }

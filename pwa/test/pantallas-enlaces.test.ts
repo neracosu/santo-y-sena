@@ -20,7 +20,7 @@ const ena = (e: unknown) => e as Elemento;
 const AHORA = 1_800_000_000_000;
 const enlace = (x: Partial<EnlaceVisto> = {}): EnlaceVisto => ({
   id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: 'para Santiago', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'abierta', texto: 'Nadie lo ha abierto',
-  fallos: 0, viva: true, ...x,
+  fallos: 0, viva: true, respaldos: 0, porRespaldo: false, ...x,
 });
 const pendiente = (lista: boolean, filtrada = false): EnlaceVisto =>
   enlace({ estado: filtrada ? 'filtrada' : 'pendiente', texto: 'Alguien lo abrió: falta tu aprobación', solicitud: { navegador: 'Chrome en Android', desde: AHORA - 5000, lista, filtrada } });
@@ -220,7 +220,7 @@ describe('R: la pagina', () => {
   it('el secreto: oculto al llegar, Mostrar/Ocultar, Copiar, y el aviso de que ya se borro', conDom(async () => {
     const copiados: string[] = [];
     const secreto = 'clave\ncon dos líneas';
-    const p = ena(pantallaReceptor({ t: 'abierto', secreto, borrado: true }, { ...o, alCopiar: async (x) => void copiados.push(x) }));
+    const p = ena(pantallaReceptor({ t: 'abierto', secreto, borrado: true, porRespaldo: false }, { ...o, alCopiar: async (x) => void copiados.push(x) }));
     expect(p.textContent).not.toContain(secreto);
     expect(p.textContent).toContain('Ya se borró del servidor. Si cierras esta página no podrás volver a verlo.');
     await botonCon(p, 'Mostrar')!.click();
@@ -230,7 +230,7 @@ describe('R: la pagina', () => {
     await botonCon(p, 'Copiar')!.click();
     expect(copiados).toEqual([secreto]);
     expect(JSON.stringify(todos(p).map((x) => x.attrs))).not.toContain('dos líneas');
-    const sin = ena(pantallaReceptor({ t: 'abierto', secreto, borrado: false }, o));
+    const sin = ena(pantallaReceptor({ t: 'abierto', secreto, borrado: false, porRespaldo: false }, o));
     expect(sin.textContent).not.toContain('Ya se borró del servidor.');
     expect(sin.textContent).toContain('Si cierras esta página no podrás volver a verlo.');
   }));

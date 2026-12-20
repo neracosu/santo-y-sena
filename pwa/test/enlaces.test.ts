@@ -83,7 +83,7 @@ describe('E: identidad y creacion', () => {
     expect(escrito).toContain('para Santiago');
 
     expect(await e.lista()).toEqual([
-      { id, nota: 'para Santiago', creada: Math.floor(T0 / 1000), vence, estado: 'abierta', texto: 'Nadie lo ha abierto', fallos: 0, viva: true },
+      { id, nota: 'para Santiago', creada: Math.floor(T0 / 1000), vence, estado: 'abierta', texto: 'Nadie lo ha abierto', fallos: 0, viva: true, respaldos: 0, porRespaldo: false },
     ]);
   });
 

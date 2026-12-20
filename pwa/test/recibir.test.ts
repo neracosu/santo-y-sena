@@ -141,7 +141,7 @@ describe('R: recorrido feliz', () => {
     expect(codigo).toMatch(/^[0-9]{4}$/);
     await e.sincronizar();
     await e.aprobar(id, codigo);
-    expect(await fin).toEqual({ t: 'abierto', secreto, borrado: true });
+    expect(await fin).toEqual({ t: 'abierto', secreto, borrado: true, porRespaldo: false });
     expect(x.pasos.map((p) => p.t)).toEqual(['cargando', 'esperando', 'codigo', 'abierto']);
     expect(await sinCifrado(s, id)).toBe(true);
     await e.sincronizar();
@@ -178,8 +178,8 @@ describe('R: recorrido feliz', () => {
     const codigo = await x.codigo();
     await e.sincronizar();
     await e.aprobar(id, codigo);
-    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true });
-    expect(x.pasos.slice(-2)).toEqual([{ t: 'abierto', secreto: 'secreto', borrado: false }, { t: 'abierto', secreto: 'secreto', borrado: true }]);
+    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true, porRespaldo: false });
+    expect(x.pasos.slice(-2)).toEqual([{ t: 'abierto', secreto: 'secreto', borrado: false, porRespaldo: false }, { t: 'abierto', secreto: 'secreto', borrado: true, porRespaldo: false }]);
     expect(await sinCifrado(s, id)).toBe(true);
   });
 
@@ -242,7 +242,7 @@ describe('R: suelta su solicitud al irse', () => {
     await e.sincronizar();
     expect((await e.enlace(id))!.solicitud).toMatchObject({ filtrada: false, lista: true });
     await e.aprobar(id, codigo);
-    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true });
+    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true, porRespaldo: false });
     // con el secreto a la vista ya no hay nada que soltar
     const antes = y.pedidos.length;
     expect(y.r.soltar()).toBe(false);
@@ -263,7 +263,7 @@ describe('R: suelta su solicitud al irse', () => {
     await e.sincronizar();
     expect((await e.enlace(id))!.solicitud).toMatchObject({ filtrada: false });
     await e.aprobar(id, codigo);
-    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true });
+    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true, porRespaldo: false });
   });
 });
 
@@ -317,7 +317,7 @@ describe('R: rechazo y volver a intentar', () => {
     const nuevo = (x.ultimo() as { codigo: string }).codigo;
     await e.sincronizar();
     await e.aprobar(id, nuevo);
-    expect(await dos).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true });
+    expect(await dos).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true, porRespaldo: false });
     // cada intento uso su propia llave: dos compromisos distintos
     const compromisos = x.pedidos.filter((p) => p.url.endsWith('/solicitud')).map((p) => (JSON.parse(p.cuerpo) as { compromiso: string }).compromiso);
     expect(new Set(compromisos).size).toBe(2);
