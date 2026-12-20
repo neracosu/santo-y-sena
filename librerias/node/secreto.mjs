@@ -22,9 +22,9 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 const NO_SE_ENTIENDE = 'El agente de Santo y Seña dio una respuesta que no se entiende.';
 
 /**
- * Lo unico que lanzan secreto() e intentar(). `clave` dice que paso: alias-invalido, sin-agente, tiempo,
- * protocolo, no-existe, pausada, demasiadas o no-disponible. El mensaje esta en español y nunca lleva el valor
- * de una credencial.
+ * Lo unico que lanzan secreto() e intentar(). `clave` dice que paso: alias-invalido, sin-agente, sin-permiso,
+ * tiempo, protocolo, no-existe, pausada o no-disponible. El mensaje esta en español y nunca lleva el valor de una
+ * credencial.
  */
 export class ErrorSecreto extends Error {
   constructor(clave, mensaje) {
@@ -94,8 +94,6 @@ function errorDe(clave, alias) {
       return new ErrorSecreto(clave, `No hay ninguna credencial de programa con el alias «${alias}». Agrégala en tu terminal con: santo agregar programa ${alias}`);
     case 'pausada':
       return new ErrorSecreto(clave, `La credencial «${alias}» está pausada. Reanúdala en tu terminal con: santo reanudar ${alias}`);
-    case 'demasiadas':
-      return new ErrorSecreto(clave, `Demasiadas peticiones de «${alias}» en un minuto; pide el valor una sola vez por proceso.`);
     case 'no-disponible':
       return new ErrorSecreto(clave, 'La caja de programas del agente de Santo y Seña no se pudo abrir; revisa el servicio santo-agente.');
     default:
@@ -157,12 +155,18 @@ function pedir(alias) {
     });
     // el agente cerro sin terminar la linea
     s.once('end', () => terminar(new ErrorSecreto('protocolo', NO_SE_ENTIENDE)));
-    s.once('error', () => {
-      terminar(
-        conectado
-          ? new ErrorSecreto('protocolo', NO_SE_ENTIENDE)
-          : new ErrorSecreto('sin-agente', `No se pudo conectar con el agente de Santo y Seña en ${ruta}. ¿Está corriendo el servicio santo-agente y este usuario está en el grupo santo-uso?`),
-      );
+    s.once('error', (e) => {
+      if (conectado) return terminar(new ErrorSecreto('protocolo', NO_SE_ENTIENDE));
+      // el socket esta pero este proceso no puede abrirlo: no es lo mismo que un agente apagado
+      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
+        return terminar(
+          new ErrorSecreto(
+            'sin-permiso',
+            `Este proceso no tiene permiso para abrir el socket del agente de Santo y Seña en ${ruta}. Su usuario tiene que estar en el grupo santo-uso, y un proceso que ya estaba corriendo cuando se agregó el grupo (un servicio, un gestor de procesos y todo lo que maneja) no lo adquiere hasta reiniciarse entero. Compruébalo con: grep Groups /proc/<pid>/status`,
+          ),
+        );
+      }
+      terminar(new ErrorSecreto('sin-agente', `No se pudo conectar con el agente de Santo y Seña en ${ruta}. ¿Está corriendo el servicio santo-agente?`));
     });
   });
 }

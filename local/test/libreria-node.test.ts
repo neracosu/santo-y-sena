@@ -1,6 +1,6 @@
 // La libreria Node (librerias/node/secreto.mjs) contra un agente de prueba real.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { Agente, type Ejecutores } from '../src/agente.js';
 import { opcionesArgon } from '../src/boveda.js';
 import { pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
-import { leerRegistro } from '../src/registro.js';
+import { leerRegistro, type FilaRegistro } from '../src/registro.js';
 import { secreto, intentar, olvidar, ErrorSecreto } from '../../librerias/node/secreto.mjs';
 
 const LIBRERIA = fileURLToPath(new URL('../../librerias/node/secreto.mjs', import.meta.url));
@@ -26,7 +26,12 @@ const previo = process.env.SANTO_SOCKET;
 const noUsado = async () => 99;
 const ejecutores: Ejecutores = { ssh: noUsado, 'ssh-envoltura': noUsado, mysql: noUsado, mysqldump: noUsado, http: noUsado };
 const op = (p: Pedido | Record<string, unknown>): Promise<Respuesta> => pedir(socket, p as Pedido);
-const entregas = () => leerRegistro(join(dir, 'registro.jsonl'), 100_000).filter((f) => f.uso === 'entregar' && f.resultado === 'ok').length;
+// cuantas entregas hizo el agente: el registro las agrega por minuto (una fila con `veces` resume las que siguen a la
+// primera), y pedir `registro` hace que escriba lo que tenga contado
+const entregas = async (): Promise<number> =>
+  ((await op({ op: 'registro', ultimos: 100_000 })) as unknown as { datos: FilaRegistro[] }).datos
+    .filter((f) => f.uso === 'entregar' && f.resultado === 'ok')
+    .reduce((n, f) => n + (f.veces ?? 1), 0);
 
 async function agenteFalso(f: (s: Socket) => void): Promise<void> {
   const ruta = join(dir, 'falso.sock');
@@ -93,16 +98,16 @@ describe('libreria Node: secreto', () => {
     expect(await secreto('tienda-db')).toBe(VALOR);
     expect(await secreto('tienda-db')).toBe(VALOR);
     expect(await intentar('tienda-db')).toBe(VALOR);
-    expect(entregas()).toBe(1);
+    expect(await entregas()).toBe(1);
     olvidar();
     expect(await secreto('tienda-db')).toBe(VALOR);
-    expect(entregas()).toBe(2);
+    expect(await entregas()).toBe(2);
   });
 
   it('varios pedidos a la vez del mismo alias comparten una sola peticion', async () => {
     const r = await Promise.all([secreto('tienda-db'), secreto('tienda-db'), intentar('tienda-db'), secreto('tienda-db')]);
     expect(r).toEqual([VALOR, VALOR, VALOR, VALOR]);
-    expect(entregas()).toBe(1);
+    expect(await entregas()).toBe(1);
   });
 
   it('corre en un proceso node aparte, importada por su ruta', async () => {
@@ -129,13 +134,15 @@ describe('libreria Node: secreto', () => {
     expect(await secreto('nadie')).toBe('ya-esta');
   });
 
-  it('pausada y demasiadas llegan con su clave', async () => {
+  it('pausada llega con su clave; una clave que el agente no usa (como la vieja «demasiadas») es protocolo', async () => {
     expect((await op({ op: 'pausar', alias: 'tienda-db' })).ok).toBe(true);
     const e = await errorDe('tienda-db');
     expect(e.clave).toBe('pausada');
     expect(e.message).toContain('santo reanudar tienda-db');
     await agenteFalso((s) => s.end('{"ok":false,"error":"demasiadas","mensaje":"x"}\n'));
-    expect((await errorDe('tienda-db')).clave).toBe('demasiadas');
+    expect((await errorDe('tienda-db')).clave).toBe('protocolo');
+    expect(readFileSync(LIBRERIA, 'utf8')).not.toContain('demasiadas');
+    expect(readFileSync(LIBRERIA.replace(/\.mjs$/, '.d.mts'), 'utf8')).not.toContain('demasiadas');
   });
 
   it('el alias se valida antes de mandarlo: no llega nada al agente y el mensaje no lo repite', async () => {
@@ -154,6 +161,19 @@ describe('libreria Node: secreto', () => {
     expect(e.clave).toBe('sin-agente');
     expect(e.message).toContain(join(dir, 'no-hay.sock'));
     expect(await intentar('tienda-db')).toBeNull();
+  });
+
+  it.skipIf(process.getuid?.() === 0)('socket que existe pero no se puede abrir (falta el grupo): clave sin-permiso, y el mensaje nombra el grupo', async () => {
+    await agenteFalso((s) => s.end('{"ok":true,"valor":"eA=="}\n'));
+    const ruta = process.env.SANTO_SOCKET!;
+    chmodSync(ruta, 0);
+    const e = await errorDe('tienda-db');
+    expect(e.clave).toBe('sin-permiso');
+    expect(e.message).toContain('santo-uso');
+    expect(e.message).toContain(ruta);
+    expect(e.message).toContain('/proc/');
+    expect(await intentar('tienda-db')).toBeNull();
+    expect(readFileSync(LIBRERIA.replace(/\.mjs$/, '.d.mts'), 'utf8')).toContain("'sin-permiso'");
   });
 
   it('respuesta cortada, que no es JSON o con forma rara: clave protocolo y nada de lo recibido en el error', async () => {

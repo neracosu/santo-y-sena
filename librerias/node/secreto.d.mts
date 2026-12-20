@@ -4,11 +4,11 @@
 export type ClaveErrorSecreto =
   | 'alias-invalido'
   | 'sin-agente'
+  | 'sin-permiso'
   | 'tiempo'
   | 'protocolo'
   | 'no-existe'
   | 'pausada'
-  | 'demasiadas'
   | 'no-disponible';
 
 /** Lo unico que lanzan secreto() e intentar(). El mensaje esta en español y nunca lleva el valor de una credencial. */
