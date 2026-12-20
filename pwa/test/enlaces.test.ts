@@ -298,6 +298,30 @@ describe('E: posiblemente filtrada', () => {
     expect(await otra.r.abrir()).toBe('secreto');
   });
 
+  it('si quien recibe suelta su solicitud (recargo la pagina), E la olvida y la siguiente no sale como filtrada', async () => {
+    const { e, s, almacen } = await montar();
+    const { id, enlace } = await e.crear('secreto', {});
+    const uno = new ReceptorDePrueba(s, enlace);
+    await uno.solicitar();
+    await e.sincronizar();
+    expect((await guardadoDe(almacen, id))!.solicitudActiva).not.toBeNull();
+    const soltar = await fetch(`${s.base}/api/enlaces/${id}/solicitud/${uno.testigo}/soltar`, { method: 'POST', body: JSON.stringify({ version: 1, id }) });
+    expect(soltar.status).toBe(204);
+    await e.sincronizar();
+    expect(await visto(e, id)).toMatchObject({ estado: 'abierta', fallos: 0 });
+    expect((await guardadoDe(almacen, id))!.solicitudActiva).toBeNull();
+    // la misma persona vuelve a abrir: reto nuevo, sin aviso
+    const dos = new ReceptorDePrueba(s, enlace);
+    expect(await dos.solicitar()).toBe(201);
+    expect((await e.sincronizar()).nuevas).toEqual([id]);
+    const codigo = await dos.revelar();
+    await e.sincronizar();
+    expect(await visto(e, id)).toMatchObject({ estado: 'pendiente', fallos: 0, solicitud: { lista: true, filtrada: false } });
+    expect((await guardadoDe(almacen, id))!.posiblementeFiltrada).toBe(false);
+    await e.aprobar(id, codigo);
+    expect(await dos.abrir()).toBe('secreto');
+  });
+
   it('si S cambia la solicitud por otra, E no le da reto a la nueva y avisa', async () => {
     const { e, s, almacen } = await montar();
     const { id, enlace } = await e.crear('secreto', {});
@@ -312,6 +336,12 @@ describe('E: posiblemente filtrada', () => {
     const r = await e.sincronizar();
     expect(r.nuevas).toEqual([]);
     expect((await dos.paso()).paso).toBe(0);
+    expect((await visto(e, id)).estado).toBe('filtrada');
+    expect((await guardadoDe(almacen, id))!.posiblementeFiltrada).toBe(true);
+    // con el aviso puesto, que la solicitud desaparezca de S no lo quita: solo la persona lo descarta
+    const soltar = await fetch(`${s.base}/api/enlaces/${id}/solicitud/${dos.testigo}/soltar`, { method: 'POST', body: JSON.stringify({ version: 1, id }) });
+    expect(soltar.status).toBe(204);
+    await e.sincronizar();
     expect((await visto(e, id)).estado).toBe('filtrada');
     expect((await guardadoDe(almacen, id))!.posiblementeFiltrada).toBe(true);
     // al descartar, la proxima solicitud se atiende normal

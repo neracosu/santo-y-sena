@@ -47,6 +47,11 @@ export interface OpcionesReceptor {
   esperaS?: number;
   /** Pausa tras un corte de red, en ms (crece hasta 8 veces). */
   pausaMs?: number;
+  /**
+   * Como se manda el aviso de que la pagina se va (por omision: `navigator.sendBeacon`, y si no hay o no lo
+   * acepta, `fetch` con `keepalive`).
+   */
+  despedir?: (url: string, cuerpo: string) => void;
   /** Tiempo minimo entre dos preguntas por el estado cuando S contesta sin cambio antes de lo pedido, en ms. */
   pausaSondeoMs?: number;
 }
@@ -70,6 +75,8 @@ export class Receptor {
   private readonly pausaSondeoMs: number;
   private corte = new AbortController();
   private vuelta = 0;
+  /** La solicitud abierta en S y todavia sin aprobar: lo que hay que soltar si la pagina se va. */
+  private pendiente: { raiz: string; testigo: string; id: string } | null = null;
 
   constructor(private readonly o: OpcionesReceptor) {
     this.base = o.base ?? '';
@@ -97,15 +104,56 @@ export class Receptor {
     const decir = (p: PasoR): void => {
       if (vuelta === this.vuelta) this.o.alCambiar(p);
     };
+    // si quedo una solicitud propia abierta (un intento cortado a medias), se suelta antes de pedir otra: si no,
+    // la nueva chocaria con ella y quien envia veria un aviso falso de «posiblemente filtrada»
+    const previa = this.pendiente;
+    this.pendiente = null;
+    if (previa) {
+      try {
+        await this.f(this.urlSoltar(previa), { method: 'POST', cache: 'no-store', referrerPolicy: 'no-referrer', body: JSON.stringify(codificarAcuse(previa.id)) });
+      } catch {
+        // sin red: la solicitud vieja queda en S y el intento nuevo lo dira
+      }
+      if (vuelta !== this.vuelta) return { t: 'cargando' };
+    }
     let fin: PasoR;
     try {
-      fin = await this.recorrer(decir);
+      fin = await this.recorrer(decir, vuelta);
     } catch (e) {
       if (!(e instanceof Fin)) throw e;
       fin = e.paso;
     }
+    // en estos finales la solicitud ya no esta abierta en S
+    if (vuelta === this.vuelta && (fin.t === 'rechazado' || fin.t === 'no-disponible' || fin.t === 'abierto')) this.pendiente = null;
     decir(fin);
     return fin;
+  }
+
+  private urlSoltar(p: { raiz: string; testigo: string }): string {
+    return `${this.base}${p.raiz}/solicitud/${p.testigo}/soltar`;
+  }
+
+  /**
+   * La pagina se va (pagehide) sin haber llegado al secreto: corta lo que este en curso y le avisa a S que suelte
+   * la solicitud (14.4), para que al volver a abrir el enlace quien envia no vea un aviso falso de «posiblemente
+   * filtrada». Devuelve true si habia una solicitud que soltar. Con la aprobacion ya recibida no hace nada.
+   */
+  soltar(): boolean {
+    const p = this.pendiente;
+    if (!p) return false;
+    this.pendiente = null;
+    this.detener();
+    const url = this.urlSoltar(p);
+    const cuerpo = JSON.stringify(codificarAcuse(p.id));
+    try {
+      if (this.o.despedir) this.o.despedir(url, cuerpo);
+      else if (!(typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url, cuerpo))) {
+        void this.f(url, { method: 'POST', cache: 'no-store', referrerPolicy: 'no-referrer', keepalive: true, body: cuerpo }).catch(() => undefined);
+      }
+    } catch {
+      // no se pudo avisar: la solicitud caduca sola en S
+    }
+    return true;
   }
 
   private async pedir(ruta: string, metodo: 'GET' | 'POST', cuerpo?: object): Promise<Response> {
@@ -171,7 +219,7 @@ export class Receptor {
     }
   }
 
-  private async recorrer(decir: (p: PasoR) => void): Promise<PasoR> {
+  private async recorrer(decir: (p: PasoR) => void, vuelta: number): Promise<PasoR> {
     // 1. el enlace, estricto. Si no vale, no se pide nada.
     let id: string;
     let fragmento: FragmentoEnlace;
@@ -206,6 +254,7 @@ export class Receptor {
     if (rs.status !== 201) return { t: 'fallo', motivo: 'servidor' };
     const testigo = (await Receptor.json(rs)).solicitud;
     if (typeof testigo !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(testigo)) return { t: 'fallo', motivo: 'servidor' };
+    if (vuelta === this.vuelta) this.pendiente = { raiz, testigo, id };
     decir({ t: 'esperando' });
 
     // 4. el reto de E; solo entonces se revela y se calcula el codigo
@@ -226,6 +275,8 @@ export class Receptor {
 
     // 5. la aprobacion: se verifica y se abre con el nucleo; ante cualquier fallo no se muestra nada
     const p3 = await this.esperarPaso(raiz, testigo, 2);
+    // ya hay aprobacion: desde aqui no se suelta nada (S tampoco lo aceptaria)
+    if (vuelta === this.vuelta) this.pendiente = null;
     let secreto: string;
     try {
       if (p3.paso !== 3) throw new Error('paso');

@@ -1324,6 +1324,7 @@ invitaciones. Repetir la suscripción que ya está da `204` sin escribir nada; l
 | `GET /api/enlaces/<id>/solicitud/<testigo>?paso=<n>&espera=<s>` | — | `200 {version, id, paso, …}` |
 | `POST /api/enlaces/<id>/solicitud/<testigo>/revelacion` | `revelacion` | `204`; antes del reto, `orden`; si no corresponde a `C`, `invalido` |
 | `POST /api/enlaces/<id>/solicitud/<testigo>/acuse` | `acuse` | `204`; antes de la aprobación, `orden` |
+| `POST /api/enlaces/<id>/solicitud/<testigo>/soltar` | `{version, id}` | `204`; ya aprobada o con aviso de «posiblemente filtrada», `orden` |
 
 El registro que recibe R no trae `creada` (§5, paso 6). El estado de la solicitud es: `paso: 0`, esperando el
 reto; `paso: 1` con `n_e` (el `reto` de §6); `paso: 2`, revelada; `paso: 3` con `aprobado, firma, enc, ct` (la
@@ -1342,6 +1343,18 @@ cualquier cosa y gastarle a E los 5 intentos de un enlace ajeno. E DEBE seguir c
 cuenta (§7): un S que miente puede entregarle una que no corresponde, y esa sí cuenta como fallo.
 
 Con el `acuse`, S borra `c`, `nonce` y la entrega (`enc`, `ct`); repetirlo con el mismo testigo da `204`.
+
+**Soltar.** R puede soltar su propia solicitud mientras no esté aprobada: S la cierra (`paso: 9`, motivo
+`cerrada`), la invitación queda `abierta` y no cuenta fallo; repetirlo con un testigo ya cerrado da `204` sin
+cambiar nada. La página de R lo manda cuando se va (se cierra o se recarga) sin haber mostrado el secreto, con
+`navigator.sendBeacon` o `fetch` con `keepalive`, y también antes de empezar otro intento si le quedó una
+solicitud abierta; S no mira el `Content-Type` de ese cuerpo. Así, quien recarga la página no choca con su
+propia solicitud ni le deja a E un aviso falso de «posiblemente filtrada». Si ese aviso ya está puesto (hubo una
+segunda solicitud de verdad), S responde `orden` y no suelta nada: lo quita E con `liberar`. E, cuando ve en el
+estado que una invitación `abierta` ya no tiene la solicitud que él guardaba como activa, la descarta
+(`liberarSolicitud`, §7) sin contar fallo, salvo que él mismo ya tenga puesto el aviso de «posiblemente
+filtrada»: ese solo lo quita la persona. Esto no le da a S nada que no tuviera: S ya podía callarse una segunda
+solicitud; el `n_E` de cada solicitud sigue naciendo después de su `C` y no se reutiliza (§5, paso 2).
 
 ### 14.5 La página
 

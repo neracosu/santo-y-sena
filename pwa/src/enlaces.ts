@@ -440,7 +440,17 @@ export class Emisor {
         continue;
       }
       const s = item.solicitud;
-      if (!s || item.estado === 'aprobada' || gd.aprobadaPara !== null) continue;
+      if (!s) {
+        // S la tiene abierta y sin solicitud: quien recibe solto la suya (cerro o recargo la pagina, 14.4). E olvida
+        // la que tenia, para que la siguiente no salga como «posiblemente filtrada». Con ese aviso ya puesto no se
+        // toca: lo descarta la persona.
+        if (item.estado === 'abierta' && gd.solicitudActiva !== null && gd.aprobadaPara === null && !gd.posiblementeFiltrada) {
+          liberarSolicitud(gd);
+          g.retoEntregado = false;
+        }
+        continue;
+      }
+      if (item.estado === 'aprobada' || gd.aprobadaPara !== null) continue;
       const act = gd.solicitudActiva;
       if (act === null || !iguales(act.compromiso, s.compromiso)) {
         let nE: Bytes;

@@ -523,6 +523,63 @@ describe('enlaces: una solicitud a la vez', () => {
   });
 });
 
+describe('enlaces: R suelta su propia solicitud', () => {
+  const soltar = (s: S, id: string, testigo: string, cuerpoId = id) =>
+    R(s, 'POST', `/api/enlaces/${id}/solicitud/${testigo}/soltar`, { version: 1, id: cuerpoId });
+
+  it('antes de la aprobacion deja la invitacion abierta sin contar fallo, y la siguiente solicitud entra sin aviso', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const uno = await solicitar(s, a.id);
+    const v0 = (await estado(s, a.e)).v;
+    // el testigo de otro, otro id en el cuerpo u otro metodo no sueltan nada
+    expect(await respuesta(await soltar(s, a.id, b64u(new Uint8Array(16).fill(1))))).toEqual(VENCIDA);
+    expect(await codigoDe(await soltar(s, a.id, uno.testigo, b64u(new Uint8Array(16).fill(2))))).toBe('400 invalido');
+    expect((await R(s, 'GET', `/api/enlaces/${a.id}/solicitud/${uno.testigo}/soltar`)).status).toBe(405);
+    expect((await estado(s, a.e)).v).toBe(v0);
+
+    // E, que espera, se entera
+    const espera = estado(s, a.e, `?v=${v0}&espera=20`);
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await soltar(s, a.id, uno.testigo)).status).toBe(204);
+    const tras = await espera;
+    expect(tras.invitaciones[0]).toEqual({ id: a.id, creada: a.inv.registro.creada, vence: a.inv.registro.vence, estado: 'abierta', fallos: 0 });
+    expect((await paso(s, a.id, uno.testigo)).j).toEqual({ version: 1, id: a.id, paso: 9, motivo: 'cerrada' });
+    // repetirlo no cambia nada
+    expect((await soltar(s, a.id, uno.testigo)).status).toBe(204);
+    expect((await estado(s, a.e)).v).toBe(tras.v);
+
+    // la misma persona recarga: su solicitud nueva entra y no hay aviso de filtrada
+    const dos = await solicitar(s, a.id);
+    expect(dos.r.status).toBe(201);
+    expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'pendiente', fallos: 0 });
+    // tambien despues del reto y de la revelacion
+    expect((await reto(s, a.e, a.id)).status).toBe(204);
+    expect((await R(s, 'POST', `/api/enlaces/${a.id}/solicitud/${dos.testigo}/revelacion`, codificarRevelacion(a.id, dos.ap.estado.publica, dos.ap.estado.nR))).status).toBe(204);
+    expect((await soltar(s, a.id, dos.testigo)).status).toBe(204);
+    expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'abierta', fallos: 0 });
+    expect((await R(s, 'GET', `/api/enlaces/${a.id}`)).status).toBe(200);
+  });
+
+  it('ya aprobada no se suelta; con el aviso de filtrada tampoco (quien lo quita es E)', async () => {
+    const s = await levantar();
+    const a = await hastaAprobada(s);
+    expect(await codigoDe(await soltar(s, a.id, a.testigo))).toBe('409 orden');
+    expect((await paso(s, a.id, a.testigo)).j).toMatchObject({ paso: 3 });
+    expect((await R(s, 'POST', `/api/enlaces/${a.id}/solicitud/${a.testigo}/acuse`, codificarAcuse(a.id))).status).toBe(204);
+    // tras el acuse el testigo ya esta cerrado: soltar no cambia nada
+    expect((await soltar(s, a.id, a.testigo)).status).toBe(204);
+    expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'usada' });
+
+    const b = await registrar(s);
+    const uno = await solicitar(s, b.id);
+    expect((await solicitar(s, b.id)).r.status).toBe(409);
+    expect((await estado(s, b.e)).invitaciones[0]!.estado).toBe('posiblemente-filtrada');
+    expect(await codigoDe(await soltar(s, b.id, uno.testigo))).toBe('409 orden');
+    expect((await estado(s, b.e)).invitaciones[0]!.estado).toBe('posiblemente-filtrada');
+  });
+});
+
 describe('enlaces: rechazo y quinto fallo', () => {
   it('el rechazo cuenta, cierra la solicitud y R lo ve; al quinto S borra c y nonce', async () => {
     const s = await levantar();
@@ -577,6 +634,7 @@ describe('enlaces: inexistente es igual que vencida', () => {
         ['GET', `/api/enlaces/${id}/solicitud/${sol.testigo}`],
         ['POST', `/api/enlaces/${id}/solicitud/${sol.testigo}/revelacion`, codificarRevelacion(id, new Uint8Array(32), new Uint8Array(32))],
         ['POST', `/api/enlaces/${id}/solicitud/${sol.testigo}/acuse`, codificarAcuse(id)],
+        ['POST', `/api/enlaces/${id}/solicitud/${sol.testigo}/soltar`, codificarAcuse(id)],
       ];
       for (const [m, ruta, cuerpo] of rutasR) {
         expect(await texto(await R(s, m, ruta, cuerpo)), `${m} ${ruta}`).toBe('404 application/json; charset=utf-8 {"error":"Este enlace ya no está disponible.","codigo":"vencida"}');

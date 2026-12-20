@@ -368,7 +368,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
       }
       return accion === 'solicitud' ? solicitar(req, res, id) : deEmisor(req, res, metodo, ruta, id, accion);
     }
-    if (accion === 'solicitud' && (partes.length === 3 || (partes.length === 4 && (partes[3] === 'revelacion' || partes[3] === 'acuse')))) {
+    if (accion === 'solicitud' && (partes.length === 3 || (partes.length === 4 && ['revelacion', 'acuse', 'soltar'].includes(partes[3]!)))) {
       const testigo = partes[2]!;
       if (partes.length === 3) {
         if (metodo !== 'GET') return noPermitido();
@@ -381,9 +381,13 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
       if (partes[3] === 'revelacion') {
         const m = mensaje(cuerpo, leerRevelacion, id);
         almacen.revelar(id, testigo, b64u(m.publicaR), b64u(m.nR));
-      } else {
+      } else if (partes[3] === 'acuse') {
         mensaje(cuerpo, leerAcuse, id);
         almacen.acusar(id, testigo);
+      } else {
+        // soltar: {version, id}, la misma forma que el acuse. Puede llegar por sendBeacon (text/plain): el tipo no se mira.
+        mensaje(cuerpo, leerAcuse, id);
+        almacen.soltar(id, testigo);
       }
       return responder(res, 204);
     }

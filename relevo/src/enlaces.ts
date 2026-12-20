@@ -535,6 +535,24 @@ export class Enlaces {
     });
   }
 
+  /**
+   * R suelta su propia solicitud (cerro o recargo la pagina) antes de la aprobacion: la invitacion queda abierta
+   * y no cuenta fallo. Ya aprobada, o con el aviso de «posiblemente filtrada» puesto (ese solo lo quita E), es
+   * `orden`. Repetirlo con un testigo ya cerrado no cambia nada.
+   */
+  soltar(id: string, testigo: string): void {
+    const i = this.viva(id);
+    const s = i.solicitud;
+    if (!s || !igual(s.testigo, testigo)) {
+      let cerrada = false;
+      for (const c of i.cerradas) if (igual(c.testigo, testigo)) cerrada = true;
+      if (cerrada) return;
+      throw new ErrorEnlaces('vencida');
+    }
+    if (i.fin || s.entrega || i.filtrada) throw new ErrorEnlaces('orden');
+    this.cambiar(id, (c) => cerrar(c, 'cerrada'));
+  }
+
   /** Acuse de R: solo tras la aprobacion. S borra c, nonce y la entrega. Repetirlo no cambia nada. */
   acusar(id: string, testigo: string): void {
     const i = this.viva(id);

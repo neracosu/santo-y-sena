@@ -206,6 +206,67 @@ describe('R: recorrido feliz', () => {
   });
 });
 
+describe('R: suelta su solicitud al irse', () => {
+  const estadoEnS = async (s: S, e: Emisor, id: string): Promise<string> => {
+    await e.sincronizar();
+    return (await e.enlace(id))!.estado;
+  };
+
+  it('al dejar la pagina antes de ver el secreto, suelta la solicitud: quien envia no ve un aviso falso', async () => {
+    const { s, e } = await montar();
+    const { id, enlace } = await e.crear('secreto', {});
+    const x = receptor(s, enlace);
+    void x.r.abrir();
+    await hasta(() => x.ultimo()?.t === 'esperando');
+    await e.sincronizar();
+    await x.codigo();
+    expect(await estadoEnS(s, e, id)).toBe('pendiente');
+    // pagehide
+    expect(x.r.soltar()).toBe(true);
+    const ultima = x.pedidos[x.pedidos.length - 1]!;
+    expect(ultima.metodo).toBe('POST');
+    expect(ultima.url).toMatch(/\/solicitud\/[A-Za-z0-9_-]{22}\/soltar$/);
+    expect(JSON.parse(ultima.cuerpo)).toEqual({ version: 1, id });
+    await dormir(300);
+    expect(await estadoEnS(s, e, id)).toBe('abierta');
+    expect((await e.enlace(id))!.fallos).toBe(0);
+    // la pagina que se fue no muestra nada mas, y no vuelve a soltar
+    expect(x.ultimo()?.t).toBe('codigo');
+    expect(x.r.soltar()).toBe(false);
+    // la misma persona abre de nuevo (recarga): entra limpia y termina
+    const y = receptor(s, enlace);
+    const fin = y.r.abrir();
+    await hasta(() => y.ultimo()?.t === 'esperando');
+    await e.sincronizar();
+    const codigo = await y.codigo();
+    await e.sincronizar();
+    expect((await e.enlace(id))!.solicitud).toMatchObject({ filtrada: false, lista: true });
+    await e.aprobar(id, codigo);
+    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true });
+    // con el secreto a la vista ya no hay nada que soltar
+    const antes = y.pedidos.length;
+    expect(y.r.soltar()).toBe(false);
+    expect(y.pedidos.length).toBe(antes);
+  });
+
+  it('volver a intentar con una solicitud abierta la suelta primero: no choca con la suya', async () => {
+    const { s, e } = await montar();
+    const { id, enlace } = await e.crear('secreto', {});
+    const x = receptor(s, enlace);
+    void x.r.abrir();
+    await hasta(() => x.ultimo()?.t === 'esperando');
+    const fin = x.r.abrir();
+    await hasta(() => x.pasos.filter((p) => p.t === 'esperando').length === 2);
+    expect(x.pasos.some((p) => p.t === 'ocupado')).toBe(false);
+    await e.sincronizar();
+    const codigo = await x.codigo();
+    await e.sincronizar();
+    expect((await e.enlace(id))!.solicitud).toMatchObject({ filtrada: false });
+    await e.aprobar(id, codigo);
+    expect(await fin).toEqual({ t: 'abierto', secreto: 'secreto', borrado: true });
+  });
+});
+
 describe('R: no sondea sin pausa', () => {
   it('si S contesta la espera larga de inmediato y sin cambio, R deja una pausa minima entre preguntas', async () => {
     const { s, e } = await montar();

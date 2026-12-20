@@ -25,3 +25,17 @@ const receptor = new Receptor({
 });
 
 void receptor.abrir();
+
+// Si la pagina se va (se cierra, se recarga o se navega a otra) antes de mostrar el secreto, suelta su solicitud:
+// asi, al volver a abrir el enlace, quien envia no ve un aviso falso de «alguien mas lo abrio».
+let soltada = false;
+window.addEventListener('pagehide', () => {
+  if (receptor.soltar()) soltada = true;
+});
+// Si el navegador la devuelve tal cual (boton «atras»), empieza de nuevo: la solicitud de antes ya no existe.
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted && soltada) {
+    soltada = false;
+    void receptor.abrir();
+  }
+});
