@@ -37,7 +37,10 @@ const TIPOS: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-export function servirEstatico(dirPwa: string, rutaCruda: string, res: ServerResponse, soloCabeza: boolean, csp: string = CSP): void {
+/** `cache` es el cache-control de lo servido: la app revalida (`no-cache`); la pagina de un enlace no se guarda (`no-store`). */
+export function servirEstatico(
+  dirPwa: string, rutaCruda: string, res: ServerResponse, soloCabeza: boolean, csp: string = CSP, cache: 'no-cache' | 'no-store' = 'no-cache',
+): void {
   const noEncontrado = () => {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
     res.end('No encontrado');
@@ -71,7 +74,7 @@ export function servirEstatico(dirPwa: string, rutaCruda: string, res: ServerRes
   res.writeHead(200, {
     'content-type': TIPOS[extname(archivo)] ?? 'application/octet-stream',
     'content-security-policy': csp,
-    'cache-control': 'no-cache',
+    'cache-control': cache,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
     // la app solo existe por https; lo dice ella misma, no solo quien la publica

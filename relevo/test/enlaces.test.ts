@@ -1,0 +1,846 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { b64u, firmaNueva, firmar } from '@santo-y-sena/nucleo/primitivas';
+import {
+  abrir, aprobar, codificarAcuse, codificarAprobacion, codificarRechazo, codificarRegistro, codificarReto, codificarRevelacion,
+  codificarSolicitud, codigoReceptor, crearInvitacion, formatearEnlace, iniciarApertura, leerAprobacion, leerEnlace,
+  leerRegistroServido, leerReto, recibirSolicitud, type CableRegistro,
+} from '@santo-y-sena/nucleo/enlaces';
+import { Enlaces } from '../src/enlaces.js';
+import { CARGA_PUSH_ENLACE } from '../src/push.js';
+import { navegadorDe, type TopesEnlaces } from '../src/rutas-enlaces.js';
+import { crearRelevo } from '../src/servidor.js';
+import { bytesFirmados, enc } from './ayuda.js';
+
+const T0 = 1_800_000_000_000;
+const UA_ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const SUB = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'p', auth: 'a' } };
+
+let cierres: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const c of cierres) await c();
+  cierres = [];
+  vi.restoreAllMocks();
+});
+
+interface S { base: string; reloj: { t: number }; archivo: string; dir: string; dirPwa: string; pushes: Array<{ sub: unknown; carga: string }>; cerrar(): Promise<void> }
+
+async function levantar(extra: { reloj?: { t: number }; dir?: string; topes?: Partial<TopesEnlaces>; fallo?: number; sinPagina?: boolean; sinEnlaces?: boolean } = {}): Promise<S> {
+  const dir = extra.dir ?? mkdtempSync(join(tmpdir(), 'en-'));
+  const dirPwa = join(dir, 'dist');
+  if (!existsSync(dirPwa)) {
+    mkdirSync(dirPwa);
+    writeFileSync(join(dirPwa, 'index.html'), '<html></html>');
+    if (!extra.sinPagina) writeFileSync(join(dirPwa, 'recibir.html'), '<html>recibir</html>');
+  }
+  const archivo = join(dir, 'enlaces.json');
+  const reloj = extra.reloj ?? { t: T0 };
+  const pushes: Array<{ sub: unknown; carga: string }> = [];
+  let r!: ReturnType<typeof crearRelevo>;
+  let puerto = 0;
+  for (let intento = 0; ; intento++) {
+    puerto = 20000 + Math.floor(Math.random() * 20000);
+    r = crearRelevo({
+      datos: join(dir, 'b.json'),
+      puerto,
+      dirPwa,
+      reloj: () => reloj.t,
+      ...(extra.sinEnlaces ? {} : { enlaces: archivo }),
+      ...(extra.topes ? { topesEnlaces: extra.topes } : {}),
+      push: async (sub, carga) => {
+        pushes.push({ sub, carga });
+        if (extra.fallo) throw Object.assign(new Error('x'), { statusCode: extra.fallo });
+      },
+    });
+    try {
+      await r.escuchar();
+      break;
+    } catch (e) {
+      if (intento >= 5 || (e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+    }
+  }
+  let cerrado = false;
+  const cerrar = async () => {
+    if (cerrado) return;
+    cerrado = true;
+    await r.cerrar();
+  };
+  cierres.push(cerrar);
+  return { base: `http://127.0.0.1:${puerto}`, reloj, archivo, dir, dirPwa, pushes, cerrar };
+}
+
+interface Emisor { publica: Uint8Array; privada: Uint8Array; ik: string }
+function emisorNuevo(): Emisor {
+  const k = firmaNueva();
+  return { ...k, ik: b64u(k.publica) };
+}
+
+let cuenta = 0;
+function firmaDe(e: Emisor, metodo: string, ruta: string, ts: number, texto: string): string {
+  return `${ts}.${b64u(firmar(e.privada, bytesFirmados(metodo, ruta, ts, enc.encode(texto))))}`;
+}
+/** Peticion de E firmada con su IK_E. */
+async function E(s: S, e: Emisor, metodo: string, ruta: string, cuerpo?: unknown, o: { ts?: number; query?: string; cabeceras?: Record<string, string> } = {}): Promise<Response> {
+  const texto = cuerpo === undefined ? '' : JSON.stringify(cuerpo);
+  const ts = o.ts ?? s.reloj.t + ++cuenta;
+  return fetch(`${s.base}${ruta}${o.query ?? ''}`, {
+    method: metodo,
+    ...(cuerpo === undefined ? {} : { body: texto }),
+    headers: { 'x-santo-firma': firmaDe(e, metodo, ruta, ts, texto), ...o.cabeceras },
+  });
+}
+/** Peticion de R: sin firma. */
+async function R(s: S, metodo: string, ruta: string, cuerpo?: unknown, cabeceras: Record<string, string> = {}): Promise<Response> {
+  return fetch(`${s.base}${ruta}`, { method: metodo, ...(cuerpo === undefined ? {} : { body: JSON.stringify(cuerpo) }), headers: cabeceras });
+}
+
+interface Item { id: string; creada: number; vence: number; estado: string; fallos: number; solicitud?: { compromiso: string; desde: number; navegador: string; pk_r?: string; n_r?: string } }
+async function estado(s: S, e: Emisor, query = ''): Promise<{ v: number; invitaciones: Item[] }> {
+  const r = await E(s, e, 'GET', `/api/enlaces/emisor/${e.ik}`, undefined, { query });
+  expect(r.status).toBe(200);
+  return (await r.json()) as { v: number; invitaciones: Item[] };
+}
+
+async function registrar(s: S, e: Emisor = emisorNuevo(), secreto = 'la clave del wifi', vigenciaMs?: number, cabeceras: Record<string, string> = {}) {
+  const inv = crearInvitacion(secreto, e, s.reloj.t, vigenciaMs);
+  const r = await E(s, e, 'POST', '/api/enlaces', codificarRegistro(inv.registro), { cabeceras });
+  return { e, inv, id: inv.registro.id, r };
+}
+
+async function solicitar(s: S, id: string, cabeceras: Record<string, string> = {}) {
+  const ap = await iniciarApertura();
+  const r = await R(s, 'POST', `/api/enlaces/${id}/solicitud`, codificarSolicitud(id, ap.compromiso), cabeceras);
+  const j = (await r.json()) as { solicitud?: string; codigo?: string };
+  return { r, ap, testigo: j.solicitud ?? '', j };
+}
+
+async function paso(s: S, id: string, testigo: string, query = ''): Promise<{ status: number; j: Record<string, unknown> }> {
+  const r = await R(s, 'GET', `/api/enlaces/${id}/solicitud/${testigo}${query}`);
+  return { status: r.status, j: (await r.json()) as Record<string, unknown> };
+}
+
+const nE = () => new Uint8Array(32).fill(5);
+const reto = (s: S, e: Emisor, id: string, n: Uint8Array = nE()) => E(s, e, 'POST', `/api/enlaces/${id}/reto`, codificarReto(id, n));
+const rechazo = (s: S, e: Emisor, id: string, m: 'codigo' | 'rechazado-por-emisor' = 'codigo') =>
+  E(s, e, 'POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, m));
+const ENTREGA = { version: 1 as const, aprobado: new Uint8Array(137).fill(1), firma: new Uint8Array(64).fill(2), enc: new Uint8Array(32).fill(3), ct: new Uint8Array(48).fill(4) };
+
+/** Lleva una invitacion hasta `aprobada` con datos de relleno (sin criptografia real). */
+async function hastaAprobada(s: S) {
+  const a = await registrar(s);
+  const sol = await solicitar(s, a.id);
+  expect((await reto(s, a.e, a.id)).status).toBe(204);
+  expect((await R(s, 'POST', `/api/enlaces/${a.id}/solicitud/${sol.testigo}/revelacion`, codificarRevelacion(a.id, sol.ap.estado.publica, sol.ap.estado.nR))).status).toBe(204);
+  expect((await E(s, a.e, 'POST', `/api/enlaces/${a.id}/aprobacion`, codificarAprobacion(a.id, ENTREGA))).status).toBe(204);
+  return { ...a, ...sol };
+}
+
+const VENCIDA = { status: 404, j: { error: 'Este enlace ya no está disponible.', codigo: 'vencida' } };
+async function respuesta(r: Response): Promise<{ status: number; j: unknown }> {
+  return { status: r.status, j: await r.json() };
+}
+const codigoDe = async (r: Response): Promise<string> => `${r.status} ${((await r.json()) as { codigo?: string }).codigo}`;
+
+describe('enlaces: recorrido completo', () => {
+  it('E crea, R abre con el codigo, y tras el acuse S ya no tiene c', async () => {
+    const s = await levantar();
+    const e = emisorNuevo();
+    const secreto = 'la clave del wifi es Ñandú-42';
+    // E crea y sube el registro
+    const { registro, fragmento, guardado } = crearInvitacion(secreto, e, s.reloj.t);
+    expect((await E(s, e, 'POST', '/api/enlaces', codificarRegistro(registro))).status).toBe(201);
+    const enlace = formatearEnlace('https://app.example', registro.id, fragmento);
+    let est = await estado(s, e);
+    expect(est.invitaciones).toEqual([{ id: registro.id, creada: registro.creada, vence: registro.vence, estado: 'abierta', fallos: 0 }]);
+    expect(readFileSync(s.archivo, 'utf8')).toContain(b64u(registro.cifrado));
+
+    // R abre el enlace y pide el registro
+    const leido = leerEnlace(enlace);
+    const rr = await R(s, 'GET', `/api/enlaces/${leido.id}`);
+    expect(rr.status).toBe(200);
+    const crudo = (await rr.json()) as Record<string, unknown>;
+    expect(Object.keys(crudo).sort()).toEqual(['c', 'id', 'ik_e', 'nonce', 'vence', 'version']);
+    const registroR = leerRegistroServido(crudo);
+
+    // paso 1: compromiso
+    const ap = await iniciarApertura();
+    const rs = await R(s, 'POST', `/api/enlaces/${leido.id}/solicitud`, codificarSolicitud(leido.id, ap.compromiso), { 'user-agent': UA_ANDROID });
+    expect(rs.status).toBe(201);
+    const { solicitud: testigo } = (await rs.json()) as { solicitud: string };
+    expect(testigo).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect((await paso(s, leido.id, testigo)).j).toEqual({ version: 1, id: leido.id, paso: 0 });
+
+    // paso 2: E ve la solicitud y manda el reto
+    est = await estado(s, e);
+    expect(est.invitaciones[0]!.estado).toBe('pendiente');
+    expect(est.invitaciones[0]!.solicitud).toEqual({ compromiso: b64u(ap.compromiso), desde: Math.floor(s.reloj.t / 1000), navegador: 'Chrome en Android' });
+    const n = recibirSolicitud(guardado, ap.compromiso, s.reloj.t);
+    expect((await reto(s, e, registro.id, n)).status).toBe(204);
+
+    // paso 3: R recibe el reto y revela
+    const p1 = await paso(s, leido.id, testigo);
+    expect(p1.j.paso).toBe(1);
+    const nRecibido = leerReto(p1.j).nE;
+    expect((await R(s, 'POST', `/api/enlaces/${leido.id}/solicitud/${testigo}/revelacion`, codificarRevelacion(leido.id, ap.estado.publica, ap.estado.nR))).status).toBe(204);
+    expect((await paso(s, leido.id, testigo)).j).toEqual({ version: 1, id: leido.id, paso: 2 });
+    const codigo = codigoReceptor(registroR, leido.fragmento, ap.estado, nRecibido);
+
+    // pasos 4 y 5: E recibe la revelacion, teclea el codigo dictado y aprueba
+    est = await estado(s, e);
+    const sol = est.invitaciones[0]!.solicitud!;
+    expect(sol.pk_r).toBe(b64u(ap.estado.publica));
+    expect(sol.n_r).toBe(b64u(ap.estado.nR));
+    const entrega = await aprobar({ emisor: e, guardado, registro, publicaR: ap.estado.publica, nR: ap.estado.nR, codigoEscrito: codigo, ahora: s.reloj.t });
+    expect((await E(s, e, 'POST', `/api/enlaces/${registro.id}/aprobacion`, codificarAprobacion(registro.id, entrega))).status).toBe(204);
+    expect((await estado(s, e)).invitaciones[0]!.estado).toBe('aprobada');
+
+    // paso 6: R verifica, abre y acusa
+    const p3 = await paso(s, leido.id, testigo);
+    expect(p3.j.paso).toBe(3);
+    const abierto = await abrir({ registro: registroR, fragmento: leido.fragmento, estado: ap.estado, entrega: leerAprobacion(p3.j).entrega, ahora: s.reloj.t });
+    expect(abierto).toBe(secreto);
+    expect((await R(s, 'GET', `/api/enlaces/${leido.id}`)).status).toBe(200); // hasta el acuse R puede reintentar
+    expect((await R(s, 'POST', `/api/enlaces/${leido.id}/solicitud/${testigo}/acuse`, codificarAcuse(leido.id))).status).toBe(204);
+
+    // S ya no tiene c ni nonce (ni en memoria ni en disco) y E lo ve como usada
+    expect(await respuesta(await R(s, 'GET', `/api/enlaces/${leido.id}`))).toEqual(VENCIDA);
+    const disco = readFileSync(s.archivo, 'utf8');
+    expect(disco).not.toContain(b64u(registro.cifrado));
+    expect(disco).not.toContain(b64u(registro.nonce));
+    expect(disco).not.toContain(b64u(entrega.ct));
+    est = await estado(s, e);
+    expect(est.invitaciones).toEqual([{ id: registro.id, creada: registro.creada, vence: registro.vence, estado: 'usada', fallos: 0 }]);
+    // repetir el acuse no rompe nada; el testigo ya no sirve para lo demas
+    expect((await R(s, 'POST', `/api/enlaces/${leido.id}/solicitud/${testigo}/acuse`, codificarAcuse(leido.id))).status).toBe(204);
+    expect((await paso(s, leido.id, testigo)).j).toEqual({ version: 1, id: leido.id, paso: 9, motivo: 'cerrada' });
+    expect((await solicitar(s, leido.id)).r.status).toBe(404);
+  });
+});
+
+describe('enlaces: registro y firma de E', () => {
+  it('201, repetido 409, y lo mal formado 400', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    expect(a.r.status).toBe(201);
+    expect(await a.r.json()).toEqual({});
+    expect(statSync(s.archivo).mode & 0o777).toBe(0o600);
+    expect(await codigoDe(await E(s, a.e, 'POST', '/api/enlaces', codificarRegistro(a.inv.registro)))).toBe('409 existe');
+    // el mismo id con otra llave tampoco entra
+    const otro = emisorNuevo();
+    expect(await codigoDe(await E(s, otro, 'POST', '/api/enlaces', { ...codificarRegistro(a.inv.registro), ik_e: otro.ik }))).toBe('409 existe');
+
+    const e = emisorNuevo();
+    const bueno = (): CableRegistro => codificarRegistro(crearInvitacion('x', e, s.reloj.t).registro);
+    const ahora = Math.floor(s.reloj.t / 1000);
+    const malos: unknown[] = [
+      { ...bueno(), version: 2 },
+      { ...bueno(), nonce: 'AAAA' },
+      { ...bueno(), vence: ahora + 7 * 86400 + 1 }, // mas de 7 dias
+      { ...bueno(), creada: ahora - 100, vence: ahora - 1 }, // ya vencida
+      { ...bueno(), creada: ahora + 3600, vence: ahora + 7200 }, // creada en el futuro
+      { ...bueno(), vence: ahora }, // vence == creada
+      [bueno()],
+      'hola',
+    ];
+    for (const m of malos) expect(await codigoDe(await E(s, e, 'POST', '/api/enlaces', m))).toBe('400 invalido');
+    const r = await fetch(`${s.base}/api/enlaces`, { method: 'POST', body: '{no es json', headers: { 'x-santo-firma': firmaDe(e, 'POST', '/api/enlaces', s.reloj.t, '{no es json') } });
+    expect(await codigoDe(r)).toBe('400 invalido');
+    expect((await estado(s, e)).invitaciones).toEqual([]);
+  });
+
+  it('firma: ausente, de otra llave, fuera de ventana y repetida dan 401', async () => {
+    const s = await levantar();
+    const e = emisorNuevo();
+    const inv = crearInvitacion('x', e, s.reloj.t);
+    const cuerpo = codificarRegistro(inv.registro);
+    expect(await codigoDe(await R(s, 'POST', '/api/enlaces', cuerpo))).toBe('401 firma');
+    expect(await codigoDe(await E(s, emisorNuevo(), 'POST', '/api/enlaces', cuerpo))).toBe('401 firma');
+    expect(await codigoDe(await E(s, e, 'POST', '/api/enlaces', cuerpo, { ts: s.reloj.t - 120_001 }))).toBe('401 firma');
+    expect(await codigoDe(await E(s, e, 'POST', '/api/enlaces', cuerpo, { ts: s.reloj.t + 120_001 }))).toBe('401 firma');
+    expect((await E(s, e, 'POST', '/api/enlaces', cuerpo, { ts: s.reloj.t - 119_000 })).status).toBe(201);
+    const id = inv.registro.id;
+
+    // las rutas con id se verifican con el ik_e guardado
+    const ajeno = emisorNuevo();
+    expect(await codigoDe(await E(s, ajeno, 'POST', `/api/enlaces/${id}/liberar`, { version: 1, id }))).toBe('401 firma');
+    expect(await codigoDe(await E(s, ajeno, 'DELETE', `/api/enlaces/${id}`))).toBe('401 firma');
+    expect(await codigoDe(await R(s, 'POST', `/api/enlaces/${id}/reto`, codificarReto(id, nE())))).toBe('401 firma');
+    expect(await codigoDe(await E(s, ajeno, 'GET', `/api/enlaces/emisor/${e.ik}`))).toBe('401 firma');
+    expect(await codigoDe(await R(s, 'GET', `/api/enlaces/emisor/${e.ik}`))).toBe('401 firma');
+    // firmada para otra ruta o con otro cuerpo
+    const ts = s.reloj.t + 5000;
+    const texto = JSON.stringify({ version: 1, id });
+    const r1 = await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto, headers: { 'x-santo-firma': firmaDe(e, 'POST', `/api/enlaces/${id}/rechazo`, ts, texto) } });
+    expect(await codigoDe(r1)).toBe('401 firma');
+    const r2 = await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto + ' ', headers: { 'x-santo-firma': firmaDe(e, 'POST', `/api/enlaces/${id}/liberar`, ts, texto) } });
+    expect(await codigoDe(r2)).toBe('401 firma');
+
+    // la misma firma sirve una sola vez
+    const cab = { 'x-santo-firma': firmaDe(e, 'POST', `/api/enlaces/${id}/liberar`, ts, texto) };
+    expect((await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto, headers: cab })).status).toBe(204);
+    expect(await codigoDe(await fetch(`${s.base}/api/enlaces/${id}/liberar`, { method: 'POST', body: texto, headers: cab }))).toBe('401 firma');
+    const g = { 'x-santo-firma': firmaDe(e, 'GET', `/api/enlaces/emisor/${e.ik}`, ts, '') };
+    expect((await fetch(`${s.base}/api/enlaces/emisor/${e.ik}`, { headers: g })).status).toBe(200);
+    expect(await codigoDe(await fetch(`${s.base}/api/enlaces/emisor/${e.ik}`, { headers: g }))).toBe('401 firma');
+  });
+
+  it('cuerpo demasiado grande da 413 y un secreto de 64 KiB entra', async () => {
+    const s = await levantar();
+    const e = emisorNuevo();
+    const r = await E(s, e, 'POST', '/api/enlaces', { version: 1, relleno: 'a'.repeat(120_000) });
+    expect(await codigoDe(r)).toBe('413 grande');
+    expect((await registrar(s, e, 'a'.repeat(65536))).r.status).toBe(201);
+    const id = 'A'.repeat(22);
+    expect(await codigoDe(await R(s, 'POST', `/api/enlaces/${id}/solicitud`, { version: 1, id, relleno: 'a'.repeat(5000) }))).toBe('413 grande');
+  });
+
+  it('cada emisor ve solo lo suyo; ik_e mal formado da 400', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const b = await registrar(s);
+    s.reloj.t += 1000;
+    const a2 = await registrar(s, a.e);
+    expect((await estado(s, a.e)).invitaciones.map((i) => i.id)).toEqual([a.id, a2.id]);
+    expect((await estado(s, b.e)).invitaciones.map((i) => i.id)).toEqual([b.id]);
+    const sin = await estado(s, emisorNuevo());
+    expect(sin).toEqual({ version: 1, v: 0, invitaciones: [] });
+    expect(await codigoDe(await E(s, a.e, 'GET', '/api/enlaces/emisor/corto'))).toBe('400 invalido');
+  });
+
+  it('E cancela: S borra todo', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const sol = await solicitar(s, a.id);
+    const v = (await estado(s, a.e)).v;
+    expect((await E(s, a.e, 'DELETE', `/api/enlaces/${a.id}`)).status).toBe(204);
+    expect(readFileSync(s.archivo, 'utf8')).not.toContain(a.id);
+    const est = await estado(s, a.e);
+    expect(est.invitaciones).toEqual([]);
+    expect(est.v).not.toBe(v);
+    expect(await respuesta(await R(s, 'GET', `/api/enlaces/${a.id}`))).toEqual(VENCIDA);
+    expect(await paso(s, a.id, sol.testigo)).toEqual(VENCIDA);
+    expect(await respuesta(await E(s, a.e, 'DELETE', `/api/enlaces/${a.id}`))).toEqual(VENCIDA);
+  });
+});
+
+describe('enlaces: orden de los pasos', () => {
+  it('un mensaje fuera de orden da 409 orden y no cambia nada', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const id = a.id;
+    const revelar = (t: string, pk = new Uint8Array(32).fill(8)) =>
+      R(s, 'POST', `/api/enlaces/${id}/solicitud/${t}/revelacion`, codificarRevelacion(id, pk, new Uint8Array(32).fill(9)));
+    const aprobarRelleno = (ent = ENTREGA) => E(s, a.e, 'POST', `/api/enlaces/${id}/aprobacion`, codificarAprobacion(id, ent));
+    const acusar = (t: string) => R(s, 'POST', `/api/enlaces/${id}/solicitud/${t}/acuse`, codificarAcuse(id));
+
+    // sin solicitud
+    expect(await codigoDe(await reto(s, a.e, id))).toBe('409 orden');
+    expect(await codigoDe(await aprobarRelleno())).toBe('409 orden');
+    expect(await codigoDe(await rechazo(s, a.e, id))).toBe('409 orden');
+    expect((await E(s, a.e, 'POST', `/api/enlaces/${id}/liberar`, { version: 1, id })).status).toBe(204);
+    expect((await estado(s, a.e)).invitaciones[0]!.fallos).toBe(0);
+
+    const { testigo } = await solicitar(s, id);
+    // antes del reto
+    expect(await codigoDe(await revelar(testigo))).toBe('409 orden');
+    expect(await codigoDe(await aprobarRelleno())).toBe('409 orden');
+    expect(await codigoDe(await acusar(testigo))).toBe('409 orden');
+    // el reto se puede repetir igual, no cambiar
+    expect((await reto(s, a.e, id)).status).toBe(204);
+    expect((await reto(s, a.e, id)).status).toBe(204);
+    expect(await codigoDe(await reto(s, a.e, id, new Uint8Array(32).fill(6)))).toBe('409 orden');
+    expect((await paso(s, id, testigo)).j).toEqual({ version: 1, id, paso: 1, n_e: b64u(nE()) });
+    // antes de la revelacion
+    expect(await codigoDe(await aprobarRelleno())).toBe('409 orden');
+    expect(await codigoDe(await acusar(testigo))).toBe('409 orden');
+    // la revelacion se puede repetir igual, no cambiar
+    expect((await revelar(testigo)).status).toBe(204);
+    expect((await revelar(testigo)).status).toBe(204);
+    expect(await codigoDe(await revelar(testigo, new Uint8Array(32).fill(7)))).toBe('409 orden');
+    expect(await codigoDe(await acusar(testigo))).toBe('409 orden');
+    // la aprobacion igual
+    expect((await aprobarRelleno()).status).toBe(204);
+    expect((await aprobarRelleno()).status).toBe(204);
+    expect(await codigoDe(await aprobarRelleno({ ...ENTREGA, ct: new Uint8Array(48).fill(9) }))).toBe('409 orden');
+    // ya aprobada: ni reto, ni rechazo, ni liberar, ni otra solicitud
+    expect(await codigoDe(await reto(s, a.e, id))).toBe('409 orden');
+    expect(await codigoDe(await rechazo(s, a.e, id))).toBe('409 orden');
+    expect(await codigoDe(await E(s, a.e, 'POST', `/api/enlaces/${id}/liberar`, { version: 1, id }))).toBe('409 orden');
+    expect((await solicitar(s, id)).r.status).toBe(404);
+    const p = await paso(s, id, testigo);
+    expect(p.j).toEqual({ ...codificarAprobacion(id, ENTREGA), paso: 3 });
+    expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'aprobada', fallos: 0 });
+  });
+
+  it('el id del cuerpo debe ser el de la ruta, y el testigo el de la solicitud', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const b = await registrar(s);
+    expect(await codigoDe(await R(s, 'POST', `/api/enlaces/${a.id}/solicitud`, codificarSolicitud(b.id, new Uint8Array(32))))).toBe('400 invalido');
+    expect(await codigoDe(await R(s, 'POST', `/api/enlaces/${a.id}/solicitud`, { version: 1, id: a.id }))).toBe('400 invalido');
+    const { testigo } = await solicitar(s, a.id);
+    expect(await codigoDe(await E(s, a.e, 'POST', `/api/enlaces/${a.id}/reto`, codificarReto(b.id, nE())))).toBe('400 invalido');
+    expect(await codigoDe(await E(s, a.e, 'POST', `/api/enlaces/${a.id}/reto`, { version: 1, id: a.id, n_e: 'AA' }))).toBe('400 invalido');
+    expect(await codigoDe(await E(s, a.e, 'POST', `/api/enlaces/${a.id}/rechazo`, { version: 1, id: a.id, motivo: 'otro' }))).toBe('400 invalido');
+    expect((await reto(s, a.e, a.id)).status).toBe(204);
+    const otroTestigo = b64u(new Uint8Array(16).fill(1));
+    expect(await paso(s, a.id, otroTestigo)).toEqual(VENCIDA);
+    expect(await respuesta(await R(s, 'POST', `/api/enlaces/${a.id}/solicitud/${otroTestigo}/revelacion`, codificarRevelacion(a.id, new Uint8Array(32), new Uint8Array(32))))).toEqual(VENCIDA);
+    // el testigo de una invitacion no sirve en otra
+    expect(await paso(s, b.id, testigo)).toEqual(VENCIDA);
+    expect((await paso(s, a.id, testigo)).j.paso).toBe(1);
+  });
+
+  it('rutas y metodos que no existen', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    expect((await R(s, 'GET', '/api/enlaces')).status).toBe(405);
+    expect((await R(s, 'PUT', `/api/enlaces/${a.id}`, {})).status).toBe(405);
+    expect((await R(s, 'GET', `/api/enlaces/${a.id}/reto`)).status).toBe(405);
+    expect((await R(s, 'GET', `/api/enlaces/${a.id}/otra`)).status).toBe(404);
+    // un id con otra forma se trata como uno que no existe
+    expect(await respuesta(await R(s, 'GET', '/api/enlaces/corto'))).toEqual(VENCIDA);
+    const sin = await levantar({ sinEnlaces: true });
+    expect((await R(sin, 'GET', `/api/enlaces/${a.id}`)).status).toBe(404);
+    expect((await fetch(`${sin.base}/i/${a.id}`)).status).toBe(404);
+  });
+});
+
+describe('enlaces: una solicitud a la vez', () => {
+  it('la segunda da 409 ocupada y E la ve como posiblemente filtrada; liberar la descarta sin contar fallo', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const uno = await solicitar(s, a.id);
+    expect(uno.r.status).toBe(201);
+    const v0 = (await estado(s, a.e)).v;
+    const dos = await solicitar(s, a.id);
+    expect(dos.r.status).toBe(409);
+    expect(dos.j.codigo).toBe('ocupada');
+    let est = await estado(s, a.e);
+    expect(est.v).toBeGreaterThan(v0);
+    expect(est.invitaciones[0]).toMatchObject({ estado: 'posiblemente-filtrada', fallos: 0, solicitud: { compromiso: b64u(uno.ap.compromiso) } });
+    // otra mas no cambia nada (ni la version)
+    expect((await solicitar(s, a.id)).r.status).toBe(409);
+    expect((await estado(s, a.e)).v).toBe(est.v);
+
+    expect((await E(s, a.e, 'POST', `/api/enlaces/${a.id}/liberar`, { version: 1, id: a.id })).status).toBe(204);
+    est = await estado(s, a.e);
+    expect(est.invitaciones[0]).toEqual({ id: a.id, creada: a.inv.registro.creada, vence: a.inv.registro.vence, estado: 'abierta', fallos: 0 });
+    // el testigo descartado ve el cierre y ya no sirve
+    expect((await paso(s, a.id, uno.testigo)).j).toEqual({ version: 1, id: a.id, paso: 9, motivo: 'cerrada' });
+    expect(await respuesta(await R(s, 'POST', `/api/enlaces/${a.id}/solicitud/${uno.testigo}/revelacion`, codificarRevelacion(a.id, uno.ap.estado.publica, uno.ap.estado.nR)))).toEqual(VENCIDA);
+    const tres = await solicitar(s, a.id);
+    expect(tres.r.status).toBe(201);
+    expect(tres.testigo).not.toBe(uno.testigo);
+    expect((await estado(s, a.e)).invitaciones[0]!.estado).toBe('pendiente');
+  });
+
+  it('una solicitud de 24 h caduca sin contar fallo y la siguiente la reemplaza', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const uno = await solicitar(s, a.id);
+    s.reloj.t += 24 * 3600e3 - 1;
+    expect((await solicitar(s, a.id, { 'x-forwarded-for': '10.0.0.2' })).r.status).toBe(409);
+    expect((await E(s, a.e, 'POST', `/api/enlaces/${a.id}/liberar`, { version: 1, id: a.id })).status).toBe(204);
+    const dos = await solicitar(s, a.id, { 'x-forwarded-for': '10.0.0.3' });
+    expect(dos.r.status).toBe(201);
+    s.reloj.t += 24 * 3600e3;
+    const tres = await solicitar(s, a.id, { 'x-forwarded-for': '10.0.0.4' });
+    expect(tres.r.status).toBe(201);
+    expect((await paso(s, a.id, dos.testigo)).j).toMatchObject({ paso: 9, motivo: 'cerrada' });
+    expect((await paso(s, a.id, uno.testigo)).j).toMatchObject({ paso: 9, motivo: 'cerrada' });
+    expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'pendiente', fallos: 0 });
+  });
+
+  it('con el aviso de filtrada la solicitud abierta puede terminar (E ya verifico el codigo)', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const uno = await solicitar(s, a.id);
+    expect((await reto(s, a.e, a.id)).status).toBe(204);
+    expect((await solicitar(s, a.id)).r.status).toBe(409);
+    expect((await R(s, 'POST', `/api/enlaces/${a.id}/solicitud/${uno.testigo}/revelacion`, codificarRevelacion(a.id, uno.ap.estado.publica, uno.ap.estado.nR))).status).toBe(204);
+    expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'posiblemente-filtrada', solicitud: { pk_r: b64u(uno.ap.estado.publica) } });
+    expect((await E(s, a.e, 'POST', `/api/enlaces/${a.id}/aprobacion`, codificarAprobacion(a.id, ENTREGA))).status).toBe(204);
+    expect((await estado(s, a.e)).invitaciones[0]!.estado).toBe('aprobada');
+  });
+});
+
+describe('enlaces: rechazo y quinto fallo', () => {
+  it('el rechazo cuenta, cierra la solicitud y R lo ve; al quinto S borra c y nonce', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const id = a.id;
+    for (let i = 1; i <= 5; i++) {
+      const sol = await solicitar(s, id);
+      expect(sol.r.status).toBe(201);
+      const motivo = i % 2 === 0 ? 'rechazado-por-emisor' : 'codigo';
+      const r = await rechazo(s, a.e, id, motivo);
+      expect(r.status).toBe(200);
+      expect(await r.json()).toEqual({ version: 1, id, fallos: i });
+      expect((await paso(s, id, sol.testigo)).j).toEqual({ version: 1, id, paso: 9, motivo });
+      // el testigo ya no sirve
+      expect(await respuesta(await R(s, 'POST', `/api/enlaces/${id}/solicitud/${sol.testigo}/acuse`, codificarAcuse(id)))).toEqual(VENCIDA);
+      // repetir el rechazo no vuelve a contar
+      expect(await codigoDe(await rechazo(s, a.e, id))).toBe('409 orden');
+      const it = (await estado(s, a.e)).invitaciones[0]!;
+      expect(it).toEqual({ id, creada: a.inv.registro.creada, vence: a.inv.registro.vence, estado: i < 5 ? 'abierta' : 'destruida', fallos: i });
+      if (i < 5) {
+        expect((await R(s, 'GET', `/api/enlaces/${id}`)).status).toBe(200);
+        expect(readFileSync(s.archivo, 'utf8')).toContain(b64u(a.inv.registro.cifrado));
+      }
+    }
+    expect(await respuesta(await R(s, 'GET', `/api/enlaces/${id}`))).toEqual(VENCIDA);
+    expect((await solicitar(s, id)).r.status).toBe(404);
+    const disco = readFileSync(s.archivo, 'utf8');
+    expect(disco).not.toContain(b64u(a.inv.registro.cifrado));
+    expect(disco).not.toContain(b64u(a.inv.registro.nonce));
+    expect(disco).toContain(id);
+    expect(await codigoDe(await reto(s, a.e, id))).toBe('409 orden');
+    expect(await codigoDe(await E(s, a.e, 'POST', `/api/enlaces/${id}/liberar`, { version: 1, id }))).toBe('409 orden');
+    // E todavia la puede cancelar
+    expect((await E(s, a.e, 'DELETE', `/api/enlaces/${id}`)).status).toBe(204);
+  });
+});
+
+describe('enlaces: inexistente es igual que vencida', () => {
+  it('las mismas respuestas, byte a byte, en cada ruta', async () => {
+    const s = await levantar();
+    // vigencia de 30 s: vence antes de que toque la purga (cada minuto), asi que se prueba la regla y no el borrado
+    const a = await registrar(s, emisorNuevo(), 'x', 30e3);
+    const sol = await solicitar(s, a.id);
+    s.reloj.t += 30e3; // el segundo exacto en que vence
+    expect(readFileSync(s.archivo, 'utf8')).toContain(a.id);
+    const fantasma = b64u(new Uint8Array(16).fill(0xab));
+    const texto = async (r: Response) => `${r.status} ${r.headers.get('content-type')} ${(await r.text()).replaceAll(fantasma, a.id)}`;
+    for (const id of [a.id, fantasma]) {
+      const rutasR: Array<[string, string, unknown?]> = [
+        ['GET', `/api/enlaces/${id}`],
+        ['POST', `/api/enlaces/${id}/solicitud`, codificarSolicitud(id, new Uint8Array(32))],
+        ['GET', `/api/enlaces/${id}/solicitud/${sol.testigo}`],
+        ['POST', `/api/enlaces/${id}/solicitud/${sol.testigo}/revelacion`, codificarRevelacion(id, new Uint8Array(32), new Uint8Array(32))],
+        ['POST', `/api/enlaces/${id}/solicitud/${sol.testigo}/acuse`, codificarAcuse(id)],
+      ];
+      for (const [m, ruta, cuerpo] of rutasR) {
+        expect(await texto(await R(s, m, ruta, cuerpo)), `${m} ${ruta}`).toBe('404 application/json; charset=utf-8 {"error":"Este enlace ya no está disponible.","codigo":"vencida"}');
+      }
+      const rutasE: Array<[string, string, unknown?]> = [
+        ['POST', `/api/enlaces/${id}/reto`, codificarReto(id, nE())],
+        ['POST', `/api/enlaces/${id}/aprobacion`, codificarAprobacion(id, ENTREGA)],
+        ['POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo')],
+        ['POST', `/api/enlaces/${id}/liberar`, { version: 1, id }],
+        ['DELETE', `/api/enlaces/${id}`],
+      ];
+      for (const [m, ruta, cuerpo] of rutasE) {
+        expect(await texto(await E(s, a.e, m, ruta, cuerpo)), `${m} ${ruta}`).toBe('404 application/json; charset=utf-8 {"error":"Este enlace ya no está disponible.","codigo":"vencida"}');
+      }
+    }
+    expect((await estado(s, a.e)).invitaciones).toEqual([]);
+    expect(readFileSync(s.archivo, 'utf8')).toContain(a.id); // seguia en el archivo: nada de lo anterior fue por la purga
+  });
+
+  it('1 s antes de vencer todavia sirve', async () => {
+    const s = await levantar();
+    const a = await registrar(s, emisorNuevo(), 'x', 30e3);
+    s.reloj.t += 30e3 - 1000;
+    expect((await R(s, 'GET', `/api/enlaces/${a.id}`)).status).toBe(200);
+    expect((await estado(s, a.e)).invitaciones).toHaveLength(1);
+  });
+});
+
+describe('enlaces: purga y persistencia', () => {
+  it('la purga borra del disco lo vencido y sube la version del emisor', async () => {
+    const s = await levantar();
+    const e = emisorNuevo();
+    const corta = await registrar(s, e, 'corta', 3600e3);
+    s.reloj.t += 1000;
+    const larga = await registrar(s, e, 'larga', 7200e3);
+    const v = (await estado(s, e)).v;
+    s.reloj.t += 3600e3; // pasa mas de un minuto: la siguiente peticion purga
+    expect((await fetch(`${s.base}/api/enlaces/${larga.id}`)).status).toBe(200);
+    const disco = readFileSync(s.archivo, 'utf8');
+    expect(disco).not.toContain(corta.id);
+    expect(disco).not.toContain(b64u(corta.inv.registro.cifrado));
+    expect(disco).toContain(larga.id);
+    const est = await estado(s, e);
+    expect(est.invitaciones.map((i) => i.id)).toEqual([larga.id]);
+    expect(est.v).not.toBe(v);
+    // el id purgado se puede volver a ver como inexistente
+    expect(await respuesta(await R(s, 'GET', `/api/enlaces/${corta.id}`))).toEqual(VENCIDA);
+    s.reloj.t += 7200e3;
+    expect((await fetch(`${s.base}/api/salud`)).status).toBe(200);
+    expect((await estado(s, e)).invitaciones).toEqual([]);
+    expect(JSON.parse(readFileSync(s.archivo, 'utf8'))).toEqual({ version: 1, invitaciones: {}, emisores: {} });
+  });
+
+  it('tras reiniciar sigue todo donde estaba', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const sol = await solicitar(s, a.id, { 'user-agent': UA_ANDROID });
+    expect((await reto(s, a.e, a.id)).status).toBe(204);
+    expect((await E(s, a.e, 'PUT', `/api/enlaces/emisor/${a.e.ik}/push`, { version: 1, suscripcion: SUB })).status).toBe(204);
+    const antes = await estado(s, a.e);
+    await s.cerrar();
+
+    const s2 = await levantar({ dir: s.dir, reloj: s.reloj });
+    expect(await estado(s2, a.e)).toEqual(antes);
+    expect((await paso(s2, a.id, sol.testigo)).j).toEqual({ version: 1, id: a.id, paso: 1, n_e: b64u(nE()) });
+    expect((await R(s2, 'POST', `/api/enlaces/${a.id}/solicitud/${sol.testigo}/revelacion`, codificarRevelacion(a.id, sol.ap.estado.publica, sol.ap.estado.nR))).status).toBe(204);
+    const rr = await R(s2, 'GET', `/api/enlaces/${a.id}`);
+    expect(leerRegistroServido(await rr.json())).toEqual({ ...a.inv.registro, creada: 0 });
+    // la suscripcion tambien sobrevive
+    expect((await rechazo(s2, a.e, a.id)).status).toBe(200);
+    await solicitar(s2, a.id);
+    await vi.waitFor(() => expect(s2.pushes).toHaveLength(1));
+    expect(readdirSync(s.dir).filter((f) => f.includes('.tmp'))).toEqual([]);
+  });
+
+  it('un archivo dañado se aparta y se empieza vacio; una entrada con mala forma se descarta', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'en-'));
+    const archivo = join(dir, 'enlaces.json');
+    writeFileSync(archivo, '{"version":1,"invitaciones":{"a":');
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = await levantar({ dir });
+    expect(readdirSync(dir).some((f) => f.startsWith('enlaces.json.malo-'))).toBe(true);
+    expect(errores).toHaveBeenCalledTimes(1);
+    const a = await registrar(s);
+    expect(a.r.status).toBe(201);
+    await s.cerrar();
+
+    const j = JSON.parse(readFileSync(archivo, 'utf8')) as { invitaciones: Record<string, unknown> };
+    j.invitaciones['B'.repeat(22)] = { ikE: 7, c: null };
+    j.invitaciones['C'.repeat(21) + 'A'] = { ...(j.invitaciones[a.id] as object), solicitud: { testigo: 5 } };
+    writeFileSync(archivo, JSON.stringify(j));
+    const s2 = await levantar({ dir });
+    expect(errores).toHaveBeenCalledTimes(2);
+    expect((await estado(s2, a.e)).invitaciones.map((i) => i.id)).toEqual([a.id]);
+  });
+
+  it('el almacen solo: si no se puede guardar, el cambio no queda', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'en-'));
+    const reloj = { t: T0 };
+    const cambios: string[] = [];
+    const al = new Enlaces(join(dir, 'e.json'), () => reloj.t, {}, (ik, id) => cambios.push(`${ik.slice(0, 2)}:${id}`));
+    const e = emisorNuevo();
+    const r = codificarRegistro(crearInvitacion('x', e, reloj.t).registro);
+    al.registrar(r);
+    expect(cambios).toHaveLength(1);
+    const v = al.version(e.ik);
+    const sinDisco = new Enlaces(join(dir, 'no-existe', 'e.json'), () => reloj.t);
+    expect(() => sinDisco.registrar(r)).toThrow();
+    expect(sinDisco.estadoEmisor(e.ik)).toEqual({ version: 1, v: 0, invitaciones: [] });
+    expect(() => sinDisco.registro(r.id)).toThrow();
+    // y lo leido del disco es lo mismo que habia
+    const otra = new Enlaces(join(dir, 'e.json'), () => reloj.t);
+    expect(otra.estadoEmisor(e.ik)).toEqual(al.estadoEmisor(e.ik));
+    expect(otra.version(e.ik)).toBe(v);
+    expect(otra.registro(r.id)).toEqual({ version: 1, id: r.id, c: r.c, nonce: r.nonce, ik_e: r.ik_e, vence: r.vence });
+  });
+});
+
+describe('enlaces: limites', () => {
+  it('creaciones por hora por IP', async () => {
+    const s = await levantar({ topes: { creacionesPorIpHora: 2 } });
+    expect((await registrar(s)).r.status).toBe(201);
+    expect((await registrar(s)).r.status).toBe(201);
+    expect(await codigoDe((await registrar(s)).r)).toBe('429 limite');
+    // otra IP (la que dice el proxy) tiene su propio cupo
+    expect((await registrar(s, emisorNuevo(), 'x', undefined, { 'x-forwarded-for': '203.0.113.9' })).r.status).toBe(201);
+    s.reloj.t += 3_600_001;
+    expect((await registrar(s)).r.status).toBe(201);
+  });
+
+  it('invitaciones vivas por emisor y en total', async () => {
+    const s = await levantar({ topes: { porEmisor: 2, total: 4 } });
+    const e = emisorNuevo();
+    const a = await registrar(s, e);
+    expect((await registrar(s, e)).r.status).toBe(201);
+    expect(await codigoDe((await registrar(s, e)).r)).toBe('429 limite');
+    // al cancelar una, cabe otra
+    expect((await E(s, e, 'DELETE', `/api/enlaces/${a.id}`)).status).toBe(204);
+    expect((await registrar(s, e)).r.status).toBe(201);
+    expect((await registrar(s)).r.status).toBe(201);
+    expect((await registrar(s)).r.status).toBe(201);
+    expect(await codigoDe((await registrar(s)).r)).toBe('429 limite');
+  });
+
+  it('bytes en total', async () => {
+    const s = await levantar({ topes: { bytesTotal: 3000 } });
+    expect((await registrar(s, emisorNuevo(), 'a'.repeat(1500))).r.status).toBe(201);
+    expect(await codigoDe((await registrar(s, emisorNuevo(), 'a'.repeat(1500))).r)).toBe('429 limite');
+    expect((await registrar(s, emisorNuevo(), 'a'.repeat(100))).r.status).toBe(201);
+  });
+
+  it('solicitudes por minuto por IP', async () => {
+    const s = await levantar({ topes: { solicitudesPorIpMin: 3 } });
+    const a = await registrar(s);
+    expect((await solicitar(s, a.id)).r.status).toBe(201);
+    expect((await solicitar(s, a.id)).r.status).toBe(409);
+    expect((await solicitar(s, b64u(new Uint8Array(16)))).r.status).toBe(404);
+    const cuarta = await solicitar(s, a.id);
+    expect(cuarta.r.status).toBe(429);
+    expect(cuarta.j.codigo).toBe('limite');
+    expect((await solicitar(s, a.id, { 'x-forwarded-for': '203.0.113.9' })).r.status).toBe(409);
+    s.reloj.t += 60_001;
+    expect((await solicitar(s, a.id)).r.status).toBe(409);
+  });
+});
+
+describe('enlaces: esperas largas', () => {
+  it('E espera con su version y despierta cuando llega una solicitud', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const est = await estado(s, a.e);
+    const t0 = Date.now();
+    const espera = estado(s, a.e, `?v=${est.v}&espera=20`);
+    await new Promise((r) => setTimeout(r, 150));
+    const sol = await solicitar(s, a.id);
+    const nuevo = await espera;
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    expect(nuevo.v).toBeGreaterThan(est.v);
+    expect(nuevo.invitaciones[0]).toMatchObject({ estado: 'pendiente', solicitud: { compromiso: b64u(sol.ap.compromiso) } });
+    // con una version vieja responde de una vez
+    const t1 = Date.now();
+    expect((await estado(s, a.e, `?v=${est.v}&espera=20`)).v).toBe(nuevo.v);
+    expect(Date.now() - t1).toBeLessThan(5000);
+  });
+
+  it('R espera su paso y despierta con el reto y con el rechazo', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const sol = await solicitar(s, a.id);
+    const t0 = Date.now();
+    const espera = paso(s, a.id, sol.testigo, '?paso=0&espera=20');
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await reto(s, a.e, a.id)).status).toBe(204);
+    expect((await espera).j).toEqual({ version: 1, id: a.id, paso: 1, n_e: b64u(nE()) });
+    const espera2 = paso(s, a.id, sol.testigo, '?paso=1&espera=20');
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await rechazo(s, a.e, a.id, 'rechazado-por-emisor')).status).toBe(200);
+    expect((await espera2).j).toEqual({ version: 1, id: a.id, paso: 9, motivo: 'rechazado-por-emisor' });
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  });
+
+  it('si E cancela, el R que espera recibe vencida', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const sol = await solicitar(s, a.id);
+    const espera = paso(s, a.id, sol.testigo, '?paso=0&espera=20');
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await E(s, a.e, 'DELETE', `/api/enlaces/${a.id}`)).status).toBe(204);
+    expect(await espera).toEqual(VENCIDA);
+  });
+
+  it('sin cambios vuelve al cumplirse la espera con el mismo estado', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const sol = await solicitar(s, a.id);
+    const est = await estado(s, a.e);
+    const t0 = Date.now();
+    const [e2, p2] = await Promise.all([estado(s, a.e, `?v=${est.v}&espera=1`), paso(s, a.id, sol.testigo, '?paso=0&espera=1')]);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
+    expect(e2).toEqual(est);
+    expect(p2.j).toEqual({ version: 1, id: a.id, paso: 0 });
+    // espera fuera de rango o mal escrita: se toma como 0 o se recorta, nunca falla
+    expect((await paso(s, a.id, sol.testigo, '?paso=0&espera=abc')).status).toBe(200);
+    expect((await paso(s, a.id, sol.testigo, '?paso=x')).status).toBe(200);
+  });
+});
+
+describe('enlaces: aviso push a E', () => {
+  it('con suscripcion, cada solicitud nueva avisa con la carga fija; null la quita', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const ruta = `/api/enlaces/emisor/${a.e.ik}/push`;
+    expect(await codigoDe(await E(s, a.e, 'PUT', ruta, { version: 1, suscripcion: { endpoint: 'https://example.com/x', keys: { p256dh: 'p', auth: 'a' } } }))).toBe('400 invalido');
+    expect(await codigoDe(await E(s, a.e, 'PUT', ruta, { suscripcion: SUB }))).toBe('400 invalido');
+    expect(await codigoDe(await R(s, 'PUT', ruta, { version: 1, suscripcion: SUB }))).toBe('401 firma');
+    // sin invitaciones no se guarda nada
+    const nadie = emisorNuevo();
+    expect(await respuesta(await E(s, nadie, 'PUT', `/api/enlaces/emisor/${nadie.ik}/push`, { version: 1, suscripcion: SUB }))).toEqual(VENCIDA);
+
+    expect((await E(s, a.e, 'PUT', ruta, { version: 1, suscripcion: SUB })).status).toBe(204);
+    await solicitar(s, a.id);
+    await vi.waitFor(() => expect(s.pushes).toEqual([{ sub: SUB, carga: CARGA_PUSH_ENLACE }]));
+    expect(CARGA_PUSH_ENLACE).toBe('{"t":"enlace"}');
+    // la segunda (rechazada) no avisa de nuevo
+    await solicitar(s, a.id);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.pushes).toHaveLength(1);
+
+    expect((await E(s, a.e, 'PUT', ruta, { version: 1, suscripcion: null })).status).toBe(204);
+    expect((await E(s, a.e, 'POST', `/api/enlaces/${a.id}/liberar`, { version: 1, id: a.id })).status).toBe(204);
+    expect((await solicitar(s, a.id)).r.status).toBe(201);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.pushes).toHaveLength(1);
+    expect(readFileSync(s.archivo, 'utf8')).not.toContain('fcm.googleapis.com');
+  });
+
+  it('una suscripcion que responde 410 se borra', async () => {
+    const s = await levantar({ fallo: 410 });
+    const a = await registrar(s);
+    expect((await E(s, a.e, 'PUT', `/api/enlaces/emisor/${a.e.ik}/push`, { version: 1, suscripcion: SUB })).status).toBe(204);
+    expect(readFileSync(s.archivo, 'utf8')).toContain('fcm.googleapis.com');
+    await solicitar(s, a.id);
+    await vi.waitFor(() => expect(readFileSync(s.archivo, 'utf8')).not.toContain('fcm.googleapis.com'));
+    expect((await rechazo(s, a.e, a.id)).status).toBe(200);
+    await solicitar(s, a.id);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.pushes).toHaveLength(1);
+  });
+});
+
+describe('enlaces: la pagina de R', () => {
+  it('GET /i/<id> sirve recibir.html con las cabeceras de la app y no-store', async () => {
+    const s = await levantar();
+    const id = b64u(new Uint8Array(16).fill(1));
+    const r = await fetch(`${s.base}/i/${id}`);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe('<html>recibir</html>');
+    expect(r.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    expect(r.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(r.headers.get('strict-transport-security')).toBe('max-age=31536000');
+    const app = await fetch(`${s.base}/app/`);
+    expect(r.headers.get('content-security-policy')).toBe(app.headers.get('content-security-policy'));
+    expect(app.headers.get('cache-control')).toBe('no-cache');
+    // la misma pagina exista o no la invitacion, y con cualquier consulta
+    expect((await fetch(`${s.base}/i/${id}?x=1`)).status).toBe(200);
+    const h = await fetch(`${s.base}/i/${id}`, { method: 'HEAD' });
+    expect(h.status).toBe(200);
+    expect(await h.text()).toBe('');
+    for (const malo of ['corto', id + 'A', id.slice(0, 21) + '.', id.slice(0, 21) + '%41', `${id}/`, `${id}/x`, '']) {
+      expect((await fetch(`${s.base}/i/${malo}`)).status, malo).toBe(404);
+    }
+    expect((await fetch(`${s.base}/i/${id}`, { method: 'POST' })).status).toBe(405);
+  });
+
+  it('sin recibir.html en la carpeta de la app, 404', async () => {
+    const s = await levantar({ sinPagina: true });
+    expect((await fetch(`${s.base}/i/${b64u(new Uint8Array(16))}`)).status).toBe(404);
+  });
+});
+
+describe('navegadorDe', () => {
+  it('familia y sistema, sin el User-Agent crudo', () => {
+    const casos: Array<[string | undefined, string]> = [
+      [UA_ANDROID, 'Chrome en Android'],
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1', 'Safari en iPhone'],
+      ['Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0 Mobile/15E148 Safari/604.1', 'Chrome en iPad'],
+      ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0', 'Edge en Windows'],
+      ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15', 'Safari en macOS'],
+      ['Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0', 'Firefox en Linux'],
+      ['Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36', 'Samsung Internet en Android'],
+      ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 OPR/115.0.0.0', 'Opera en Windows'],
+      ['Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'Chrome en ChromeOS'],
+      ['curl/8.5.0', 'Navegador desconocido'],
+      ['<script>alert(1)</script>', 'Navegador desconocido'],
+      ['Firefox/1.0 ' + 'x'.repeat(5000), 'Firefox'],
+      [undefined, 'Navegador desconocido'],
+      ['', 'Navegador desconocido'],
+    ];
+    for (const [ua, esperado] of casos) expect(navegadorDe(ua)).toBe(esperado);
+  });
+});

@@ -3,8 +3,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from 'node:crypto';
 import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
+import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
 import { Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { cspDe, origenPuertaValido, servirEstatico } from './estaticos.js';
+import { crearRutasEnlaces, type TopesEnlaces } from './rutas-enlaces.js';
 import { CARGA_PUSH, CARGA_PUSH_AVISO, CARGA_PUSH_GENERADA, suscripcionValida, type EnviarPush } from './push.js';
 
 export const PUERTO_DEFECTO = 3050;
@@ -43,6 +45,13 @@ export interface OpcionesRelevo {
    * local no elige su IP. Sin el, se cree a cualquier par local (instalaciones viejas y pruebas).
    */
   secretoProxy?: string;
+  /**
+   * Archivo de los enlaces persona a persona (ESPECIFICACION.md 14). Sin el, el relevo no ofrece
+   * /api/enlaces ni la pagina /i/<id>.
+   */
+  enlaces?: string;
+  /** Para las pruebas: otros topes de los enlaces. */
+  topesEnlaces?: Partial<TopesEnlaces>;
 }
 
 export const CABECERA_PROXY = 'x-santo-proxy';
@@ -97,65 +106,6 @@ export function claveDeIp(ip: string): string {
   return todo.slice(0, 4).map((h) => h.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
 
-/** Cuenta eventos por clave en una ventana movil. */
-class Ritmo {
-  private readonly m = new Map<string, number[]>();
-  constructor(
-    private readonly tope: number,
-    private readonly ventanaMs: number,
-  ) {}
-
-  /** true si la clave todavia puede (sin contarlo). */
-  puede(k: string, ahora: number): boolean {
-    const marcas = (this.m.get(k) ?? []).filter((t) => t > ahora - this.ventanaMs);
-    if (marcas.length === 0) this.m.delete(k);
-    else this.m.set(k, marcas);
-    return marcas.length < this.tope;
-  }
-
-  contar(k: string, ahora: number): void {
-    const marcas = this.m.get(k) ?? [];
-    marcas.push(ahora);
-    this.m.set(k, marcas);
-  }
-
-  olvidar(k: string): void {
-    this.m.delete(k);
-  }
-
-  limpiar(ahora: number): void {
-    for (const [k, marcas] of this.m) if (!marcas.some((t) => t > ahora - this.ventanaMs)) this.m.delete(k);
-  }
-}
-
-class Excede extends Error {}
-
-function leerCuerpo(req: IncomingMessage, tope: number): Promise<Buffer> {
-  return new Promise((ok, mal) => {
-    const trozos: Buffer[] = [];
-    let n = 0;
-    let excedido = false;
-    req.on('data', (c: Buffer) => {
-      n += c.length;
-      if (excedido) {
-        if (n > 1_048_576) req.destroy();
-        return;
-      }
-      if (n > tope) {
-        excedido = true;
-        mal(new Excede());
-        return;
-      }
-      trozos.push(c);
-    });
-    req.on('end', () => {
-      if (!excedido) ok(Buffer.concat(trozos));
-    });
-    req.on('error', (e) => mal(e));
-    req.on('aborted', () => mal(new Error('abortado')));
-  });
-}
-
 function json(res: ServerResponse, estado: number, obj?: unknown): void {
   if (res.headersSent || res.writableEnded) return;
   if (obj === undefined) {
@@ -165,13 +115,6 @@ function json(res: ServerResponse, estado: number, obj?: unknown): void {
   }
   res.writeHead(estado, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   res.end(JSON.stringify(obj));
-}
-
-/** El cuerpo como objeto JSON; lanza si no es JSON o no es un objeto (null, un numero, una lista). */
-function objetoJson(cuerpo: Buffer): Record<string, unknown> {
-  const j: unknown = JSON.parse(cuerpo.toString('utf8'));
-  if (typeof j !== 'object' || j === null || Array.isArray(j)) throw new Error('no es un objeto');
-  return j as Record<string, unknown>;
 }
 
 function tamano(cuerpo: unknown): number {
@@ -189,6 +132,16 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   const porIp = new Ritmo(topes.depositosPorIpMin, 60_000);
   const creacionesPorIp = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
   const esperas = new Map<string, Set<() => void>>();
+  const enlaces =
+    o.enlaces === undefined
+      ? undefined
+      : crearRutasEnlaces({
+          archivo: o.enlaces,
+          reloj,
+          claveIp: (req) => claveDeIp(ipDe(req, secretoProxy)),
+          ...(o.push ? { push: o.push } : {}),
+          ...(o.topesEnlaces ? { topes: o.topesEnlaces } : {}),
+        });
   let ultimaPurga = reloj();
 
   // borra lo vencido y los buzones abandonados (30 dias sin lectura del dueno)
@@ -199,6 +152,11 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     porIp.limpiar(ahora);
     creacionesPorIp.limpiar(ahora);
     usadas.limpiar(ahora);
+    try {
+      enlaces?.purgar();
+    } catch {
+      // disco lleno o similar: se reintenta en la siguiente vuelta
+    }
     let borrados: string[];
     try {
       borrados = buzones.purgar();
@@ -264,12 +222,25 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       return servirEstatico(o.dirPwa, ruta, res, metodo === 'HEAD', csp);
     }
 
+    // la pagina de quien recibe un enlace: siempre la misma, exista o no la invitacion (el fragmento no llega aqui)
+    if (enlaces && ruta.startsWith('/i/')) {
+      if (!/^\/i\/[A-Za-z0-9_-]{22}$/.test(ruta)) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end('No encontrado');
+        return;
+      }
+      if (metodo !== 'GET' && metodo !== 'HEAD') return json(res, 405, { error: 'Método no permitido.' });
+      return servirEstatico(o.dirPwa, '/app/recibir.html', res, metodo === 'HEAD', csp, 'no-store');
+    }
+
     if (ruta === '/api/salud' && metodo === 'GET') return json(res, 200, { ok: true });
     if (ruta === '/api/vapid' && metodo === 'GET') {
       return o.vapidPublica ? json(res, 200, { publica: o.vapidPublica }) : json(res, 404, { error: 'No encontrado.' });
     }
 
     if (reloj() - ultimaPurga >= PURGA_MS) purgar();
+
+    if (enlaces && (ruta === '/api/enlaces' || ruta.startsWith('/api/enlaces/'))) return enlaces.manejar(req, res, metodo, ruta, query);
 
     if (ruta === '/api/buzon' && metodo === 'POST') {
       const cuerpo = await leerCuerpo(req, 1024);
@@ -448,6 +419,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       new Promise((ok) => {
         if (purga) clearInterval(purga);
         for (const set of esperas.values()) for (const f of [...set]) f();
+        enlaces?.cerrar();
         servidor.close(() => ok());
         servidor.closeAllConnections();
       }),

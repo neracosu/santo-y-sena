@@ -5,6 +5,8 @@ import { crearRelevo, PUERTO_DEFECTO } from '../dist/servidor.js';
 import { leerVapid, pushWeb } from '../dist/push.js';
 
 const datos = process.env.RELEVO_DATOS || '/var/lib/santo-relevo/buzones.json';
+// archivo de los enlaces persona a persona (misma carpeta de estado que los buzones)
+const enlaces = process.env.RELEVO_ENLACES || '/var/lib/santo-relevo/enlaces.json';
 const dirPwa = process.env.RELEVO_PWA || new URL('../../pwa/dist', import.meta.url).pathname;
 const puerto = Number(process.env.PORT || PUERTO_DEFECTO);
 
@@ -22,7 +24,7 @@ const origenPuerta = process.env.RELEVO_PUERTA || undefined;
 // archivo con el secreto que Apache manda en X-Santo-Proxy (lo crea instalar.sh); sin el, se cree a todo par local
 const secretoProxy = process.env.RELEVO_PROXY ? readFileSync(process.env.RELEVO_PROXY, 'utf8').trim() : undefined;
 
-const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta, secretoProxy });
+const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta, secretoProxy, enlaces });
 await r.escuchar();
 for (const s of ['SIGTERM', 'SIGINT']) {
   process.on(s, () => r.cerrar().then(() => process.exit(0)));
