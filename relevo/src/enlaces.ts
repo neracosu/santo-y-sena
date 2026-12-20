@@ -4,7 +4,10 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { MAX_INTENTOS, VIGENCIA_MAXIMA_MS, VIGENCIA_SOLICITUD_MS, type CableRegistro, type MotivoRechazo } from '@santo-y-sena/nucleo/enlaces';
+import {
+  MAX_INTENTOS, verificarRevelacion, VIGENCIA_MAXIMA_MS, VIGENCIA_SOLICITUD_MS, type CableRegistro, type MotivoRechazo,
+} from '@santo-y-sena/nucleo/enlaces';
+import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import type { Suscripcion } from './buzones.js';
 import { suscripcionValida } from './push.js';
 
@@ -422,7 +425,11 @@ export class Enlaces {
     return { paso: 9, motivo };
   }
 
-  /** Paso 3 de R: solo despues del reto. Repetir lo mismo no cambia nada. */
+  /**
+   * Paso 3 de R: solo despues del reto. Repetir lo mismo no cambia nada. Una revelacion que no corresponde al
+   * compromiso de esa solicitud es `invalido` y no se guarda: asi E no llega a verla ni cuenta un fallo por ella
+   * (quien solo tiene el id no gasta los intentos de un enlace ajeno). E la comprueba igual por su cuenta.
+   */
   revelar(id: string, testigo: string, pkR: string, nR: string): void {
     const s = this.deTestigo(this.viva(id), testigo);
     if (s.nE === undefined) throw new ErrorEnlaces('orden');
@@ -430,6 +437,13 @@ export class Enlaces {
       if (s.pkR === pkR && s.nR === nR) return;
       throw new ErrorEnlaces('orden');
     }
+    let corresponde = false;
+    try {
+      corresponde = verificarRevelacion(deB64u(s.compromiso), deB64u(pkR), deB64u(nR));
+    } catch {
+      // base64url que no se deja leer: no corresponde
+    }
+    if (!corresponde) throw new ErrorEnlaces('invalido');
     this.cambiar(id, (c) => {
       c.solicitud!.pkR = pkR;
       c.solicitud!.nR = nR;

@@ -1315,7 +1315,7 @@ invitaciones.
 | `GET /api/enlaces/<id>` | — | `200 {version, id, c, nonce, ik_e, vence}`, mientras S tenga `c` |
 | `POST /api/enlaces/<id>/solicitud` | `solicitud` | `201 {version, id, solicitud}` (`solicitud` es el testigo) |
 | `GET /api/enlaces/<id>/solicitud/<testigo>?paso=<n>&espera=<s>` | — | `200 {version, id, paso, …}` |
-| `POST /api/enlaces/<id>/solicitud/<testigo>/revelacion` | `revelacion` | `204`; antes del reto, `orden` |
+| `POST /api/enlaces/<id>/solicitud/<testigo>/revelacion` | `revelacion` | `204`; antes del reto, `orden`; si no corresponde a `C`, `invalido` |
 | `POST /api/enlaces/<id>/solicitud/<testigo>/acuse` | `acuse` | `204`; antes de la aprobación, `orden` |
 
 El registro que recibe R no trae `creada` (§5, paso 6). El estado de la solicitud es: `paso: 0`, esperando el
@@ -1324,6 +1324,12 @@ reto; `paso: 1` con `n_e` (el `reto` de §6); `paso: 2`, revelada; `paso: 3` con
 `rechazado-por-emisor`) o `cerrada` si E la descartó, caducó o ya se acusó. Con `paso` y `espera` (0 a 25 s), S
 retiene la respuesta hasta que el paso supere al pedido. R trata todo lo que llega de S como no confiable:
 verifica la huella, el `reto` y la `aprobacion` como manda §5.
+
+S comprueba la `revelacion` contra el compromiso de esa solicitud (`SHA-256("SyS v1 compromiso" || pk_R || n_R)
+== C`, §5 paso 3): si no corresponde responde `invalido`, no guarda nada y E no llega a verla. Es defensa contra
+abuso, no seguridad: sin ella, quien conociera solo el `id` (sin el fragmento) podría pedir una solicitud, revelar
+cualquier cosa y gastarle a E los 5 intentos de un enlace ajeno. E DEBE seguir comprobando la revelación por su
+cuenta (§7): un S que miente puede entregarle una que no corresponde, y esa sí cuenta como fallo.
 
 Con el `acuse`, S borra `c`, `nonce` y la entrega (`enc`, `ct`); repetirlo con el mismo testigo da `204`.
 

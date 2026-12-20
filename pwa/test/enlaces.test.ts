@@ -2,7 +2,7 @@
 // y reintentos de red. Quien recibe es un R hecho con el nucleo (ayuda-enlaces.ts).
 import { afterEach, describe, expect, it } from 'vitest';
 import { b64u } from '@santo-y-sena/nucleo/primitivas';
-import { leerEnlace, type GuardadoEmisor, type IdentidadEmisor } from '@santo-y-sena/nucleo/enlaces';
+import { codificarRevelacion, iniciarApertura, leerEnlace, type GuardadoEmisor, type IdentidadEmisor } from '@santo-y-sena/nucleo/enlaces';
 import { AlmacenMemoria } from '../src/almacen.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from '../src/enlaces.js';
 import { ErrorRelevo } from '../src/relevo.js';
@@ -232,13 +232,41 @@ describe('E: codigo equivocado y quinto fallo', () => {
     expect(await new ReceptorDePrueba(s, enlace).solicitar()).toBe(404);
   });
 
-  it('una revelacion que no corresponde al compromiso cuenta un fallo sin preguntarle a nadie', async () => {
+  it('S no acepta una revelacion que no corresponde al compromiso: E no la ve ni cuenta nada', async () => {
     const { e, s, almacen } = await montar();
     const { id, enlace } = await e.crear('secreto', {});
     const r = new ReceptorDePrueba(s, enlace);
     await r.solicitar();
     await e.sincronizar();
-    await r.revelar({ otraLlave: true });
+    const otra = (await iniciarApertura()).estado;
+    const mala = await fetch(`${s.base}/api/enlaces/${id}/solicitud/${r.testigo}/revelacion`, { method: 'POST', body: JSON.stringify(codificarRevelacion(id, otra.publica, r.estado.nR)) });
+    expect(mala.status).toBe(400);
+    await e.sincronizar();
+    expect(await visto(e, id)).toMatchObject({ estado: 'pendiente', fallos: 0, solicitud: { lista: false } });
+    expect(await fallosEnS(s, almacen, id)).toBe(0);
+    // la solicitud sigue su curso con la revelacion verdadera
+    const codigo = await r.revelar();
+    await e.sincronizar();
+    await e.aprobar(id, codigo);
+    expect(await r.abrir()).toBe('secreto');
+  });
+
+  it('si S miente y entrega una revelacion que no corresponde al compromiso, E cuenta un fallo sin preguntarle a nadie', async () => {
+    // la defensa de E no depende de que S compruebe nada: aqui el estado que sirve S llega con otro pk_r
+    const ajena = b64u((await iniciarApertura()).estado.publica);
+    const f: typeof fetch = async (u, init) => {
+      const resp = await fetch(u, init);
+      if (!String(u).includes('/api/enlaces/emisor/') || resp.status !== 200) return resp;
+      const j = (await resp.json()) as { invitaciones: Array<{ solicitud?: { pk_r?: string } }> };
+      for (const i of j.invitaciones) if (i.solicitud?.pk_r !== undefined) i.solicitud.pk_r = ajena;
+      return new Response(JSON.stringify(j), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const { e, s, almacen } = await montar({ fetch: f });
+    const { id, enlace } = await e.crear('secreto', {});
+    const r = new ReceptorDePrueba(s, enlace);
+    await r.solicitar();
+    await e.sincronizar();
+    await r.revelar();
     await e.sincronizar();
     expect(await r.paso()).toMatchObject({ paso: 9, motivo: 'codigo' });
     expect(await visto(e, id)).toMatchObject({ estado: 'abierta', fallos: 1 });

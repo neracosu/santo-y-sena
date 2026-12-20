@@ -334,8 +334,10 @@ describe('enlaces: orden de los pasos', () => {
     const s = await levantar();
     const a = await registrar(s);
     const id = a.id;
-    const revelar = (t: string, pk = new Uint8Array(32).fill(8)) =>
-      R(s, 'POST', `/api/enlaces/${id}/solicitud/${t}/revelacion`, codificarRevelacion(id, pk, new Uint8Array(32).fill(9)));
+    // sin `ap` (antes de que exista la solicitud) van valores de relleno: esas llamadas no llegan a comparar nada
+    let ap: Awaited<ReturnType<typeof iniciarApertura>> | undefined;
+    const revelar = (t: string, pk?: Uint8Array) =>
+      R(s, 'POST', `/api/enlaces/${id}/solicitud/${t}/revelacion`, codificarRevelacion(id, pk ?? ap?.estado.publica ?? new Uint8Array(32).fill(8), ap?.estado.nR ?? new Uint8Array(32).fill(9)));
     const aprobarRelleno = (ent = ENTREGA) => E(s, a.e, 'POST', `/api/enlaces/${id}/aprobacion`, codificarAprobacion(id, ent));
     const acusar = (t: string) => R(s, 'POST', `/api/enlaces/${id}/solicitud/${t}/acuse`, codificarAcuse(id));
 
@@ -346,7 +348,9 @@ describe('enlaces: orden de los pasos', () => {
     expect((await E(s, a.e, 'POST', `/api/enlaces/${id}/liberar`, { version: 1, id })).status).toBe(204);
     expect((await estado(s, a.e)).invitaciones[0]!.fallos).toBe(0);
 
-    const { testigo } = await solicitar(s, id);
+    const sol = await solicitar(s, id);
+    const { testigo } = sol;
+    ap = sol.ap;
     // antes del reto
     expect(await codigoDe(await revelar(testigo))).toBe('409 orden');
     expect(await codigoDe(await aprobarRelleno())).toBe('409 orden');
@@ -376,6 +380,30 @@ describe('enlaces: orden de los pasos', () => {
     const p = await paso(s, id, testigo);
     expect(p.j).toEqual({ ...codificarAprobacion(id, ENTREGA), paso: 3 });
     expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'aprobada', fallos: 0 });
+  });
+
+  it('la revelacion debe corresponder al compromiso: si no, 400 invalido, sin cambiar nada ni avisar a E', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const id = a.id;
+    const sol = await solicitar(s, id);
+    expect((await reto(s, a.e, id)).status).toBe(204);
+    const antes = await estado(s, a.e);
+    const archivo = readFileSync(s.archivo, 'utf8');
+    const revelar = (pk: Uint8Array, nR: Uint8Array) =>
+      R(s, 'POST', `/api/enlaces/${id}/solicitud/${sol.testigo}/revelacion`, codificarRevelacion(id, pk, nR));
+    // quien solo tiene el id (y su propio testigo) no puede hacer que E cuente un fallo con una revelacion cualquiera
+    const otra = await iniciarApertura();
+    expect(await codigoDe(await revelar(otra.estado.publica, sol.ap.estado.nR))).toBe('400 invalido');
+    expect(await codigoDe(await revelar(sol.ap.estado.publica, otra.estado.nR))).toBe('400 invalido');
+    expect(await codigoDe(await revelar(new Uint8Array(32), new Uint8Array(32)))).toBe('400 invalido');
+    expect(await estado(s, a.e)).toEqual(antes);
+    expect(antes.invitaciones[0]!.solicitud).not.toHaveProperty('pk_r');
+    expect(readFileSync(s.archivo, 'utf8')).toBe(archivo);
+    expect((await paso(s, id, sol.testigo)).j).toMatchObject({ paso: 1 });
+    // la que si corresponde entra
+    expect((await revelar(sol.ap.estado.publica, sol.ap.estado.nR)).status).toBe(204);
+    expect((await estado(s, a.e)).invitaciones[0]!.solicitud).toMatchObject({ pk_r: b64u(sol.ap.estado.publica), n_r: b64u(sol.ap.estado.nR) });
   });
 
   it('el reto nombra la solicitud que contesta: con otro compromiso da orden y no guarda n_e', async () => {

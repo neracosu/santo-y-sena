@@ -118,12 +118,11 @@ export class ReceptorDePrueba {
   }
 
   /** Paso 3: recibe el reto, revela y devuelve el codigo que dictaria por la llamada. */
-  async revelar(o: { otraLlave?: boolean } = {}): Promise<string> {
+  async revelar(): Promise<string> {
     const p = await this.paso();
     if (p.paso !== 1) throw new Error(`se esperaba el reto y hay paso ${p.paso}`);
     const nE = leerReto(p).nE;
-    const pk = o.otraLlave ? (await iniciarApertura()).estado.publica : this.estado.publica;
-    const r = await this.pedir('POST', `/solicitud/${this.testigo}/revelacion`, codificarRevelacion(this.id, pk, this.estado.nR));
+    const r = await this.pedir('POST', `/solicitud/${this.testigo}/revelacion`, codificarRevelacion(this.id, this.estado.publica, this.estado.nR));
     if (r.status !== 204) throw new Error(`revelacion: ${r.status}`);
     return codigoReceptor(this.registro, this.fragmento, this.estado, nE);
   }
