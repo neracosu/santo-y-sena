@@ -1,7 +1,7 @@
 // Pantallas de equipos y de aprobadores de respaldo, sobre el DOM de mentira (innerHTML lanza).
 import { describe, expect, it, vi } from 'vitest';
 import type { EnlaceVisto } from '../src/enlaces.js';
-import type { AltaVista, EquipoVisto, FilaAuditoria, MiembroVisto } from '../src/equipos.js';
+import { TEXTO_AUDITORIA_CABEZA, TEXTO_MISMO_NOMBRE, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto } from '../src/equipos.js';
 import * as E from '../src/pantallas-enlaces.js';
 import * as Q from '../src/pantallas-equipos.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
@@ -21,19 +21,20 @@ function conDom(f: () => void | Promise<void>): () => Promise<void> {
 const ena = (e: unknown) => e as Elemento;
 const AHORA = 1_800_000_000_000;
 const IK = (c: string) => c.repeat(43);
-const ana: MiembroVisto = { ik: IK('A'), nombre: 'Ana', rol: 'admin', yo: true };
-const beto: MiembroVisto = { ik: IK('B'), nombre: 'Beto', rol: 'miembro', yo: false };
-const caro: MiembroVisto = { ik: IK('C'), nombre: 'Carolina <b>Pérez</b>', rol: 'admin', yo: false };
+const ana: MiembroVisto = { ik: IK('A'), nombre: 'Ana', rol: 'admin', yo: true, huella: 'AAAA 0001', repetido: false };
+const beto: MiembroVisto = { ik: IK('B'), nombre: 'Beto', rol: 'miembro', yo: false, huella: 'BBBB 0002', repetido: false };
+const caro: MiembroVisto = { ik: IK('C'), nombre: 'Carolina <b>Pérez</b>', rol: 'admin', yo: false, huella: 'CCCC 0003', repetido: false };
 const equipo = (x: Partial<EquipoVisto> = {}): EquipoVisto => ({
   id: 'E'.repeat(22), fase: 'miembro', nombre: 'Ana', serie: 3, rol: 'admin', miembros: [ana, beto, caro],
-  plan: { plan: 'base', miembros: 6, diasAuditoria: 11, respaldosPorEnlace: 2, hasta: null }, altas: 0, salidas: 0, ...x,
+  plan: { plan: 'base', miembros: 6, diasAuditoria: 11, respaldosPorEnlace: 2, hasta: null, siguienteDesde: null }, altas: 0, salidas: 0, ...x,
 });
 const enlace = (x: Partial<EnlaceVisto> = {}): EnlaceVisto => ({
   id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: '', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'pendiente', texto: 'Alguien lo abrió: falta tu aprobación',
   fallos: 0, viva: true, respaldos: 0, porRespaldo: false, solicitud: { navegador: 'Chrome en Android', desde: AHORA - 5000, lista: true, filtrada: false }, ...x,
 });
 const solicitud = (x: Partial<SolicitudRespaldo> = {}): SolicitudRespaldo => ({
-  id: 'AAAAAAAAAAAAAAAAAAAAAA', de: 'Ana', estado: 'por-atender', texto: 'Alguien lo abrió: puedes atenderlo', vence: AHORA / 1000 + 3600, fallos: 0, e: null, ...x,
+  id: 'AAAAAAAAAAAAAAAAAAAAAA', de: 'Ana', huella: 'AAAA 0001', estado: 'por-atender', texto: 'Alguien lo abrió: puedes atenderlo', vence: AHORA / 1000 + 3600,
+  fallos: 0, porEntregar: false, e: null, ...x,
 });
 const nada = async (): Promise<void> => undefined;
 const accionesEquipo = {
@@ -98,9 +99,11 @@ describe('equipo nuevo: crear o unirse', () => {
 describe('Mi equipo', () => {
   it('el administrador ve a los miembros con su rol, el plan con sus topes (los del servidor) y todas las acciones', conDom(async () => {
     const hechos: unknown[] = [];
-    const altas: AltaVista[] = [{ ik: IK('D'), nombre: 'Dani', desde: AHORA - 1000 }, { ik: IK('X'), nombre: null, desde: AHORA }];
+    const altas: AltaVista[] = [
+      { ik: IK('D'), nombre: 'Dani', desde: AHORA - 1000, huella: 'DDDD 0004', repetido: false }, { ik: IK('X'), nombre: null, desde: AHORA, huella: 'EEEE 0005', repetido: false },
+    ];
     const p = ena(Q.pantallaMiEquipo({
-      equipo: equipo({ altas: 2, salidas: 1, plan: { plan: 'equipo', miembros: 12, diasAuditoria: 400, respaldosPorEnlace: 4, hasta: AHORA / 1000 + 86400 } }), altas, problema: null,
+      equipo: equipo({ altas: 2, salidas: 1, plan: { plan: 'equipo', miembros: 12, diasAuditoria: 400, respaldosPorEnlace: 4, hasta: AHORA / 1000 + 86400, siguienteDesde: null } }), altas, problema: null,
       ...accionesEquipo,
       alInvitar: async () => void hechos.push('invitar'),
       alAprobarAlta: async (ik) => void hechos.push(['alta', ik]),
@@ -118,6 +121,10 @@ describe('Mi equipo', () => {
     ]);
     expect(filas[0]!.textContent).toContain('Administrador');
     expect(filas[1]!.textContent).toContain('Miembro');
+    // junto al nombre va la huella de la llave: el nombre solo no identifica a nadie
+    expect(filas.map((f) => conClase(f, 'huella').textContent)).toEqual(['Llave AAAA 0001', 'Llave BBBB 0002', 'Llave CCCC 0003']);
+    expect(todos(p).filter((e) => (e.attrs.class ?? '').split(' ').includes('alta')).map((f) => conClase(f, 'huella').textContent)).toEqual(['Llave DDDD 0004', 'Llave EEEE 0005']);
+    expect(p.textContent).not.toContain(TEXTO_MISMO_NOMBRE);
     // a uno mismo no se le ofrece quitarse ni cambiarse el rol
     expect(botonCon(filas[0]!, 'Quitar del equipo')).toBeUndefined();
     await botonCon(filas[1]!, 'Hacer administrador')!.click();
@@ -153,6 +160,25 @@ describe('Mi equipo', () => {
       ['quitar', IK('B')], ['alta', IK('D')], ['descartar', IK('X')], 'invitar', 'salidas', ['pase', 'PASE'], 'auditoria', 'salir',
     ]);
     sinEstilos(p);
+  }));
+
+  it('dos personas con el mismo nombre (o un alta con el nombre de un miembro): se avisa en cada una y se muestra su llave', conDom(() => {
+    const doble: MiembroVisto = { ik: IK('Z'), nombre: 'ANA', rol: 'miembro', yo: false, huella: 'ZZZZ 0009', repetido: true };
+    const p = ena(Q.pantallaMiEquipo({
+      equipo: equipo({ miembros: [{ ...ana, repetido: true }, beto, doble], altas: 1 }),
+      altas: [{ ik: IK('D'), nombre: 'Beto', desde: AHORA, huella: 'DDDD 0004', repetido: true }], problema: null, ...accionesEquipo,
+    }));
+    const filas = todos(p).filter((e) => (e.attrs.class ?? '').split(' ').some((c) => c === 'miembro' || c === 'alta'));
+    expect(filas.map((f) => f.textContent.includes(TEXTO_MISMO_NOMBRE))).toEqual([true, false, true, true]);
+    expect(filas[2]!.textContent).toContain('Llave ZZZZ 0009');
+  }));
+
+  it('un pase registrado que todavia no rige se anuncia con su fecha', conDom(() => {
+    const p = ena(Q.pantallaMiEquipo({
+      equipo: equipo({ plan: { plan: 'equipo', miembros: 12, diasAuditoria: 400, respaldosPorEnlace: 4, hasta: AHORA / 1000 + 86400, siguienteDesde: AHORA / 1000 + 86400 } }),
+      altas: [], problema: null, ...accionesEquipo,
+    }));
+    expect(conClase(p, 'plan').textContent).toContain('Hay otro pase registrado: entra en vigor el');
   }));
 
   it('quien no administra ve la lista y el plan, y solo puede salir', conDom(() => {
@@ -204,12 +230,33 @@ describe('auditoria', () => {
     expect(fs[1]!.textContent).toContain('Beto');
     expect(p.textContent).toContain('los últimos 11 días');
     expect(p.textContent).toContain('nunca qué se envió');
+    // lo que queda garantizado, sin prometer de mas
+    expect(p.textContent).toContain(Q.TEXTO_AUDITORIA_GARANTIA);
+    expect(Q.TEXTO_AUDITORIA_GARANTIA).toContain('no puede inventar');
+    expect(Q.TEXTO_AUDITORIA_GARANTIA).toContain('podría callarse');
+    expect(p.textContent).not.toContain('comprobó la cadena completa');
     await botonCon(p, 'Exportar (CSV)')!.click();
     expect(exportado).toBe(1);
     const vacia = ena(Q.pantallaAuditoria({ filas: [], dias: null, alExportar: null, alVolver: () => undefined }));
     expect(vacia.textContent).toContain('Todavía no hay nada anotado');
     expect(botonCon(vacia, 'Exportar (CSV)')).toBeUndefined();
     sinEstilos(p);
+  }));
+});
+
+describe('auditoria que no coincide con lo ya visto', () => {
+  it('se dice con el texto exacto, no se muestra ninguna fila y aceptar el registro nuevo pide confirmar', conDom(async () => {
+    let aceptado = 0;
+    const p = ena(Q.pantallaAuditoria({
+      filas: [], dias: 11, alExportar: null, alVolver: () => undefined, problema: { texto: TEXTO_AUDITORIA_CABEZA, alAceptar: async () => void aceptado++ },
+    }));
+    expect(conClase(p, 'alerta').textContent).toBe('El registro que da el servidor no coincide con el que ya habías visto.');
+    expect(todos(p).filter((e) => (e.attrs.class ?? '').split(' ').includes('registro'))).toEqual([]);
+    expect(p.textContent).not.toContain('Todavía no hay nada anotado');
+    await botonCon(p, 'Aceptar el registro como lo da ahora el servidor')!.click();
+    expect(aceptado).toBe(0);
+    await botonCon(p, 'Sí, aceptar')!.click();
+    expect(aceptado).toBe(1);
   }));
 });
 
@@ -245,6 +292,12 @@ describe('respaldos: al crear el enlace', () => {
     const casillas = todos(zona).filter((e) => e.tag === 'input' && e.attrs.type === 'checkbox');
     expect(casillas.map((c) => c.attrs.value)).toEqual([IK('B'), IK('C')]);
     expect(zona.textContent).toContain('Carolina <b>Pérez</b>');
+    // cada companero con la huella de su llave
+    expect(zona.textContent).toContain('Beto · llave BBBB 0002');
+    expect(zona.textContent).toContain('llave CCCC 0003');
+    expect(zona.textContent).not.toContain(TEXTO_MISMO_NOMBRE);
+    const conDoble = ena(E.pantallaCrearEnlace({ alCrear: nada, respaldo: { candidatos: [{ ...beto, repetido: true }, caro], tope: 1 }, ...o }));
+    expect(conClase(conDoble, 'respaldos').textContent).toContain(TEXTO_MISMO_NOMBRE);
     conClase(p, 'campo-secreto').value = 'secreto';
     // encendida y sin elegir a nadie: no se crea
     await botonCon(p, 'Crear el enlace')!.click();
@@ -306,6 +359,7 @@ describe('respaldos: quien aprueba por un companero', () => {
     const filas = todos(p).filter((e) => (e.attrs.class ?? '').split(' ').includes('custodia'));
     expect(filas.length).toBe(4);
     expect(filas[0]!.textContent).toContain('Enlace de Ana');
+    expect(filas[0]!.textContent).toContain('Llave AAAA 0001');
     expect(filas[1]!.textContent).toContain('Enlace de Carolina <b>Pérez</b>');
     await botonCon(filas[0]!, 'Atender')!.click();
     await botonCon(filas[1]!, 'Revisar y aprobar')!.click();
@@ -325,8 +379,8 @@ describe('respaldos: quien aprueba por un companero', () => {
       alAprobar: async (c: string) => void hechos.push(['aprobar', c]), alRechazar: async () => void hechos.push('rechazar'),
       alDescartar: async () => void hechos.push('descartar'), alVolver: () => undefined,
     };
-    const p = ena(E.pantallaAprobarEnlace({ e: enlace({ solicitud: { navegador: 'Firefox', desde: AHORA, lista: true, filtrada: true } }), porQuien: 'Ana', alCancelar: null, ...o }));
-    expect(p.textContent).toContain('Vas a aprobar por Ana');
+    const p = ena(E.pantallaAprobarEnlace({ e: enlace({ solicitud: { navegador: 'Firefox', desde: AHORA, lista: true, filtrada: true } }), porQuien: 'Ana', porQuienHuella: 'AAAA 0001', alCancelar: null, ...o }));
+    expect(p.textContent).toContain('Vas a aprobar por Ana (llave AAAA 0001)');
     expect(p.textContent).toContain('Alguien abrió un enlace de Ana');
     expect(p.textContent).not.toContain('Alguien abrió tu enlace');
     expect(p.textContent).toContain(E.TEXTO_LLAMADA);

@@ -1,9 +1,10 @@
-// Doble MINIMO del servidor de equipos para las pruebas de la app: solo el contrato de la nomina y de las altas
+// Doble MINIMO del servidor de equipos para las pruebas de la app: solo el contrato de la nomina, de las altas, de las
+// salidas y de la lectura de la auditoria
 // (protocolo/ESPECIFICACION.md, «Equipos»), como una funcion `fetch` en memoria. El servidor de equipos de verdad es
 // de codigo cerrado y no esta en este repositorio; alli corre el recorrido completo de esta misma logica contra el.
 // Este doble NO comprueba la firma de las peticiones ni aplica planes: contesta lo que la prueba le diga, y deja
 // torcer sus respuestas para probar que la app no le cree.
-import { leerNomina, verificarAlta, verificarNominaSiguiente } from '@santo-y-sena/nucleo/equipos';
+import { leerNomina, verificarAlta, verificarNominaSiguiente, type RegistroBitacora } from '@santo-y-sena/nucleo/equipos';
 import { b64u, deB64u, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 
 export interface PlanDoble { plan: string; miembros: number; dias_auditoria: number; respaldos_por_enlace: number; hasta: number | null }
@@ -12,6 +13,10 @@ export class DobleEquipos {
   /** La cadena de nominas que este S guarda. */
   docs: Bytes[] = [];
   altas: Bytes[] = [];
+  /** Quienes pidieron salir, con la baja que firmaron (lo que el servidor de verdad exige y sirve). */
+  salidas: Array<{ ik: string; baja: string }> = [];
+  /** La auditoria que este S entrega (la prueba la arma y la tuerce a gusto). */
+  registros: RegistroBitacora[] = [];
   plan: PlanDoble = { plan: 'gratis', miembros: 2, dias_auditoria: 5, respaldos_por_enlace: 1, hasta: null };
   /** Si se pone, la proxima nomina se rechaza con esto (un tope del plan, con el texto de S). */
   frenar: { error: string; tope: string; limite: number } | null = null;
@@ -53,24 +58,31 @@ export class DobleEquipos {
     }
     if (!ik || !cab['x-santo-firma']) return this.json(401, { error: 'Firma no válida.', codigo: 'firma' });
     const ultima = this.docs.length > 0 ? leerNomina(this.docs.at(-1)!) : null;
-    const yo = ultima && b64u(ultima.equipo) === equipo ? ultima.miembros.find((m) => b64u(m.ik) === ik) : undefined;
+    const salio = this.salidas.some((x) => x.ik === ik);
+    const yo = ultima && b64u(ultima.equipo) === equipo && !salio ? ultima.miembros.find((m) => b64u(m.ik) === ik) : undefined;
     if (!ultima || !yo) return this.json(404, { error: 'No encontrado.', codigo: 'desconocido' });
     if (sub === undefined && metodo === 'GET') {
       return this.json(200, {
         version: 1, equipo, serie: ultima.serie, eslabon: b64u(ultima.eslabon), miembros: ultima.miembros.length, rol: yo.rol, plan: this.plan,
-        ...(yo.rol === 'admin' ? { altas: this.altas.length, salidas: 0 } : {}),
+        ...(yo.rol === 'admin' ? { altas: this.altas.length, salidas: this.salidas.length } : {}),
       }, ruta);
     }
     if (sub === 'nominas' && metodo === 'GET') {
       const desde = Number(url.searchParams.get('desde') ?? '1');
       return this.json(200, { version: 1, equipo, serie: ultima.serie, nominas: this.docs.slice(desde - 1).map(b64u) }, ruta);
     }
-    if (sub === 'altas' && metodo === 'GET') return this.json(200, { version: 1, altas: this.altas.map((a) => ({ alta: b64u(a), desde: 0 })), salidas: [] }, ruta);
+    if (sub === 'altas' && metodo === 'GET') return this.json(200, { version: 1, altas: this.altas.map((a) => ({ alta: b64u(a), desde: 0 })), salidas: this.salidas }, ruta);
+    if (sub === 'salida' && metodo === 'POST') {
+      this.salidas.push({ ik, baja: cuerpo.baja as string });
+      return this.json(204, null);
+    }
+    if (sub === 'auditoria' && metodo === 'GET') return this.json(200, { version: 1, equipo, registros: this.registros, sigue: null }, ruta);
     if (sub === 'nomina' && metodo === 'PUT') {
       if (this.frenar) return this.json(403, { error: this.frenar.error, codigo: 'plan', tope: this.frenar.tope, limite: this.frenar.limite });
       const doc = deB64u(cuerpo.nomina as string);
       const n = verificarNominaSiguiente(this.docs.at(-1)!, doc);
       this.docs.push(doc);
+      this.salidas = [];
       this.altas = this.altas.filter((a) => !n.miembros.some((m) => b64u(m.ik) === b64u(a.subarray(17, 49))));
       return this.json(200, { version: 1, serie: n.serie }, ruta);
     }

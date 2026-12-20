@@ -8,14 +8,18 @@
 // - S guarda y reparte, pero NADA de lo que dice se cree: la nomina se verifica siempre desde la llave de
 //   administracion fijada (la de la invitacion, o la propia al crear), se guarda el ultimo documento verificado y
 //   solo se avanza: una serie menor, o un documento distinto para la serie que ya se tiene, se rechaza.
+// - La auditoria la sella S sin ningun secreto: la cadena sola no prueba nada contra S. Este telefono guarda la
+//   cabeza (numero y hash) de lo ultimo que verifico y exige que lo nuevo la contenga; y de cada entrada exige que
+//   la firma sea de alguien que figuro en una nomina verificada. Lo que eso deja fuera esta dicho en la especificacion.
+// - Que alguien «pidio salir» tampoco se le cree a S: tiene que venir su baja firmada, para la nomina vigente.
 // - Todo leer-modificar-guardar va en serie dentro de esta ventana y bajo un candado entre ventanas (Web Locks),
 //   el mismo mecanismo que usa `Emisor`, con nombre propio para no esperarse el uno al otro.
 import { b64u, deB64u, azar, firmar, hpkeNuevoDesde, sha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { ErrorProtocolo, type IdentidadEmisor } from '@santo-y-sena/nucleo/enlaces';
 import {
   abrirNombre, bitacoraACsv, buscarMiembro, cifrarNombre, codificarCustodia, codificarInvitacionEquipo, crearCustodia, ErrorEquipo, eslabonNomina,
-  firmarAlta, firmarEntrada, leerInvitacionEquipo, leerNomina, leerPase, miembroDeAlta, nominaInicial, nominaSiguiente, verificarAlta,
-  verificarBitacora, verificarCadena, verificarNominaSiguiente,
+  firmarAlta, firmarBaja, firmarEntrada, leerInvitacionEquipo, leerNomina, leerPase, miembroDeAlta, nominaInicial, nominaSiguiente, verificarAlta,
+  verificarBaja, verificarBitacora, verificarCadena, verificarNominaSiguiente,
   type Miembro, type NominaLeida, type RegistroBitacora, type Rol, type TipoBitacora,
 } from '@santo-y-sena/nucleo/equipos';
 import type { Almacen } from './almacen.js';
@@ -36,6 +40,26 @@ export const TEXTO_RETROCESO = 'El servidor mostró una lista del equipo más vi
 export const TEXTO_FUERA = 'Ya no perteneces a este equipo, o el equipo ya no existe en este servidor.';
 export const TEXTO_SIN_EQUIPOS = 'Este servidor no ofrece equipos.';
 export const NOTA_INVITACION = 'Invitación al equipo';
+export const TEXTO_AUDITORIA_CABEZA = 'El registro que da el servidor no coincide con el que ya habías visto.';
+export const TEXTO_AUDITORIA_AJENA = 'El registro trae la firma de alguien que nunca fue del equipo. No se muestra.';
+export const TEXTO_MISMO_NOMBRE = 'Hay otra persona con este mismo nombre. Distínguelas por la llave, y confirma la llave con la persona.';
+const DIA_MS = 86_400_000;
+/** Diferencia de reloj que se le tolera a S al decidir si lo ya visto quedo fuera de lo que el plan guarda. */
+const HOLGURA_RETENCION_MS = 600_000;
+
+/**
+ * Huella corta de una llave de firma, para tener algo mas que el nombre: los primeros 4 bytes en hexadecimal, en dos
+ * grupos. Es una ayuda para distinguir a dos personas, no una prueba: 8 caracteres se pueden buscar a proposito.
+ */
+export function huellaCorta(ik: Bytes): string {
+  const h = Array.from(ik.subarray(0, 4), (x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+  return `${h.slice(0, 4)} ${h.slice(4)}`;
+}
+
+/** Dos nombres que una persona leeria como el mismo: sin mayusculas, sin espacios y con las letras equivalentes unidas (NFKC). */
+export function nombreNormalizado(nombre: string): string {
+  return nombre.normalize('NFKC').toLowerCase().replace(/\s+/gu, '');
+}
 const MAX_NOMBRE_BYTES = 64;
 
 const TEXTOS_S: Record<string, string> = {
@@ -51,8 +75,18 @@ const TEXTOS_S: Record<string, string> = {
 const NOMBRE_TOPE: Record<string, string> = { miembros: 'miembros', respaldos: 'respaldos por enlace' };
 
 /** El plan que rige, tal como lo dice S: la app no conoce ningun numero de ningun plan. */
-export interface PlanVisto { plan: string; miembros: number; diasAuditoria: number; respaldosPorEnlace: number; hasta: number | null }
-export interface MiembroVisto { ik: string; nombre: string; rol: Rol; yo: boolean }
+export interface PlanVisto {
+  plan: string; miembros: number; diasAuditoria: number; respaldosPorEnlace: number; hasta: number | null;
+  /** segundos Unix desde los que rige un pase ya registrado que todavia no entra en vigor; null si no hay */
+  siguienteDesde: number | null;
+}
+export interface MiembroVisto {
+  ik: string; nombre: string; rol: Rol; yo: boolean;
+  /** huella corta de su llave (huellaCorta) */
+  huella: string;
+  /** true si otro miembro figura con el mismo nombre (tras normalizar) */
+  repetido: boolean;
+}
 export type FaseEquipo = 'creando' | 'pendiente' | 'miembro' | 'fuera';
 export interface EquipoVisto {
   id: string;
@@ -73,6 +107,9 @@ export interface AltaVista {
   /** null si el nombre no abre con la llave del equipo: esa alta no viene de una invitacion de este equipo */
   nombre: string | null;
   desde: number;
+  huella: string;
+  /** true si un miembro u otra solicitud lleva el mismo nombre (tras normalizar) */
+  repetido: boolean;
 }
 export interface FilaAuditoria { n: number; cuando: number; tipo: TipoBitacora; texto: string; quien: string; sobre: string; enlace: string }
 
@@ -101,6 +138,10 @@ interface Guardado {
   plan: PlanVisto | null;
   altas: number;
   salidas: number;
+  /** Las ik (base64url) que figuraron en alguna nomina VERIFICADA de la cadena: de quien puede ser una firma de la auditoria. */
+  conocidos?: string[];
+  /** El ultimo registro de la auditoria que este telefono verifico (numero, hash y sello de S). */
+  cabeza?: { n: number; hash: string; sello: number } | null;
 }
 
 const CLAVE_ESTADO = 'equipos:estado';
@@ -208,9 +249,10 @@ function leerPlan(x: unknown): PlanVisto | null {
   const p = x as Record<string, unknown>;
   const n = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
   if (typeof p.plan !== 'string' || !n(p.miembros) || !n(p.dias_auditoria) || !n(p.respaldos_por_enlace)) return null;
+  const sig = typeof p.siguiente === 'object' && p.siguiente !== null ? (p.siguiente as Record<string, unknown>).desde : null;
   return {
     plan: neutralizar(p.plan).slice(0, 40), miembros: p.miembros, diasAuditoria: p.dias_auditoria, respaldosPorEnlace: p.respaldos_por_enlace,
-    hasta: n(p.hasta) ? p.hasta : null,
+    hasta: n(p.hasta) ? p.hasta : null, siguienteDesde: n(sig) ? sig : null,
   };
 }
 
@@ -316,8 +358,11 @@ export class Equipos {
       } catch {
         nombre = 'Nombre ilegible';
       }
-      return { ik: b64u(m.ik), nombre, rol: m.rol, yo: iguales(m.ik, yo.publica) };
+      return { ik: b64u(m.ik), nombre, rol: m.rol, yo: iguales(m.ik, yo.publica), huella: huellaCorta(m.ik), repetido: false };
     });
+    const veces = new Map<string, number>();
+    for (const m of miembros) veces.set(nombreNormalizado(m.nombre), (veces.get(nombreNormalizado(m.nombre)) ?? 0) + 1);
+    for (const m of miembros) m.repetido = (veces.get(nombreNormalizado(m.nombre)) ?? 0) > 1;
     miembros.sort((a, b) => (a.yo === b.yo ? a.nombre.localeCompare(b.nombre, 'es') : a.yo ? -1 : 1));
     const rol = miembros.find((m) => m.yo)?.rol ?? null;
     return {
@@ -347,7 +392,10 @@ export class Equipos {
         equipo, admin: yo, miembros: [{ ik: yo.publica, hpke: hpke.publica, rol: 'admin', nombreCifrado: cifrarNombre(kEquipo, equipo, yo.publica, miNombre) }],
       });
       // queda guardado antes de subirlo: si la respuesta se pierde, `actualizar` lo vuelve a subir (S no lo duplica)
-      const g: Guardado = { equipo, llaveAdmin: yo.publica, kEquipo, nombre: miNombre, fase: 'creando', ultimo: doc, alta: null, plan: null, altas: 0, salidas: 0 };
+      const g: Guardado = {
+        equipo, llaveAdmin: yo.publica, kEquipo, nombre: miNombre, fase: 'creando', ultimo: doc, alta: null, plan: null, altas: 0, salidas: 0,
+        conocidos: [b64u(yo.publica)], cabeza: null,
+      };
       await this.guardar(g);
       await this.subirCreacion(g, yo);
       return this.vista(g, yo);
@@ -398,7 +446,10 @@ export class Equipos {
       const yo = await this.red.identidad();
       const hpke = await this.hpke();
       const alta = firmarAlta({ equipo: inv.equipo, hpke: hpke.publica, nombreCifrado: cifrarNombre(inv.kEquipo, inv.equipo, yo.publica, miNombre) }, yo);
-      const g: Guardado = { equipo: inv.equipo, llaveAdmin: inv.llaveAdmin, kEquipo: inv.kEquipo, nombre: miNombre, fase: 'pendiente', ultimo: null, alta, plan: null, altas: 0, salidas: 0 };
+      const g: Guardado = {
+        equipo: inv.equipo, llaveAdmin: inv.llaveAdmin, kEquipo: inv.kEquipo, nombre: miNombre, fase: 'pendiente', ultimo: null, alta, plan: null, altas: 0,
+        salidas: 0, conocidos: [], cabeza: null,
+      };
       await this.mandarAlta(g);
       await this.guardar(g);
       return this.vista(g, yo);
@@ -433,8 +484,17 @@ export class Equipos {
    * telefono como miembro. Lanza `cadena` o `retroceso` sin cambiar lo guardado.
    */
   private async avanzar(g: Guardado): Promise<boolean> {
-    let ultimo = g.ultimo;
+    // Un guardado sin `conocidos` (de antes de llevar esa cuenta) recorre la cadena otra vez desde la serie 1, y el
+    // documento que ya tenia tiene que aparecer en ella tal cual.
+    const fijo = g.ultimo && !g.conocidos ? g.ultimo : null;
+    const serieFija = fijo ? leerNomina(fijo).serie : 0;
+    let ultimo = fijo ? null : g.ultimo;
     let serie = ultimo ? leerNomina(ultimo).serie : 0;
+    const conocidos = new Set(fijo ? [] : (g.conocidos ?? []));
+    const anotar = (doc: Bytes): void => {
+      for (const m of leerNomina(doc).miembros) conocidos.add(b64u(m.ik));
+      if (fijo && serie === serieFija && !iguales(doc, fijo)) throw new ErrorEquipos(TEXTO_CADENA, 'cadena');
+    };
     try {
       for (let vueltas = 0; vueltas < MAX_PAGINAS; vueltas++) {
         // se pide desde la serie que ya se tiene: S tiene que mostrar ESE mismo documento, no otra rama
@@ -450,12 +510,14 @@ export class Equipos {
           verificarCadena([docs[0]!], { equipo: g.equipo, llaveAdmin: g.llaveAdmin });
           ultimo = docs[0]!;
           serie = 1;
+          anotar(ultimo);
           docs = docs.slice(1);
         }
         for (const d of docs) {
           verificarNominaSiguiente(ultimo, d);
           ultimo = d;
           serie += 1;
+          anotar(d);
         }
         if (serie >= p.serie) break;
         if (docs.length === 0) throw new ErrorEquipos(TEXTO_CADENA, 'cadena'); // S dice que hay mas y no las da
@@ -464,7 +526,9 @@ export class Equipos {
       if (e instanceof ErrorProtocolo) throw new ErrorEquipos(TEXTO_CADENA, 'cadena');
       throw e;
     }
+    if (fijo && serie < serieFija) throw new ErrorEquipos(TEXTO_RETROCESO, 'retroceso');
     g.ultimo = ultimo;
+    g.conocidos = [...conocidos];
     return true;
   }
 
@@ -500,7 +564,11 @@ export class Equipos {
         g.fase = 'miembro';
         g.alta = null;
       } else if (eraMiembro) g.fase = 'fuera';
-      else if (g.fase === 'pendiente') g.ultimo = null; // todavia no hay nada que fiar
+      else if (g.fase === 'pendiente') {
+        // todavia no hay nada que fiar
+        g.ultimo = null;
+        g.conocidos = [];
+      }
       await this.guardar(g);
       return this.vista(g, yo);
     });
@@ -535,7 +603,12 @@ export class Equipos {
 
   // ---------- administrar: altas, quitar, roles ----------
 
-  private async pendientes(g: Guardado): Promise<{ altas: Array<{ alta: Bytes; desde: number }>; salidas: Bytes[] }> {
+  /**
+   * Lo que S dice que esta pendiente. Las altas se verifican al usarlas. Una salida solo cuenta si trae la baja
+   * firmada por ese `ik`, para este equipo y para la nomina vigente (`previa`), donde tiene que figurar: lo que S
+   * diga sin esa firma, o con la de otra nomina, se ignora.
+   */
+  private async pendientes(g: Guardado, previa: NominaLeida): Promise<{ altas: Array<{ alta: Bytes; desde: number }>; salidas: Bytes[] }> {
     const r = await this.red.pedir('GET', `/api/equipos/${b64u(g.equipo)}/altas`);
     if (r.status !== 200) return RedEquipos.fallar(r);
     const j = await RedEquipos.json(r);
@@ -545,37 +618,58 @@ export class Equipos {
       const desde = (x as { desde?: unknown } | null)?.desde;
       if (a) altas.push({ alta: a, desde: typeof desde === 'number' ? desde : 0 });
     }
-    const salidas = (Array.isArray(j.salidas) ? (j.salidas as unknown[]) : []).map(bytesDe).filter((b): b is Bytes => b !== null && b.length === 32);
+    const salidas: Bytes[] = [];
+    for (const x of Array.isArray(j.salidas) ? (j.salidas as unknown[]) : []) {
+      const baja = typeof x === 'object' && x !== null ? bytesDe((x as { baja?: unknown }).baja) : null;
+      if (!baja) continue;
+      try {
+        const b = verificarBaja(baja, g.equipo);
+        if (iguales(b.eslabon, previa.eslabon) && buscarMiembro(previa, b.ik) !== null && !salidas.some((s) => iguales(s, b.ik))) salidas.push(b.ik);
+      } catch {
+        // una baja que no verifica no cuenta
+      }
+    }
     return { altas, salidas };
   }
 
   /** Las solicitudes para entrar. El nombre se abre con la llave del equipo: si no abre, no la mando un invitado. */
   async altas(): Promise<AltaVista[]> {
     const g = await this.exigir('miembro');
-    const { altas } = await this.pendientes(g);
+    const previa = leerNomina(g.ultimo!);
+    const { altas } = await this.pendientes(g, previa);
     const vistas: AltaVista[] = [];
     for (const { alta, desde } of altas) {
       try {
         const a = verificarAlta(alta, g.equipo);
+        // quien ya esta en la nomina verificada no «quiere entrar»: es S repitiendo un alta vieja
+        if (buscarMiembro(previa, a.ik) !== null || vistas.some((v) => v.ik === b64u(a.ik))) continue;
         let nombre: string | null = null;
         try {
           nombre = neutralizar(abrirNombre(g.kEquipo, g.equipo, miembroDeAlta(a, 'miembro')));
         } catch {
           nombre = null;
         }
-        vistas.push({ ik: b64u(a.ik), nombre, desde });
+        vistas.push({ ik: b64u(a.ik), nombre, desde, huella: huellaCorta(a.ik), repetido: false });
       } catch {
         // un alta que no verifica no se muestra
       }
+    }
+    const deMiembros = new Set(this.vista(g, await this.red.identidad()).miembros.map((m) => nombreNormalizado(m.nombre)));
+    for (const v of vistas) {
+      if (v.nombre === null) continue;
+      const n = nombreNormalizado(v.nombre);
+      v.repetido = deMiembros.has(n) || vistas.some((x) => x !== v && x.nombre !== null && nombreNormalizado(x.nombre) === n);
     }
     return vistas;
   }
 
   /**
-   * Firma y publica la nomina siguiente. `cambiar` recibe los miembros vigentes (ya sin quienes pidieron salir, que
-   * S obliga a quitar) y devuelve los nuevos.
+   * Firma y publica la nomina siguiente. `cambiar` recibe los miembros vigentes (ya sin quienes pidieron salir CON
+   * SU FIRMA, que S obliga a quitar) y devuelve los nuevos. `salidas` dice cuantos son esos.
    */
-  private async publicar(cambiar: (miembros: Miembro[], p: { g: Guardado; altas: Array<{ alta: Bytes }>; yo: IdentidadEmisor }) => Miembro[]): Promise<EquipoVisto> {
+  private async publicar(
+    cambiar: (miembros: Miembro[], p: { g: Guardado; altas: Array<{ alta: Bytes }>; yo: IdentidadEmisor; previa: NominaLeida; salidas: number }) => Miembro[],
+  ): Promise<EquipoVisto> {
     return this.enSerie(async () => {
       const g = await this.exigir('miembro');
       const yo = await this.red.identidad();
@@ -583,9 +677,9 @@ export class Equipos {
       await this.guardar(g);
       const previa = leerNomina(g.ultimo!);
       if (buscarMiembro(previa, yo.publica)?.rol !== 'admin') throw new ErrorEquipos(TEXTOS_S.permiso!, 'permiso');
-      const { altas, salidas } = await this.pendientes(g);
+      const { altas, salidas } = await this.pendientes(g, previa);
       const salio = (ik: Bytes): boolean => salidas.some((s) => iguales(s, ik));
-      const nuevos = cambiar(previa.miembros.filter((m) => !salio(m.ik)), { g, altas, yo });
+      const nuevos = cambiar(previa.miembros.filter((m) => !salio(m.ik)), { g, altas, yo, previa, salidas: salidas.length });
       let doc: Bytes;
       try {
         doc = nominaSiguiente({ anterior: g.ultimo!, admin: yo, miembros: nuevos });
@@ -603,6 +697,7 @@ export class Equipos {
       const r = await this.red.pedir('PUT', `/api/equipos/${b64u(g.equipo)}/nomina`, { version: 1, nomina: b64u(doc), auditoria });
       if (r.status !== 200) await RedEquipos.fallar(r);
       g.ultimo = doc;
+      g.conocidos = [...new Set([...(g.conocidos ?? []), ...nuevos.map((m) => b64u(m.ik))])];
       await this.guardar(g);
       await this.resumen(g).catch(() => undefined);
       await this.guardar(g);
@@ -610,9 +705,13 @@ export class Equipos {
     });
   }
 
-  /** Incorpora a quien mando esa alta. Solo si su nombre abre con la llave del equipo. */
+  /**
+   * Incorpora a quien mando esa alta. Solo si su nombre abre con la llave del equipo y si esa llave NO esta ya en la
+   * nomina: un alta vieja repetida por S no pisa a un miembro (le cambiaria el rol y la llave HPKE).
+   */
   async aprobarAlta(ik: string): Promise<EquipoVisto> {
-    return this.publicar((miembros, { g, altas }) => {
+    return this.publicar((miembros, { g, altas, previa }) => {
+      if (buscarMiembro(previa, bytesDe(ik) ?? VACIO) !== null) throw new ErrorEquipos('Esa persona ya es parte del equipo. No se cambió nada.', 'alta');
       for (const { alta } of altas) {
         let a: ReturnType<typeof verificarAlta>;
         try {
@@ -627,7 +726,7 @@ export class Equipos {
         } catch {
           throw new ErrorEquipos('Esa solicitud no viene de una invitación de este equipo. No se incorporó.', 'alta');
         }
-        return [...miembros.filter((x) => !iguales(x.ik, a.ik)), m];
+        return [...miembros, m];
       }
       throw new ErrorEquipos('Esa solicitud ya no está pendiente.', 'alta');
     });
@@ -650,9 +749,12 @@ export class Equipos {
     return this.publicar((miembros) => miembros.map((m) => (b64u(m.ik) === ik ? { ...m, rol } : m)));
   }
 
-  /** Firma la nomina siguiente sin mas cambio que quitar a quienes pidieron salir. */
+  /** Firma la nomina siguiente sin mas cambio que quitar a quienes pidieron salir (con su baja firmada a la vista). */
   async aplicarSalidas(): Promise<EquipoVisto> {
-    return this.publicar((miembros) => miembros);
+    return this.publicar((miembros, { salidas }) => {
+      if (salidas === 0) throw new ErrorEquipos('El servidor dice que alguien pidió salir, pero no trae su salida firmada. No se cambió nada.', 'salida');
+      return miembros;
+    });
   }
 
   // ---------- salir ----------
@@ -663,10 +765,29 @@ export class Equipos {
       const g = await this.exigir();
       if (g.fase === 'miembro') {
         const yo = await this.red.identidad();
-        const r = await this.red.pedir('POST', `/api/equipos/${b64u(g.equipo)}/salida`, { version: 1, auditoria: this.entrada(g, yo, 'baja', { sujeto: yo.publica }) });
-        if (r.status === 409) throw new ErrorEquipos('Eres la única persona que administra este equipo. Nombra a otro administrador antes de salir.', 'conflicto');
-        // 404: S ya no lo tenia por miembro; el resultado es el mismo
-        if (r.status !== 204 && r.status !== 404) await RedEquipos.fallar(r);
+        // La baja la firma quien sale y nombra la nomina vigente: un administrador no quita a nadie por lo que diga S.
+        // Si otra nomina llego mientras tanto, S contesta 409: se lee de nuevo y se firma una vez mas para esa.
+        for (let intento = 0; ; intento++) {
+          const antes = g.ultimo;
+          let dentro = true;
+          try {
+            dentro = await this.avanzar(g);
+          } catch (e) {
+            // si la lista que da S no cuadra, igual se puede salir: se firma para la ultima nomina verificada
+            if (!(e instanceof ErrorEquipos)) throw e;
+          }
+          // S ya no lo tenia por miembro: el resultado es el mismo
+          if (!dentro) break;
+          if (intento > 0 && antes && iguales(antes, g.ultimo!)) {
+            throw new ErrorEquipos('Eres la única persona que administra este equipo. Nombra a otro administrador antes de salir.', 'conflicto');
+          }
+          const r = await this.red.pedir('POST', `/api/equipos/${b64u(g.equipo)}/salida`, {
+            version: 1, baja: b64u(firmarBaja({ equipo: g.equipo, eslabon: eslabonNomina(g.ultimo!) }, yo)),
+            auditoria: this.entrada(g, yo, 'baja', { sujeto: yo.publica }),
+          });
+          if (r.status === 204 || r.status === 404) break;
+          if (r.status !== 409 || intento >= 2) await RedEquipos.fallar(r);
+        }
       }
       await this.o.almacen.borrar(CLAVE_ESTADO);
     });
@@ -695,8 +816,8 @@ export class Equipos {
       const r = await this.red.pedir('PUT', `/api/equipos/${b64u(g.equipo)}/pase`, { version: 1, pase: b64u(pase), auditoria: this.entrada(g, yo, 'plan', { sujeto: sha256(pase) }) });
       if (r.status !== 200) {
         const codigo = r.status < 500 ? (await RedEquipos.json(r.clone())).codigo : '';
-        if (codigo === 'invalido') throw new ErrorEquipos('El servidor no aceptó el pase: no es válido para este equipo, ya venció o todavía no rige. El equipo sigue como estaba.', 'pase');
-        if (codigo === 'conflicto') throw new ErrorEquipos('Ese pase vence antes que el que el equipo ya tiene. El equipo sigue como estaba.', 'pase');
+        if (codigo === 'invalido') throw new ErrorEquipos('El servidor no aceptó el pase: no es válido para este equipo o ya venció. El equipo sigue como estaba.', 'pase');
+        if (codigo === 'conflicto') throw new ErrorEquipos('Ese pase vence antes que el que el equipo ya tiene, o ya fue sustituido por otro. El equipo sigue como estaba.', 'pase');
         await RedEquipos.fallar(r);
       }
       g.plan = leerPlan((await RedEquipos.json(r)).plan) ?? g.plan;
@@ -716,38 +837,68 @@ export class Equipos {
   }
 
   /**
-   * Para administradores: lee la auditoria, VERIFICA la cadena y la firma de cada entrada, y la devuelve lista para
-   * mostrar y para exportar (CSV). Si algo no cuadra no devuelve nada.
+   * Para administradores: lee la auditoria, la VERIFICA y la devuelve lista para mostrar y para exportar (CSV). Si
+   * algo no cuadra no devuelve nada. Lo que comprueba, y por que:
+   *  - la cadena y la firma de cada entrada (formato);
+   *  - que cada firma sea de alguien que figuro en una nomina verificada: S puede fabricar llaves, no miembros;
+   *  - que lo entregado contenga la cabeza que este telefono ya habia visto. La cadena la calcula S sin secreto, asi
+   *    que sin esto podria quitar o reordenar y recalcular. Si lo ya visto falta, solo se acepta cuando ya quedo
+   *    fuera de los dias que el plan guarda (los dice S, y se muestran en pantalla).
+   * Con `aceptar` se toma lo que S entrega ahora como nuevo punto de partida (lo decide la persona, a sabiendas).
    */
-  async auditoria(): Promise<{ filas: FilaAuditoria[]; csv: string }> {
-    const g = await this.exigir('miembro');
-    const registros: RegistroBitacora[] = [];
-    let desde = 1;
-    for (let vueltas = 0; vueltas < MAX_PAGINAS; vueltas++) {
-      const r = await this.red.pedir('GET', `/api/equipos/${b64u(g.equipo)}/auditoria`, undefined, { consulta: `?desde=${desde}` });
-      if (r.status !== 200) await RedEquipos.fallar(r);
-      const j = await RedEquipos.json(r);
-      if (!Array.isArray(j.registros)) throw new ErrorEquipos('El servidor devolvió una auditoría que no se entiende.', 'auditoria');
-      registros.push(...(j.registros as RegistroBitacora[]));
-      if (typeof j.sigue !== 'number' || j.sigue <= desde) break;
-      desde = j.sigue;
-    }
-    let entradas: ReturnType<typeof verificarBitacora>;
-    try {
-      entradas = verificarBitacora(registros, g.equipo);
-    } catch {
-      throw new ErrorEquipos('La auditoría que entregó el servidor no cuadra: falta una entrada, alguna fue cambiada o una firma no es válida. No se muestra.', 'auditoria');
-    }
-    const quien = async (ik: Bytes | null): Promise<string> => (ik === null ? '' : ((await this.nombreDe(ik)) ?? `Alguien que ya no está (${b64u(ik).slice(0, 8)}…)`));
-    const filas: FilaAuditoria[] = [];
-    for (const [k, e] of entradas.entries()) {
-      const conPersona = e.tipo === 'enlace-respaldo' || e.tipo === 'alta' || e.tipo === 'baja';
-      filas.push({
-        n: registros[k]!.n, cuando: registros[k]!.sello, tipo: e.tipo, texto: TEXTO_TIPO[e.tipo], quien: await quien(e.actor),
-        sobre: conPersona ? await quien(e.sujeto) : '', enlace: e.id === null ? '' : `${e.id.slice(0, 6)}…`,
-      });
-    }
-    return { filas: filas.reverse(), csv: bitacoraACsv(registros) };
+  async auditoria(o: { aceptar?: boolean } = {}): Promise<{ filas: FilaAuditoria[]; csv: string }> {
+    return this.enSerie(async () => {
+      const g = await this.exigir('miembro');
+      // al dia con la cadena (de ahi sale quien fue del equipo) y con el plan (de ahi, cuantos dias se guardan)
+      if (!(await this.avanzar(g)) || !(await this.resumen(g))) {
+        g.fase = 'fuera';
+        await this.guardar(g);
+        throw new ErrorEquipos(TEXTO_FUERA, 'fuera');
+      }
+      await this.guardar(g);
+      const registros: RegistroBitacora[] = [];
+      let desde = 1;
+      for (let vueltas = 0; vueltas < MAX_PAGINAS; vueltas++) {
+        const r = await this.red.pedir('GET', `/api/equipos/${b64u(g.equipo)}/auditoria`, undefined, { consulta: `?desde=${desde}` });
+        if (r.status !== 200) await RedEquipos.fallar(r);
+        const j = await RedEquipos.json(r);
+        if (!Array.isArray(j.registros)) throw new ErrorEquipos('El servidor devolvió una auditoría que no se entiende.', 'auditoria');
+        registros.push(...(j.registros as RegistroBitacora[]));
+        if (typeof j.sigue !== 'number' || j.sigue <= desde) break;
+        desde = j.sigue;
+      }
+      const cabeza = o.aceptar ? null : (g.cabeza ?? null);
+      const conocidos = new Set(g.conocidos ?? []);
+      let entradas: ReturnType<typeof verificarBitacora>;
+      try {
+        entradas = verificarBitacora(registros, g.equipo, { cabeza, esMiembro: (ik) => conocidos.has(b64u(ik)) });
+      } catch (e) {
+        const motivo = e instanceof ErrorEquipo ? e.motivo : '';
+        if (motivo === 'bitacora:cabeza') throw new ErrorEquipos(TEXTO_AUDITORIA_CABEZA, 'auditoria-cabeza');
+        if (motivo === 'bitacora:actor') throw new ErrorEquipos(TEXTO_AUDITORIA_AJENA, 'auditoria');
+        throw new ErrorEquipos('La auditoría que entregó el servidor no cuadra: falta una entrada, alguna fue cambiada o una firma no es válida. No se muestra.', 'auditoria');
+      }
+      if (cabeza && !registros.some((r) => r.n === cabeza.n)) {
+        // lo ya visto no viene: solo se explica si ya paso de los dias que el plan guarda
+        const dias = g.plan?.diasAuditoria;
+        const oculta = dias !== undefined && this.reloj() + HOLGURA_RETENCION_MS >= cabeza.sello + dias * DIA_MS;
+        if (!oculta) throw new ErrorEquipos(TEXTO_AUDITORIA_CABEZA, 'auditoria-cabeza');
+      }
+      const ultimo = registros.at(-1);
+      if (ultimo) g.cabeza = { n: ultimo.n, hash: ultimo.hash, sello: ultimo.sello };
+      else if (o.aceptar) g.cabeza = null;
+      await this.guardar(g);
+      const quien = async (ik: Bytes | null): Promise<string> => (ik === null ? '' : ((await this.nombreDe(ik)) ?? `Alguien que ya no está (llave ${huellaCorta(ik)})`));
+      const filas: FilaAuditoria[] = [];
+      for (const [k, e] of entradas.entries()) {
+        const conPersona = e.tipo === 'enlace-respaldo' || e.tipo === 'alta' || e.tipo === 'baja';
+        filas.push({
+          n: registros[k]!.n, cuando: registros[k]!.sello, tipo: e.tipo, texto: TEXTO_TIPO[e.tipo], quien: await quien(e.actor),
+          sobre: conPersona ? await quien(e.sujeto) : '', enlace: e.id === null ? '' : `${e.id.slice(0, 6)}…`,
+        });
+      }
+      return { filas: filas.reverse(), csv: bitacoraACsv(registros) };
+    });
   }
 
   // ---------- aprobadores de respaldo: E delega un enlace ----------

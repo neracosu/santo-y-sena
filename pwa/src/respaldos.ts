@@ -3,6 +3,12 @@
 // activa, el reto despues de C, el contador propio de 5 fallos, borrar k_aprob) lo hace el nucleo con el estado que
 // este telefono guarda por cada custodia: las mismas funciones que usa quien envia.
 //
+// El contador de 5 fallos es de ESTE telefono y S no lo puede reiniciar: de cada custodia que deja de estar en la
+// lista queda una lapida (fallos, agotada, aprobada) hasta el vencimiento que firmo quien envia. Si S la vuelve a
+// listar se retoma con esa cuenta, y una agotada o ya aprobada no se vuelve a descargar.
+// Una aprobacion ya decidida (gasta la unica del nucleo) no se tira porque S conteste «ahora no»: se guarda y se
+// repite hasta que S la reciba o diga que el enlace ya no esta.
+//
 // Diferencia con quien envia, a proposito: E contesta el reto solo, en cuanto ve la solicitud; un respaldo NO. La
 // persona que recibe llama a alguien, y ese alguien tiene que ser quien la atiende: el respaldo toca «Atender» y
 // solo entonces manda su reto. Si E (u otro respaldo) llego antes, S se lo dice y no pasa nada.
@@ -17,7 +23,7 @@ import {
 } from '@santo-y-sena/nucleo/equipos';
 import type { Almacen } from './almacen.js';
 import { candadoDelNavegador, SIN_CANDADO, type Candado, type EnlaceVisto } from './enlaces.js';
-import { ErrorEquipos, RedEquipos, type Equipos } from './equipos.js';
+import { ErrorEquipos, huellaCorta, RedEquipos, type Equipos } from './equipos.js';
 import { neutralizar } from './logica.js';
 import { ErrorRelevo } from './relevo.js';
 
@@ -49,8 +55,12 @@ export interface SolicitudRespaldo {
   texto: string;
   /** segundos Unix */
   vence: number;
+  /** huella corta de la llave de quien lo envio (la de la nomina verificada) */
+  huella: string;
   /** los fallos que conto ESTE telefono */
   fallos: number;
+  /** true si este telefono ya aprobo y la aprobacion todavia no llego a S (se repite sola) */
+  porEntregar: boolean;
   /** con la forma que usa la pantalla de aprobacion de quien envia; solo cuando la atiende este respaldo */
   e: EnlaceVisto | null;
 }
@@ -70,6 +80,16 @@ interface ItemB {
   ikE: string;
   solicitud: { compromiso: Bytes; compromisoTexto: string; navegador: string; desde: number; pkR: Bytes | null; pkRTexto: string | null; nR: Bytes | null; respaldo: string | null } | null;
 }
+
+/** Lo que queda de una custodia que ya no esta en la lista, hasta que vence: S no puede devolverla con la cuenta en cero. */
+interface Lapida { id: string; vence: number; fallos: number; agotada: boolean; aprobada: boolean }
+interface Estado { lista: Guardada[]; lapidas: Lapida[] }
+
+export const TEXTO_POR_ENTREGAR = 'Aprobado en este teléfono: falta que llegue al servidor';
+export const TEXTO_APROBACION_PENDIENTE =
+  'La aprobación quedó guardada en este teléfono, pero el servidor no la recibió todavía. Se vuelve a mandar sola: no hace falta repetir el código.';
+/** Respuestas con las que S dice que ya no hay nada que hacer con ese enlace (no existe, ya se aprobo, se cerro). */
+const definitivo = (estado: number): boolean => estado === 404 || estado === 409 || estado === 410;
 
 const CLAVE = 'equipos:custodias';
 const CANDADO = 'santo-y-sena:equipos:custodias';
@@ -148,12 +168,27 @@ export class Respaldos {
     return p;
   }
 
-  private async leer(): Promise<Guardada[]> {
-    return (await this.o.almacen.leer<Guardada[]>(CLAVE)) ?? [];
+  private async leer(): Promise<Estado> {
+    const x = await this.o.almacen.leer<Guardada[] | { v: 2; lista: Guardada[]; lapidas: Lapida[] }>(CLAVE);
+    if (Array.isArray(x)) return { lista: x, lapidas: [] }; // el formato de antes de las lapidas
+    return x && Array.isArray(x.lista) && Array.isArray(x.lapidas) ? { lista: x.lista, lapidas: x.lapidas } : { lista: [], lapidas: [] };
   }
 
-  private guardar(lista: Guardada[]): Promise<void> {
-    return this.o.almacen.guardar(CLAVE, lista);
+  private guardar(e: Estado): Promise<void> {
+    return this.o.almacen.guardar(CLAVE, { v: 2, lista: e.lista, lapidas: e.lapidas });
+  }
+
+  /** Saca una custodia de la lista: k_aprob se borra, y si no ha vencido queda su lapida con la cuenta de fallos. */
+  private soltar(e: Estado, c: Guardada): void {
+    const gd = c.gr.guardado;
+    const lapida: Lapida = {
+      id: gd.id, vence: gd.vence, fallos: gd.fallos, agotada: gd.agotada || gd.fallos >= MAX_INTENTOS, aprobada: gd.aprobadaPara !== null,
+    };
+    olvidarAprobacion(gd);
+    const k = e.lista.indexOf(c);
+    if (k >= 0) e.lista.splice(k, 1);
+    e.lapidas = e.lapidas.filter((l) => l.id !== gd.id);
+    if (this.reloj() / 1000 < lapida.vence) e.lapidas.push(lapida);
   }
 
   private async raiz(): Promise<{ base: string; yo: string }> {
@@ -166,11 +201,14 @@ export class Respaldos {
     return b64u(firmarEntrada({ equipo: deB64u(equipoId), tipo, id, ts: this.reloj() }, await this.red.identidad()));
   }
 
-  /** Olvida todas las custodias de este telefono (al salir del equipo): k_aprob se borra. */
+  /** Olvida todas las custodias de este telefono (al salir del equipo): k_aprob se borra. Las lapidas quedan hasta vencer. */
   async olvidarTodo(): Promise<void> {
     await this.enSerie(async () => {
-      for (const c of await this.leer()) olvidarAprobacion(c.gr.guardado);
-      await this.o.almacen.borrar(CLAVE);
+      const e = await this.leer();
+      for (const c of [...e.lista]) this.soltar(e, c);
+      e.lapidas = e.lapidas.filter((l) => this.reloj() / 1000 < l.vence);
+      if (e.lapidas.length > 0) await this.guardar(e);
+      else await this.o.almacen.borrar(CLAVE);
       this.items.clear();
       this.conocido = false;
     });
@@ -191,7 +229,11 @@ export class Respaldos {
     else if (s.respaldo !== null || s.pkR !== null) estado = 'de-otro'; // con reto de otro, o ya revelada sin reto mio
     else estado = 'por-atender';
     const de = (await this.o.equipos.nombreDe(c.gr.emisorPublica)) ?? 'un compañero';
-    const base = { id: gd.id, de, estado, texto: TEXTO_RESPALDO[estado], vence: gd.vence, fallos: gd.fallos };
+    const porEntregar = c.aprobacion !== null && estado === 'aprobada';
+    const base = {
+      id: gd.id, de, huella: huellaCorta(c.gr.emisorPublica), estado, texto: porEntregar ? TEXTO_POR_ENTREGAR : TEXTO_RESPALDO[estado], vence: gd.vence,
+      fallos: gd.fallos, porEntregar,
+    };
     if (estado !== 'mia' || s === null || act === null) return { ...base, e: null };
     const filtrada = gd.posiblementeFiltrada || item?.estado === 'posiblemente-filtrada';
     return {
@@ -209,7 +251,7 @@ export class Respaldos {
     const v = await this.o.equipos.ver();
     if (!v || v.fase !== 'miembro') return [];
     const yo = b64u((await this.red.identidad()).publica);
-    const lista = await this.leer();
+    const { lista } = await this.leer();
     return Promise.all(lista.filter((c) => !c.gr.guardado.destruida).map((c) => this.ver(c, yo)));
   }
 
@@ -231,15 +273,16 @@ export class Respaldos {
     const estado = leerEstado(await RedEquipos.json(r));
     if (!estado) return { cambio: false, nuevas: [] };
     return this.enSerie(async () => {
-      const lista = await this.leer();
+      const e = await this.leer();
+      const lista = e.lista;
       const antes = JSON.stringify(await Promise.all(lista.map((c) => this.ver(c, yo))));
       this.items = estado.items;
       this.v = estado.v;
       this.conocido = true;
       try {
-        await this.aplicar(lista, base, yo);
+        await this.aplicar(e, base, yo);
       } finally {
-        await this.guardar(lista);
+        await this.guardar(e);
       }
       const nuevas: string[] = [];
       for (const c of lista) {
@@ -254,9 +297,13 @@ export class Respaldos {
     });
   }
 
-  private async aplicar(lista: Guardada[], base: string, yo: string): Promise<void> {
-    // 1. custodias nuevas: la llave de quien envia sale de la nomina verificada, nunca de lo que diga S
-    const faltan = [...this.items.values()].filter((i) => !lista.some((c) => c.gr.guardado.id === i.id) && !this.malas.has(i.id));
+  private async aplicar(e: Estado, base: string, yo: string): Promise<void> {
+    const lista = e.lista;
+    e.lapidas = e.lapidas.filter((l) => this.reloj() / 1000 < l.vence);
+    // 1. custodias nuevas: la llave de quien envia sale de la nomina verificada, nunca de lo que diga S. Una que este
+    //    telefono ya agoto o ya aprobo no se vuelve a descargar, aunque S la liste otra vez.
+    const cerrada = (id: string): boolean => e.lapidas.some((l) => l.id === id && (l.agotada || l.aprobada || l.fallos >= MAX_INTENTOS));
+    const faltan = [...this.items.values()].filter((i) => !lista.some((c) => c.gr.guardado.id === i.id) && !this.malas.has(i.id) && !cerrada(i.id));
     if (faltan.length > 0) {
       const { nomina } = await this.o.equipos.nomina();
       const hpke = await this.o.equipos.hpke();
@@ -273,9 +320,15 @@ export class Respaldos {
           const j = await RedEquipos.json(r);
           const gr = await abrirCustodia({ custodia: leerCustodia(j.custodia), respaldo: { publica: identidad.publica, par: hpke.par }, emisorPublica: ficha.ik, ahora: this.reloj() });
           if (gr.guardado.id !== item.id) throw new ErrorAprobacion('custodia');
+          // ya vista antes: sigue con los fallos que llevaba, nunca con la cuenta en cero
+          const lapida = e.lapidas.find((l) => l.id === item.id);
+          if (lapida) {
+            gr.guardado.fallos = Math.max(gr.guardado.fallos, lapida.fallos);
+            e.lapidas = e.lapidas.filter((l) => l !== lapida);
+          }
           lista.push({ gr, ikE: item.ikE, retoEntregado: false, aprobacion: null, rechazo: null });
-        } catch (e) {
-          if (!(e instanceof ErrorProtocolo)) throw e;
+        } catch (x) {
+          if (!(x instanceof ErrorProtocolo)) throw x;
           this.malas.add(item.id); // no es una custodia valida de ese companero para este telefono: se ignora
         }
       }
@@ -284,28 +337,29 @@ export class Respaldos {
     for (const c of [...lista]) {
       const gd = c.gr.guardado;
       const item = this.items.get(gd.id);
-      const quitar = (): void => {
-        olvidarAprobacion(gd);
-        lista.splice(lista.indexOf(c), 1);
-      };
       // un rechazo que S no llego a confirmar se repite, tambien si aqui ya se agotaron los intentos
       if (c.rechazo && item) {
         const s = item.solicitud;
-        if (s && s.compromisoTexto === c.rechazo.compromiso && item.estado !== 'aprobada') await this.mandarRechazo(base, gd.id, c.rechazo.motivo);
-        c.rechazo = null;
+        const vigente = s !== null && s.compromisoTexto === c.rechazo.compromiso && item.estado !== 'aprobada';
+        if (!vigente || (await this.mandarRechazo(base, gd.id, c.rechazo.motivo))) c.rechazo = null;
         if (!gd.destruida) continue;
       }
       // S ya no la muestra (se abrio, se cancelo, vencio o E la retiro), vencio aqui o se agotaron los intentos de
-      // este telefono: k_aprob se borra
+      // este telefono: k_aprob se borra y queda la lapida
       if (!item || item.estado === 'usada' || item.estado === 'destruida' || this.reloj() / 1000 >= gd.vence || gd.destruida) {
-        quitar();
+        this.soltar(e, c);
         continue;
       }
       const s = item.solicitud;
       if (c.aprobacion) {
+        // lo ya decidido que S no confirmo se repite mientras siga sirviendo para esa misma solicitud; un «ahora no»
+        // (429, 5xx, sin red) no la descarta
         const laMisma = item.estado !== 'aprobada' && gd.aprobadaPara !== null && s?.pkRTexto === b64u(gd.aprobadaPara);
-        if (laMisma) await this.mandarAprobacion(base, gd.id, c.aprobacion);
-        c.aprobacion = null;
+        if (!laMisma) c.aprobacion = null;
+        else {
+          const estado = await this.mandarAprobacion(base, gd.id, c.aprobacion);
+          if (estado === 204 || definitivo(estado)) c.aprobacion = null;
+        }
         continue;
       }
       // quien recibe solto su solicitud (cerro o recargo), o S muestra que la atiende otro: este respaldo olvida la suya
@@ -321,9 +375,11 @@ export class Respaldos {
     }
   }
 
-  private async mandarRechazo(base: string, id: string, motivo: MotivoRechazo): Promise<void> {
+  /** true si S lo recibio o dijo que ya no hay nada que rechazar; false si hay que repetirlo (429 u otro «ahora no»). */
+  private async mandarRechazo(base: string, id: string, motivo: MotivoRechazo): Promise<boolean> {
     const r = await this.red.pedir('POST', `${base}/respaldo/${id}/rechazo`, { ...codificarRechazo(id, motivo), auditoria: await this.auditoria(base.split('/').pop()!, 'rechazar', id) });
     if (r.status >= 500) throw new ErrorRelevo(r.status);
+    return r.status < 300 || definitivo(r.status);
   }
 
   private async mandarAprobacion(base: string, id: string, cable: CableAprobacionRespaldo): Promise<number> {
@@ -334,8 +390,8 @@ export class Respaldos {
 
   // ---------- lo que decide la persona ----------
 
-  private buscar(lista: Guardada[], id: string): Guardada {
-    const c = lista.find((x) => x.gr.guardado.id === id);
+  private buscar(e: Estado, id: string): Guardada {
+    const c = e.lista.find((x) => x.gr.guardado.id === id);
     if (!c) throw new ErrorEquipos('Ese enlace ya no está entre los que respaldas.', 'respaldo');
     return c;
   }
@@ -444,8 +500,7 @@ export class Respaldos {
           await this.guardar(lista);
           // si no llega ahora, sincronizar lo repite; el fallo ya esta contado aqui, que es lo que vale
           try {
-            await this.mandarRechazo(base, id, 'codigo');
-            c.rechazo = null;
+            if (await this.mandarRechazo(base, id, 'codigo')) c.rechazo = null;
           } catch {
             // queda pendiente
           }
@@ -466,10 +521,16 @@ export class Respaldos {
       // la entrega queda guardada antes de salir: si no llega, se repite la misma
       c.aprobacion = cable;
       await this.guardar(lista);
+      // sin red o con un 5xx esto lanza y la entrega queda guardada: sincronizar la repite
       const estado = await this.mandarAprobacion(base, id, cable);
-      c.aprobacion = null;
-      await this.guardar(lista);
-      if (estado !== 204) throw new ErrorEquipos('El servidor no aceptó la aprobación: la solicitud ya no estaba abierta.', 'respaldo');
+      if (estado === 204 || definitivo(estado)) {
+        c.aprobacion = null;
+        await this.guardar(lista);
+        if (estado !== 204) throw new ErrorEquipos('El servidor no aceptó la aprobación: la solicitud ya no estaba abierta.', 'respaldo');
+        return;
+      }
+      // «ahora no» (un limite, la hora): la aprobacion ya gasto la unica de este telefono, asi que NO se tira
+      throw new ErrorEquipos(TEXTO_APROBACION_PENDIENTE, 'pendiente');
     });
   }
 
@@ -486,8 +547,7 @@ export class Respaldos {
       c.rechazo = { motivo: 'rechazado-por-emisor', compromiso };
       c.retoEntregado = false;
       await this.guardar(lista);
-      await this.mandarRechazo(base, id, 'rechazado-por-emisor');
-      c.rechazo = null;
+      if (await this.mandarRechazo(base, id, 'rechazado-por-emisor')) c.rechazo = null;
       await this.guardar(lista);
     });
   }

@@ -2,7 +2,7 @@
 // El secreto solo vive en el campo mientras se escribe: nunca en un atributo, y el campo se vacia al crear.
 import { boton, cajaError, el } from './dom.js';
 import { VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
-import type { MiembroVisto } from './equipos.js';
+import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 
 export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
 export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
@@ -64,7 +64,9 @@ export function pantallaCrearEnlace(o: {
     el('p', { class: 'aviso' }, TEXTO_RESPALDO_PERSONA),
     el('p', { class: 'nota' }, TEXTO_RESPALDO_INTENTOS),
     r && r.tope !== null ? el('p', { class: 'nota' }, textoTope(r.tope)) : null,
-    ...casillas.map((c) => el('label', { class: 'casilla' }, c.caja, el('span', {}, c.m.nombre))),
+    // el nombre lo escribio cada quien: junto a el va la huella de la llave a la que se le entrega la custodia
+    ...casillas.map((c) => el('label', { class: 'casilla' }, c.caja, el('span', {}, `${c.m.nombre} · llave ${c.m.huella}`))),
+    casillas.some((c) => c.m.repetido) ? el('p', { class: 'alerta repetido' }, TEXTO_MISMO_NOMBRE) : null,
   );
   zona.hidden = true;
   interruptor.addEventListener('change', () => {
@@ -200,8 +202,9 @@ export function pantallaAprobarEnlace(o: {
   /** null para un respaldo: el enlace no es suyo y no lo puede cancelar */
   alCancelar: (() => Promise<void>) | null;
   alVolver: () => void;
-  /** Cuando aprueba un respaldo: el nombre (de la nomina verificada) de quien envio el enlace. */
+  /** Cuando aprueba un respaldo: el nombre (de la nomina verificada) de quien envio el enlace, y la huella de su llave. */
   porQuien?: string;
+  porQuienHuella?: string;
 }): HTMLElement {
   const err = cajaError();
   const s = o.e.solicitud;
@@ -217,7 +220,7 @@ export function pantallaAprobarEnlace(o: {
     volver(o.alVolver),
     el('p', { class: 'eti' }, o.porQuien === undefined ? 'Enviar una clave' : 'Respaldo'),
     el('h1', {}, o.porQuien === undefined ? 'Alguien abrió tu enlace' : `Alguien abrió un enlace de ${o.porQuien}`),
-    o.porQuien === undefined ? null : el('p', { class: 'aviso por-quien' }, `Vas a aprobar por ${o.porQuien}. Hazlo solo si la persona que llama es quien ${o.porQuien} esperaba.`),
+    o.porQuien === undefined ? null : el('p', { class: 'aviso por-quien' }, `Vas a aprobar por ${o.porQuien}${o.porQuienHuella ? ` (llave ${o.porQuienHuella})` : ''}. Hazlo solo si la persona que llama es quien ${o.porQuien} esperaba.`),
     el(
       'dl',
       { class: 'filas caja' },

@@ -925,6 +925,21 @@ async function pintar(): Promise<void> {
       try {
         a = await equipos.auditoria();
       } catch (e) {
+        if (e instanceof ErrorEquipos && e.codigo === 'auditoria-cabeza') {
+          // lo que da S no contiene lo que este telefono ya habia visto: se dice, y aceptar lo nuevo lo decide la persona
+          n = PQ.pantallaAuditoria({
+            filas: [], dias: null, alExportar: null, alVolver: () => ir({ v: 'mi-equipo' }),
+            problema: {
+              texto: e.message,
+              alAceptar: accion(async () => {
+                await equipos.auditoria({ aceptar: true });
+                P.avisar('Registro aceptado como viene.');
+                await pintar();
+              }),
+            },
+          });
+          break;
+        }
         P.avisar(propio(e).message);
         return ir({ v: 'mi-equipo' });
       }
@@ -955,6 +970,7 @@ async function pintar(): Promise<void> {
       n = PE.pantallaAprobarEnlace({
         e: s.e,
         porQuien: s.de,
+        porQuienHuella: s.huella,
         alAprobar: accion(async (codigo: string) => {
           try {
             await respaldos.aprobar(v.id, codigo);

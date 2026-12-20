@@ -2,12 +2,20 @@
 // es respaldo. Solo DOM con textContent y clases de estilo.css. Los nombres del equipo los escribio otra persona:
 // se muestran como texto y nada mas. Los numeros del plan son los que dijo el servidor: aqui no hay ninguno.
 import { boton, cajaError, el } from './dom.js';
-import { TEXTO_FUERA, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto, type PlanVisto } from './equipos.js';
+import { TEXTO_FUERA, TEXTO_MISMO_NOMBRE, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto, type PlanVisto } from './equipos.js';
 import { AVISO_RESPALDO, type SolicitudRespaldo } from './respaldos.js';
 import type { Rol } from '@santo-y-sena/nucleo/equipos';
 
 export const TEXTO_NOMBRES = 'El servidor no ve los nombres: viajan cifrados con una llave que solo tienen los miembros del equipo.';
 export const TEXTO_PENDIENTE = 'Tu solicitud para entrar espera a un administrador.';
+/** Lo que la auditoria garantiza, dicho sin prometer de mas (protocolo/ESPECIFICACION.md, «Bitacora», «Lo que no cubre»). */
+export const TEXTO_AUDITORIA_GARANTIA =
+  'Cada anotación la firmó el teléfono de alguien que es o fue del equipo: el servidor no puede inventar una. Tampoco puede cambiar lo que este teléfono ya había visto. Sí podría callarse anotaciones que ningún administrador ha visto todavía.';
+export const TEXTO_LLAVE = 'El nombre lo escribió cada quien; la llave no se puede copiar. Si dudas de quién es alguien, pídele que te lea su llave en «Mi equipo».';
+
+/** La huella de la llave, junto al nombre. */
+const llave = (huella: string): HTMLElement => el('p', { class: 's huella' }, `Llave ${huella}`);
+const mismoNombre = (repetido: boolean): HTMLElement | null => (repetido ? el('p', { class: 'alerta repetido' }, TEXTO_MISMO_NOMBRE) : null);
 
 function volver(alVolver: () => void): HTMLButtonElement {
   const b = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
@@ -97,6 +105,7 @@ function cajaPlan(p: PlanVisto): HTMLElement {
     el('div', {}, el('dt', {}, 'Respaldos'), el('dd', {}, `Hasta ${p.respaldosPorEnlace} respaldos por enlace`)),
     el('div', {}, el('dt', {}, 'Auditoría'), el('dd', {}, `Se guardan ${p.diasAuditoria} días de auditoría`)),
     p.hasta === null ? null : el('div', {}, el('dt', {}, 'Pase'), el('dd', {}, `Vigente hasta el ${fechaHora(p.hasta * 1000)}`)),
+    p.siguienteDesde === null ? null : el('div', {}, el('dt', {}, 'Renovación'), el('dd', {}, `Hay otro pase registrado: entra en vigor el ${fechaHora(p.siguienteDesde * 1000)}`)),
   );
 }
 
@@ -153,6 +162,8 @@ export function pantallaMiEquipo(
       { class: 'caja miembro' },
       el('p', { class: 't' }, m.yo ? `${m.nombre} (tú)` : m.nombre),
       el('p', { class: 's' }, NOMBRE_ROL[m.rol]),
+      llave(m.huella),
+      mismoNombre(m.repetido),
       admin && !m.yo
         ? m.rol === 'admin'
           ? boton('Quitar como administrador', 'btn btn-b btn-chico', () => o.alCambiarRol(m.ik, 'miembro'), err)
@@ -165,6 +176,8 @@ export function pantallaMiEquipo(
       'li',
       { class: 'caja alta' },
       el('p', { class: 't' }, a.nombre ?? 'Sin nombre legible'),
+      llave(a.huella),
+      mismoNombre(a.repetido),
       a.nombre === null ? el('p', { class: 's' }, 'No viene de una invitación de este equipo: no se puede incorporar.') : el('p', { class: 's' }, 'Confirma con esa persona que fue ella quien pidió entrar.'),
       a.nombre === null ? null : boton('Incorporar', 'btn btn-chico', () => o.alAprobarAlta(a.ik), err),
       boton('Descartar', 'btn btn-b btn-chico', () => o.alDescartarAlta(a.ik), err),
@@ -185,6 +198,7 @@ export function pantallaMiEquipo(
       : null,
     el('ul', { class: 'lista' }, ...eq.miembros.map(fila)),
     el('p', { class: 'nota' }, TEXTO_NOMBRES),
+    el('p', { class: 'nota' }, TEXTO_LLAVE),
     err,
     admin && o.altas.length > 0 ? el('h2', {}, 'Quieren entrar') : null,
     admin && o.altas.length > 0 ? el('ul', { class: 'lista' }, ...o.altas.map(alta)) : null,
@@ -217,7 +231,28 @@ export function pantallaAuditoria(o: {
   /** null si no hay nada que exportar */
   alExportar: (() => void) | null;
   alVolver: () => void;
+  /** Si lo que da el servidor no coincide con lo que este telefono ya habia visto: no se muestra ninguna fila. */
+  problema?: { texto: string; alAceptar: () => Promise<void> } | null;
 }): HTMLElement {
+  if (o.problema) {
+    const err = cajaError();
+    return el(
+      'section',
+      { class: 'botones' },
+      volver(o.alVolver),
+      el('p', { class: 'eti' }, 'Equipo'),
+      el('h1', {}, 'Auditoría'),
+      el('p', { class: 'alerta' }, o.problema.texto),
+      el(
+        'p',
+        { class: 'nota' },
+        'Este teléfono recuerda lo último que comprobó del registro, y lo que el servidor entrega ahora no lo contiene: falta algo que ya habías visto, o cambió. Puede ser una falla del servidor o una manipulación. No se muestra nada.',
+      ),
+      el('p', { class: 'nota' }, 'Si sabes por qué pasó (por ejemplo, el servidor perdió datos y te lo avisaron), puedes aceptar el registro como viene. Lo que habías visto antes ya no se podrá comprobar.'),
+      err,
+      conConfirmacion('Aceptar el registro como lo da ahora el servidor', 'Sí, aceptar', 'btn btn-r btn-chico', o.problema.alAceptar, err),
+    );
+  }
   const fila = (f: FilaAuditoria): HTMLElement =>
     el(
       'li',
@@ -231,7 +266,8 @@ export function pantallaAuditoria(o: {
     volver(o.alVolver),
     el('p', { class: 'eti' }, 'Equipo'),
     el('h1', {}, 'Auditoría'),
-    el('p', { class: 'lede' }, 'Quién hizo qué y cuándo; nunca qué se envió. Cada anotación la firmó el teléfono de quien la hizo y este teléfono comprobó la cadena completa.'),
+    el('p', { class: 'lede' }, 'Quién hizo qué y cuándo; nunca qué se envió.'),
+    el('p', { class: 'nota' }, TEXTO_AUDITORIA_GARANTIA),
     o.dias === null ? null : el('p', { class: 'nota' }, `El plan del equipo guarda los últimos ${o.dias} días.`),
     o.filas.length === 0 ? el('p', { class: 'vacio' }, 'Todavía no hay nada anotado.') : el('ul', { class: 'lista' }, ...o.filas.map(fila)),
     o.alExportar ? boton('Exportar (CSV)', 'btn btn-b', o.alExportar) : null,
@@ -251,6 +287,7 @@ export function pantallaRespaldos(o: {
       'li',
       { class: 'caja custodia' },
       el('p', { class: 't' }, `Enlace de ${s.de}`),
+      llave(s.huella),
       el('p', {}, el('span', { class: atencion(s) ? 'est esp' : 'est' }, s.texto)),
       el('p', { class: 's' }, `Vence el ${fechaHora(s.vence * 1000)}`),
       s.fallos > 0 ? el('p', { class: 's' }, `${s.fallos} de 5 intentos fallidos en este teléfono`) : null,
