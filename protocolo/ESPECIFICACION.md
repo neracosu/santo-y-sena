@@ -1576,8 +1576,8 @@ con uno anterior (antes de 8.2 la traza de una conexión fallida lleva la contra
 
 ## 16. Equipos: nómina y pase de plan (fase 3)
 
-Tres documentos firmados (la nómina, el alta de un miembro y el pase de plan) que S guarda y reparte pero no puede
-fabricar. No cambian nada de §1 a §14. Los formatos
+Cuatro documentos firmados (la nómina, el alta de un miembro, el pase de plan y la entrada de la bitácora) que S
+guarda y reparte pero no puede fabricar. No cambian nada de §1 a §14. Los formatos
 son binarios, con **todos los campos de largo fijo** y las convenciones de §3 (`||`, enteros big-endian, Ed25519
 estricto). Etiquetas de dominio nuevas, distintas de las anteriores y sin que una sea prefijo de otra:
 
@@ -1588,6 +1588,8 @@ estricto). Etiquetas de dominio nuevas, distintas de las anteriores y sin que un
 | `SyS v1 nombres` | `info` del HKDF de la llave de los nombres |
 | `SyS v1 pase-plan` | prefijo de lo que firma la llave de emisión |
 | `SyS v1 alta-equipo` | prefijo de lo que firma quien pide unirse |
+| `SyS v1 bitacora-entrada` | prefijo de lo que firma el aparato que hizo una acción auditada |
+| `SyS v1 bitacora-cadena` | hash que encadena la bitácora |
 
 ### Nómina
 
@@ -1640,8 +1642,18 @@ nombres hasta que el equipo cambie de llave (fuera de esta entrega).
 
 ### Alta de un miembro
 
-Quien recibió la invitación al equipo (el `equipo`, la llave de administración y `k_equipo`, que viajan como el
-secreto de un enlace de §4) genera en su aparato su identidad Ed25519 `ik` y su llave HPKE, y le manda a S:
+La **invitación al equipo** es el texto
+
+```
+sys-equipo.1.<equipo>.<llave de administración>.<k_equipo>
+```
+
+con las tres partes en base64url sin relleno, canónico (22, 43 y 43 caracteres). Viaja como el secreto de un enlace
+de §4, así que la protege la apertura aprobada: S no la ve. Quien la lee DEBE rechazar otro prefijo, otra versión,
+otro número de partes u otros largos. La llave de administración es la que firmó la serie 1; quien se une la **fija**
+junto con el `equipo` y verifica toda la cadena desde ella.
+
+Quien recibió la invitación genera en su aparato su identidad Ed25519 `ik` y su llave HPKE, y le manda a S:
 
 ```
 cuerpo = uint8(version) || equipo(16) || ik(32) || hpke(32) || nombre_cifrado(105)     (186 bytes)
@@ -1678,7 +1690,49 @@ no es el del equipo al que se aplica; o la hora actual está fuera de `[desde, h
 equivale a no tener pase (plan gratis). El plan solo limita **crear** cosas nuevas; nunca corta el acceso a lo
 que ya existe, y nunca limita enviar enlaces.
 
-Vectores de las dos piezas: `protocolo/vectores-fase-3.json` (mismo azar determinista de §10; el orden de
+### Bitácora (auditoría)
+
+Registro por equipo, solo de añadir. Dice **quién** hizo **qué tipo** de cosa y **cuándo**; nunca el secreto ni una
+nota: no hay campo donde ponerlos. Cada **entrada** la firma el aparato que actuó:
+
+```
+cuerpo  = uint8(version) || equipo(16) || uint8(tipo) || actor(32) || id(16) || sujeto(32) || uint64_be(ts)   (106 bytes)
+firma   = Ed25519.Sign(actor, "SyS v1 bitacora-entrada" || cuerpo)
+entrada = cuerpo || firma                                                                                     (170 bytes)
+```
+
+`version = 1`. `actor` es la `ik` de quien actuó y firma; `ts`, la hora de su aparato en milisegundos. `id` (un
+enlace) y `sujeto` (otra llave o un hash) van en cero si no aplican.
+
+| `tipo` | Nombre | `actor` | `id` | `sujeto` |
+|---|---|---|---|---|
+| 1 | `enlace-respaldo` | E | el enlace | `IK_B` del respaldo que nombró |
+| 2 | `aprobar` | E o B | el enlace | — |
+| 3 | `rechazar` | E o B | el enlace | — |
+| 4 | `cancelar` | E | el enlace | — |
+| 5 | `alta` | un administrador | — | `ik` del miembro nuevo |
+| 6 | `baja` | un administrador, o quien sale | — | `ik` de quien sale |
+| 7 | `nomina` | un administrador | — | `eslabon` de la nómina nueva |
+| 8 | `plan` | un administrador | — | `SHA-256(pase)` |
+
+S **sella** cada entrada que acepta: le pone número (`n`, desde 1), su hora (`sello`, ms) y la encadena:
+
+```
+hash_n   = SHA-256("SyS v1 bitacora-cadena" || hash_{n-1} || entrada_n || uint64_be(sello_n))     hash_0 = 32 bytes en cero
+registro = { n, anterior, entrada, sello, hash }          (bytes en base64url; `anterior` es hash_{n-1})
+```
+
+Quien lee la bitácora DEBE comprobar, de cada tramo que le da S: números seguidos, que cada `anterior` es el `hash`
+del registro previo, cada `hash` recalculado, y de cada entrada el largo, la `version`, un `tipo` conocido, que el
+`equipo` es el suyo y la firma con el `actor` del cuerpo. Un tramo puede empezar en cualquier número (lo anterior
+está oculto o borrado): su primer `anterior` se toma como viene.
+
+**Lo que no cubre.** S no puede inventar una entrada (no tiene la firma del aparato) ni cambiar o quitar una del
+medio sin que se note; sí puede callarse entradas del final, no registrar una acción que el aparato no anota, y
+elegir el `sello`. Qué entrada acompaña a qué petición, cuánto tiempo se guarda y quién puede leerla lo decide el
+servidor de equipos, no este documento.
+
+Vectores de las cuatro piezas: `protocolo/vectores-fase-3.json` (mismo azar determinista de §10; el orden de
 extracción está en su campo `notas`).
 
 ## 17. Aprobadores de respaldo (fase 3)
@@ -1787,7 +1841,8 @@ la misma respuesta que si el equipo no existiera.
 | `POST /api/equipos/<equipo>/respaldo/<id>/rechazo` | B | `rechazo` más `auditoria` | `200 {version, id, fallos}` |
 
 `<equipo>` y `<id>` van en base64url (22 caracteres); `<ik_b>`, en base64url (43). `auditoria` es la entrada
-firmada que el servidor de equipos exige para su registro (la define ese servidor, no este documento).
+firmada de la bitácora (§16) que el servidor de equipos exige con esa acción: `enlace-respaldo` con la custodia,
+`aprobar` con la aprobación y `rechazar` con el rechazo.
 
 - **Custodia.** S solo la guarda si la deposita, firmando, el `IK_E` dueño de esa invitación; si E y B figuran en
   la nómina vigente de `<equipo>`; y si `D` nombra ese `id`, ese `IK_E`, ese `IK_B`, el `vence` y el

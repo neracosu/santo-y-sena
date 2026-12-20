@@ -1,10 +1,12 @@
 // Alta firmada de un miembro (fase 3): el candidato firma {equipo, ik, hpke, nombre_cifrado} con su ik.
 import { describe, it, expect } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { ETIQUETA_ALTA, LARGO_ALTA, firmarAlta, leerAlta, miembroDeAlta, verificarAlta } from "../src/alta.js";
+import {
+  codificarInvitacionEquipo, ETIQUETA_ALTA, LARGO_ALTA, firmarAlta, leerAlta, leerInvitacionEquipo, miembroDeAlta, verificarAlta,
+} from "../src/alta.js";
 import { ErrorEquipo } from "../src/errores-equipos.js";
 import { abrirNombre, cifrarNombre, nominaInicial, leerNomina } from "../src/nomina.js";
-import { azar, concatenar, firmaNueva, type Bytes } from "../src/primitivas.js";
+import { azar, b64u, concatenar, firmaNueva, type Bytes } from "../src/primitivas.js";
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const motivo = (f: () => unknown): string | undefined => {
@@ -74,5 +76,31 @@ describe("alta de un miembro", () => {
     expect(motivo(() => firmarAlta({ equipo, hpke, nombreCifrado: azar(104) }, candidato))).toBe("alta:forma");
     const mala = alta.slice(); mala[249]! ^= 1;
     expect(leerAlta(mala).version).toBe(1);
+  });
+});
+
+describe("invitacion al equipo (el secreto del enlace)", () => {
+  it("es un texto: sys-equipo.1.<equipo>.<llave de administracion>.<k_equipo>, en base64url, y se lee de vuelta", () => {
+    const equipo = azar(16);
+    const llaveAdmin = firmaNueva().publica;
+    const kEquipo = azar(32);
+    const texto = codificarInvitacionEquipo({ equipo, llaveAdmin, kEquipo });
+    expect(texto).toBe(`sys-equipo.1.${b64u(equipo)}.${b64u(llaveAdmin)}.${b64u(kEquipo)}`);
+    const l = leerInvitacionEquipo(`  ${texto}\n`);
+    expect([b64u(l.equipo), b64u(l.llaveAdmin), b64u(l.kEquipo)]).toEqual([b64u(equipo), b64u(llaveAdmin), b64u(kEquipo)]);
+  });
+
+  it("rechaza: otra version, partes de mas o de menos, largos distintos, base64url no canonico, texto cualquiera", () => {
+    const partes = [b64u(azar(16)), b64u(azar(32)), b64u(azar(32))];
+    const con = (t: string) => motivo(() => leerInvitacionEquipo(t));
+    expect(con(`sys-equipo.1.${partes.join(".")}`)).toBeUndefined();
+    expect(con(`sys-equipo.2.${partes.join(".")}`)).toBe("invitacion:version");
+    expect(con(`sys-equipo.1.${partes.slice(0, 2).join(".")}`)).toBe("invitacion:forma");
+    expect(con(`sys-equipo.1.${partes.join(".")}.x`)).toBe("invitacion:forma");
+    expect(con(`sys-equipo.1.${partes[1]}.${partes[1]}.${partes[2]}`)).toBe("invitacion:forma");
+    expect(con(`sys-equipo.1.${partes[0]}.${partes[1]}.${partes[2]!.slice(0, 42)}=`)).toBe("invitacion:forma");
+    expect(con("la clave del wifi")).toBe("invitacion:forma");
+    expect(con(42 as never)).toBe("invitacion:forma");
+    expect(motivo(() => codificarInvitacionEquipo({ equipo: azar(15), llaveAdmin: azar(32), kEquipo: azar(32) }))).toBe("invitacion:forma");
   });
 });

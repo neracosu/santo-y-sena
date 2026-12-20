@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "notas": "Vectores deterministas de la fase 3 de Santo y Sena (nomina, pase de plan y aprobadores de respaldo). Todo es hex salvo donde se indica. El azar sale del generador de vectores-v1.json (bloque i = SHA-256(semilla_fase_3 || uint32_be(i)), flujo continuo) con semilla_fase_3 = SHA-256(\"SyS v1 nomina\" || semilla), en este orden: por cada persona (ana, beto, caro) sk (32, semilla Ed25519) e ikm_hpke (32); equipo (16); k_equipo (32); el nonce del nombre de ana, de beto y de caro (24 cada uno); sk_emision (32); de la invitacion de ana: id (16), k_enlace (32), k_aprob (32), nonce (24); ikm_R (32); n_R (32); n_B (32, el reto que genera el respaldo al recibir C). Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). enc y ct de HPKE NO se incluyen (la clave efimera de Seal no se puede fijar): van la llave publica, info, aad y plano de cada sellado. El nombre cifrado de cada persona es el mismo en todas las nominas. Datos de prueba: nada es real.",
+  "notas": "Vectores deterministas de la fase 3 de Santo y Sena (nomina, pase de plan, aprobadores de respaldo, alta y bitacora). Todo es hex salvo donde se indica. El azar sale del generador de vectores-v1.json (bloque i = SHA-256(semilla_fase_3 || uint32_be(i)), flujo continuo) con semilla_fase_3 = SHA-256(\"SyS v1 nomina\" || semilla), en este orden: por cada persona (ana, beto, caro) sk (32, semilla Ed25519) e ikm_hpke (32); equipo (16); k_equipo (32); el nonce del nombre de ana, de beto y de caro (24 cada uno); sk_emision (32); de la invitacion de ana: id (16), k_enlace (32), k_aprob (32), nonce (24); ikm_R (32); n_R (32); n_B (32, el reto que genera el respaldo al recibir C); de dani, que pide el alta: sk (32), ikm_hpke (32) y el nonce de su nombre (24). La bitacora no usa azar. Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). enc y ct de HPKE NO se incluyen (la clave efimera de Seal no se puede fijar): van la llave publica, info, aad y plano de cada sellado. El nombre cifrado de cada persona es el mismo en todas las nominas. Datos de prueba: nada es real.",
   "semilla": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "semilla_fase_3": "cb16b30a81fbb5cfbd7863ac4d200102fe128648d26a451ad86f54685c8c22cc",
   "ahora_ms": 1800000000000,
@@ -145,5 +145,102 @@
     "entrega_hpke_info": "5379532076312072657370616c646f2d656e74726567616db08a836903cd0e26ea3f8f09c463d3",
     "entrega_hpke_aad": "016db08a836903cd0e26ea3f8f09c463d3b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e6db08a836903cd0e26ea3f8f09c463d3d889cf32eb370b1c07e50119b7947d9acc93bb74e8a2c5501a9c4e629532f50953bd9e68594aba9ef2be7f6f6ac946815a359a2c7276543f345f5254288f0993000000006b4dc680016db08a836903cd0e26ea3f8f09c463d3b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e3653bd9e68594aba9ef2be7f6f6ac946815a359a2c7276543f345f5254288f0993000000006b4dc680",
     "entrega_hpke_plano": "1e38d05fe423c65503e18f01fc376c3b033c80c3f9b293c16b2a5d49c15e3497"
-  }
+  },
+  "alta": {
+    "invitacion_texto": "sys-equipo.1.2eZjkMilJAJtnp9e2jmoAQ.thwsnZoGqeSCr24lvLmvqNc5NfnBbq74zm_nBI19604.uogwqh5eb6a7UrGjY4V9IIMNGh6mxQ_NrArcCnqQhxg",
+    "invitacion_partes_b64u": [
+      "2eZjkMilJAJtnp9e2jmoAQ",
+      "thwsnZoGqeSCr24lvLmvqNc5NfnBbq74zm_nBI19604",
+      "uogwqh5eb6a7UrGjY4V9IIMNGh6mxQ_NrArcCnqQhxg"
+    ],
+    "candidato": {
+      "nombre_texto": "Dani",
+      "sk": "d7a1a422b71b9dcec2adb07f2fab277abc96103284f03ddae41c5520fa75f10f",
+      "ik": "f81f37d6c42fb9b9b534924f6c1861d9334736bd98573fd3b416d2fe8f31d92f",
+      "ikm_hpke": "ab4d2de69cfe2f66eec86fd60bedeb3576ff0a6661ee54c88cfcbb0e345c4643",
+      "hpke": "927b39a2a6fd0bc5f7589b6491e01419e7296c16b4c8702ce5687aea62c12f5d",
+      "nombre_nonce": "293aa7744831b05d94c8c71da7f13ab9b50514cd5221e0c2",
+      "nombre_plano": "0444616e69000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "nombre_aad": "d9e66390c8a524026d9e9f5eda39a801f81f37d6c42fb9b9b534924f6c1861d9334736bd98573fd3b416d2fe8f31d92f",
+      "nombre_cifrado": "293aa7744831b05d94c8c71da7f13ab9b50514cd5221e0c2eb5e0e3c26a9ebb0d5a6d4af312d826650801c6ec6e7f630ea4045648d7ac9ac1bf111a3f54f96bedd2a0af032bbb1cae9e445b6be59c74b9bcba9ae2b95a66e7e6964238cd129c80b578adc98d006fcf2"
+    },
+    "cuerpo": "01d9e66390c8a524026d9e9f5eda39a801f81f37d6c42fb9b9b534924f6c1861d9334736bd98573fd3b416d2fe8f31d92f927b39a2a6fd0bc5f7589b6491e01419e7296c16b4c8702ce5687aea62c12f5d293aa7744831b05d94c8c71da7f13ab9b50514cd5221e0c2eb5e0e3c26a9ebb0d5a6d4af312d826650801c6ec6e7f630ea4045648d7ac9ac1bf111a3f54f96bedd2a0af032bbb1cae9e445b6be59c74b9bcba9ae2b95a66e7e6964238cd129c80b578adc98d006fcf2",
+    "mensaje_firmado": "53795320763120616c74612d65717569706f01d9e66390c8a524026d9e9f5eda39a801f81f37d6c42fb9b9b534924f6c1861d9334736bd98573fd3b416d2fe8f31d92f927b39a2a6fd0bc5f7589b6491e01419e7296c16b4c8702ce5687aea62c12f5d293aa7744831b05d94c8c71da7f13ab9b50514cd5221e0c2eb5e0e3c26a9ebb0d5a6d4af312d826650801c6ec6e7f630ea4045648d7ac9ac1bf111a3f54f96bedd2a0af032bbb1cae9e445b6be59c74b9bcba9ae2b95a66e7e6964238cd129c80b578adc98d006fcf2",
+    "firma": "0153d956f4aa7b8928fad90201a0211bdb7a1d366f76f6b8bfea4ff31f5759bc1f244150feb2b334f36f5b336c5c42c3158390bc3c3b969d662bc6ba4ad32a09",
+    "alta": "01d9e66390c8a524026d9e9f5eda39a801f81f37d6c42fb9b9b534924f6c1861d9334736bd98573fd3b416d2fe8f31d92f927b39a2a6fd0bc5f7589b6491e01419e7296c16b4c8702ce5687aea62c12f5d293aa7744831b05d94c8c71da7f13ab9b50514cd5221e0c2eb5e0e3c26a9ebb0d5a6d4af312d826650801c6ec6e7f630ea4045648d7ac9ac1bf111a3f54f96bedd2a0af032bbb1cae9e445b6be59c74b9bcba9ae2b95a66e7e6964238cd129c80b578adc98d006fcf20153d956f4aa7b8928fad90201a0211bdb7a1d366f76f6b8bfea4ff31f5759bc1f244150feb2b334f36f5b336c5c42c3158390bc3c3b969d662bc6ba4ad32a09"
+  },
+  "bitacora": [
+    {
+      "n": 1,
+      "tipo": "alta",
+      "tipo_byte": 5,
+      "actor": "ana",
+      "id_hex": "00000000000000000000000000000000",
+      "sujeto": "637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36",
+      "ts": 1800000000000,
+      "cuerpo": "01d9e66390c8a524026d9e9f5eda39a80105b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e00000000000000000000000000000000637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c5000",
+      "mensaje_firmado": "5379532076312062697461636f72612d656e747261646101d9e66390c8a524026d9e9f5eda39a80105b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e00000000000000000000000000000000637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c5000",
+      "firma": "982f6da3372f62a9571985c353ee30c2db487efcb322a061f8fcbade90132fa7f4c6c2ad9a7296f22136f9234b13492ab5ccac031009eaff3c541d8ede808806",
+      "entrada": "01d9e66390c8a524026d9e9f5eda39a80105b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e00000000000000000000000000000000637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c5000982f6da3372f62a9571985c353ee30c2db487efcb322a061f8fcbade90132fa7f4c6c2ad9a7296f22136f9234b13492ab5ccac031009eaff3c541d8ede808806",
+      "sello": 1800000000250,
+      "anterior": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cadena_entrada_hash": "5379532076312062697461636f72612d636164656e61000000000000000000000000000000000000000000000000000000000000000001d9e66390c8a524026d9e9f5eda39a80105b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e00000000000000000000000000000000637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c5000982f6da3372f62a9571985c353ee30c2db487efcb322a061f8fcbade90132fa7f4c6c2ad9a7296f22136f9234b13492ab5ccac031009eaff3c541d8ede808806000001a3185c50fa",
+      "hash": "c17126a260ece82904bd70b7f36acf3886faf3701c26fab0c6dc3565bcdbdeb1",
+      "registro": {
+        "n": 1,
+        "anterior": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "entrada": "AdnmY5DIpSQCbZ6fXto5qAEFthwsnZoGqeSCr24lvLmvqNc5NfnBbq74zm_nBI19604AAAAAAAAAAAAAAAAAAAAAY39IvtOPjCnN8UDQx80X516iIVz3t4jpBRvZJ--ebjYAAAGjGFxQAJgvbaM3L2KpVxmFw1PuMMLbSH78syKgYfj8ut6QEy-n9MbCrZpylvIhNvkjSxNJKrXMrAMQCer_PFQdjt6AiAY",
+        "sello": 1800000000250,
+        "hash": "wXEmomDs6CkEvXC382rPOIb683AcJvqwxtw1Zbzb3rE"
+      }
+    },
+    {
+      "n": 2,
+      "tipo": "enlace-respaldo",
+      "tipo_byte": 1,
+      "actor": "ana",
+      "id_hex": "6db08a836903cd0e26ea3f8f09c463d3",
+      "sujeto": "637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36",
+      "ts": 1800000001000,
+      "cuerpo": "01d9e66390c8a524026d9e9f5eda39a80101b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e6db08a836903cd0e26ea3f8f09c463d3637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c53e8",
+      "mensaje_firmado": "5379532076312062697461636f72612d656e747261646101d9e66390c8a524026d9e9f5eda39a80101b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e6db08a836903cd0e26ea3f8f09c463d3637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c53e8",
+      "firma": "1329e945a604b25804f29acc7af0137b49a33d47d11fd2aa2d0bb490fe30699a4892824519de88212f98a2410abea88256b9b588f4915c5af11d6d263d9f8a01",
+      "entrada": "01d9e66390c8a524026d9e9f5eda39a80101b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e6db08a836903cd0e26ea3f8f09c463d3637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c53e81329e945a604b25804f29acc7af0137b49a33d47d11fd2aa2d0bb490fe30699a4892824519de88212f98a2410abea88256b9b588f4915c5af11d6d263d9f8a01",
+      "sello": 1800000001250,
+      "anterior": "c17126a260ece82904bd70b7f36acf3886faf3701c26fab0c6dc3565bcdbdeb1",
+      "cadena_entrada_hash": "5379532076312062697461636f72612d636164656e61c17126a260ece82904bd70b7f36acf3886faf3701c26fab0c6dc3565bcdbdeb101d9e66390c8a524026d9e9f5eda39a80101b61c2c9d9a06a9e482af6e25bcb9afa8d73935f9c16eaef8ce6fe7048d7deb4e6db08a836903cd0e26ea3f8f09c463d3637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e36000001a3185c53e81329e945a604b25804f29acc7af0137b49a33d47d11fd2aa2d0bb490fe30699a4892824519de88212f98a2410abea88256b9b588f4915c5af11d6d263d9f8a01000001a3185c54e2",
+      "hash": "b3e3971d8519dfc1bef9c9d7b6f28a8bc5154e3427fb7bb56429682f99fd383f",
+      "registro": {
+        "n": 2,
+        "anterior": "wXEmomDs6CkEvXC382rPOIb683AcJvqwxtw1Zbzb3rE",
+        "entrada": "AdnmY5DIpSQCbZ6fXto5qAEBthwsnZoGqeSCr24lvLmvqNc5NfnBbq74zm_nBI19605tsIqDaQPNDibqP48JxGPTY39IvtOPjCnN8UDQx80X516iIVz3t4jpBRvZJ--ebjYAAAGjGFxT6BMp6UWmBLJYBPKazHrwE3tJoz1H0R_Sqi0LtJD-MGmaSJKCRRneiCEvmKJBCr6ogla5tYj0kVxa8R1tJj2figE",
+        "sello": 1800000001250,
+        "hash": "s-OXHYUZ38G--cnXtvKKi8UVTjQn-3u1ZCloL5n9OD8"
+      }
+    },
+    {
+      "n": 3,
+      "tipo": "aprobar",
+      "tipo_byte": 2,
+      "actor": "beto",
+      "id_hex": "6db08a836903cd0e26ea3f8f09c463d3",
+      "sujeto": "0000000000000000000000000000000000000000000000000000000000000000",
+      "ts": 1800000002000,
+      "cuerpo": "01d9e66390c8a524026d9e9f5eda39a80102637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e366db08a836903cd0e26ea3f8f09c463d30000000000000000000000000000000000000000000000000000000000000000000001a3185c57d0",
+      "mensaje_firmado": "5379532076312062697461636f72612d656e747261646101d9e66390c8a524026d9e9f5eda39a80102637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e366db08a836903cd0e26ea3f8f09c463d30000000000000000000000000000000000000000000000000000000000000000000001a3185c57d0",
+      "firma": "ea2048f2c5b3bd5906374a612da662a8712b8aabe3e336fe53f139ae558fbab4c6aeb5671439d7c27bebb8826148773ead4529b1b39e22d83d51854525879800",
+      "entrada": "01d9e66390c8a524026d9e9f5eda39a80102637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e366db08a836903cd0e26ea3f8f09c463d30000000000000000000000000000000000000000000000000000000000000000000001a3185c57d0ea2048f2c5b3bd5906374a612da662a8712b8aabe3e336fe53f139ae558fbab4c6aeb5671439d7c27bebb8826148773ead4529b1b39e22d83d51854525879800",
+      "sello": 1800000002250,
+      "anterior": "b3e3971d8519dfc1bef9c9d7b6f28a8bc5154e3427fb7bb56429682f99fd383f",
+      "cadena_entrada_hash": "5379532076312062697461636f72612d636164656e61b3e3971d8519dfc1bef9c9d7b6f28a8bc5154e3427fb7bb56429682f99fd383f01d9e66390c8a524026d9e9f5eda39a80102637f48bed38f8c29cdf140d0c7cd17e75ea2215cf7b788e9051bd927ef9e6e366db08a836903cd0e26ea3f8f09c463d30000000000000000000000000000000000000000000000000000000000000000000001a3185c57d0ea2048f2c5b3bd5906374a612da662a8712b8aabe3e336fe53f139ae558fbab4c6aeb5671439d7c27bebb8826148773ead4529b1b39e22d83d51854525879800000001a3185c58ca",
+      "hash": "2545854a8d4336be021e154eec6b553efadf244508d359f9c179f652e609dd44",
+      "registro": {
+        "n": 3,
+        "anterior": "s-OXHYUZ38G--cnXtvKKi8UVTjQn-3u1ZCloL5n9OD8",
+        "entrada": "AdnmY5DIpSQCbZ6fXto5qAECY39IvtOPjCnN8UDQx80X516iIVz3t4jpBRvZJ--ebjZtsIqDaQPNDibqP48JxGPTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGjGFxX0OogSPLFs71ZBjdKYS2mYqhxK4qr4-M2_lPxOa5Vj7q0xq61ZxQ518J767iCYUh3Pq1FKbGzniLYPVGFRSWHmAA",
+        "sello": 1800000002250,
+        "hash": "JUWFSo1DNr4CHhVO7GtVPvrfJEUI01n5wXn2UuYJ3UQ"
+      }
+    }
+  ]
 }

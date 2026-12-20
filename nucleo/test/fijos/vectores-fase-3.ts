@@ -10,8 +10,10 @@ import { crearInvitacion, formatearEnlace, idCrudo } from "../../src/invitacion.
 import {
   cifrarNombre, eslabonNomina, nominaInicial, nominaSiguiente, ETIQUETA_NOMBRES, ETIQUETA_NOMINA, type Miembro, type Rol,
 } from "../../src/nomina.js";
+import { codificarInvitacionEquipo, ETIQUETA_ALTA, firmarAlta } from "../../src/alta.js";
+import { ETIQUETA_BITACORA_CADENA, ETIQUETA_BITACORA_ENTRADA, firmarEntrada, sellarEntrada, TIPOS_BITACORA, type TipoBitacora } from "../../src/bitacora.js";
 import { emitirPase, ETIQUETA_PASE } from "../../src/pase.js";
-import { azar, concatenar, hkdf, hpkeNuevoDesde, sha256, type Bytes } from "../../src/primitivas.js";
+import { azar, b64u, concatenar, deB64u, hkdf, hpkeNuevoDesde, sha256, type Bytes } from "../../src/primitivas.js";
 import {
   abrirCustodia, aprobarComoRespaldo, crearCustodia,
   ETIQUETA_CUSTODIA, ETIQUETA_DELEGACION, ETIQUETA_RESPALDO_APROBACION, ETIQUETA_RESPALDO_ENTREGA,
@@ -22,12 +24,13 @@ const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const hex = (b: Bytes): string => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
 const NOTAS =
-  "Vectores deterministas de la fase 3 de Santo y Sena (nomina, pase de plan y aprobadores de respaldo). Todo es hex " +
+  "Vectores deterministas de la fase 3 de Santo y Sena (nomina, pase de plan, aprobadores de respaldo, alta y bitacora). Todo es hex " +
   "salvo donde se indica. El azar sale del generador de vectores-v1.json (bloque i = SHA-256(semilla_fase_3 || uint32_be(i)), " +
   "flujo continuo) con semilla_fase_3 = SHA-256(\"SyS v1 nomina\" || semilla), en este orden: por cada persona (ana, beto, " +
   "caro) sk (32, semilla Ed25519) e ikm_hpke (32); equipo (16); k_equipo (32); el nonce del nombre de ana, de beto y de caro " +
   "(24 cada uno); sk_emision (32); de la invitacion de ana: id (16), k_enlace (32), k_aprob (32), nonce (24); ikm_R (32); " +
-  "n_R (32); n_B (32, el reto que genera el respaldo al recibir C). Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). " +
+  "n_R (32); n_B (32, el reto que genera el respaldo al recibir C); de dani, que pide el alta: sk (32), ikm_hpke (32) y el " +
+  "nonce de su nombre (24). La bitacora no usa azar. Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). " +
   "enc y ct de HPKE NO se incluyen (la clave efimera de Seal no se puede fijar): van la llave publica, info, aad y plano de " +
   "cada sellado. El nombre cifrado de cada persona es el mismo en todas las nominas. Datos de prueba: nada es real.";
 
@@ -104,6 +107,36 @@ export async function generarVectoresFase3(semilla: Bytes): Promise<Record<strin
     const id = idCrudo(registro.id);
     const D = custodia.delegacion;
 
+    // ---------- alta: dani recibio la invitacion al equipo y pide entrar ----------
+    const dani = await persona("Dani");
+    const nombreDani = cifrarNombre(kEquipo, equipo, dani.firma.publica, dani.nombre);
+    cifrados.set(dani.nombre, nombreDani);
+    const alta = firmarAlta({ equipo, hpke: dani.hpke.publica, nombreCifrado: nombreDani }, dani.firma);
+
+    // ---------- bitacora: tres entradas selladas por S, una cada segundo ----------
+    const hechos: Array<{ tipo: TipoBitacora; actor: typeof ana; id?: string; sujeto?: Bytes }> = [
+      { tipo: "alta", actor: ana, sujeto: beto.firma.publica },
+      { tipo: "enlace-respaldo", actor: ana, id: registro.id, sujeto: beto.firma.publica },
+      { tipo: "aprobar", actor: beto, id: registro.id },
+    ];
+    const u64 = (n: number): Bytes => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n), false); return b; };
+    let hashPrevio: Bytes = new Uint8Array(32);
+    const bitacora = hechos.map((h, k) => {
+      const ts = AHORA_VECTORES + k * 1000;
+      const sello = ts + 250;
+      const entrada = firmarEntrada({ equipo, tipo: h.tipo, ts, ...(h.id ? { id: h.id } : {}), ...(h.sujeto ? { sujeto: h.sujeto } : {}) }, h.actor.firma);
+      const r = sellarEntrada(k + 1, hashPrevio, entrada, sello);
+      const fila = {
+        n: r.n, tipo: h.tipo, tipo_byte: TIPOS_BITACORA[h.tipo], actor: h.actor.nombre.toLowerCase(), id_hex: h.id ? hex(idCrudo(h.id)) : hex(new Uint8Array(16)),
+        sujeto: hex(h.sujeto ?? new Uint8Array(32)), ts, cuerpo: hex(entrada.subarray(0, 106)),
+        mensaje_firmado: hex(concatenar(utf8(ETIQUETA_BITACORA_ENTRADA), entrada.subarray(0, 106))), firma: hex(entrada.subarray(106)), entrada: hex(entrada),
+        sello, anterior: hex(hashPrevio), cadena_entrada_hash: hex(concatenar(utf8(ETIQUETA_BITACORA_CADENA), hashPrevio, entrada, u64(sello))), hash: hex(deB64u(r.hash)),
+        registro: r,
+      };
+      hashPrevio = deB64u(r.hash);
+      return fila;
+    });
+
     return {
       version: 1,
       notas: NOTAS,
@@ -174,6 +207,16 @@ export async function generarVectoresFase3(semilla: Bytes): Promise<Record<strin
         entrega_hpke_aad: hex(concatenar(entrega.aprobado, D)),
         entrega_hpke_plano: hex(kAprob),
       },
+      alta: {
+        invitacion_texto: codificarInvitacionEquipo({ equipo, llaveAdmin: ana.firma.publica, kEquipo }),
+        invitacion_partes_b64u: [b64u(equipo), b64u(ana.firma.publica), b64u(kEquipo)],
+        candidato: verPersona(dani),
+        cuerpo: hex(alta.subarray(0, 186)),
+        mensaje_firmado: hex(concatenar(utf8(ETIQUETA_ALTA), alta.subarray(0, 186))),
+        firma: hex(alta.subarray(186)),
+        alta: hex(alta),
+      },
+      bitacora,
     };
   } finally {
     fijarAzar(null);

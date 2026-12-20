@@ -11,6 +11,8 @@ import { generarVectoresFase3 } from "./fijos/vectores-fase-3.js";
 import { generarVectores, SEMILLA_V1 } from "./fijos/vectores.js";
 import { abrirNombre, buscarMiembro, verificarCadena, verificarNominaSiguiente } from "../src/nomina.js";
 import { verificarPase } from "../src/pase.js";
+import { leerInvitacionEquipo, miembroDeAlta, verificarAlta } from "../src/alta.js";
+import { bitacoraACsv, verificarBitacora } from "../src/bitacora.js";
 import { abrirConRespaldo, abrirCustodia, leerDelegacion } from "../src/respaldo.js";
 import { leerEnlace } from "../src/invitacion.js";
 import { hpkeAbrir, hpkeNuevoDesde, hpkeSellar } from "../src/primitivas.js";
@@ -20,6 +22,7 @@ const aHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padS
 const u8 = (t: string): Uint8Array => new TextEncoder().encode(t);
 const cat = (...p: Uint8Array[]): Uint8Array => { const o = new Uint8Array(p.reduce((a, x) => a + x.length, 0)); let n = 0; for (const x of p) { o.set(x, n); n += x.length; } return o; };
 const u64 = (n: number): Uint8Array => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n), false); return b; };
+const b64 = (b: Uint8Array): string => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const firmaValida = (firma: string, mensaje: Uint8Array, pk: string): boolean => ed25519.verify(deHex(firma), mensaje, deHex(pk), { zip215: false });
 
 const N = guardados.nomina;
@@ -169,5 +172,57 @@ describe("vectores de la fase 3", () => {
     });
     expect(res.secreto).toBe(B.secreto_texto);
     expect(aHex(res.respaldo)).toBe(B.IK_B);
+  });
+
+  it("alta: la invitacion, el nombre, el cuerpo y la firma del candidato se recalculan sin src/, y el verificador la acepta", () => {
+    const A = guardados.alta;
+    const c = A.candidato;
+    const equipo = deHex(N.equipo);
+    expect(A.invitacion_texto).toBe(`sys-equipo.1.${b64(equipo)}.${b64(deHex(N.llave_admin_fijada))}.${b64(deHex(N.k_equipo))}`);
+    expect(A.invitacion_partes_b64u).toEqual(A.invitacion_texto.split(".").slice(2));
+    const inv = leerInvitacionEquipo(A.invitacion_texto);
+    expect([aHex(inv.equipo), aHex(inv.llaveAdmin), aHex(inv.kEquipo)]).toEqual([N.equipo, N.llave_admin_fijada, N.k_equipo]);
+    expect(aHex(ed25519.getPublicKey(deHex(c.sk)))).toBe(c.ik);
+    const cifrado = cat(deHex(c.nombre_nonce), xchacha20poly1305(deHex(N.k_nombres), deHex(c.nombre_nonce), cat(equipo, deHex(c.ik))).encrypt(deHex(c.nombre_plano)));
+    expect(aHex(cifrado)).toBe(c.nombre_cifrado);
+    const cuerpo = cat(Uint8Array.of(1), equipo, deHex(c.ik), deHex(c.hpke), cifrado);
+    expect(cuerpo.length).toBe(186);
+    expect(aHex(cuerpo)).toBe(A.cuerpo);
+    const firmado = cat(u8("SyS v1 alta-equipo"), cuerpo);
+    expect(aHex(firmado)).toBe(A.mensaje_firmado);
+    expect(aHex(ed25519.sign(firmado, deHex(c.sk)))).toBe(A.firma);
+    expect(A.alta).toBe(A.cuerpo + A.firma);
+    const leida = verificarAlta(deHex(A.alta), equipo);
+    expect(abrirNombre(deHex(N.k_equipo), equipo, miembroDeAlta(leida, "miembro"))).toBe(c.nombre_texto);
+  });
+
+  it("bitacora: cuerpo, firma y cadena de cada entrada se recalculan sin src/, y el verificador acepta la cadena", () => {
+    const equipo = deHex(N.equipo);
+    let previo = new Uint8Array(32);
+    for (const [k, f] of guardados.bitacora.entries()) {
+      const actor = personas[f.actor]!;
+      const cuerpo = cat(Uint8Array.of(1), equipo, Uint8Array.of(f.tipo_byte), deHex(actor.ik), deHex(f.id_hex), deHex(f.sujeto), u64(f.ts));
+      expect(cuerpo.length).toBe(106);
+      expect(aHex(cuerpo)).toBe(f.cuerpo);
+      const firmado = cat(u8("SyS v1 bitacora-entrada"), cuerpo);
+      expect(aHex(firmado)).toBe(f.mensaje_firmado);
+      expect(aHex(ed25519.sign(firmado, deHex(actor.sk)))).toBe(f.firma);
+      expect(f.entrada).toBe(f.cuerpo + f.firma);
+      expect(f.n).toBe(k + 1);
+      expect(f.anterior).toBe(aHex(previo));
+      const encadenado = cat(u8("SyS v1 bitacora-cadena"), previo, deHex(f.entrada), u64(f.sello));
+      expect(aHex(encadenado)).toBe(f.cadena_entrada_hash);
+      previo = sha256(encadenado);
+      expect(aHex(previo)).toBe(f.hash);
+      expect(f.registro).toEqual({
+        n: f.n, anterior: b64(deHex(f.anterior)), entrada: b64(deHex(f.entrada)),
+        sello: f.sello, hash: b64(deHex(f.hash)),
+      });
+    }
+    const registros = guardados.bitacora.map((f) => f.registro);
+    expect(verificarBitacora(registros, equipo).map((e) => e.tipo)).toEqual(["alta", "enlace-respaldo", "aprobar"]);
+    expect(bitacoraACsv(registros).split("\r\n")[2]!.split(",").slice(0, 5)).toEqual([
+      "2", new Date(guardados.bitacora[1]!.sello).toISOString(), "enlace-respaldo", N.personas.ana.ik, B.id_hex,
+    ]);
   });
 });

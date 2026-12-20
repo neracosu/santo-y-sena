@@ -8,7 +8,7 @@
 //   alta   = cuerpo || firma                                                               (250 bytes)
 import { ErrorEquipo } from "./errores-equipos.js";
 import { LARGO_NOMBRE_CIFRADO, type IdentidadFirma, type Miembro, type Rol } from "./nomina.js";
-import { concatenar, firmar, verificar, type Bytes } from "./primitivas.js";
+import { b64u, concatenar, deB64u, firmar, verificar, type Bytes } from "./primitivas.js";
 
 export const ETIQUETA_ALTA = "SyS v1 alta-equipo";
 export const VERSION_ALTA = 1;
@@ -54,4 +54,37 @@ export function verificarAlta(alta: Bytes, equipo: Bytes): Alta {
 /** El miembro que el administrador pone en la nomina a partir de un alta ya verificada. */
 export function miembroDeAlta(a: Alta, rol: Rol): Miembro {
   return { ik: a.ik.slice(), hpke: a.hpke.slice(), nombreCifrado: a.nombreCifrado.slice(), rol };
+}
+
+// ---------- la invitacion al equipo: lo que el administrador manda como secreto de un enlace ----------
+
+/** Lo que fija quien se une: el equipo, la llave de administracion (quien firmo la serie 1) y la llave de los nombres. */
+export interface InvitacionEquipo { equipo: Bytes; llaveAdmin: Bytes; kEquipo: Bytes }
+
+export const PREFIJO_INVITACION_EQUIPO = "sys-equipo";
+
+/** `sys-equipo.1.<equipo>.<llave de administracion>.<k_equipo>`, cada parte en base64url sin relleno. */
+export function codificarInvitacionEquipo(i: InvitacionEquipo): string {
+  if (!esBytes(i.equipo, 16) || !esBytes(i.llaveAdmin, 32) || !esBytes(i.kEquipo, 32)) throw new ErrorEquipo("invitacion:forma");
+  return `${PREFIJO_INVITACION_EQUIPO}.1.${b64u(i.equipo)}.${b64u(i.llaveAdmin)}.${b64u(i.kEquipo)}`;
+}
+
+/** Lectura estricta (se admite espacio alrededor, por el copiar y pegar). Lanza ErrorEquipo('invitacion:...'). */
+export function leerInvitacionEquipo(texto: string): InvitacionEquipo {
+  if (typeof texto !== "string") throw new ErrorEquipo("invitacion:forma");
+  const p = texto.trim().split(".");
+  if (p.length < 2 || p[0] !== PREFIJO_INVITACION_EQUIPO) throw new ErrorEquipo("invitacion:forma");
+  if (p[1] !== "1") throw new ErrorEquipo(/^[0-9]+$/.test(p[1]!) ? "invitacion:version" : "invitacion:forma");
+  if (p.length !== 5) throw new ErrorEquipo("invitacion:forma");
+  const parte = (x: string, largo: number): Bytes => {
+    let b: Bytes;
+    try {
+      b = deB64u(x);
+    } catch {
+      throw new ErrorEquipo("invitacion:forma");
+    }
+    if (b.length !== largo || b64u(b) !== x) throw new ErrorEquipo("invitacion:forma");
+    return b;
+  };
+  return { equipo: parte(p[2]!, 16), llaveAdmin: parte(p[3]!, 32), kEquipo: parte(p[4]!, 32) };
 }
