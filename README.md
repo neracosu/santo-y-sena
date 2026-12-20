@@ -27,11 +27,12 @@
 10. [Hoja de ruta](#hoja-de-ruta)
 11. [La puerta](#la-puerta)
 12. [Enlaces (fase 2)](#enlaces-fase-2)
-13. [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4)
-14. [Desarrollo](#desarrollo)
-15. [Instalación](#instalación)
-16. [Documentos](#documentos)
-17. [Licencia](#licencia)
+13. [Equipos y aprobadores de respaldo (fase 3)](#equipos-y-aprobadores-de-respaldo-fase-3)
+14. [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4)
+15. [Desarrollo](#desarrollo)
+16. [Instalación](#instalación)
+17. [Documentos](#documentos)
+18. [Licencia](#licencia)
 
 ---
 
@@ -315,7 +316,7 @@ flowchart LR
     F1a --> F1b["Fase 1b<br/>Teléfono aprobador"]:::hecho
     F1b --> P["La puerta<br/>entrar sin conocer la clave"]:::curso
     P --> F2["Fase 2<br/>Enlaces persona a persona"]:::curso
-    F2 --> F3["Fase 3<br/>Equipos y plan de pago"]:::pend
+    F2 --> F3["Fase 3<br/>Equipos y respaldos"]:::curso
     F3 --> F4["Fase 4<br/>Librería para código"]:::curso
     classDef hecho fill:#1f7a3a,color:#fff,stroke:#145226
     classDef curso fill:#b7791f,color:#fff,stroke:#7a5114
@@ -329,7 +330,7 @@ flowchart LR
 | **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Falta probarla en los teléfonos reales |
 | **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas, revisadas y probadas de punta a punta. Faltan dos arreglos, instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
 | **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Primera entrega (texto) construida y probada de punta a punta: servidor, app de quien envía y página de quien recibe. Sin instalar. Faltan los archivos adjuntos y lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
-| **3 · Equipos y pago** | Varias personas, aprobadores de respaldo, plan de pago | ⏳ Pendiente |
+| **3 · Equipos y respaldos** | Varias personas en un equipo y aprobadores de respaldo para los enlaces | 🟡 Construida y probada de punta a punta: protocolo (especificación, vectores y modelo formal), la app y un servidor de equipos de código cerrado. Sin instalar. El cobro, los precios y el alojamiento no están decididos. Ver [Equipos y aprobadores de respaldo (fase 3)](#equipos-y-aprobadores-de-respaldo-fase-3) |
 | **4 · Librería** | Usar Santo y Seña desde el código de una aplicación: `Secreto::get('alias')` | 🟡 Construida y probada (agente, línea de comandos, librerías PHP y Node, instalador). Sin instalar. No depende de la fase 3. Ver [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4) |
 
 Regla del proyecto: **nada nuevo se construye sin un diseño aprobado.**
@@ -444,6 +445,78 @@ enlace reemplazado entero antes de llegar), y además:
 
 ---
 
+## Equipos y aprobadores de respaldo (fase 3)
+
+**Qué es.** Un equipo es una lista de personas que se conocen. Sirve para una cosa: que al mandar una clave por un
+enlace puedas marcar **«Un compañero puede aprobar por mí»** y elegir a quién. Si alguien abre el enlace y tú no
+estás, ese compañero (tu *respaldo*) recibe la llamada, teclea el código y aprueba con su propia llave. Quien recibe
+ve **«Aprobado por un respaldo de quien te lo envió»**. La opción va apagada y se decide enlace por enlace. Es el
+protocolo de las §16 y §17 de [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md).
+
+**Estado.** Construido y probado de punta a punta. **No está instalado.**
+
+**Cómo se usa.**
+
+1. Alguien toca **«Crear un equipo»** en la app y escribe su nombre: queda como administrador.
+2. Para invitar toca **«Invitar a alguien»**. La invitación viaja por un enlace de Santo y Seña como cualquier clave:
+   el compañero lo abre, dicta el código, copia lo que recibe y lo pega en su app («Unirme con la invitación»).
+3. El administrador ve la solicitud con el nombre, confirma con esa persona que fue ella y toca **«Incorporar»**.
+4. Desde ahí cada miembro, al enviar una clave, puede nombrar respaldos de entre sus compañeros. A cada respaldo le
+   aparece en **«Enlaces de mis compañeros»**; cuando alguien abre el enlace toca **«Atender»** y aprueba en la misma
+   pantalla y con las mismas reglas que quien envía (el código por llamada, cinco intentos).
+5. Los administradores quitan miembros, cambian roles y leen la **auditoría**: quién hizo qué y cuándo, nunca qué se
+   envió. Se puede exportar como CSV.
+
+**Cómo está cuidado.**
+
+- **La lista del equipo la firman los administradores, no el servidor.** Cada versión va firmada y encadenada a la
+  anterior. Cada teléfono fija la llave de administración que venía en su invitación, verifica la cadena entera y
+  nunca acepta una versión más vieja que la que ya vio. Los respaldos se eligen solo de esa lista verificada.
+- **El servidor no ve los nombres**: viajan cifrados con una llave que solo tienen los miembros. Tampoco ve claves
+  ni notas.
+- **El respaldo aprueba con una delegación firmada** por quien envía («esta persona puede aprobar este enlace»). El
+  navegador de quien recibe la verifica contra la huella que va en el enlace: el servidor no puede inventar un
+  respaldo.
+- **La auditoría va firmada y encadenada.** Cada anotación la firma el teléfono que hizo la acción; el teléfono del
+  administrador comprueba la cadena completa antes de mostrarla.
+
+**Qué es abierto y qué es cerrado.**
+
+| Pieza | Dónde está |
+|---|---|
+| El protocolo: lista del equipo, invitación y alta, delegación y custodia, formato de la auditoría, pase de plan | **Abierto**: `nucleo/src` (`@santo-y-sena/nucleo/equipos`), la especificación, los vectores (`protocolo/vectores-fase-3.json`) y el modelo formal |
+| Todo lo que corre en el teléfono y en el navegador de quien recibe | **Abierto**: `pwa/src` (`equipos.ts`, `respaldos.ts`, `pantallas-equipos.ts`) |
+| El punto de enganche del servidor (`/api/equipos/…`) | **Abierto**: `relevo/src/extensiones.ts` |
+| El servidor de equipos: guardar la lista, las solicitudes, las custodias, la auditoría, y los planes con sus topes | **Cerrado**: no está en este repositorio |
+
+Lo cerrado no puede romper lo que promete lo abierto: ese servidor nunca tiene una llave que abra algo, y todo lo
+que entrega lo verifica la app con código que está aquí. Un relevo sin ese servidor funciona igual que siempre y la
+app, contra él, no muestra nada de equipos (lo sabe por `GET /api/salud`, que solo dice `"equipos": true` cuando el
+servidor de equipos está cargado).
+
+**Planes.** El servidor de equipos dice qué plan tiene el equipo y sus topes (miembros, respaldos por enlace, días
+de auditoría), y la app los muestra tal cual: en este repositorio no hay ningún número de ningún plan. Un tope nunca
+quita lo que ya existe, solo frena añadir más. Mandar enlaces nunca tiene tope de plan. Un plan mayor se activa
+pegando un *pase* (un documento firmado) en «Mi equipo». **Cómo se cobra, cuánto cuesta y dónde se aloja no está
+decidido.**
+
+**Qué no cubre.**
+
+- **Un respaldo es una persona más que puede aprobar.** Quien lo elige confía en él. Una delegación ya entregada no
+  se puede retirar; sí se puede cancelar el enlace.
+- **Con respaldos, el tope de cinco intentos depende en parte del servidor.** Cada teléfono cuenta los suyos y el
+  servidor cuenta el total. Un servidor malicioso podría dejar pasar hasta 5 × (1 + respaldos) intentos de código.
+  Por eso la opción va apagada, tiene tope y se dice en la pantalla.
+- **El servidor ve quién pertenece a qué equipo** (llaves, no nombres) y cuándo se aprueba cada cosa.
+- **Una lista vieja para quien nunca vio la nueva.** La cadena impide retroceder a quien ya vio una versión, pero el
+  servidor puede mostrarle una lista vieja a un teléfono que todavía no vio la nueva, o dos ramas a personas
+  distintas.
+- **Quien sale del equipo conserva la llave de los nombres**: no se cambia al salir alguien.
+- **Un equipo por teléfono**, y la pertenencia vive en ese navegador: si se borran sus datos hay que pedir otra
+  invitación.
+
+---
+
 ## Librería para tus programas (fase 4)
 
 **Qué es.** Un programa tuyo (un sitio PHP, un servicio Node) necesita una clave para trabajar: la de su base de
@@ -545,7 +618,9 @@ cd ../e2e && npm ci && npx vitest run
 
 Cuatro pruebas: el teléfono del dueño (emparejar, desbloquear y aprobar un permiso), la puerta con un navegador real,
 el equipo entrando por la puerta de punta a punta (`npm run test:equipo`; necesita también
-`cd puerta && node calce/construir.mjs`) y los enlaces persona a persona con dos navegadores (`npm run test:enlaces`). Detalle en [`e2e/LEEME.md`](e2e/LEEME.md).
+`cd puerta && node calce/construir.mjs`) y los enlaces persona a persona con dos navegadores (`npm run test:enlaces`). Una quinta, `test/respaldo.test.ts` (equipos y aprobadores de respaldo con tres navegadores), necesita el servidor de
+equipos, que no está en este repositorio: solo corre si la variable `SANTO_EQUIPOS` apunta a su carpeta, y si no se
+salta. Detalle en [`e2e/LEEME.md`](e2e/LEEME.md).
 
 ### El modelo formal
 
