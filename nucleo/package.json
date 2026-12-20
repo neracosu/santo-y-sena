@@ -16,6 +16,10 @@
     "./puerta": {
       "types": "./src/puerta.ts",
       "default": "./dist/puerta.js"
+    },
+    "./enlaces": {
+      "types": "./src/enlaces.ts",
+      "default": "./dist/enlaces.js"
     }
   },
   "scripts": {

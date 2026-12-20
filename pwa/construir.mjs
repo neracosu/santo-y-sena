@@ -28,6 +28,7 @@ const comun = {
     '@santo-y-sena/nucleo/primitivas': nucleo('primitivas'),
     '@santo-y-sena/nucleo/aprobacion-local': nucleo('aprobacion-local'),
     '@santo-y-sena/nucleo/puerta': nucleo('puerta'),
+    '@santo-y-sena/nucleo/enlaces': nucleo('enlaces'),
   },
 };
 

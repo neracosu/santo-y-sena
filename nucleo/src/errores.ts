@@ -72,6 +72,13 @@ export class ErrorServidor extends ErrorProtocolo {
   }
 }
 
+// Un mensaje de los enlaces (spec seccion 6) mal formado. `motivo` es '<mensaje>:<campo>'; nunca lleva el contenido.
+export class ErrorMensaje extends ErrorProtocolo {
+  constructor(motivo: string) {
+    super("ErrorMensaje", motivo, "El mensaje recibido no es válido.");
+  }
+}
+
 const MENSAJES_LOCAL: Record<string, string> = {
   solicitud: "La solicitud no es válida.",
   emparejar: "Los datos del emparejamiento no son válidos.",
