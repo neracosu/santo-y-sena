@@ -24,16 +24,27 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
                                         con el --usuario tal como lo escribiste. Permisos: SELECT con
                                         --solo-lectura; si no, SELECT, INSERT, UPDATE, DELETE (nunca ALL).
                                         Los nombres llevan el prefijo de la cuenta (usuario_) si no lo traen
+  santo agregar programa <alias> [--archivo ruta]
+                                        una clave para que la pida un programa tuyo con la librería
+                                        (Secreto::get('alias')). Es el único tipo cuyo valor se entrega:
+                                        la puede pedir cualquier programa que corra con tu usuario (también
+                                        la IA y un sitio comprometido), sin permiso ni aprobación cada vez.
+                                        Muestra ese aviso y hay que confirmarlo antes de escribir el valor
+  santo rotar <alias> [--archivo ruta]  cambia el valor de una credencial de programa (frase o teléfono)
+  santo pausar <alias>                  deja de entregar una credencial de programa (sin frase)
+  santo reanudar <alias>                vuelve a entregarla (pide la frase)
   santo permitir <alias> [duración]     da permiso de uso: 30m, 2h, 90m... (2 h si no dices; máximo 12 h)
   santo revocar <alias>                 quita el permiso y corta los usos en curso de ese alias
-  santo quitar <alias>                  borra la credencial de la bóveda
-  santo lista                           alias, tipo, destino y permiso vigente (nunca valores)
+  santo quitar <alias>                  borra la credencial (de la bóveda o de programa)
+  santo lista                           alias, tipo, destino y permiso vigente; las de programa, si están
+                                        activas o pausadas (nunca valores)
   santo estado                          estado de la bóveda y de los permisos
-  santo registro [n]                    los últimos n usos (20 si no dices)
+  santo registro [n]                    los últimos n usos y entregas a programas (20 si no dices)
   santo puerta                          si la puerta está conectada, su dominio y la jornada
                                         vigente (solo lectura, sin frase)
 
-Con un teléfono emparejado y la bóveda abierta, santo agregar se aprueba en el teléfono, sin frase.
+Con un teléfono emparejado y la bóveda abierta, santo agregar y santo rotar se aprueban en el teléfono,
+sin frase.
 
 Teléfono aprobador (también piden la frase en tu terminal):
   santo emparejar [nombre]              empareja un teléfono: muestra un código QR, lo escaneas con el

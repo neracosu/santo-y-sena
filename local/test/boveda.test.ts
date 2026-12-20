@@ -314,6 +314,8 @@ describe('config', () => {
       socketPuerta: '/run/santo/puerta.sock',
       firmaPuerta: '/var/lib/santo/firma-puerta.json',
       cortadas: '/var/lib/santo/cortadas.json',
+      programas: '/var/lib/santo/programas.syp',
+      llaveProgramas: '/var/lib/santo/programas.llave',
     });
     process.env.SANTO_ESTADO = '/x';
     process.env.SANTO_SOCKET = '/y/s.sock';

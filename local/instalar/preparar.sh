@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # preparar.sh: compila nucleo y local y arma la carpeta de preparacion (staging) que
-# despues instalar.sh copia a /opt/santo (nucleo, local, relevo y la PWA; la puerta solo con --puerta). Se corre como el usuario normal (micuenta),
+# despues instalar.sh copia a /opt/santo (nucleo, local, relevo, la PWA y las librerias; la puerta solo con --puerta). Se corre como el usuario normal (micuenta),
 # nunca como root. Un build a la vez: no correrlo en paralelo con otro build.
 #
 # Uso: local/instalar/preparar.sh [carpeta]     (por defecto ~/.cache/santo-staging)
@@ -12,6 +12,7 @@
 #   <carpeta>/relevo/{package.json,package-lock.json,dist,bin,node_modules}
 #   <carpeta>/relevo/node_modules/@santo-y-sena/nucleo -> ../../../nucleo
 #   <carpeta>/pwa/dist
+#   <carpeta>/librerias/{LEEME.md,php/Secreto.php,node/secreto.mjs,node/secreto.d.mts}
 #   <carpeta>/puerta/{package.json,package-lock.json,dist,dist-calce,bin,node_modules,chromium.sha256}
 #   <carpeta>/puerta/node_modules/@santo-y-sena/nucleo -> ../../../nucleo
 # chromium.sha256 es la suma del Chromium de Playwright (~/.cache/ms-playwright/chromium-1243) que
@@ -48,6 +49,11 @@ esac
 
 for p in nucleo local relevo pwa puerta; do
   [ -d "$RAIZ/$p/node_modules" ] || falla "falta $RAIZ/$p/node_modules; corre antes npm ci en $p."
+done
+
+# las librerias (fase 4) no se compilan: son los archivos del repo tal cual
+for f in LEEME.md php/Secreto.php node/secreto.mjs node/secreto.d.mts; do
+  [ -f "$RAIZ/librerias/$f" ] || falla "falta $RAIZ/librerias/$f (las librerías para tus programas)."
 done
 
 echo "== 1/8 Compilar nucleo"
@@ -101,6 +107,11 @@ cp "$RAIZ/relevo/package.json" "$RAIZ/relevo/package-lock.json" "$STAGING/relevo
 cp -R "$RAIZ/relevo/dist" "$STAGING/relevo/dist"
 cp -R "$RAIZ/relevo/bin" "$STAGING/relevo/bin"
 cp -R "$RAIZ/pwa/dist" "$STAGING/pwa/dist"
+# las librerias, archivo por archivo: a /opt/santo no entra nada mas de esa carpeta
+mkdir -p "$STAGING/librerias/php" "$STAGING/librerias/node"
+for f in LEEME.md php/Secreto.php node/secreto.mjs node/secreto.d.mts; do
+  cp "$RAIZ/librerias/$f" "$STAGING/librerias/$f"
+done
 mkdir -p "$STAGING/puerta"
 cp "$RAIZ/puerta/package.json" "$RAIZ/puerta/package-lock.json" "$STAGING/puerta/"
 cp -R "$RAIZ/puerta/dist" "$STAGING/puerta/dist"
@@ -141,6 +152,10 @@ node --input-type=module -e "await import(process.argv[1]); await import(process
 # la puerta: carga el arranque sin abrir el puerto (comprueba nucleo/dist/puerta.js y sus dependencias)
 node --input-type=module -e "await import(process.argv[1]);" "$STAGING/puerta/dist/arranque.js" ||
   falla "no carga puerta/dist/arranque.js"
+
+# la libreria de Node: carga sola, sin node_modules (la de PHP la revisa su prueba de vitest)
+node --input-type=module -e "await import(process.argv[1]);" "$STAGING/librerias/node/secreto.mjs" ||
+  falla "no carga librerias/node/secreto.mjs"
 
 echo
 echo "Listo: $STAGING"

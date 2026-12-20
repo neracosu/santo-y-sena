@@ -455,7 +455,7 @@ DUENO="$(stat -c %U -- "$STAGING")"
 [ "$DUENO" != root ] || falla "la carpeta de preparación es de root; debe armarla $USUARIO_IA con preparar.sh."
 [ "$DUENO" = "$USUARIO_IA" ] || falla "la carpeta de preparación es de $DUENO; se espera $USUARIO_IA."
 # lo lee el dueno, no root: la marca de preparar.sh y las dependencias ya instaladas
-for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs -d:relevo/node_modules -f:relevo/dist/servidor.js -f:relevo/dist/push.js -f:relevo/bin/relevo.mjs -f:pwa/dist/index.html -f:pwa/dist/app.js -f:pwa/dist/sw.js -f:pwa/dist/recibir.html -f:pwa/dist/recibir.js; do
+for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs -f:librerias/LEEME.md -f:librerias/php/Secreto.php -f:librerias/node/secreto.mjs -f:librerias/node/secreto.d.mts -d:relevo/node_modules -f:relevo/dist/servidor.js -f:relevo/dist/push.js -f:relevo/bin/relevo.mjs -f:pwa/dist/index.html -f:pwa/dist/app.js -f:pwa/dist/sw.js -f:pwa/dist/recibir.html -f:pwa/dist/recibir.js; do
   runuser -u "$DUENO" -- test "${f%%:*}" "$STAGING/${f#*:}" ||
     falla "falta $STAGING/${f#*:}: no es una carpeta de preparación completa (corre de nuevo preparar.sh)."
 done
@@ -558,7 +558,7 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   fi
 fi
 
-paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO (lleva nucleo, local, relevo y pwa/dist)"
+paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO (lleva nucleo, local, relevo, pwa/dist y librerias)"
 rm -rf -- "$NUEVO"
 mkdir -m 700 -- "$NUEVO"
 # root nunca recorre la carpeta de micuenta: la lee micuenta y root solo desempaca el flujo
@@ -613,13 +613,18 @@ while IFS= read -r -d '' l; do
     *) falla "el enlace ${l#"$NUEVO"/} ($destino) sale de la instalación. Revisa la carpeta de preparación." ;;
   esac
 done < <(find "$NUEVO" -type l -print0)
+# las librerias (lo que cargan los programas de $USUARIO_IA): solo archivos y carpetas, ningun enlace
+if [ -e "$NUEVO/librerias" ]; then
+  raro="$(find "$NUEVO/librerias" ! -type f ! -type d -print -quit)"
+  [ -z "$raro" ] || falla "en librerias solo van archivos y carpetas: ${raro#"$NUEVO"/}"
+fi
 # 3) normalizar (sin seguir enlaces: chown -h, find no los recorre; 644 quita setuid/setgid)
 chown -R -h root:root "$NUEVO"
 find "$NUEVO" -type d -exec chmod 755 {} +
 find "$NUEVO" -type f -exec chmod 644 {} +
 find "$NUEVO" -type f -path "$NUEVO/local/bin/santo.mjs" -exec chmod 755 {} +
 # 4) lo minimo para que arranque, como archivos regulares
-for f in local/bin/santo.mjs local/dist/cli.js local/package.json nucleo/dist/primitivas.js nucleo/package.json \
+for f in local/bin/santo.mjs local/dist/cli.js local/package.json nucleo/dist/primitivas.js nucleo/package.json librerias/LEEME.md librerias/php/Secreto.php librerias/node/secreto.mjs librerias/node/secreto.d.mts \
   relevo/bin/relevo.mjs relevo/dist/servidor.js relevo/dist/push.js relevo/package.json pwa/dist/index.html pwa/dist/app.js pwa/dist/sw.js pwa/dist/recibir.html pwa/dist/recibir.js; do
   [ -f "$NUEVO/$f" ] && [ ! -L "$NUEVO/$f" ] || falla "falta $f en la copia (corre de nuevo preparar.sh)."
 done
@@ -645,7 +650,7 @@ if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO" "$DESTINO" > /dev/nul
   CAMBIOS=0
 fi
 # el agente (y con el la boveda desbloqueada) solo se reinicia si cambio nucleo/ o local/: una
-# actualizacion solo del relevo o de la PWA no lo toca
+# actualizacion solo del relevo, de la PWA o de las librerias (fase 4) no lo toca
 CAMBIOS_AGENTE=1
 if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO/nucleo" "$DESTINO/nucleo" > /dev/null 2>&1 &&
   diff -rq --no-dereference "$NUEVO/local" "$DESTINO/local" > /dev/null 2>&1; then
@@ -1023,6 +1028,7 @@ if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
   fi
   echo
   echo "Instalación lista."
+  echo "Librerías para tus programas (PHP y Node): $DESTINO/librerias (ver $DESTINO/librerias/LEEME.md)."
   if [ ! -e "$HOGAR/boveda.syb" ]; then
     echo
     echo "AHORA, antes que nada: entra por SSH en una sesión nueva y crea la bóveda con"

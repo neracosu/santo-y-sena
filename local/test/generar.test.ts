@@ -508,6 +508,20 @@ describe('generar: deshacer con verdad, alias libre y espera', () => {
     expect(cpanel.llamadas).toEqual([]);
   });
 
+  it('si el alias lo ocupa una credencial de programa mientras se espera la aprobacion, tampoco se llama a cPanel', async () => {
+    const t = await emparejar();
+    const d = await conexion(generarPedido());
+    const p = await solicitudNueva(t.tel);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: { alias: 'tienda_rw', tipo: 'programa', secreto: 'valor-de-programa-inventado' } })).ok).toBe(true);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const f = final(await d.fin);
+    expect(f.ok).toBe(false);
+    expect(f.mensaje as string).toContain('Ya existe una credencial con el alias «tienda_rw»; no se creó nada.');
+    expect(cpanel.llamadas).toEqual([]);
+    const { contenido } = await abrirConFrase(r.boveda, FRASE);
+    expect(contenido.entradas.some((e) => e.alias === 'tienda_rw')).toBe(false);
+  });
+
   it('quien espera no se cansa mientras se ejecuta lo aprobado', async () => {
     const lect = await hpkeNuevo();
     const ag = await hpkeNuevo();

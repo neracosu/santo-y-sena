@@ -28,6 +28,8 @@ describe('rutas', () => {
       socketPuerta: '/tmp/x/puerta.sock',
       firmaPuerta: '/tmp/x/firma-puerta.json',
       cortadas: '/tmp/x/cortadas.json',
+      programas: '/tmp/x/programas.syp',
+      llaveProgramas: '/tmp/x/programas.llave',
     });
   });
 
@@ -65,6 +67,8 @@ describe('rutas', () => {
       socketPuerta: '/run/santo/puerta.sock',
       firmaPuerta: '/var/lib/santo/firma-puerta.json',
       cortadas: '/var/lib/santo/cortadas.json',
+      programas: '/var/lib/santo/programas.syp',
+      llaveProgramas: '/var/lib/santo/programas.llave',
     });
   });
 
