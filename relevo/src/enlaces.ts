@@ -59,6 +59,9 @@ export interface CableEntrega {
   firma: string;
   enc: string;
   ct: string;
+  /** Solo en la aprobacion de un respaldo («Aprobadores de respaldo»): D y la firma de IK_E sobre D. */
+  delegacion?: string;
+  firma_delegacion?: string;
 }
 
 interface Solicitud {
@@ -69,6 +72,8 @@ interface Solicitud {
   desde: number;
   navegador: string;
   nE?: string;
+  /** IK_B del respaldo que mando el reto; sin el, la atiende E. Quien hizo el reto es quien puede aprobar. */
+  respaldo?: string;
   pkR?: string;
   nR?: string;
   entrega?: CableEntrega;
@@ -108,7 +113,7 @@ export interface ItemEmisor {
   vence: number;
   estado: EstadoEnlace;
   fallos: number;
-  solicitud?: { compromiso: string; desde: number; navegador: string; pk_r?: string; n_r?: string };
+  solicitud?: { compromiso: string; desde: number; navegador: string; pk_r?: string; n_r?: string; respaldo?: string };
 }
 
 export type PasoSolicitud =
@@ -127,8 +132,10 @@ function solicitudValida(x: unknown): x is Solicitud {
   const e = s.entrega as Record<string, unknown> | undefined;
   return (
     cadena(s.testigo) && cadena(s.compromiso) && typeof s.desde === 'number' && cadena(s.navegador) &&
-    opcional(s.nE) && opcional(s.pkR) && opcional(s.nR) &&
-    (e === undefined || (typeof e === 'object' && e !== null && cadena(e.aprobado) && cadena(e.firma) && cadena(e.enc) && cadena(e.ct)))
+    opcional(s.nE) && opcional(s.respaldo) && opcional(s.pkR) && opcional(s.nR) &&
+    (e === undefined ||
+      (typeof e === 'object' && e !== null && cadena(e.aprobado) && cadena(e.firma) && cadena(e.enc) && cadena(e.ct) &&
+        opcional(e.delegacion) && opcional(e.firma_delegacion) && (e.delegacion === undefined) === (e.firma_delegacion === undefined)))
   );
 }
 
@@ -148,6 +155,9 @@ function invitacionValida(x: unknown): x is Invitacion {
     (i.ip === undefined || cadena(i.ip, 64))
   );
 }
+
+/** El registro como S se lo sirve a R (14.4). */
+export interface RegistroServido { version: 1; id: string; c: string; nonce: string; ik_e: string; vence: number }
 
 function clonar(i: Invitacion): Invitacion {
   return {
@@ -169,6 +179,29 @@ function estadoDe(i: Invitacion): EstadoEnlace {
   if (!i.solicitud) return 'abierta';
   if (i.solicitud.entrega) return 'aprobada';
   return i.filtrada ? 'posiblemente-filtrada' : 'pendiente';
+}
+
+function entregasIguales(a: CableEntrega, b: CableEntrega): boolean {
+  return (
+    a.aprobado === b.aprobado && a.firma === b.firma && a.enc === b.enc && a.ct === b.ct &&
+    a.delegacion === b.delegacion && a.firma_delegacion === b.firma_delegacion
+  );
+}
+
+function itemDe(id: string, i: Invitacion): ItemEmisor {
+  const s = i.solicitud;
+  return {
+    id, creada: i.creada, vence: i.vence, estado: estadoDe(i), fallos: i.fallos,
+    ...(s
+      ? {
+          solicitud: {
+            compromiso: s.compromiso, desde: Math.floor(s.desde / 1000), navegador: s.navegador,
+            ...(s.pkR !== undefined && s.nR !== undefined ? { pk_r: s.pkR, n_r: s.nR } : {}),
+            ...(s.respaldo !== undefined ? { respaldo: s.respaldo } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 function cerrar(i: Invitacion, motivo: MotivoCierre): void {
@@ -375,7 +408,7 @@ export class Enlaces {
   }
 
   /** El registro como se le sirve a R: solo mientras exista c. */
-  registro(id: string): { version: 1; id: string; c: string; nonce: string; ik_e: string; vence: number } {
+  registro(id: string): RegistroServido {
     const i = this.viva(id);
     if (i.c === null || i.nonce === null) throw new ErrorEnlaces('vencida');
     return { version: 1, id, c: i.c, nonce: i.nonce, ik_e: i.ikE, vence: i.vence };
@@ -386,21 +419,16 @@ export class Enlaces {
     const invitaciones: ItemEmisor[] = [];
     for (const [id, i] of this.mapa) {
       if (i.ikE !== ikE || this.vencida(i)) continue;
-      const s = i.solicitud;
-      invitaciones.push({
-        id, creada: i.creada, vence: i.vence, estado: estadoDe(i), fallos: i.fallos,
-        ...(s
-          ? {
-              solicitud: {
-                compromiso: s.compromiso, desde: Math.floor(s.desde / 1000), navegador: s.navegador,
-                ...(s.pkR !== undefined && s.nR !== undefined ? { pk_r: s.pkR, n_r: s.nR } : {}),
-              },
-            }
-          : {}),
-      });
+      invitaciones.push(itemDe(id, i));
     }
     invitaciones.sort((a, b) => a.creada - b.creada || (a.id < b.id ? -1 : 1));
     return { version: 1, v: this.version(ikE), invitaciones };
+  }
+
+  /** Estado de una invitacion viva, como lo ve su emisor; undefined si no existe o vencio. */
+  item(id: string): ItemEmisor | undefined {
+    const i = this.mapa.get(id);
+    return i && !this.vencida(i) ? itemDe(id, i) : undefined;
   }
 
   private caduca(s: Solicitud): boolean {
@@ -435,16 +463,20 @@ export class Enlaces {
   /**
    * Paso 2 de E. `compromiso` es el C de la solicitud que E vio: si la abierta ahora es otra, `orden` y no se
    * guarda nada (el n_E de una solicitud no se le entrega a otra). Repetir el mismo n_E no cambia nada; otro
-   * distinto es `orden`.
+   * distinto es `orden`. `respaldo` es el IK_B de un respaldo que la atiende en lugar de E: el primer reto gana,
+   * y solo quien lo mando puede repetirlo.
    */
-  reto(id: string, nE: string, compromiso: string): void {
+  reto(id: string, nE: string, compromiso: string, respaldo?: string): void {
     const s = this.abiertaDe(this.viva(id));
     if (s.compromiso !== compromiso) throw new ErrorEnlaces('orden');
     if (s.nE !== undefined) {
-      if (s.nE === nE) return;
+      if (s.nE === nE && s.respaldo === respaldo) return;
       throw new ErrorEnlaces('orden');
     }
-    this.cambiar(id, (c) => { c.solicitud!.nE = nE; });
+    this.cambiar(id, (c) => {
+      c.solicitud!.nE = nE;
+      if (respaldo !== undefined) c.solicitud!.respaldo = respaldo;
+    });
   }
 
   // La solicitud de ese testigo; si no es la abierta, `vencida` (el testigo no sirve).
@@ -494,24 +526,37 @@ export class Enlaces {
     });
   }
 
-  /** Paso 5 de E: solo despues de la revelacion. Repetir la misma no cambia nada. */
-  aprobar(id: string, entrega: CableEntrega): void {
+  /**
+   * Paso 5: solo despues de la revelacion, y solo de quien mando el reto de esa solicitud (E, o el respaldo
+   * `respaldo`). Una sola aprobacion por invitacion, sea de quien sea. Repetir la misma no cambia nada.
+   */
+  aprobar(id: string, entrega: CableEntrega, respaldo?: string): void {
     const i = this.viva(id);
     const s = i.solicitud;
-    if (i.fin || !s || s.pkR === undefined) throw new ErrorEnlaces('orden');
+    if (i.fin || !s || s.pkR === undefined || s.respaldo !== respaldo) throw new ErrorEnlaces('orden');
+    const nueva: CableEntrega = {
+      aprobado: entrega.aprobado, firma: entrega.firma, enc: entrega.enc, ct: entrega.ct,
+      ...(entrega.delegacion !== undefined && entrega.firma_delegacion !== undefined
+        ? { delegacion: entrega.delegacion, firma_delegacion: entrega.firma_delegacion }
+        : {}),
+    };
+    // la aprobacion de un respaldo lleva la delegacion; la de E, no
+    if ((respaldo !== undefined) !== (nueva.delegacion !== undefined)) throw new ErrorEnlaces('invalido');
     if (s.entrega) {
-      const e = s.entrega;
-      if (e.aprobado === entrega.aprobado && e.firma === entrega.firma && e.enc === entrega.enc && e.ct === entrega.ct) return;
+      if (entregasIguales(s.entrega, nueva)) return;
       throw new ErrorEnlaces('orden');
     }
-    this.cambiar(id, (c) => {
-      c.solicitud!.entrega = { aprobado: entrega.aprobado, firma: entrega.firma, enc: entrega.enc, ct: entrega.ct };
-    });
+    this.cambiar(id, (c) => { c.solicitud!.entrega = nueva; });
   }
 
-  /** Rechazo de E: cuenta un fallo y cierra la solicitud; al quinto borra c y nonce. Devuelve los fallos. */
-  rechazar(id: string, motivo: MotivoRechazo): number {
-    this.abiertaDe(this.viva(id));
+  /**
+   * Rechazo: cuenta un fallo y cierra la solicitud; al quinto borra c y nonce. Devuelve los fallos. El contador
+   * es uno solo por invitacion, rechace E o un respaldo. Un respaldo solo rechaza una solicitud que nadie atiende
+   * todavia o que atiende el mismo; E, cualquiera de las suyas.
+   */
+  rechazar(id: string, motivo: MotivoRechazo, respaldo?: string): number {
+    const s = this.abiertaDe(this.viva(id));
+    if (respaldo !== undefined && s.nE !== undefined && s.respaldo !== respaldo) throw new ErrorEnlaces('orden');
     return this.cambiar(id, (c) => {
       cerrar(c, motivo);
       c.fallos += 1;

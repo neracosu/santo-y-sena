@@ -1238,6 +1238,8 @@ hace S en esta sección es una defensa de la que dependan P1, P2 o P3.
   van en base64url sin relleno, canónico, con los largos de §3.1. Los mensajes `registro`, `solicitud`, `reto`,
   `revelacion`, `aprobacion`, `acuse` y `rechazo` son los de §6 y se leen de forma estricta; el `id` del cuerpo
   DEBE ser el de la ruta.
+- S no ofrece nada bajo `/api/equipos/` salvo que se le enchufe una extensión (el servidor de equipos); sin ella,
+  esas rutas responden como cualquier otra que no existe.
 - Un error es `{ "error": "<texto>", "codigo": "<clave>" }`:
 
   | `codigo` | Estado | Cuándo |
@@ -1291,14 +1293,15 @@ invitaciones y actúa sobre él. Cada elemento de `invitaciones` es
 
 ```
 { id, creada, vence, estado, fallos,
-  solicitud?: { compromiso, desde, navegador, pk_r?, n_r? } }
+  solicitud?: { compromiso, desde, navegador, pk_r?, n_r?, respaldo? } }
 ```
 
 con `estado` uno de `abierta`, `pendiente`, `posiblemente-filtrada`, `aprobada` (falta el acuse), `usada` (acuse
 recibido; `c` borrado) o `destruida` (5 fallos; `c` borrado). `solicitud` aparece mientras hay una abierta o
 aprobada; `pk_r` y `n_r`, desde la revelación. `desde` son segundos Unix del reloj de S. `navegador` es un texto
-corto que S saca del `User-Agent` de R («Chrome en Android»): lo dice S y E NO DEBE tratarlo como un hecho. Las
-invitaciones vencidas no aparecen.
+corto que S saca del `User-Agent` de R («Chrome en Android»): lo dice S y E NO DEBE tratarlo como un hecho.
+`respaldo` solo aparece si el reto de esa solicitud lo mandó un aprobador de respaldo, y es su `IK_B` (ver
+«Aprobadores de respaldo», Transporte). Las invitaciones vencidas no aparecen.
 
 `v` es un contador por `IK_E` que S cambia con cada cambio de cualquiera de sus invitaciones; para un `IK_E` sin
 invitaciones vale `0`. Con `v` igual al actual y `espera` (0 a 25 s), S retiene la respuesta hasta que `v` cambie
@@ -1339,7 +1342,8 @@ invitaciones. Repetir la suscripción que ya está da `204` sin escribir nada; l
 
 El registro que recibe R no trae `creada` (§5, paso 6). El estado de la solicitud es: `paso: 0`, esperando el
 reto; `paso: 1` con `n_e` (el `reto` de §6); `paso: 2`, revelada; `paso: 3` con `aprobado, firma, enc, ct` (la
-`aprobacion` de §6); `paso: 9` con `motivo`, cerrada. `motivo` es el del `rechazo` de E (`codigo` o
+`aprobacion` de §6) o, si aprobó un respaldo, con `aprobado, delegacion, firma_delegacion, firma, enc, ct` (la
+`aprobacion-respaldo`); `paso: 9` con `motivo`, cerrada. `motivo` es el del `rechazo` de E (`codigo` o
 `rechazado-por-emisor`) o `cerrada` si E la descartó, caducó o ya se acusó. Con `paso` y `espera` (0 a 25 s), S
 retiene la respuesta hasta que el paso supere al pedido o la solicitud se cierre; a un testigo ya cerrado
 (`paso: 9`) le responde de inmediato, pida el `paso` que pida. S puede contestar antes de lo pedido (14.6): si la
@@ -1592,6 +1596,49 @@ Con las reglas de §6. Los demás mensajes (`solicitud`, `reto`, `revelacion`, `
 |---|---|---|
 | `custodia` | E → S → B | `version, id, delegacion` (`D`, 121 bytes)`, firma_delegacion, enc, ct` |
 | `aprobacion-respaldo` | B → S → R | `version, id, aprobado, delegacion, firma_delegacion, firma, enc, ct` |
+
+### Transporte
+
+El de §14, con estos añadidos. Nada de esto existe en un S sin servidor de equipos: las rutas de B y de la
+custodia viven bajo `/api/equipos/` y las pone esa extensión, que además decide quién es miembro de qué equipo.
+Las reglas de §7 y §14 (una sola solicitud abierta, el orden de los pasos, el contador de fallos, una sola
+aprobación) las aplica el mismo almacén de S para E y para B.
+
+**Autenticación de B y de E ante el servidor de equipos.** La firma `x-santo-firma` de 14.2 con la `ik` del
+miembro, que va en la cabecera `x-santo-ik` (base64url). Quien no es miembro vigente del equipo de la ruta recibe
+la misma respuesta que si el equipo no existiera.
+
+| Método y ruta | Quién | Cuerpo | Respuesta |
+|---|---|---|---|
+| `PUT /api/equipos/<equipo>/custodias/<id>/<ik_b>` | E | `{version, custodia, auditoria}` | `201 {}`; repetida igual, `204` |
+| `GET /api/equipos/<equipo>/custodias/<id>/<ik_b>` | B | — | `200 {version, ik_e, custodia}` |
+| `DELETE /api/equipos/<equipo>/custodias/<id>/<ik_b>` | E o B | — | `204` |
+| `GET /api/equipos/<equipo>/respaldo?v=<n>&espera=<s>` | B | — | `200 {version, v, invitaciones}` |
+| `POST /api/equipos/<equipo>/respaldo/<id>/reto` | B | `reto` más `compromiso` (14.3) | `204` |
+| `POST /api/equipos/<equipo>/respaldo/<id>/aprobacion` | B | `aprobacion-respaldo` más `auditoria` | `204` |
+| `POST /api/equipos/<equipo>/respaldo/<id>/rechazo` | B | `rechazo` más `auditoria` | `200 {version, id, fallos}` |
+
+`<equipo>` y `<id>` van en base64url (22 caracteres); `<ik_b>`, en base64url (43). `auditoria` es la entrada
+firmada que el servidor de equipos exige para su registro (la define ese servidor, no este documento).
+
+- **Custodia.** S solo la guarda si la deposita, firmando, el `IK_E` dueño de esa invitación; si E y B figuran en
+  la nómina vigente de `<equipo>`; y si `D` nombra ese `id`, ese `IK_E`, ese `IK_B`, el `vence` y el
+  `SHA-256(nonce || c)` de la invitación, con `firma_D` válida. Solo la lee ese `IK_B`. S la borra con la
+  invitación: acuse, destrucción, cancelación o vencimiento.
+- **Estado para B.** `invitaciones` trae, de cada invitación que B custodia en ese equipo, lo mismo que 14.3 le da
+  a E, más `ik_e`. `v` y `espera` funcionan igual. B DEBE tomar de su propio estado lo que §7 manda (igual que E)
+  y pide el registro por `GET /api/enlaces/<id>` (14.4).
+- **Quién atiende una solicitud.** El primer `reto` gana, sea de E o de un respaldo; otro reto para la misma
+  solicitud es `orden`. S solo acepta la aprobación de quien mandó el reto: la de E si fue E, la
+  `aprobacion-respaldo` de ese `IK_B` si fue un respaldo. E ve en su estado quién la atiende (`respaldo`, 14.3).
+- **Aprobación de un respaldo.** S la guarda solo si existe la custodia de ese `(id, IK_B)` y si la `delegacion`
+  del mensaje nombra ese `id`, el `IK_E` de la invitación, su `vence` y ese `IK_B`, con `firma_delegacion` válida.
+  Es defensa contra abuso: R lo verifica todo por su cuenta. R recibe el mensaje en el `paso: 3` de 14.4 y distingue
+  las dos aprobaciones por la presencia de `delegacion`.
+- **Fallos y una sola aprobación.** El contador de fallos de S es uno por invitación: un `rechazo` de E o de
+  cualquier respaldo lo sube, y al quinto S borra `c`. Un respaldo solo puede rechazar una solicitud que nadie
+  atiende todavía o que atiende él; E, cualquiera de las suyas. Hay una sola aprobación por invitación, de quien
+  sea. Esto es lo que «con S honesto» quiere decir abajo.
 
 ### Qué cambia en las garantías
 

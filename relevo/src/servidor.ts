@@ -6,6 +6,7 @@ import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
 import { Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { cspDe, origenPuertaValido, servirEstatico } from './estaticos.js';
+import { crearExtensiones, esRutaDeExtension, type Extension } from './extensiones.js';
 import { crearRutasEnlaces, type TopesEnlaces } from './rutas-enlaces.js';
 import { CARGA_PUSH, CARGA_PUSH_AVISO, CARGA_PUSH_GENERADA, suscripcionValida, type EnviarPush } from './push.js';
 
@@ -52,6 +53,11 @@ export interface OpcionesRelevo {
   enlaces?: string;
   /** Para las pruebas: otros topes de los enlaces. */
   topesEnlaces?: Partial<TopesEnlaces>;
+  /**
+   * Modulos aparte que atienden las rutas bajo /api/equipos/ (ver extensiones.ts). El relevo las consulta, en
+   * orden, antes de responder 404 a una ruta de esas y a ninguna otra. Sin ellas no cambia nada.
+   */
+  extensiones?: Extension[];
 }
 
 export const CABECERA_PROXY = 'x-santo-proxy';
@@ -142,6 +148,10 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
           ...(o.push ? { push: o.push } : {}),
           ...(o.topesEnlaces ? { topes: o.topesEnlaces } : {}),
         });
+  const extensiones =
+    o.extensiones === undefined || o.extensiones.length === 0
+      ? undefined
+      : crearExtensiones(o.extensiones, { reloj, ...(enlaces ? { enlaces: enlaces.paraExtensiones() } : {}) });
   let ultimaPurga = reloj();
 
   // borra lo vencido y los buzones abandonados (30 dias sin lectura del dueno)
@@ -157,6 +167,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     } catch {
       // disco lleno o similar: se reintenta en la siguiente vuelta
     }
+    extensiones?.purgar();
     let borrados: string[];
     try {
       borrados = buzones.purgar();
@@ -241,6 +252,12 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     if (reloj() - ultimaPurga >= PURGA_MS) purgar();
 
     if (enlaces && (ruta === '/api/enlaces' || ruta.startsWith('/api/enlaces/'))) return enlaces.manejar(req, res, metodo, ruta, query);
+
+    if (extensiones && esRutaDeExtension(ruta)) {
+      const ip = ipDe(req, secretoProxy);
+      if (await extensiones.manejar(req, res, { metodo, ruta, query, ip, claveIp: claveDeIp(ip) })) return;
+      return json(res, 404, { error: 'No encontrado.' });
+    }
 
     if (ruta === '/api/buzon' && metodo === 'POST') {
       const cuerpo = await leerCuerpo(req, 1024);
@@ -420,6 +437,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         if (purga) clearInterval(purga);
         for (const set of esperas.values()) for (const f of [...set]) f();
         enlaces?.cerrar();
+        extensiones?.cerrar();
         servidor.close(() => ok());
         servidor.closeAllConnections();
       }),

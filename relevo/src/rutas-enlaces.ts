@@ -4,10 +4,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   ErrorMensaje, leerAcuse, leerAprobacion, leerRechazo, leerRegistro, leerReto, leerRevelacion, leerSolicitud, type CableRegistro,
 } from '@santo-y-sena/nucleo/enlaces';
-import { b64u, deB64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
+import { ETIQUETA_DELEGACION, leerAprobacionRespaldo, leerDelegacion } from '@santo-y-sena/nucleo/equipos';
+import { b64u, concatenar, deB64u, sha256, verificar } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, Usadas, VENTANA_MS } from './auth.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
 import { Enlaces, ErrorEnlaces, TOPES_ENLACES, type CodigoEnlace, type TopesEnlaces } from './enlaces.js';
+import type { EnlacesParaExtensiones } from './extensiones.js';
 import { CARGA_PUSH_ENLACE, suscripcionValida, type EnviarPush } from './push.js';
 
 export { TOPES_ENLACES, type TopesEnlaces } from './enlaces.js';
@@ -23,7 +25,7 @@ const ESPERAS_TOTAL = 4096;
 
 const RE_ID = /^[A-Za-z0-9_-]{22}$/;
 
-type Codigo = CodigoEnlace | 'firma' | 'grande';
+export type Codigo = CodigoEnlace | 'firma' | 'grande';
 const ERRORES: Record<Codigo, [number, string]> = {
   vencida: [404, 'Este enlace ya no está disponible.'],
   ocupada: [409, 'Ya hay una solicitud abierta para este enlace.'],
@@ -35,7 +37,7 @@ const ERRORES: Record<Codigo, [number, string]> = {
   existe: [409, 'Ese enlace ya está registrado.'],
 };
 
-function responder(res: ServerResponse, estado: number, obj?: unknown, cerrarConexion = false): void {
+export function responder(res: ServerResponse, estado: number, obj?: unknown, cerrarConexion = false): void {
   if (res.headersSent || res.writableEnded) return;
   const cab: Record<string, string> = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
   if (cerrarConexion) cab.connection = 'close';
@@ -49,7 +51,8 @@ function responder(res: ServerResponse, estado: number, obj?: unknown, cerrarCon
   res.end(JSON.stringify(obj));
 }
 
-function fallo(res: ServerResponse, codigo: Codigo, texto?: string): void {
+/** Un error con la forma de 14.1. */
+export function fallo(res: ServerResponse, codigo: Codigo, texto?: string): void {
   const [estado, porDefecto] = ERRORES[codigo];
   responder(res, estado, { error: texto ?? porDefecto, codigo }, codigo === 'grande');
 }
@@ -82,7 +85,7 @@ export function navegadorDe(ua: string | undefined): string {
 }
 
 /** Quien espera un cambio, por clave. */
-class Esperas {
+export class Esperas {
   private readonly m = new Map<string, Set<() => void>>();
   private total = 0;
 
@@ -141,6 +144,8 @@ export interface OpcionesRutasEnlaces {
 
 export interface RutasEnlaces {
   manejar(req: IncomingMessage, res: ServerResponse, metodo: string, ruta: string, query: string): Promise<void>;
+  /** La puerta al almacen para las extensiones (aprobadores de respaldo). */
+  paraExtensiones(): EnlacesParaExtensiones;
   purgar(): void;
   cerrar(): void;
 }
@@ -150,9 +155,17 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
   const topes: TopesEnlaces = { ...TOPES_ENLACES, ...o.topes };
   const esperas = new Esperas();
   let cerrado = false;
+  const oyentes: Array<(ikE: string, id: string) => void> = [];
   const almacen = new Enlaces(o.archivo, reloj, topes, (ikE, id) => {
     esperas.despertar(`e:${ikE}`);
     esperas.despertar(`r:${id}`);
+    for (const f of oyentes) {
+      try {
+        f(ikE, id);
+      } catch {
+        // el cambio ya esta guardado: lo que falle en una extension no lo deshace
+      }
+    }
   });
   const usadas = new Usadas();
   const creaciones = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
@@ -168,16 +181,17 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
   };
 
   /** Lee un mensaje del nucleo y exige que su id sea el de la ruta; lo invalido es `invalido`. */
-  const mensaje = <T extends { id: string }>(cuerpo: Buffer, leer: (x: unknown) => T, id: string): T => {
+  const mensajeDe = <T extends { id: string }>(j: () => unknown, leer: (x: unknown) => T, id: string): T => {
     let m: T;
     try {
-      m = leer(objetoJson(cuerpo));
+      m = leer(j());
     } catch {
       throw new ErrorEnlaces('invalido');
     }
     if (m.id !== id) throw new ErrorEnlaces('invalido');
     return m;
   };
+  const mensaje = <T extends { id: string }>(cuerpo: Buffer, leer: (x: unknown) => T, id: string): T => mensajeDe(() => objetoJson(cuerpo), leer, id);
 
   const segundos = (query: string, nombre: string): number | undefined => {
     const v = new URLSearchParams(query).get(nombre);
@@ -235,6 +249,40 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     }
   };
 
+  /** El reto nombra la solicitud que contesta (14.3): el C que quien aprueba vio en el estado. */
+  const aplicarReto = (id: string, j: Record<string, unknown>, respaldo?: string): void => {
+    const m = mensajeDe(() => j, leerReto, id);
+    const c = j.compromiso;
+    if (typeof c !== 'string' || !esB64De32(c)) throw new ErrorEnlaces('invalido');
+    almacen.reto(id, b64u(m.nE), c, respaldo);
+  };
+
+  /**
+   * Aprobacion de un respaldo («Aprobadores de respaldo»). S solo la guarda si la delegacion que trae nombra esa
+   * invitacion, su IK_E, su vencimiento y ese IK_B, y la firmo ese IK_E. Es defensa contra abuso: R lo verifica todo.
+   */
+  const aplicarAprobacionRespaldo = (id: string, ikB: string, j: Record<string, unknown>): void => {
+    const e = mensajeDe(() => j, leerAprobacionRespaldo, id).entrega;
+    const ikE = almacen.emisorDe(id);
+    const item = almacen.item(id);
+    if (ikE === undefined || item === undefined) throw new ErrorEnlaces('vencida');
+    let vale = false;
+    try {
+      const d = leerDelegacion(e.delegacion);
+      vale =
+        d.id === id && b64u(d.emisorPublica) === ikE && b64u(d.respaldoPublica) === ikB && d.vence === item.vence &&
+        verificar(d.emisorPublica, concatenar(new TextEncoder().encode(ETIQUETA_DELEGACION), e.delegacion), e.firmaDelegacion);
+    } catch {
+      // delegacion mal formada
+    }
+    if (!vale) throw new ErrorEnlaces('invalido');
+    almacen.aprobar(
+      id,
+      { aprobado: b64u(e.aprobado), firma: b64u(e.firma), enc: b64u(e.enc), ct: b64u(e.ct), delegacion: b64u(e.delegacion), firma_delegacion: b64u(e.firmaDelegacion) },
+      ikB,
+    );
+  };
+
   const estadoEmisor = async (req: IncomingMessage, res: ServerResponse, ruta: string, query: string, ikE: string): Promise<void> => {
     if (!firmaDeE(req, ikE, 'GET', ruta, Buffer.alloc(0), false)) return fallo(res, 'firma');
     // de un emisor que S no conoce no se guarda nada (tampoco su firma) ni se espera: no tiene invitaciones
@@ -287,11 +335,13 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
       return responder(res, 204);
     }
     if (accion === 'reto') {
-      const m = mensaje(cuerpo, leerReto, id);
-      // el reto nombra la solicitud que contesta (14.3): el C que E vio en el estado
-      const c = objetoJson(cuerpo).compromiso;
-      if (typeof c !== 'string' || !esB64De32(c)) return fallo(res, 'invalido');
-      almacen.reto(id, b64u(m.nE), c);
+      let j: Record<string, unknown>;
+      try {
+        j = objetoJson(cuerpo);
+      } catch {
+        return fallo(res, 'invalido');
+      }
+      aplicarReto(id, j);
       return responder(res, 204);
     }
     if (accion === 'aprobacion') {
@@ -404,6 +454,19 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
         if (e instanceof Excede) return fallo(res, 'grande');
         throw e;
       }
+    },
+    paraExtensiones() {
+      return {
+        emisorDe: (id) => almacen.emisorDe(id),
+        item: (id) => almacen.item(id),
+        registro: (id) => almacen.registro(id),
+        reto: (id, ikB, cuerpo) => aplicarReto(id, cuerpo, ikB),
+        aprobacion: (id, ikB, cuerpo) => aplicarAprobacionRespaldo(id, ikB, cuerpo),
+        rechazo: (id, ikB, cuerpo) => almacen.rechazar(id, mensajeDe(() => cuerpo, leerRechazo, id).motivo, ikB),
+        alCambiar: (f) => {
+          oyentes.push(f);
+        },
+      };
     },
     purgar() {
       const ahora = reloj();
