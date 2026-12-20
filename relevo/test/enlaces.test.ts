@@ -868,6 +868,41 @@ describe('enlaces: aviso push a E', () => {
     expect(readFileSync(s.archivo, 'utf8')).not.toContain('fcm.googleapis.com');
   });
 
+  it('repetir la misma suscripcion no reescribe el archivo, y los cambios tienen tope por IP y por emisor', async () => {
+    const s = await levantar({ topes: { cambiosPushPorHora: 3 } });
+    const a = await registrar(s);
+    const ruta = `/api/enlaces/emisor/${a.e.ik}/push`;
+    const poner = (sub: unknown, cabeceras: Record<string, string> = {}) => E(s, a.e, 'PUT', ruta, { version: 1, suscripcion: sub }, { cabeceras });
+    const otra = (n: number) => ({ endpoint: `https://fcm.googleapis.com/fcm/send/otra-${n}`, keys: { p256dh: 'p', auth: 'a' } });
+    // quitar la que no hay tampoco escribe
+    const inodo = () => statSync(s.archivo).ino;
+    const i0 = inodo();
+    expect((await poner(null)).status).toBe(204);
+    expect(inodo()).toBe(i0);
+    expect((await poner(SUB)).status).toBe(204);
+    const i1 = inodo();
+    expect(i1).not.toBe(i0);
+    // la misma, muchas veces: 204, sin tocar el disco y sin gastar el cupo de cambios
+    for (let n = 0; n < 10; n++) expect((await poner({ keys: { auth: 'a', p256dh: 'p' }, endpoint: SUB.endpoint })).status).toBe(204);
+    expect(inodo()).toBe(i1);
+    // cambios de verdad: el cupo es 3 por hora (ya va 1)
+    expect((await poner(otra(1))).status).toBe(204);
+    expect((await poner(otra(2))).status).toBe(204);
+    const i3 = inodo();
+    expect(await codigoDe(await poner(otra(3)))).toBe('429 limite');
+    expect(inodo()).toBe(i3);
+    expect(readFileSync(s.archivo, 'utf8')).toContain('otra-2');
+    // el cupo tambien es del emisor: desde otra IP sigue sin poder; repetir la que ya esta si puede
+    expect(await codigoDe(await poner(otra(3), { 'x-forwarded-for': '203.0.113.9' }))).toBe('429 limite');
+    expect((await poner(otra(2))).status).toBe(204);
+    // y de la IP: otro emisor desde la misma IP tampoco puede
+    const b = await registrar(s);
+    expect(await codigoDe(await E(s, b.e, 'PUT', `/api/enlaces/emisor/${b.e.ik}/push`, { version: 1, suscripcion: SUB }))).toBe('429 limite');
+    expect((await E(s, b.e, 'PUT', `/api/enlaces/emisor/${b.e.ik}/push`, { version: 1, suscripcion: SUB }, { cabeceras: { 'x-forwarded-for': '203.0.113.9' } })).status).toBe(204);
+    s.reloj.t += 3_600_001;
+    expect((await poner(otra(3))).status).toBe(204);
+  });
+
   it('una suscripcion que responde 410 se borra', async () => {
     const s = await levantar({ fallo: 410 });
     const a = await registrar(s);

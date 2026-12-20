@@ -157,6 +157,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
   const usadas = new Usadas();
   const creaciones = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
   const solicitudes = new Ritmo(topes.solicitudesPorIpMin, 60_000);
+  const cambiosPush = new Ritmo(topes.cambiosPushPorHora, 3_600_000);
 
   /** Firma de E valida, dentro de la ventana y no usada antes. `recordar: false` solo la verifica. */
   const firmaDeE = (req: IncomingMessage, ikE: string, metodo: string, ruta: string, cuerpo: Buffer, recordar = true): boolean => {
@@ -260,7 +261,15 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     }
     const s = j.suscripcion;
     if (j.version !== 1 || (s !== null && !suscripcionValida(s))) return fallo(res, 'invalido');
-    almacen.fijarPush(ikE, s === null ? null : { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } });
+    const nueva = s === null ? null : { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } };
+    // la app la manda cada vez que abre: si es la que ya esta, no se toca el disco ni se gasta el cupo
+    if (almacen.pushIgual(ikE, nueva)) return responder(res, 204);
+    // cada cambio reescribe el archivo entero: tiene tope por IP y por emisor
+    const ahora = reloj();
+    const claves = [`ip:${o.claveIp(req)}`, `e:${ikE}`];
+    if (!claves.every((k) => cambiosPush.puede(k, ahora))) return fallo(res, 'limite', 'Demasiados cambios de los avisos; vuelve a intentar más tarde.');
+    almacen.fijarPush(ikE, nueva);
+    for (const k of claves) cambiosPush.contar(k, ahora);
     responder(res, 204);
   };
 
@@ -393,6 +402,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
       const ahora = reloj();
       creaciones.limpiar(ahora);
       solicitudes.limpiar(ahora);
+      cambiosPush.limpiar(ahora);
       usadas.limpiar(ahora);
       almacen.purgar();
     },

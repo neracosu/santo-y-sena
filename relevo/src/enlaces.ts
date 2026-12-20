@@ -21,6 +21,8 @@ export interface TopesEnlaces {
   bytesTotal: number;
   creacionesPorIpHora: number;
   solicitudesPorIpMin: number;
+  /** Cambios de la suscripcion push por hora, por IP y por emisor (cada cambio reescribe el archivo). */
+  cambiosPushPorHora: number;
 }
 export const TOPES_ENLACES: TopesEnlaces = {
   total: 20_000,
@@ -28,6 +30,7 @@ export const TOPES_ENLACES: TopesEnlaces = {
   bytesTotal: 33_554_432,
   creacionesPorIpHora: 20,
   solicitudesPorIpMin: 10,
+  cambiosPushPorHora: 20,
 };
 
 /** Reloj de E adelantado que S tolera en `creada` (s). */
@@ -528,10 +531,21 @@ export class Enlaces {
     return this.emisores.get(ikE)?.push ?? null;
   }
 
-  /** Solo para un emisor con invitaciones: si no, `vencida` (S no guarda nada de quien no tiene enlaces). */
-  fijarPush(ikE: string, s: Suscripcion | null): void {
+  /** true si esa es la suscripcion que ya esta guardada (o null y no hay ninguna). */
+  pushIgual(ikE: string, s: Suscripcion | null): boolean {
+    const a = this.pushDe(ikE);
+    if (a === null || s === null) return a === s;
+    return a.endpoint === s.endpoint && a.keys.p256dh === s.keys.p256dh && a.keys.auth === s.keys.auth;
+  }
+
+  /**
+   * Solo para un emisor con invitaciones: si no, `vencida` (S no guarda nada de quien no tiene enlaces). Si la
+   * suscripcion es la que ya esta, no se escribe nada. Devuelve true si cambio.
+   */
+  fijarPush(ikE: string, s: Suscripcion | null): boolean {
     const e = this.emisores.get(ikE);
     if (!e) throw new ErrorEnlaces('vencida');
+    if (this.pushIgual(ikE, s)) return false;
     const antes = e.push;
     e.push = s;
     try {
@@ -540,6 +554,7 @@ export class Enlaces {
       e.push = antes;
       throw x;
     }
+    return true;
   }
 
   /**

@@ -1306,7 +1306,7 @@ aprobación: quien la detiene es E (§7), no S.
 
 `suscripcion` es una suscripción Web Push o `null` (quitarla). Si la hay, S envía un aviso con la carga fija
 `{"t":"enlace"}` cada vez que acepta una solicitud nueva, y nada más. S la guarda solo mientras ese `IK_E` tenga
-invitaciones.
+invitaciones. Repetir la suscripción que ya está da `204` sin escribir nada; los cambios tienen tope (14.6).
 
 ### 14.4 Rutas de R (sin firma)
 
@@ -1354,7 +1354,8 @@ Las de §7 («Defensa adicional en S»), más:
 - Con una aprobación entregada no se aceptan más solicitudes; `c` sigue disponible hasta el acuse o hasta `vence`.
 - Topes por omisión (defensa contra abuso, no seguridad): 20 registros por hora y 10 solicitudes por minuto por
   IP (una IPv6 cuenta por su /64); 50 invitaciones con `c` por `IK_E`; 20 000 invitaciones y 32 MiB de cifrados
-  en total. Lo vencido se borra del disco cada minuto.
+  en total; 20 cambios de la suscripción push por hora, por IP y por `IK_E`. Lo vencido se borra del disco cada
+  minuto.
 - Esperas largas abiertas a la vez: 16 por `IK_E`, 16 por invitación (las de R) y 4096 en total. Pasado el tope S
   responde el estado actual sin esperar.
 
