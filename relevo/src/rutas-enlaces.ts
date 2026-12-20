@@ -217,12 +217,12 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     // solo quien tiene la privada de ik_e registra con ella
     if (!firmaDeE(req, r.ik_e, 'POST', ruta, cuerpo, false)) return fallo(res, 'firma');
     // los topes van antes de recordar la firma: un alta rechazada no deja nada en memoria
-    almacen.comprobarRegistro(r);
-    const ahora = reloj();
     const ip = o.claveIp(req);
+    almacen.comprobarRegistro(r, ip);
+    const ahora = reloj();
     if (!creaciones.puede(ip, ahora)) return fallo(res, 'limite', 'Demasiados enlaces nuevos desde tu conexión; espera una hora.');
     if (!firmaDeE(req, r.ik_e, 'POST', ruta, cuerpo)) return fallo(res, 'firma');
-    almacen.registrar(r);
+    almacen.registrar(r, ip);
     creaciones.contar(ip, ahora);
     responder(res, 201, {});
   };

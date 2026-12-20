@@ -1354,7 +1354,8 @@ Las de §7 («Defensa adicional en S»), más:
 - Con una aprobación entregada no se aceptan más solicitudes; `c` sigue disponible hasta el acuse o hasta `vence`.
 - Topes por omisión (defensa contra abuso, no seguridad): 20 registros por hora y 10 solicitudes por minuto por
   IP (una IPv6 cuenta por su /64); 50 invitaciones con `c` por `IK_E`; 20 000 invitaciones y 32 MiB de cifrados
-  en total; 20 cambios de la suscripción push por hora, por IP y por `IK_E`. Lo vencido se borra del disco cada
+  en total, y de esos, 2 MiB de cifrados vivos por `IK_E` y 2 MiB por la IP que los creó (así una sola llave o una
+  sola IP no deja a los demás sin crear enlaces); 20 cambios de la suscripción push por hora, por IP y por `IK_E`. Lo vencido se borra del disco cada
   minuto.
 - Esperas largas abiertas a la vez: 16 por `IK_E`, 16 por invitación (las de R) y 4096 en total. Pasado el tope S
   responde el estado actual sin esperar.
@@ -1363,6 +1364,9 @@ Las de §7 («Defensa adicional en S»), más:
 
 Lo que declara §7, y nada más: `c`, `nonce`, `IK_E`, `creada`, `vence`, el número de fallos, y de cada solicitud
 `C`, `n_E`, `pk_R`, `n_R`, la aprobación (`A`, `firma`, `enc`, `ct`), su hora y el navegador que dijo R; las IP
-solo en memoria, para los topes. Con eso S no obtiene `m`, `k_enlace` ni `k_aprob`. Lo que este transporte no
+solo en memoria, para los topes. La única huella de una IP que llega al disco es, por cada invitación que aún
+tiene `c`, una marca de la IP que la creó (para el tope de bytes por IP): un resumen SHA-256 con una sal al azar
+guardada en el mismo archivo, truncado a 22 caracteres. No es anonimato frente a S, que ya ve las IP y con la
+sal puede probar direcciones contra la marca; se borra junto con `c`. Con eso S no obtiene `m`, `k_enlace` ni `k_aprob`. Lo que este transporte no
 cubre, además de §9: la página de R la sirve S, así que un S malicioso puede servir otra que robe el fragmento o
 el secreto.

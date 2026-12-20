@@ -1,7 +1,7 @@
 // Almacen de S para los enlaces persona a persona (ESPECIFICACION.md 7 y 14): JSON en disco (escritura
 // atomica, modo 600), cargado en memoria al arrancar. S es el atacante del modelo: estas reglas son defensa
 // adicional, no la seguridad. Aqui nunca entran k_enlace, k_aprob ni el codigo.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import {
@@ -13,12 +13,15 @@ import { suscripcionValida } from './push.js';
 
 /**
  * Topes de S (defensa contra abuso). `bytesTotal` acota lo que ocupan los cifrados en el archivo (en
- * caracteres de base64url): el archivo se reescribe entero en cada cambio.
+ * caracteres de base64url): el archivo se reescribe entero en cada cambio. `bytesPorEmisor` y `bytesPorIp` acotan
+ * lo mismo por IK_E y por la IP que creo cada invitacion, para que uno solo no llene el total.
  */
 export interface TopesEnlaces {
   total: number;
   porEmisor: number;
   bytesTotal: number;
+  bytesPorEmisor: number;
+  bytesPorIp: number;
   creacionesPorIpHora: number;
   solicitudesPorIpMin: number;
   /** Cambios de la suscripcion push por hora, por IP y por emisor (cada cambio reescribe el archivo). */
@@ -28,6 +31,8 @@ export const TOPES_ENLACES: TopesEnlaces = {
   total: 20_000,
   porEmisor: 50,
   bytesTotal: 33_554_432,
+  bytesPorEmisor: 2_097_152,
+  bytesPorIp: 2_097_152,
   creacionesPorIpHora: 20,
   solicitudesPorIpMin: 10,
   cambiosPushPorHora: 20,
@@ -84,6 +89,11 @@ interface Invitacion {
   cerradas: Array<{ testigo: string; motivo: MotivoCierre }>;
   /** testigo que mando el acuse: repetirlo no rompe nada */
   acusada: string | null;
+  /**
+   * Marca de la IP que la creo (resumen con la sal del archivo, nunca la IP): solo para el tope de bytes por IP.
+   * Existe mientras exista c.
+   */
+  ip?: string;
 }
 
 interface Emisor {
@@ -134,7 +144,8 @@ function invitacionValida(x: unknown): x is Invitacion {
     (i.solicitud === null || solicitudValida(i.solicitud)) &&
     Array.isArray(i.cerradas) &&
     i.cerradas.every((c) => typeof c === 'object' && c !== null && cadena((c as { testigo?: unknown }).testigo) && cadena((c as { motivo?: unknown }).motivo)) &&
-    (i.acusada === null || cadena(i.acusada))
+    (i.acusada === null || cadena(i.acusada)) &&
+    (i.ip === undefined || cadena(i.ip, 64))
   );
 }
 
@@ -173,6 +184,8 @@ export class Enlaces {
   private emisores = new Map<string, Emisor>();
   private bytes = 0;
   private readonly topes: TopesEnlaces;
+  /** Sal de las marcas de IP: al azar por archivo, se guarda con el. */
+  private sal = randomBytes(16).toString('base64url');
 
   /** `alCambiar` se llama despues de cada cambio ya guardado (para despertar a quien espera). */
   constructor(
@@ -183,7 +196,7 @@ export class Enlaces {
   ) {
     this.topes = { ...TOPES_ENLACES, ...topes };
     if (!existsSync(ruta)) return;
-    let j: { invitaciones?: Record<string, unknown>; emisores?: Record<string, unknown> };
+    let j: { invitaciones?: Record<string, unknown>; emisores?: Record<string, unknown>; sal?: unknown };
     try {
       const leido: unknown = JSON.parse(readFileSync(ruta, 'utf8'));
       if (typeof leido !== 'object' || leido === null) throw new Error('forma');
@@ -198,6 +211,8 @@ export class Enlaces {
       console.error(`relevo: el archivo de enlaces no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
       return;
     }
+    // sin la sal de antes las marcas guardadas no coinciden con ninguna IP: solo dejan de contar
+    if (typeof j.sal === 'string' && /^[A-Za-z0-9_-]{22}$/.test(j.sal)) this.sal = j.sal;
     let descartadas = 0;
     for (const [id, i] of Object.entries(j.invitaciones ?? {})) {
       if (!/^[A-Za-z0-9_-]{22}$/.test(id) || !invitacionValida(i)) {
@@ -244,6 +259,7 @@ export class Enlaces {
     const antes = this.viva(id);
     const copia = clonar(antes);
     const r = f(copia);
+    if (copia.c === null) delete copia.ip; // sin cifrado ya no ocupa: la marca de la IP no hace falta
     const e = this.emisores.get(copia.ikE)!;
     const bytesAntes = this.bytes;
     this.bytes += (copia.c?.length ?? 0) - (antes.c?.length ?? 0);
@@ -267,8 +283,26 @@ export class Enlaces {
     return n;
   }
 
-  /** Lanza `existe`, `invalido` o `limite` si ese registro no entraria; no cambia nada. */
-  comprobarRegistro(r: CableRegistro): void {
+  /**
+   * Marca de una IP para el tope de bytes: un resumen con la sal del archivo, no la IP. Quien tenga el archivo
+   * (S) puede probar IPs contra la marca; S ya ve las IP, y asi al menos no quedan escritas.
+   */
+  private marcaDeIp(claveIp: string): string {
+    return createHash('sha256').update(this.sal).update('\0').update(claveIp).digest('base64url').slice(0, 22);
+  }
+
+  // Caracteres de cifrado vivos (con c y sin vencer) de las invitaciones que cumplen `de`.
+  private bytesVivos(de: (i: Invitacion) => boolean): number {
+    let n = 0;
+    for (const i of this.mapa.values()) if (i.c !== null && de(i) && !this.vencida(i)) n += i.c.length;
+    return n;
+  }
+
+  /**
+   * Lanza `existe`, `invalido` o `limite` si ese registro no entraria; no cambia nada. `claveIp` es la clave de
+   * los limites por IP de quien lo crea (sin ella no se aplica el tope de bytes por IP).
+   */
+  comprobarRegistro(r: CableRegistro, claveIp?: string): void {
     const previa = this.mapa.get(r.id);
     if (previa && !this.vencida(previa)) throw new ErrorEnlaces('existe');
     const ahora = this.reloj() / 1000;
@@ -288,11 +322,17 @@ export class Enlaces {
       if (this.mapa.size >= this.topes.total || this.bytes + r.c.length > this.topes.bytesTotal) throw new ErrorEnlaces('limite');
     }
     if (this.vivasDe(r.ik_e) >= this.topes.porEmisor) throw new ErrorEnlaces('limite');
+    // una sola llave o una sola IP no llenan el tope global
+    if (this.bytesVivos((i) => i.ikE === r.ik_e) + r.c.length > this.topes.bytesPorEmisor) throw new ErrorEnlaces('limite');
+    if (claveIp !== undefined) {
+      const marca = this.marcaDeIp(claveIp);
+      if (this.bytesVivos((i) => i.ip === marca) + r.c.length > this.topes.bytesPorIp) throw new ErrorEnlaces('limite');
+    }
   }
 
   /** Guarda el registro de E (ya leido de forma estricta). Lanza lo mismo que comprobarRegistro. */
-  registrar(r: CableRegistro): void {
-    this.comprobarRegistro(r);
+  registrar(r: CableRegistro, claveIp?: string): void {
+    this.comprobarRegistro(r, claveIp);
     const vieja = this.mapa.get(r.id); // solo puede ser una vencida sin purgar
     const emisorAntes = this.emisores.get(r.ik_e);
     const e = emisorAntes ?? { v: this.versionInicial(), push: null };
@@ -300,6 +340,7 @@ export class Enlaces {
     this.mapa.set(r.id, {
       ikE: r.ik_e, c: r.c, nonce: r.nonce, creada: r.creada, vence: r.vence,
       fallos: 0, fin: null, filtrada: false, solicitud: null, cerradas: [], acusada: null,
+      ...(claveIp !== undefined ? { ip: this.marcaDeIp(claveIp) } : {}),
     });
     this.bytes += r.c.length - (vieja?.c?.length ?? 0);
     this.emisores.set(r.ik_e, e);
@@ -599,7 +640,7 @@ export class Enlaces {
   /** Temporal + fsync + rename, modo 600. */
   guardar(): void {
     const tmp = join(dirname(this.ruta), `.${basename(this.ruta)}.tmp`);
-    const datos = JSON.stringify({ version: 1, invitaciones: Object.fromEntries(this.mapa), emisores: Object.fromEntries(this.emisores) });
+    const datos = JSON.stringify({ version: 1, sal: this.sal, invitaciones: Object.fromEntries(this.mapa), emisores: Object.fromEntries(this.emisores) });
     const fd = openSync(tmp, 'w', 0o600);
     try {
       writeSync(fd, datos);

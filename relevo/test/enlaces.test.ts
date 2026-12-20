@@ -626,7 +626,7 @@ describe('enlaces: purga y persistencia', () => {
     s.reloj.t += 7200e3;
     expect((await fetch(`${s.base}/api/salud`)).status).toBe(200);
     expect((await estado(s, e)).invitaciones).toEqual([]);
-    expect(JSON.parse(readFileSync(s.archivo, 'utf8'))).toEqual({ version: 1, invitaciones: {}, emisores: {} });
+    expect(JSON.parse(readFileSync(s.archivo, 'utf8'))).toEqual({ version: 1, sal: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/), invitaciones: {}, emisores: {} });
   });
 
   it('tras reiniciar sigue todo donde estaba', async () => {
@@ -725,6 +725,45 @@ describe('enlaces: limites', () => {
     expect((await registrar(s, emisorNuevo(), 'a'.repeat(1500))).r.status).toBe(201);
     expect(await codigoDe((await registrar(s, emisorNuevo(), 'a'.repeat(1500))).r)).toBe('429 limite');
     expect((await registrar(s, emisorNuevo(), 'a'.repeat(100))).r.status).toBe(201);
+  });
+
+  it('bytes vivos por emisor y por IP creadora: una sola IP no llena el tope global; el de IP sobrevive al reinicio', async () => {
+    const topes = { bytesPorEmisor: 3000, bytesPorIp: 5000 };
+    const s = await levantar({ topes });
+    const grande = 'a'.repeat(1500); // unos 2022 caracteres de cifrado
+    const e1 = emisorNuevo();
+    expect((await registrar(s, e1, grande)).r.status).toBe(201);
+    expect(await codigoDe((await registrar(s, e1, grande)).r)).toBe('429 limite');
+    expect((await registrar(s, e1, 'a'.repeat(100))).r.status).toBe(201);
+    // otro emisor desde la misma IP: cabe uno mas, y con el siguiente la IP se pasa
+    const e2 = emisorNuevo();
+    const dos = await registrar(s, e2, grande);
+    expect(dos.r.status).toBe(201);
+    expect(await codigoDe((await registrar(s, emisorNuevo(), grande)).r)).toBe('429 limite');
+    // desde otra IP si entra: el tope global sigue lejos
+    expect((await registrar(s, emisorNuevo(), grande, undefined, { 'x-forwarded-for': '203.0.113.9' })).r.status).toBe(201);
+    // al cancelar uno, la IP recupera ese espacio
+    expect((await E(s, e2, 'DELETE', `/api/enlaces/${dos.id}`)).status).toBe(204);
+    const tres = await registrar(s, emisorNuevo(), grande);
+    expect(tres.r.status).toBe(201);
+    // cuando S borra el cifrado (aqui, por el quinto fallo) tambien
+    for (let n = 0; n < 5; n++) {
+      expect((await solicitar(s, tres.id)).r.status).toBe(201);
+      expect((await rechazo(s, tres.e, tres.id)).status).toBe(200);
+    }
+    const cuatro = await registrar(s, emisorNuevo(), grande);
+    expect(cuatro.r.status).toBe(201);
+    expect(await codigoDe((await registrar(s, emisorNuevo(), grande)).r)).toBe('429 limite');
+    // en el archivo no queda la IP, y de una invitacion sin cifrado no queda ni su marca
+    const archivo = JSON.parse(readFileSync(s.archivo, 'utf8')) as { invitaciones: Record<string, { ip?: string }> };
+    expect(readFileSync(s.archivo, 'utf8')).not.toMatch(/127\.0\.0\.1|203\.0\.113\.9/);
+    expect(archivo.invitaciones[cuatro.id]!.ip).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(archivo.invitaciones[tres.id]).not.toHaveProperty('ip');
+    // tras reiniciar, la misma IP sigue con lo suyo contado
+    await s.cerrar();
+    const s2 = await levantar({ dir: s.dir, reloj: s.reloj, topes });
+    expect(await codigoDe((await registrar(s2, emisorNuevo(), grande)).r)).toBe('429 limite');
+    expect((await registrar(s2, emisorNuevo(), grande, undefined, { 'x-forwarded-for': '198.51.100.7' })).r.status).toBe(201);
   });
 
   it('solicitudes por minuto por IP', async () => {
