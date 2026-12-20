@@ -714,6 +714,37 @@ describe('E: dos ventanas sobre el mismo almacen', () => {
     expect(await r.abrir()).toBe('secreto');
   });
 
+  it('un estado de S mas viejo que el que ya atendio la otra ventana no hace olvidar la solicitud activa', async () => {
+    // B pide el estado antes de que llegue la solicitud, pero su respuesta le llega tarde
+    const p = puerta();
+    let retener = false;
+    const fetchB: typeof fetch = async (u, init) => {
+      const r = await fetch(u, init);
+      await p.pasar(retener && String(u).includes('/api/enlaces/emisor/'));
+      return r;
+    };
+    const { s, almacen, a, b } = await dosVentanas({ candado: candadoCompartido(), fetchB });
+    const { id, enlace } = await a.crear('secreto', {});
+    await a.sincronizar();
+    await b.sincronizar();
+    retener = true;
+    const deB = b.sincronizar();
+    await p.detenida;
+    // entre tanto llega la solicitud y A la atiende
+    const r = new ReceptorDePrueba(s, enlace);
+    await r.solicitar();
+    expect((await a.sincronizar()).nuevas).toEqual([id]);
+    const nE = b64u((await guardadoDe(almacen, id))!.solicitudActiva!.nE);
+    // ahora B aplica su estado viejo («abierta», sin solicitud): no debe soltar la que A acaba de recibir
+    p.abrir();
+    await deB;
+    expect(b64u((await guardadoDe(almacen, id))!.solicitudActiva!.nE)).toBe(nE);
+    const codigo = await r.revelar();
+    await b.aprobar(id, codigo);
+    expect(await r.abrir()).toBe('secreto');
+    expect((await guardadoDe(almacen, id))!.fallos).toBe(0);
+  });
+
   it('con candado: la espera larga de una ventana no detiene a la otra', async () => {
     const { a, b } = await dosVentanas({ candado: candadoCompartido() });
     await a.crear('uno', {});

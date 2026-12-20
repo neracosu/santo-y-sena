@@ -127,6 +127,8 @@ export interface OpcionesEmisor {
 
 const CLAVE_IDENTIDAD = 'enlaces:identidad';
 const CLAVE_LISTA = 'enlaces:lista';
+/** El `v` mas alto de un estado de S que alguna ventana ya atendio. */
+const CLAVE_V = 'enlaces:v';
 const enc = new TextEncoder();
 const VACIO = new Uint8Array(0);
 
@@ -494,8 +496,13 @@ export class Emisor {
         this.items = visto.items;
         this.v = visto.v;
         this.conocido = true;
+        // otra ventana pudo atender ya un estado mas nuevo que este (su respuesta llego antes): de uno atrasado no se
+        // saca nada por lo que le falta
+        const vGuardado = await this.o.almacen.leer<unknown>(CLAVE_V);
+        const alDia = typeof vGuardado !== 'number' || visto.v >= vGuardado;
+        if (typeof vGuardado !== 'number' || visto.v > vGuardado) await this.o.almacen.guardar(CLAVE_V, visto.v);
         try {
-          return await this.aplicar(lista, nuevas);
+          return await this.aplicar(lista, nuevas, alDia);
         } finally {
           await this.guardarLista(lista);
           if (JSON.stringify(lista.map((g) => this.ver(g))) !== antes) cambio = true;
@@ -506,8 +513,11 @@ export class Emisor {
     return { cambio, nuevas };
   }
 
-  /** Devuelve true si se le mando algo a S que cambia su estado: hay que volver a pedirlo antes de seguir. */
-  private async aplicar(lista: Guardada[], nuevas: string[]): Promise<boolean> {
+  /**
+   * Devuelve true si se le mando algo a S que cambia su estado: hay que volver a pedirlo antes de seguir. `alDia`
+   * es false si el estado de S que se aplica es mas viejo que uno que ya atendio otra ventana.
+   */
+  private async aplicar(lista: Guardada[], nuevas: string[], alDia: boolean): Promise<boolean> {
     let otraVez = false;
     this.vencer(lista);
     for (const g of [...lista]) {
@@ -567,7 +577,7 @@ export class Emisor {
         // S la tiene abierta y sin solicitud: quien recibe solto la suya (cerro o recargo la pagina, 14.4). E olvida
         // la que tenia, para que la siguiente no salga como «posiblemente filtrada». Con ese aviso ya puesto no se
         // toca: lo descarta la persona.
-        if (item.estado === 'abierta' && gd.solicitudActiva !== null && gd.aprobadaPara === null && !gd.posiblementeFiltrada) {
+        if (alDia && item.estado === 'abierta' && gd.solicitudActiva !== null && gd.aprobadaPara === null && !gd.posiblementeFiltrada) {
           liberarSolicitud(gd);
           g.retoEntregado = false;
         }
