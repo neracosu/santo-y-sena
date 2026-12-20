@@ -54,6 +54,25 @@ export function ipDe(req: IncomingMessage): string {
   return par;
 }
 
+/**
+ * Clave de los limites por IP: una IPv4 entera, o la red /64 de una IPv6 (quien tiene una /64 tiene 2^64
+ * direcciones; contarlas una por una no limita nada).
+ */
+export function claveDeIp(ip: string): string {
+  const a = ip.toLowerCase().replace(/%.*$/, '');
+  if (!a.includes(':')) return a;
+  const v4 = /^(?:::ffff:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);
+  if (v4) return v4[1]!;
+  const [izq, der, ...mas] = a.split('::');
+  if (mas.length > 0) return a;
+  const i = izq === '' ? [] : izq!.split(':');
+  const d = der === undefined || der === '' ? [] : der.split(':');
+  if (der === undefined ? i.length !== 8 : i.length + d.length > 7) return a;
+  const todo = der === undefined ? i : [...i, ...Array<string>(8 - i.length - d.length).fill('0'), ...d];
+  if (!todo.every((h) => /^[0-9a-f]{1,4}$/.test(h))) return a;
+  return todo.slice(0, 4).map((h) => h.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
 /** Cuenta eventos por clave en una ventana movil. */
 class Ritmo {
   private readonly m = new Map<string, number[]>();
@@ -116,12 +135,19 @@ function leerCuerpo(req: IncomingMessage, tope: number): Promise<Buffer> {
 function json(res: ServerResponse, estado: number, obj?: unknown): void {
   if (res.headersSent || res.writableEnded) return;
   if (obj === undefined) {
-    res.writeHead(estado, { 'cache-control': 'no-store' });
+    res.writeHead(estado, { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
     res.end();
     return;
   }
-  res.writeHead(estado, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(estado, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   res.end(JSON.stringify(obj));
+}
+
+/** El cuerpo como objeto JSON; lanza si no es JSON o no es un objeto (null, un numero, una lista). */
+function objetoJson(cuerpo: Buffer): Record<string, unknown> {
+  const j: unknown = JSON.parse(cuerpo.toString('utf8'));
+  if (typeof j !== 'object' || j === null || Array.isArray(j)) throw new Error('no es un objeto');
+  return j as Record<string, unknown>;
 }
 
 function tamano(cuerpo: unknown): number {
@@ -147,6 +173,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     ritmo.limpiar(ahora);
     porIp.limpiar(ahora);
     creacionesPorIp.limpiar(ahora);
+    usadas.limpiar(ahora);
     let borrados: string[];
     try {
       borrados = buzones.purgar();
@@ -155,7 +182,6 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       return;
     }
     for (const id of borrados) {
-      usadas.olvidar(id);
       ritmo.olvidar(id);
       despertar(id);
     }
@@ -217,7 +243,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       const cuerpo = await leerCuerpo(req, 1024);
       let j: { id?: unknown; tipo?: unknown; publica?: unknown };
       try {
-        j = JSON.parse(cuerpo.toString('utf8'));
+        j = objetoJson(cuerpo);
       } catch {
         return json(res, 400, { error: 'Cuerpo no válido.' });
       }
@@ -232,8 +258,11 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(j.tipo, j.publica, f, 'POST', ruta, cuerpo)) {
         return json(res, 401, { error: 'Firma no válida.' });
       }
-      const existe = buzones.obtener(j.id) !== undefined;
-      const ip = ipDe(req);
+      const previo = buzones.obtener(j.id);
+      const existe = previo !== undefined;
+      // de otro dueño: se rechaza antes de recordar la firma (nadie llena la memoria de un buzon ajeno)
+      if (previo && (previo.tipo !== j.tipo || previo.publica !== j.publica)) return json(res, 409, { error: 'El buzón ya existe con otra llave.' });
+      const ip = claveDeIp(ipDe(req));
       // los topes van antes de recordar la firma: un alta rechazada no deja nada en memoria
       if (!existe && !creacionesPorIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.' });
       if (!existe && !buzones.hayLugar()) return json(res, 429, { error: 'Hay demasiados buzones.' });
@@ -259,7 +288,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!buzones.obtener(id)) return json(res, 404, ruido);
       let j: { cuerpo?: unknown };
       try {
-        j = JSON.parse(cuerpo.toString('utf8'));
+        j = objetoJson(cuerpo);
       } catch {
         return json(res, 400, { error: 'Cuerpo no válido.' });
       }
@@ -267,7 +296,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (typeof c !== 'string' && (typeof c !== 'object' || c === null)) return json(res, 400, { error: 'Cuerpo no válido.' });
       if (tamano(c) > TOPE_MENSAJE) return json(res, 413, { error: 'El mensaje es demasiado grande.' });
       const ahora = reloj();
-      const ip = ipDe(req);
+      const ip = claveDeIp(ipDe(req));
       if (!porIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados mensajes desde tu conexión; espera un minuto.' });
       if (!ritmo.puede(id, ahora)) return json(res, 429, { error: 'Demasiados mensajes por minuto.' });
       const r = buzones.dejar(id, c);
@@ -331,7 +360,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!autenticar(req, res, id, 'PUT', ruta, cuerpo)) return;
       let j: { suscripcion?: unknown };
       try {
-        j = JSON.parse(cuerpo.toString('utf8'));
+        j = objetoJson(cuerpo);
       } catch {
         return json(res, 400, { error: 'Cuerpo no válido.' });
       }
@@ -344,7 +373,6 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     if (sub === undefined && metodo === 'DELETE') {
       if (!autenticar(req, res, id, 'DELETE', ruta, Buffer.alloc(0))) return;
       buzones.borrar(id);
-      usadas.olvidar(id);
       ritmo.olvidar(id);
       json(res, 204);
       despertar(id);

@@ -50,8 +50,20 @@ export interface Buzon {
   leido: number;
 }
 
+// lo que ocupa en el archivo: el texto ya escapado (un caracter de control cuenta 6 bytes, no 1)
 function bytesDe(cuerpo: unknown): number {
-  return Buffer.byteLength(typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo));
+  return Buffer.byteLength(JSON.stringify(cuerpo));
+}
+
+// Un buzon leido del archivo con la forma que el resto del codigo da por cierta.
+function buzonValido(b: unknown): b is Buzon {
+  if (typeof b !== 'object' || b === null) return false;
+  const x = b as Record<string, unknown>;
+  return (
+    (x.tipo === 'ed25519' || x.tipo === 'p256') && typeof x.publica === 'string' && Number.isSafeInteger(x.siguiente) &&
+    Array.isArray(x.mensajes) &&
+    x.mensajes.every((m) => typeof m === 'object' && m !== null && Number.isSafeInteger((m as Mensaje).n) && typeof (m as Mensaje).creado === 'number')
+  );
 }
 
 export class Buzones {
@@ -66,15 +78,34 @@ export class Buzones {
   ) {
     this.topes = { ...TOPES_BUZONES, ...topes };
     if (existsSync(ruta)) {
-      const j = JSON.parse(readFileSync(ruta, 'utf8')) as { buzones?: Record<string, Buzon> };
+      let j: { buzones?: Record<string, unknown> };
+      try {
+        const leido: unknown = JSON.parse(readFileSync(ruta, 'utf8'));
+        if (typeof leido !== 'object' || leido === null) throw new Error('forma');
+        j = leido as { buzones?: Record<string, unknown> };
+        if (j.buzones !== undefined && (typeof j.buzones !== 'object' || j.buzones === null)) throw new Error('forma');
+      } catch {
+        // un archivo dañado no impide arrancar (systemd reiniciaria en bucle): se aparta y se empieza vacio;
+        // los dueños vuelven a registrar su buzon con su llave
+        const malo = `${ruta}.malo-${this.reloj()}`;
+        renameSync(ruta, malo);
+        console.error(`relevo: el archivo de buzones no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
+        return;
+      }
       const ahora = this.reloj();
+      let descartados = 0;
       for (const [id, b] of Object.entries(j.buzones ?? {})) {
+        if (!buzonValido(b)) {
+          descartados++;
+          continue;
+        }
         if (b.push && !suscripcionValida(b.push)) b.push = null;
         // archivos de antes de los topes: sin hora de lectura cuenta desde ahora
         if (typeof b.leido !== 'number') b.leido = ahora;
         for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
         this.mapa.set(id, b);
       }
+      if (descartados > 0) console.error(`relevo: ${descartados} buzon(es) con forma invalida en el archivo se descartaron`);
       this.recontar();
       this.purgar();
     }
@@ -270,5 +301,16 @@ export class Buzones {
     }
     chmodSync(tmp, 0o600);
     renameSync(tmp, this.ruta);
+    // el cambio de nombre tambien debe llegar al disco
+    try {
+      const dir = openSync(dirname(this.ruta), 'r');
+      try {
+        fsyncSync(dir);
+      } finally {
+        closeSync(dir);
+      }
+    } catch {
+      // hay sistemas de archivos que no dejan sincronizar un directorio
+    }
   }
 }

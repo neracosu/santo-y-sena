@@ -64,6 +64,9 @@ export function firmaValida(tipo: Tipo, publica: string, f: Firma, metodo: strin
   }
 }
 
+/** Firmas recordadas por buzon dentro de la ventana (un dueño legitimo usa unas pocas por minuto). */
+const MAX_USADAS_POR_BUZON = 2048;
+
 /** Memoria de firmas usadas: una sola vez por buzon dentro de la ventana. */
 export class Usadas {
   private porBuzon = new Map<string, Map<string, number>>();
@@ -73,12 +76,20 @@ export class Usadas {
     let m = this.porBuzon.get(id);
     if (!m) this.porBuzon.set(id, (m = new Map()));
     for (const [k, ts] of m) if (ts < ahora - 2 * VENTANA_MS) m.delete(k);
-    if (m.has(clave)) return false;
+    // con el tope alcanzado no se acepta ninguna mas hasta que caduquen (el mapa no crece sin limite)
+    if (m.has(clave) || m.size >= MAX_USADAS_POR_BUZON) return false;
     m.set(clave, ahora);
     return true;
   }
 
-  olvidar(id: string): void {
-    this.porBuzon.delete(id);
+  /**
+   * Quita lo caducado de todos los buzones. Las firmas de un buzon borrado no se olvidan antes: caducan solas
+   * (si no, la firma del alta serviria para recrearlo dentro de la ventana).
+   */
+  limpiar(ahora: number): void {
+    for (const [id, m] of this.porBuzon) {
+      for (const [k, ts] of m) if (ts < ahora - 2 * VENTANA_MS) m.delete(k);
+      if (m.size === 0) this.porBuzon.delete(id);
+    }
   }
 }

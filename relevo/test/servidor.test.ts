@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -26,20 +26,30 @@ async function levantar(extra: { origenPuerta?: string; reloj?: { t: number }; d
   const datos = extra.datos ?? join(dir, 'b.json');
   const reloj = extra.reloj ?? { t: 1_800_000_000_000 };
   const pushes = extra.pushes ?? [];
-  const puerto = 20000 + Math.floor(Math.random() * 20000);
-  const r = crearRelevo({
-    datos,
-    puerto,
-    dirPwa,
-    reloj: () => reloj.t,
-    ...(extra.topes ? { topes: extra.topes } : {}),
-    ...(extra.origenPuerta !== undefined ? { origenPuerta: extra.origenPuerta } : {}),
-    push: async (sub, carga) => {
-      pushes.push({ sub, carga });
-      if (extra.fallo) throw Object.assign(new Error('x'), { statusCode: extra.fallo });
-    },
-  });
-  await r.escuchar();
+  // el puerto es al azar: si esta ocupado (otra suite en la misma maquina), se prueba con otro
+  let puerto = 0;
+  let r!: ReturnType<typeof crearRelevo>;
+  for (let intento = 0; ; intento++) {
+    puerto = 20000 + Math.floor(Math.random() * 20000);
+    r = crearRelevo({
+      datos,
+      puerto,
+      dirPwa,
+      reloj: () => reloj.t,
+      ...(extra.topes ? { topes: extra.topes } : {}),
+      ...(extra.origenPuerta !== undefined ? { origenPuerta: extra.origenPuerta } : {}),
+      push: async (sub, carga) => {
+        pushes.push({ sub, carga });
+        if (extra.fallo) throw Object.assign(new Error('x'), { statusCode: extra.fallo });
+      },
+    });
+    try {
+      await r.escuchar();
+      break;
+    } catch (e) {
+      if (intento >= 5 || (e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+    }
+  }
   cierres.push(() => r.cerrar());
   const base = `http://127.0.0.1:${puerto}`;
   baseReloj = { base, reloj };
@@ -475,5 +485,89 @@ describe('relevo', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect((await fetch(`${base}/api/salud`)).status).toBe(200);
     chmodSync(datosDir, 0o700);
+  });
+});
+
+describe('relevo: revision del 20/12', () => {
+  it('un cuerpo JSON que no es un objeto (null, numero, lista) da 400 y no 500', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'n1', d);
+    for (const cuerpo of ['null', '7', '[]', '"x"']) {
+      expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': '1.x' } })).status).toBe(400);
+      expect((await fetch(`${s.base}/api/buzon/n1/mensajes`, { method: 'POST', body: cuerpo })).status).toBe(400);
+    }
+    const ruta = '/api/buzon/n1/push';
+    const f = await d.firmar('PUT', ruta, s.reloj.t, 'null');
+    expect((await fetch(`${s.base}${ruta}`, { method: 'PUT', body: 'null', headers: { 'x-santo-firma': f } })).status).toBe(400);
+  });
+
+  it('las direcciones IPv6 de una misma red /64 comparten el limite por IP', async () => {
+    const s = await levantar({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
+    await crear(s.base, 'v6', duenoEd());
+    const desde = (ip: string) => ({ 'x-forwarded-for': ip });
+    for (let i = 0; i < 3; i++) expect((await dejar(s.base, 'v6', { t: 'x' }, desde(`2001:db8:1:2::${i + 1}`))).status).toBe(202);
+    expect((await dejar(s.base, 'v6', { t: 'x' }, desde('2001:db8:1:2:ffff:1:2:9'))).status).toBe(429);
+    expect((await dejar(s.base, 'v6', { t: 'x' }, desde('2001:DB8:1:2::77'))).status).toBe(429);
+    // otra red /64 tiene su propia cuenta
+    expect((await dejar(s.base, 'v6', { t: 'x' }, desde('2001:db8:1:3::1'))).status).toBe(202);
+  });
+
+  it('la firma con que se creo un buzon no sirve para recrearlo despues de borrarlo', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    const ts = s.reloj.t + 5;
+    expect((await crear(s.base, 'b1', d, ts)).status).toBe(201);
+    const ruta = '/api/buzon/b1';
+    const f = await d.firmar('DELETE', ruta, s.reloj.t + 6);
+    expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
+    expect((await crear(s.base, 'b1', d, ts)).status).toBe(401);
+    expect((await dejar(s.base, 'b1', { t: 'x' })).status).toBe(404);
+  });
+
+  it('un intento de crear un buzon ajeno con otra llave da 409 sin gastar memoria de firmas de ese buzon', async () => {
+    const s = await levantar({ topes: { creacionesPorIpHora: 1e9 } });
+    const d = duenoEd();
+    await crear(s.base, 'c1', d);
+    for (let i = 0; i < 600; i++) expect((await crear(s.base, 'c1', duenoEd())).status).toBe(409);
+    // el dueño sigue pudiendo usar su buzon
+    s.reloj.t += 1;
+    expect((await leer(s, 'c1', d)).status).toBe(200);
+  });
+
+  it('con el archivo de datos dañado arranca vacio y aparta el archivo malo', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rl-malo-'));
+    const datos = join(dir, 'b.json');
+    writeFileSync(datos, '{"version":1,"buzones":{"x":{"tipo":"ed25519"', { mode: 0o600 });
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const s = await levantar({ datos });
+    expect((await fetch(`${s.base}/api/salud`)).status).toBe(200);
+    expect((await crear(s.base, 'm1', duenoEd())).status).toBe(201);
+    expect(readdirSync(dir).some((n) => n.startsWith('b.json.malo-'))).toBe(true);
+    expect(errores).toHaveBeenCalled();
+  });
+
+  it('un buzon con forma invalida en el archivo se descarta y los demas se conservan', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'ok1', d);
+    await dejar(s.base, 'ok1', { t: 'x' });
+    await s.r.cerrar();
+    cierres = [];
+    const j = JSON.parse(readFileSync(s.datos, 'utf8')) as { buzones: Record<string, unknown> };
+    j.buzones.roto = { tipo: 'ed25519', publica: 'x' };
+    j.buzones.otro = null;
+    writeFileSync(s.datos, JSON.stringify(j), { mode: 0o600 });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const s2 = await levantar({ datos: s.datos, reloj: s.reloj });
+    s2.reloj.t += 1;
+    expect(((await (await leer(s2, 'ok1', d)).json()) as { mensajes: unknown[] }).mensajes.length).toBe(1);
+    expect((await dejar(s2.base, 'roto', { t: 'x' })).status).toBe(404);
+  });
+
+  it('las respuestas JSON llevan nosniff', async () => {
+    const s = await levantar();
+    expect((await fetch(`${s.base}/api/salud`)).headers.get('x-content-type-options')).toBe('nosniff');
+    expect((await fetch(`${s.base}/api/buzon/nada/mensajes`, { method: 'POST', body: '{}' })).headers.get('x-content-type-options')).toBe('nosniff');
   });
 });
