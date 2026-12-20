@@ -29,6 +29,7 @@ export class DobleEquipos {
     const metodo = init?.method ?? 'GET';
     const ruta = url.pathname;
     this.pedidos.push(`${metodo} ${ruta}`);
+    if (ruta === '/api/salud') return this.json(200, { ok: true, equipos: true });
     if (!ruta.startsWith('/api/equipos')) return new Response('{"error":"No encontrado."}', { status: 404 });
     const cab = (init?.headers ?? {}) as Record<string, string>;
     const ik = cab['x-santo-ik'];

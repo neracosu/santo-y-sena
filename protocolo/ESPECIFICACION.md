@@ -1826,6 +1826,10 @@ custodia viven bajo `/api/equipos/` y las pone esa extensión, que además decid
 Las reglas de §7 y §14 (una sola solicitud abierta, el orden de los pasos, el contador de fallos, una sola
 aprobación) las aplica el mismo almacén de S para E y para B.
 
+**Saber si S tiene servidor de equipos.** `GET /api/salud` responde `{"ok":true,"equipos":true}` cuando S tiene
+cargado un servidor de equipos, y `{"ok":true}` a secas cuando no. La app pregunta ahí una vez al arrancar y, si
+`equipos` no es `true`, no muestra nada de equipos ni de respaldos.
+
 **Autenticación de B y de E ante el servidor de equipos.** La firma `x-santo-firma` de 14.2 con la `ik` del
 miembro, que va en la cabecera `x-santo-ik` (base64url). Quien no es miembro vigente del equipo de la ruta recibe
 la misma respuesta que si el equipo no existiera.

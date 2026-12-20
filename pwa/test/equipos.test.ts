@@ -89,11 +89,18 @@ describe('equipos: sin la extension en el servidor', () => {
     expect(await emisor.enlace(id)).toMatchObject({ estado: 'abierta', respaldos: 0, porRespaldo: false });
   });
 
-  it('con la extension, la misma pregunta dice que si (una ruta de equipos sin firma responde 401, no 404)', async () => {
+  it('la pregunta se hace a /api/salud, sin firma y una sola vez; con `equipos: true` la respuesta es si', async () => {
     const d = new DobleEquipos();
     const ana = await contraDoble(d);
     expect(await ana.equipos.disponible()).toBe(true);
-    expect(d.pedidos).toEqual([`GET /api/equipos/${'A'.repeat(22)}`]);
+    expect(await ana.equipos.disponible()).toBe(true);
+    expect(d.pedidos).toEqual(['GET /api/salud']);
+    // el relevo real con una extension cualquiera cargada tambien lo dice
+    const s = await levantarS({ extensiones: [{ manejar: async () => false }] });
+    cierres.push(s.cerrar);
+    const almacen = new AlmacenMemoria();
+    const emisor = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t });
+    expect(await new Equipos({ almacen, emisor, base: s.base, candado: null }).disponible()).toBe(true);
   });
 });
 

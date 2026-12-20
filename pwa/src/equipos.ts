@@ -288,16 +288,17 @@ export class Equipos {
   // ---------- hay equipos en este servidor? ----------
 
   /**
-   * true si S tiene el servidor de equipos. Sin el, `/api/equipos/...` responde 404 como cualquier ruta que no
-   * existe y la app no muestra nada de equipos; con el, una peticion sin firma recibe 401. Sin red: lo que diga el
-   * telefono (si ya tiene un equipo guardado, se muestra).
+   * true si S tiene el servidor de equipos: lo dice `/api/salud` con `equipos: true` (un relevo sin el responde
+   * `{"ok":true}` a secas, y la app no muestra nada de equipos). Se pregunta ahi, y no a una ruta de equipos, para
+   * no provocar un 404 en cada arranque contra un relevo que no los ofrece. Sin red: lo que diga el telefono (si
+   * ya tiene un equipo guardado, se muestra).
    */
   async disponible(): Promise<boolean> {
     if (this.hay !== null) return this.hay;
     try {
-      const r = await this.red.pedir('GET', `/api/equipos/${'A'.repeat(22)}`, undefined, { firmada: false });
+      const r = await this.red.pedir('GET', '/api/salud', undefined, { firmada: false });
       if (r.status >= 500) return (await this.leer()) !== null;
-      this.hay = r.status !== 404 || (await RedEquipos.json(r)).codigo !== undefined;
+      this.hay = r.status === 200 && (await RedEquipos.json(r)).equipos === true;
       return this.hay;
     } catch {
       return (await this.leer()) !== null;

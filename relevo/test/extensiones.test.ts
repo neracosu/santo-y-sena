@@ -141,6 +141,14 @@ describe('extensiones: rutas', () => {
     expect(await nada.json()).toEqual({ error: 'No encontrado.' });
   });
 
+  it('/api/salud dice `equipos: true` solo con extensiones cargadas; sin ellas responde lo de siempre', async () => {
+    // la app lo usa para saber si ofrecer equipos sin provocar un 404 en cada arranque
+    const con = await levantar();
+    expect(await (await pedir(con, 'GET', '/api/salud')).json()).toEqual({ ok: true, equipos: true });
+    const sin = await levantar({ sinExtension: true });
+    expect(await (await pedir(sin, 'GET', '/api/salud')).text()).toBe('{"ok":true}');
+  });
+
   it('solo se consulta bajo /api/equipos: lo demas del relevo no cambia', async () => {
     const s = await levantar();
     expect((await pedir(s, 'GET', '/api/salud')).status).toBe(200);

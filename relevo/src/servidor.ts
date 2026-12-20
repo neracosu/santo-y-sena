@@ -244,7 +244,8 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       return servirEstatico(o.dirPwa, '/app/recibir.html', res, metodo === 'HEAD', csp, 'no-store');
     }
 
-    if (ruta === '/api/salud' && metodo === 'GET') return json(res, 200, { ok: true });
+    // con extensiones cargadas (el servidor de equipos) se dice, para que la app sepa si ofrecer equipos
+    if (ruta === '/api/salud' && metodo === 'GET') return json(res, 200, extensiones ? { ok: true, equipos: true } : { ok: true });
     if (ruta === '/api/vapid' && metodo === 'GET') {
       return o.vapidPublica ? json(res, 200, { publica: o.vapidPublica }) : json(res, 404, { error: 'No encontrado.' });
     }
