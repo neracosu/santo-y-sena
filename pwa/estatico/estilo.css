@@ -163,3 +163,13 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px soli
 .registro .fila-registro .t{overflow-wrap:anywhere}
 .avisos-puerta .caja .t{font-weight:700}
 .avisos-puerta .caja .s{font-size:13px;color:var(--mut)}
+/* enlaces (fase 2): quien envia y quien recibe */
+.enviar{margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}
+section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
+.enlace .t{font-weight:700;overflow-wrap:anywhere}
+.enlace .s{font:500 13px 'JetBrains Mono',monospace;color:var(--mut)}
+.enlace .est{white-space:normal;border-radius:6px}
+.enlace-creado{overflow-wrap:anywhere}
+.codigo-escrito{font-size:30px;letter-spacing:.3em;text-align:center}
+.secreto-recibido{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;max-height:50vh;overflow:auto}
+.filtrada .btn{background:#0b1813}

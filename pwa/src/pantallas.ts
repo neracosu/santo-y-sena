@@ -3,19 +3,9 @@
 import type { Estado } from './logica.js';
 import { hora, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN, AVISO_VENCIDA } from './logica.js';
 import type { Pendiente } from './telefono.js';
+import { boton, cajaError, el } from './dom.js';
 
-type Hijo = Node | string | null | undefined | false;
-
-export function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs: Record<string, string> = {},
-  ...hijos: Hijo[]
-): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-  for (const h of hijos) if (h) e.append(typeof h === 'string' ? document.createTextNode(h) : h);
-  return e;
-}
+export { boton, el } from './dom.js';
 
 /**
  * Sabe si quien usa la pantalla ya toco algun campo (input o change burbujean hasta `raiz`). La app lo usa para no
@@ -30,36 +20,6 @@ export function vigilarEdicion(raiz: Pick<HTMLElement, 'addEventListener'>): { e
   raiz.addEventListener('input', marcar);
   raiz.addEventListener('change', marcar);
   return { editado: () => tocado, limpiar: () => void (tocado = false) };
-}
-
-/** Boton que se deshabilita mientras corre su accion y muestra el error, si lo hay, debajo. */
-export function boton(texto: string, clase: string, accion: () => Promise<void> | void, errores?: HTMLElement): HTMLButtonElement {
-  const b = el('button', { type: 'button', class: clase }, texto);
-  b.addEventListener('click', async () => {
-    if (b.disabled) return;
-    b.disabled = true;
-    if (errores) {
-      errores.hidden = true;
-      errores.textContent = '';
-    }
-    try {
-      await accion();
-    } catch (e) {
-      if (errores) {
-        errores.textContent = e instanceof Error ? e.message : 'Algo salió mal. Vuelve a intentar.';
-        errores.hidden = false;
-      }
-    } finally {
-      b.disabled = false;
-    }
-  });
-  return b;
-}
-
-function cajaError(): HTMLElement {
-  const e = el('p', { class: 'alerta', role: 'alert' });
-  e.hidden = true;
-  return e;
 }
 
 function minutos(ms: number): string {

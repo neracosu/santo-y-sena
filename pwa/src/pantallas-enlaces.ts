@@ -1,0 +1,210 @@
+// Pantallas de quien envia una clave por un enlace (fase 2). Solo DOM con textContent y clases de estilo.css.
+// El secreto solo vive en el campo mientras se escribe: nunca en un atributo, y el campo se vacia al crear.
+import { boton, cajaError, el } from './dom.js';
+import { VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
+
+export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
+export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
+export const TEXTO_CREADO = 'Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.';
+export const AVISO_ABIERTO = 'Alguien abrió tu enlace: falta tu aprobación.';
+
+function volver(alVolver: () => void): HTMLButtonElement {
+  const b = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
+  b.addEventListener('click', alVolver);
+  return b;
+}
+
+function fechaHora(ms: number): string {
+  return new Date(ms).toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+const esperaAprobacion = (e: EnlaceVisto): boolean => e.estado === 'pendiente' || e.estado === 'filtrada';
+
+/** La entrada en la portada: esta siempre, con el telefono emparejado o sin emparejar. */
+export function seccionEnviar(o: { enlaces: EnlaceVisto[]; alEnviar: () => void; alVer: () => void }): HTMLElement {
+  return el(
+    'section',
+    { class: 'botones enviar' },
+    el('h2', {}, 'Enviar una clave'),
+    el('p', { class: 'lede' }, 'Mándale una clave a alguien con un enlace que solo se abre cuando tú lo apruebas. No hace falta emparejar nada.'),
+    o.enlaces.some(esperaAprobacion) ? el('p', { class: 'alerta' }, AVISO_ABIERTO) : null,
+    boton('Enviar una clave', 'btn', o.alEnviar),
+    o.enlaces.length > 0 ? boton(`Mis enlaces (${o.enlaces.length})`, 'btn btn-b', o.alVer) : null,
+  );
+}
+
+export interface FormEnlace {
+  secreto: string;
+  nota: string;
+  vigencia: Vigencia;
+}
+
+export function pantallaCrearEnlace(o: { alCrear: (f: FormEnlace) => Promise<void>; alVolver: () => void }): HTMLElement {
+  const err = cajaError();
+  const secreto = el('textarea', { class: 'campo-secreto', rows: '4', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
+  const nota = el('input', { type: 'text', class: 'campo-nota', maxlength: '80', autocomplete: 'off' });
+  const vigencia = el(
+    'select',
+    { class: 'campo-vigencia' },
+    el('option', { value: '24h' }, '24 horas'),
+    el('option', { value: '72h' }, '3 días'),
+    el('option', { value: '7d' }, '7 días'),
+  );
+  vigencia.value = VIGENCIA_POR_OMISION;
+  return el(
+    'section',
+    { class: 'botones' },
+    volver(o.alVolver),
+    el('p', { class: 'eti' }, 'Enviar una clave'),
+    el('h1', {}, 'Escribe lo que quieres mandar'),
+    el('p', { class: 'lede' }, 'Se cifra en este teléfono. El servidor guarda solo el cifrado, y nadie lo abre sin tu aprobación.'),
+    el('label', { class: 'campo' }, el('span', {}, 'La clave o el texto (hasta 64 KiB)'), secreto),
+    el('label', { class: 'campo' }, el('span', {}, 'Nota para ti (opcional; se queda en este teléfono)'), nota),
+    el('label', { class: 'campo' }, el('span', {}, 'El enlace dura'), vigencia),
+    el('p', { class: 'nota' }, 'Si borras los datos de este navegador pierdes tus enlaces pendientes.'),
+    err,
+    boton(
+      'Crear el enlace',
+      'btn',
+      async () => {
+        await o.alCrear({ secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia });
+        // creado: lo escrito no se queda en el formulario
+        secreto.value = '';
+      },
+      err,
+    ),
+  );
+}
+
+export function pantallaEnlaceCreado(o: {
+  enlace: string;
+  /** segundos Unix */
+  vence: number;
+  /** null si el navegador no sabe compartir */
+  alCompartir: ((enlace: string) => Promise<void>) | null;
+  alCopiar: (enlace: string) => Promise<void>;
+  alListo: () => void;
+}): HTMLElement {
+  const err = cajaError();
+  const copiar = boton(
+    'Copiar',
+    o.alCompartir ? 'btn btn-b' : 'btn',
+    async () => {
+      await o.alCopiar(o.enlace);
+      copiar.textContent = 'Copiado';
+    },
+    err,
+  );
+  const compartir = o.alCompartir;
+  return el(
+    'section',
+    { class: 'botones' },
+    el('p', { class: 'eti' }, 'Enviar una clave'),
+    el('h1', {}, 'Enlace creado'),
+    el('p', { class: 'lede' }, TEXTO_CREADO),
+    el('p', { class: 'secreto enlace-creado enlace-invitacion' }, o.enlace),
+    el('p', { class: 'nota' }, `Vence el ${fechaHora(o.vence * 1000)}. El enlace solo se muestra ahora: no queda guardado en este teléfono.`),
+    err,
+    compartir ? boton('Compartir', 'btn', () => compartir(o.enlace), err) : null,
+    copiar,
+    boton('Ir a mis enlaces', 'btn btn-b', o.alListo),
+  );
+}
+
+export function pantallaEnlaces(o: {
+  enlaces: EnlaceVisto[];
+  avisos: boolean;
+  alAbrir: (id: string) => void;
+  alCancelar: (id: string) => Promise<void>;
+  alQuitar: (id: string) => Promise<void>;
+  alCrear: () => void;
+  alAvisos: () => Promise<void>;
+  alVolver: () => void;
+}): HTMLElement {
+  const err = cajaError();
+  const fila = (e: EnlaceVisto): HTMLElement =>
+    el(
+      'li',
+      { class: 'caja enlace' },
+      el('p', { class: 't' }, e.nota === '' ? 'Sin nota' : e.nota),
+      el('p', {}, el('span', { class: esperaAprobacion(e) ? 'est esp' : e.estado === 'usada' ? 'est ok' : 'est' }, e.texto)),
+      el('p', { class: 's' }, `Creado el ${fechaHora(e.creada * 1000)}${e.viva ? ` · vence el ${fechaHora(e.vence * 1000)}` : ''}`),
+      e.fallos > 0 ? el('p', { class: 's' }, `${e.fallos} de 5 intentos fallidos`) : null,
+      esperaAprobacion(e) ? boton('Revisar y aprobar', 'btn', () => o.alAbrir(e.id)) : null,
+      e.viva || e.estado === 'cancelando'
+        ? boton('Cancelar', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
+        : boton('Quitar de la lista', 'btn btn-b btn-chico', () => o.alQuitar(e.id), err),
+    );
+  return el(
+    'section',
+    { class: 'botones' },
+    volver(o.alVolver),
+    el('p', { class: 'eti' }, 'Enviar una clave'),
+    el('h1', {}, 'Mis enlaces'),
+    o.enlaces.length === 0 ? el('p', { class: 'vacio' }, 'Todavía no has enviado ninguna clave.') : el('ul', { class: 'lista' }, ...o.enlaces.map(fila)),
+    err,
+    boton('Enviar otra clave', 'btn', o.alCrear),
+    o.avisos ? boton('Activar avisos', 'btn btn-b', o.alAvisos, err) : null,
+    el('p', { class: 'nota' }, 'Los enlaces viven en este navegador: si borras sus datos, los pendientes se pierden.'),
+  );
+}
+
+export function pantallaAprobarEnlace(o: {
+  e: EnlaceVisto;
+  alAprobar: (codigo: string) => Promise<void>;
+  alRechazar: () => Promise<void>;
+  alDescartar: () => Promise<void>;
+  alCancelar: () => Promise<void>;
+  alVolver: () => void;
+}): HTMLElement {
+  const err = cajaError();
+  const s = o.e.solicitud;
+  if (!s) {
+    return el('section', { class: 'botones' }, volver(o.alVolver), el('h1', {}, 'No hay nada que aprobar'), el('p', { class: 'lede' }, o.e.texto));
+  }
+  const codigo = el('input', {
+    type: 'text', class: 'campo-codigo codigo-escrito', inputmode: 'numeric', autocomplete: 'off', maxlength: '9', placeholder: '0000', 'aria-label': 'Código de 4 dígitos',
+  });
+  return el(
+    'section',
+    { class: 'botones' },
+    volver(o.alVolver),
+    el('p', { class: 'eti' }, 'Enviar una clave'),
+    el('h1', {}, 'Alguien abrió tu enlace'),
+    el(
+      'dl',
+      { class: 'filas caja' },
+      o.e.nota === '' ? null : el('div', {}, el('dt', {}, 'Tu nota'), el('dd', {}, o.e.nota)),
+      el('div', {}, el('dt', {}, 'Navegador (según el servidor)'), el('dd', {}, s.navegador)),
+      el('div', {}, el('dt', {}, 'Lo abrió el'), el('dd', {}, fechaHora(s.desde))),
+    ),
+    s.filtrada
+      ? el(
+          'div',
+          { class: 'alerta botones filtrada' },
+          el('p', {}, TEXTO_FILTRADA),
+          boton('Descartar esta solicitud', 'btn btn-b', o.alDescartar, err),
+          boton('Cancelar el enlace', 'btn btn-r', o.alCancelar, err),
+        )
+      : null,
+    el('p', { class: 'aviso' }, TEXTO_LLAMADA),
+    s.lista
+      ? el('label', { class: 'campo' }, el('span', {}, 'El código que te dictó'), codigo)
+      : el('p', { class: 'espera' }, 'Esperando al navegador de la otra persona…'),
+    o.e.fallos > 0 ? el('p', { class: 'nota' }, `Intentos fallidos: ${o.e.fallos} de 5. Al quinto el enlace se destruye.`) : null,
+    err,
+    s.lista
+      ? boton(
+          'Aprobar',
+          'btn',
+          async () => {
+            const escrito = codigo.value;
+            codigo.value = '';
+            await o.alAprobar(escrito);
+          },
+          err,
+        )
+      : null,
+    boton('Rechazar', 'btn btn-r', o.alRechazar, err),
+  );
+}

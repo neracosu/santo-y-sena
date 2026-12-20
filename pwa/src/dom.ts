@@ -1,0 +1,44 @@
+// Ayudas de DOM comunes a la app y a la pagina de quien recibe. Solo textContent: nada se interpreta como HTML.
+// Sin estilos en linea (la CSP no los permite): todo por clases de estilo.css.
+type Hijo = Node | string | null | undefined | false;
+
+export function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string> = {},
+  ...hijos: Hijo[]
+): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  for (const h of hijos) if (h) e.append(typeof h === 'string' ? document.createTextNode(h) : h);
+  return e;
+}
+
+/** Boton que se deshabilita mientras corre su accion y muestra el error, si lo hay, debajo. */
+export function boton(texto: string, clase: string, accion: () => Promise<void> | void, errores?: HTMLElement): HTMLButtonElement {
+  const b = el('button', { type: 'button', class: clase }, texto);
+  b.addEventListener('click', async () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    if (errores) {
+      errores.hidden = true;
+      errores.textContent = '';
+    }
+    try {
+      await accion();
+    } catch (e) {
+      if (errores) {
+        errores.textContent = e instanceof Error ? e.message : 'Algo salió mal. Vuelve a intentar.';
+        errores.hidden = false;
+      }
+    } finally {
+      b.disabled = false;
+    }
+  });
+  return b;
+}
+
+export function cajaError(): HTMLElement {
+  const e = el('p', { class: 'alerta', role: 'alert' });
+  e.hidden = true;
+  return e;
+}

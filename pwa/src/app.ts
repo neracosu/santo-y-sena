@@ -2,7 +2,8 @@
 // La logica vive en telefono.ts; aqui solo hay pegamento con el navegador.
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
-import { AVISO_PUERTA } from './aviso.js';
+import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
+import { Emisor, ErrorEnvio } from './enlaces.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
@@ -11,6 +12,7 @@ import {
 } from './panel.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
+import * as PE from './pantallas-enlaces.js';
 import * as M from './pantallas-miembro.js';
 import * as PP from './pantallas-panel.js';
 import { ErrorRelevo } from './relevo.js';
@@ -42,12 +44,18 @@ type Vista =
   | { v: 'sistema-nuevo' }
   | { v: 'ensenar'; id: string; campos: CampoVisto[] }
   | { v: 'hoy' }
-  | { v: 'registro'; persona: string; sistema: string };
+  | { v: 'registro'; persona: string; sistema: string }
+  | { v: 'enviar' }
+  | { v: 'enlace-creado'; enlace: string; vence: number }
+  | { v: 'enlaces' }
+  | { v: 'aprobar-enlace'; id: string };
 
 const almacen = new AlmacenIndexado();
 const tel = new Telefono({ almacen, credenciales: navigator.credentials });
 // el modo miembro habla directo con la puerta por HTTPS: nunca por el relevo
 const miembro = new Miembro({ almacen, credenciales: navigator.credentials });
+// enviar una clave por un enlace (fase 2): no necesita ni el emparejamiento ni un equipo
+const emisor = new Emisor({ almacen, origen: location.origin });
 const raiz = document.getElementById('app')!;
 let vista: Vista = { v: 'sin-enlace' };
 const edicion = P.vigilarEdicion(raiz);
@@ -56,7 +64,7 @@ const GENERICO = 'Algo salió mal. Vuelve a intentar.';
 
 /** Solo mensajes propios llegan a la pantalla; lo demas (errores del navegador en ingles) se resume. */
 function propio(e: unknown): Error {
-  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro || e instanceof ErrorPanel) return e;
+  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro || e instanceof ErrorPanel || e instanceof ErrorEnvio) return e;
   return new Error(GENERICO);
 }
 
@@ -97,6 +105,87 @@ const activarAvisos = accion(async () => {
   P.avisar('Avisos activados.');
   await pintar();
 });
+
+// ---------- enviar una clave por un enlace (fase 2) ----------
+
+const VISTAS_PORTADA = ['sin-enlace', 'inicio', 'miembro'];
+
+function seccionEnviar(enlaces: Awaited<ReturnType<Emisor['lista']>>): HTMLElement {
+  return PE.seccionEnviar({ enlaces, alEnviar: () => ir({ v: 'enviar' }), alVer: () => ir({ v: 'enlaces' }) });
+}
+
+/** La suscripcion de este navegador tambien avisa de los enlaces. S solo la guarda mientras haya alguno. */
+async function suscribirEnlaces(pedirPermiso: boolean): Promise<void> {
+  const clave = await emisor.vapid();
+  if (!clave) throw new ErrorEnvio('El servidor todavía no tiene los avisos configurados.');
+  if (pedirPermiso) {
+    const permiso = await Notification.requestPermission();
+    if (permiso !== 'granted') throw new ErrorEnvio('No diste permiso para los avisos. Puedes activarlos en los ajustes del navegador.');
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const sub =
+    (await reg.pushManager.getSubscription()) ??
+    (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: deB64u(clave).slice().buffer as ArrayBuffer }));
+  await emisor.activarAvisos(sub.toJSON());
+}
+
+function avisosDeEnlacesSiHayPermiso(): void {
+  if ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && Notification.permission === 'granted') {
+    suscribirEnlaces(false).catch(() => undefined);
+  }
+}
+
+async function copiarEnlace(texto: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch {
+    throw new ErrorEnvio('No se pudo copiar. Mantén pulsado el enlace para copiarlo a mano.');
+  }
+}
+
+async function compartirEnlace(texto: string): Promise<void> {
+  try {
+    await navigator.share({ text: texto });
+  } catch (e) {
+    // quien cierra la hoja de compartir no hizo nada malo
+    if ((e as { name?: string } | null)?.name === 'AbortError') return;
+    throw new ErrorEnvio('No se pudo compartir. Usa «Copiar».');
+  }
+}
+
+const cancelarEnlace = accion(async (id: string) => {
+  if (!window.confirm('¿Cancelar este enlace? Se borra del servidor y ya nadie podrá abrirlo.')) return;
+  await emisor.cancelar(id);
+  ir({ v: 'enlaces' });
+});
+
+// Sondeo de los enlaces: espera larga contra S mientras la app esta a la vista y haya algun enlace sin terminar.
+let sondeoEnlaces: AbortController | null = null;
+async function bucleEnlaces(): Promise<void> {
+  if (sondeoEnlaces) return;
+  const ctl = new AbortController();
+  sondeoEnlaces = ctl;
+  let pausa = 0;
+  try {
+    while (!ctl.signal.aborted && document.visibilityState === 'visible' && (await emisor.hayVivos())) {
+      const desde = Date.now();
+      try {
+        const r = await emisor.sincronizar(25, ctl.signal);
+        pausa = 0;
+        if (r.nuevas.length > 0 && vista.v !== 'aprobar-enlace') P.avisar(AVISO_ENLACE);
+        if (r.cambio && (VISTAS_PORTADA.includes(vista.v) || vista.v === 'enlaces' || vista.v === 'aprobar-enlace')) repintarSiLibre();
+        // si S contesto sin esperar, no se le pregunta sin parar
+        if (Date.now() - desde < 1000) await dormir(1000);
+      } catch {
+        if (ctl.signal.aborted) break;
+        pausa = Math.min(pausa ? pausa * 2 : 2000, 30_000);
+        await dormir(pausa);
+      }
+    }
+  } finally {
+    if (sondeoEnlaces === ctl) sondeoEnlaces = null;
+  }
+}
 
 /** El texto que se le muestra a la persona por un fallo del modo miembro: siempre uno propio. */
 function textoDe(e: unknown): string {
@@ -246,7 +335,8 @@ async function pintar(): Promise<void> {
   let n: Node;
   switch (v.v) {
     case 'sin-enlace':
-      n = P.pantallaSinEnlace();
+      // sin emparejar tambien se puede enviar una clave
+      n = P.el('div', { class: 'botones' }, seccionEnviar(await emisor.lista()), P.pantallaSinEnlace());
       break;
     case 'invalido':
       n = P.pantallaEnlaceInvalido();
@@ -326,6 +416,7 @@ async function pintar(): Promise<void> {
       if (avisosPuerta) inicio.prepend(avisosPuerta);
       inicio.append(PP.seccionPanel({ alIr: (d) => ir(d === 'registro' ? { v: 'registro', persona: '', sistema: '' } : { v: d }) }));
       // un mismo telefono puede ser dueno y miembro: el inicio muestra las dos partes
+      inicio.append(seccionEnviar(await emisor.lista()));
       const dom = await miembro.dominio();
       if (dom) inicio.append(seccionMiembro(dom));
       n = inicio;
@@ -546,11 +637,12 @@ async function pintar(): Promise<void> {
     case 'miembro': {
       const dom = await miembro.dominio();
       if (!dom) return ir({ v: 'sin-equipo' });
-      n = M.pantallaInicioMiembro({
-        dominio: dom,
-        alEntrar: entrarAqui,
-        alOlvidar: olvidarMiembro,
-      });
+      n = P.el(
+        'div',
+        { class: 'botones' },
+        M.pantallaInicioMiembro({ dominio: dom, alEntrar: entrarAqui, alOlvidar: olvidarMiembro }),
+        seccionEnviar(await emisor.lista()),
+      );
       break;
     }
     case 'entrada':
@@ -572,6 +664,80 @@ async function pintar(): Promise<void> {
     case 'resultado':
       n = M.pantallaResultado({ ok: v.ok, texto: v.texto, alVolver: () => void inicioSegunFase() });
       break;
+    case 'enviar':
+      n = PE.pantallaCrearEnlace({
+        alCrear: accion(async (f: PE.FormEnlace) => {
+          const r = await emisor.crear(f.secreto, { nota: f.nota, vigencia: f.vigencia });
+          avisosDeEnlacesSiHayPermiso();
+          ir({ v: 'enlace-creado', enlace: r.enlace, vence: r.vence });
+          void bucleEnlaces();
+        }),
+        alVolver: () => void inicioSegunFase(),
+      });
+      break;
+    case 'enlace-creado':
+      n = PE.pantallaEnlaceCreado({
+        enlace: v.enlace,
+        vence: v.vence,
+        alCompartir: typeof navigator.share === 'function' ? compartirEnlace : null,
+        alCopiar: copiarEnlace,
+        alListo: () => ir({ v: 'enlaces' }),
+      });
+      break;
+    case 'enlaces':
+      n = PE.pantallaEnlaces({
+        enlaces: await emisor.lista(),
+        avisos: avisosPosibles(),
+        alAbrir: (id) => ir({ v: 'aprobar-enlace', id }),
+        alCancelar: cancelarEnlace,
+        alQuitar: accion(async (id: string) => {
+          await emisor.quitar(id);
+          await pintar();
+        }),
+        alCrear: () => ir({ v: 'enviar' }),
+        alAvisos: accion(async () => {
+          await suscribirEnlaces(true);
+          P.avisar('Avisos activados.');
+          await pintar();
+        }),
+        alVolver: () => void inicioSegunFase(),
+      });
+      break;
+    case 'aprobar-enlace': {
+      const e = await emisor.enlace(v.id);
+      if (!e || !e.solicitud) return ir({ v: 'enlaces' });
+      /** Si la solicitud ya se cerro (fallo contado, vencio...), el motivo se dice en un aviso y se vuelve a la lista. */
+      const oVolver = async (err: unknown): Promise<never | void> => {
+        if ((await emisor.enlace(v.id))?.solicitud) throw err;
+        P.avisar(propio(err).message);
+        ir({ v: 'enlaces' });
+      };
+      n = PE.pantallaAprobarEnlace({
+        e,
+        alAprobar: accion(async (codigo: string) => {
+          try {
+            await emisor.aprobar(v.id, codigo);
+          } catch (err) {
+            return oVolver(err);
+          }
+          P.avisar('Aprobado. Cuando termine de abrirlo se borra del servidor.');
+          ir({ v: 'enlaces' });
+        }),
+        alRechazar: accion(async () => {
+          await emisor.rechazar(v.id);
+          P.avisar('Rechazado.');
+          ir({ v: 'enlaces' });
+        }),
+        alDescartar: accion(async () => {
+          await emisor.liberar(v.id);
+          P.avisar('Solicitud descartada. La otra persona puede abrir el enlace de nuevo.');
+          ir({ v: 'enlaces' });
+        }),
+        alCancelar: () => cancelarEnlace(v.id),
+        alVolver: () => ir({ v: 'enlaces' }),
+      });
+      break;
+    }
   }
   if (vista === v) {
     edicion.limpiar();
@@ -628,9 +794,12 @@ document.addEventListener('visibilitychange', () => {
     repintarSiLibre();
     void bucle();
     void sondearAlta();
+    void bucleEnlaces();
   } else {
     sondeo?.abort();
     sondeo = null;
+    sondeoEnlaces?.abort();
+    sondeoEnlaces = null;
   }
 });
 
@@ -689,6 +858,11 @@ async function iniciar(): Promise<void> {
     }
   }
   void bucle();
+  if (await emisor.hayVivos()) {
+    // S pudo perder la suscripcion (solo la guarda mientras haya enlaces): se vuelve a mandar sin preguntar
+    avisosDeEnlacesSiHayPermiso();
+    void bucleEnlaces();
+  }
 }
 
 window.addEventListener('hashchange', () => void desdeEnlace());

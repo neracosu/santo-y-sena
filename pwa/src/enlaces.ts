@@ -42,8 +42,6 @@ export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
   ausente: 'El servidor ya no lo tiene',
 };
 
-export const AVISO_ENLACE_ABIERTO = 'Alguien abrió tu enlace';
-
 /** Lo que la pantalla necesita de cada enlace. `creada` y `vence` en segundos Unix; `desde` en milisegundos. */
 export interface EnlaceVisto {
   id: string;
