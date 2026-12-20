@@ -9,6 +9,7 @@ import { AYUDA } from './cli/ayuda.js';
 import { correrMcp } from './cli/mcp.js';
 import * as ops from './cli/operaciones.js';
 import * as tels from './cli/emparejar.js';
+import * as prog from './cli/programa.js';
 
 export { ErrorSinTerminal, ErrorCancelado, type Io } from './cli/comun.js';
 export { crearEjecutores } from './cli/agente.js';
@@ -74,6 +75,12 @@ export async function principal(argv: string[], io: Io): Promise<number> {
         return await ops.revocar(args, c);
       case 'quitar':
         return await ops.quitar(args, c);
+      case 'rotar':
+        return await prog.rotar(args, c);
+      case 'pausar':
+        return await prog.pausar(args, c);
+      case 'reanudar':
+        return await prog.reanudar(args, c);
       case 'lista':
         return await ops.lista(c);
       case 'estado':

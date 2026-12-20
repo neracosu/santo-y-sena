@@ -133,7 +133,7 @@ echo
 if [ -L "$HOGAR" ]; then
   echo "AVISO: $HOGAR es un enlace; no se toca."
 elif [ -d "$HOGAR" ]; then
-  echo "La bóveda está en $HOGAR (con su copia .bak y el registro de usos)."
+  echo "La bóveda está en $HOGAR (con su copia .bak, el registro de usos y la caja de programas con su llave)."
   echo "Borrarla es irreversible: las credenciales guardadas se pierden."
   if pregunta "¿Borrar $HOGAR?"; then
     rm -rf "$HOGAR"

@@ -946,6 +946,81 @@ class Recolector extends Writable {
   }
 }
 
+// ---------- credenciales de programa (fase 4) ----------
+
+describe('credencial de programa por el teléfono', () => {
+  const VALOR = 'clave-de-programa-inventada-123';
+  const VALOR_2 = 'clave-rotada-inventada-456';
+  const programa = { alias: 'tienda-db', tipo: 'programa', secreto: VALOR };
+  const entregar = async (alias: string): Promise<{ ok: boolean; valor?: string; error?: string }> => {
+    const d = await conexion({ op: 'entregar', alias });
+    return new Promise((res) => {
+      let t = '';
+      d.s.on('data', (b: Buffer) => (t += b.toString('utf8')));
+      d.s.once('close', () => res(JSON.parse(t)));
+    });
+  };
+  const valor = async (alias: string) => {
+    const e = await entregar(alias);
+    return e.valor === undefined ? e.error : Buffer.from(e.valor, 'base64').toString('utf8');
+  };
+
+  it('agregar sin frase: solicitud agregar con tipo programa y sin el valor; aprobada, se entrega', async () => {
+    const t = await emparejar();
+    const d = await conexion({ op: 'agregar', entrada: programa });
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('agregar');
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'tienda-db', tipo: 'programa', destino: 'programas de este usuario' });
+    expect(Buffer.from(p.canonica).includes(Buffer.from('clave-de-programa'))).toBe(false);
+    expect(await valor('tienda-db')).toBe('no-existe');
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const m = await d.fin;
+    expect(m[0]).toEqual({ t: 'esperando' });
+    expect(final(m)).toMatchObject({ ok: true });
+    expect(await valor('tienda-db')).toBe(VALOR);
+    // no fue a la boveda
+    expect((await abrirConFrase(r.boveda, FRASE)).contenido.entradas.some((e) => e.alias === 'tienda-db')).toBe(false);
+  });
+
+  it('rechazada no guarda; con la boveda bloqueada pide la frase; un alias de la boveda no se pisa', async () => {
+    const t = await emparejar();
+    const d = await conexion({ op: 'agregar', entrada: programa });
+    expect(await t.tel.rechazar((await solicitudNueva(t.tel)).id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: false, mensaje: 'Rechazaste guardar «tienda-db» en el teléfono.' });
+    expect(await valor('tienda-db')).toBe('no-existe');
+    expect(await op({ op: 'agregar', entrada: { ...programa, alias: 'api' } })).toMatchObject({ ok: false, mensaje: 'Ya existe una credencial con el alias «api». Quítala primero con: santo quitar api' });
+    await op({ op: 'bloquear' });
+    expect(await op({ op: 'agregar', entrada: programa })).toMatchObject({ ok: false, motivo: 'bloqueada' });
+    expect(await op({ op: 'rotar', alias: 'tienda-db', secreto: VALOR_2 })).toMatchObject({ ok: false, motivo: 'bloqueada' });
+  });
+
+  it('rotar sin frase: el telefono ve que es un valor nuevo; aprobado, se entrega el nuevo', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa })).ok).toBe(true);
+    expect(await op({ op: 'rotar', alias: 'no-esta', secreto: VALOR_2 })).toMatchObject({ ok: false, mensaje: 'No hay ninguna credencial de programa con el alias «no-esta».' });
+    const d = await conexion({ op: 'rotar', alias: 'tienda-db', secreto: VALOR_2 });
+    const p = await solicitudNueva(t.tel);
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'tienda-db', tipo: 'programa', destino: 'valor nuevo: reemplaza al anterior' });
+    expect(Buffer.from(p.canonica).includes(Buffer.from('clave-rotada'))).toBe(false);
+    expect(await valor('tienda-db')).toBe(VALOR);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: true });
+    expect(await valor('tienda-db')).toBe(VALOR_2);
+  });
+
+  it('un bloqueo entre pedir y aprobar: la solicitud se cancela y no se guarda', async () => {
+    const t = await emparejar();
+    const d = await conexion({ op: 'agregar', entrada: programa });
+    const p = await solicitudNueva(t.tel);
+    await op({ op: 'bloquear' });
+    expect(final(await d.fin)).toMatchObject({ ok: false });
+    // el telefono puede no haberse enterado y aprobar igual: el agente ya no la tiene
+    await t.tel.aprobar(p.id);
+    await dormir(500);
+    expect(await valor('tienda-db')).toBe('no-existe');
+  });
+});
+
 describe('CLI y MCP mientras se espera al telefono', () => {
   const conSocket = async <T>(f: () => Promise<T>): Promise<T> => {
     const previo = process.env.SANTO_SOCKET;

@@ -23,7 +23,8 @@ import {
   type Tipo,
   type SistemaGuardado,
 } from './boveda.js';
-import { ESPERANDO_TELEFONO, lineas, enviar, type Mensaje, type Respuesta, type UsoTipo } from './protocolo.js';
+import { ESPERANDO_TELEFONO, lineas, enviar, type Mensaje, type Respuesta, type RespuestaEntrega, type UsoTipo } from './protocolo.js';
+import { ALIAS_PROGRAMA, CajaProgramas } from './programas.js';
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
 import type { Rutas } from './config.js';
 import { ErrorUso } from './usos/error.js';
@@ -100,12 +101,24 @@ const TOPE_DESTINO = 512;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
 const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MAX_MS = 30_000;
+/** entregas de una credencial de programa por minuto y por alias (seccion 15) */
+export const TOPE_ENTREGAS_MIN = 600;
+// rechazos de `entregar` que se anotan por minuto: quien insiste no llena el registro
+const MAX_RECHAZOS_ENTREGA_MIN = 60;
 
 export const MENSAJE_BLOQUEADA =
   'La bóveda está bloqueada. Pídele a la persona que corra en su terminal: santo desbloquear';
 export const mensajeFaltaPermiso = (alias: string) =>
   `Falta permiso para «${alias}». Pídele a la persona que corra en su terminal: santo permitir ${alias} 2h`;
 const PEDIDO_INVALIDO = 'Pedido inválido';
+const noExistePrograma = (alias: string) => `No hay ninguna credencial de programa con el alias «${alias}».`;
+const yaExiste = (alias: string) => `Ya existe una credencial con el alias «${alias}». Quítala primero con: santo quitar ${alias}`;
+const CAJA_NO_ABRE = 'La caja de programas no se pudo abrir.';
+const CAJA_NO_ABRE_PERSONA = `${CAJA_NO_ABRE} No se cambió nada; revisa los archivos programas.syp y programas.llave en la carpeta de estado del agente.`;
+const CAJA_NO_GUARDA = 'No se pudo guardar la caja de programas.';
+/** lo que `lista` y el telefono muestran como destino de una credencial de programa */
+export const DESTINO_PROGRAMA = 'programas de este usuario';
+const DESTINO_ROTAR = 'valor nuevo: reemplaza al anterior';
 const FRASE_MALA = 'La frase no abre la bóveda.';
 const FRASE_CORTA = `La frase debe tener al menos ${FRASE_MIN} caracteres.`;
 // por encima de esto se pausa la lectura del uso hasta que el cliente drene
@@ -180,6 +193,11 @@ const zEntrada = z.discriminatedUnion('tipo', [
   z.strictObject({ alias: zAlias, tipo: z.literal('http'), secreto: zSecreto, plantilla: zPlantillaHttp }),
   z.strictObject({ alias: zAlias, tipo: z.literal('web'), secreto: zSecreto, plantilla: zPlantillaWeb }),
 ]);
+// credencial de programa: alias mas estricto (el que validan las librerias) y sin plantilla
+const zAliasPrograma = z.string().regex(ALIAS_PROGRAMA);
+// el valor se mide en bytes: en base64 tiene que caber en la linea de respuesta que leen las librerias
+const zValorPrograma = zSecreto.refine((x) => Buffer.byteLength(x, 'utf8') <= 512 * 1024);
+const zPrograma = z.strictObject({ alias: zAliasPrograma, tipo: z.literal('programa'), secreto: zValorPrograma });
 const zUso = z.enum(['ssh', 'ssh-envoltura', 'mysql', 'mysqldump', 'http']);
 // nombre que la persona le da al telefono: sin controles ni marcas de direccion
 const zNombre = z
@@ -196,7 +214,12 @@ const zPedido = z.discriminatedUnion('op', [
   z.object({ op: z.literal('iniciar'), frase: zFrase }),
   // sin frase: lo aprueba el telefono
   z.object({ op: z.literal('desbloquear'), frase: zFrase.optional() }),
-  z.object({ op: z.literal('agregar'), frase: zFrase.optional(), entrada: zEntrada }),
+  z.object({ op: z.literal('agregar'), frase: zFrase.optional(), entrada: z.union([zEntrada, zPrograma]) }),
+  z.object({ op: z.literal('rotar'), frase: zFrase.optional(), alias: zAlias, secreto: zValorPrograma }),
+  z.object({ op: z.literal('pausar'), alias: zAlias }),
+  z.object({ op: z.literal('reanudar'), frase: zFrase, alias: zAlias }),
+  // el alias se mira despues: uno con forma invalida responde no-existe, igual que uno que no esta
+  z.object({ op: z.literal('entregar'), alias: z.string().max(256) }),
   z.object({
     op: z.literal('generar'),
     tipo: z.literal('mysql'),
@@ -226,7 +249,11 @@ type PedidoValido = z.infer<typeof zPedido>;
 type PedidoUsar = Extract<PedidoValido, { op: 'usar' }>;
 type PedidoEmparejar = Extract<PedidoValido, { op: 'emparejar' }>;
 type PedidoGenerar = Extract<PedidoValido, { op: 'generar' }>;
-type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada } | PedidoGenerar;
+type PedidoEntregar = Extract<PedidoValido, { op: 'entregar' }>;
+type AccionPrograma = 'agregar' | 'rotar' | 'pausar' | 'reanudar';
+// lo que queda en memoria mientras el telefono aprueba un agregar o un rotar de programa
+type DatosPrograma = { programa: 'agregar' | 'rotar'; alias: string; secreto: string };
+type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada } | PedidoGenerar | ({ op: 'programa' } & DatosPrograma);
 // lo que se le pide al telefono para un uso
 type Chequeo = { listo: EntradaMem; vence: number } | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem } | { error: string; mem?: EntradaMem };
 
@@ -415,9 +442,18 @@ export class Agente {
   private readonly servicioPuerta: ServicioPuerta;
   // el panel del dueño (13.3): operaciones y avisos por los buzones del relevo
   private readonly panel: Panel;
+  // la caja de programas (seccion 15): abierta desde que arranca, aunque la boveda este bloqueada
+  private readonly caja: CajaProgramas;
+  // entregas de cada alias en el minuto en curso, y rechazos anotados en el minuto en curso
+  private readonly entregas = new Map<string, { desde: number; n: number; avisado: boolean }>();
+  private rechazosEntrega = { desde: 0, n: 0 };
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
+    this.caja = new CajaProgramas(
+      this.r.programas ?? join(dirname(this.r.boveda), 'programas.syp'),
+      this.r.llaveProgramas ?? join(dirname(this.r.boveda), 'programas.llave'),
+    );
     this.cargarIntentos();
     this.reloj = o.reloj ?? Date.now;
     this.ejecutores = o.ejecutores;
@@ -501,6 +537,9 @@ export class Agente {
 
   async escuchar(): Promise<void> {
     const ruta = this.r.socket;
+    // nunca lanza: si no abre, `entregar` responde no-disponible y lo demas sigue
+    await this.caja.abrir();
+    if (!this.caja.disponible) console.error('agente: la caja de programas no se pudo abrir; no se entrega ninguna credencial de programa');
     await limpiarSocketViejo(ruta);
     const srv = createServer((s) => {
       this.atender(s).catch(() => s.destroy());
@@ -559,6 +598,7 @@ export class Agente {
     this.servidor = undefined;
     if (srv) await new Promise<void>((res) => srv.close(() => res()));
     this.bloquear();
+    this.caja.cerrar();
   }
 
   // ---- estado y bloqueo ----
@@ -724,6 +764,17 @@ export class Agente {
             if (!ses) return;
             continue;
           }
+          if (p.data.op === 'entregar') return await responder(s, this.entregar(p.data.alias));
+          // agregar o rotar una credencial de programa sin frase: lo aprueba el telefono
+          if ((p.data.op === 'rotar' || (p.data.op === 'agregar' && p.data.entrada.tipo === 'programa')) && p.data.frase === undefined) {
+            const d: DatosPrograma =
+              p.data.op === 'rotar'
+                ? { programa: 'rotar', alias: p.data.alias, secreto: p.data.secreto }
+                : { programa: 'agregar', alias: p.data.entrada.alias, secreto: p.data.entrada.secreto };
+            this.pedirAlTelefono(s, { op: 'programa', ...d });
+            conTelefono = true;
+            continue;
+          }
           if ((p.data.op === 'desbloquear' || p.data.op === 'agregar') && p.data.frase === undefined) {
             this.pedirAlTelefono(s, p.data.op === 'agregar' ? { op: 'agregar', entrada: p.data.entrada as Entrada } : { op: 'desbloquear' });
             conTelefono = true;
@@ -734,7 +785,7 @@ export class Agente {
             conTelefono = true;
             continue;
           }
-          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data as Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar>));
+          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data as Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar | PedidoEntregar>));
           uso = await this.usar(s, p.data);
           if (!uso) return;
           continue;
@@ -755,7 +806,7 @@ export class Agente {
     }
   }
 
-  private async operar(p: Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar>): Promise<Respuesta> {
+  private async operar(p: Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar | PedidoEntregar>): Promise<Respuesta> {
     this.revisar();
     switch (p.op) {
       case 'estado': {
@@ -764,14 +815,16 @@ export class Agente {
       }
       case 'lista':
         if (!this.entradas) return falla(MENSAJE_BLOQUEADA);
-        return ok(
-          this.entradas.map((e) => ({
+        return ok([
+          ...this.entradas.map((e) => ({
             alias: e.alias,
             tipo: e.tipo,
             destino: destino(e),
             vence: this.venceIso(e.alias),
           })),
-        );
+          // las de programa no llevan permiso: se entregan siempre, salvo en pausa
+          ...this.caja.lista().map((x) => ({ alias: x.alias, tipo: 'programa', destino: DESTINO_PROGRAMA, vence: null, pausada: x.pausada })),
+        ]);
       case 'registro':
         try {
           return ok(leerRegistro(this.r.registro, p.ultimos));
@@ -789,8 +842,18 @@ export class Agente {
         return this.enSerie(() => this.iniciar(p.frase));
       case 'desbloquear':
         return this.enSerie(() => this.desbloquear(p.frase!));
-      case 'agregar':
-        return this.enSerie(() => this.agregar(p.frase!, p.entrada as Entrada));
+      case 'agregar': {
+        const e = p.entrada;
+        if (e.tipo === 'programa') return this.enSerie(() => this.programaConFrase(p.frase!, 'agregar', e.alias, e.secreto));
+        return this.enSerie(() => this.agregar(p.frase!, e as Entrada));
+      }
+      case 'rotar':
+        return this.enSerie(() => this.programaConFrase(p.frase!, 'rotar', p.alias, p.secreto));
+      case 'reanudar':
+        return this.enSerie(() => this.programaConFrase(p.frase, 'reanudar', p.alias));
+      case 'pausar':
+        // sin frase: cerrar siempre es facil
+        return this.enSerie(() => this.aplicarPrograma('pausar', p.alias, undefined, false));
       case 'quitar':
         return this.enSerie(() => this.quitar(p.frase, p.alias));
       case 'permitir':
@@ -833,6 +896,10 @@ export class Agente {
       jornada: this.puerta.jornada(),
       secretosCortos: (this.entradas ?? []).filter((e) => secretosParaTachar(e).some((x) => x.length < 8)).map((e) => e.alias),
       creada: this.creada(),
+      // false: el archivo de la caja o su llave no se pudieron leer y ningun programa recibe su clave
+      programasDisponible: this.caja.disponible,
+      // cuantas hay (no cuales): `santo estado` recuerda que su valor si se entrega
+      programas: this.caja.lista().length,
     };
   }
 
@@ -930,6 +997,8 @@ export class Agente {
   // Agrega la entrada al contenido leido, guarda con DK y, si esta desbloqueada, la suma a memoria. Con `reemplazarWeb`
   // (lo aprobado lo decia) una credencial web del mismo alias que ningun sistema usa se reemplaza; se vuelve a mirar aqui.
   private async guardarNueva(dk: Uint8Array, c: Contenido, entrada: Entrada, reemplazarWeb = false): Promise<Respuesta> {
+    // un alias no se repite entre la boveda y la caja de programas
+    if (this.caja.obtener(entrada.alias)) return falla(yaExiste(entrada.alias));
     const i = c.entradas.findIndex((e) => e.alias === entrada.alias);
     if (i >= 0) {
       const libre = reemplazarWeb && entrada.tipo === 'web' && c.entradas[i]!.tipo === 'web' && !(c.sistemas ?? []).some((x) => x.alias === entrada.alias);
@@ -990,7 +1059,7 @@ export class Agente {
     try {
       const c = a.contenido;
       const i = c.entradas.findIndex((e) => e.alias === alias);
-      if (i < 0) return falla(noExiste(alias));
+      if (i < 0) return await this.quitarPrograma(alias);
       // un sistema de la puerta que la usa quedaria sin clave (y su prueba diaria fallaria sin decir por que)
       if ((c.sistemas ?? []).some((x) => x.alias === alias))
         return falla(`La credencial «${alias}» la usa un sistema de la puerta. Quita o cambia ese sistema en el panel primero.`);
@@ -1013,6 +1082,112 @@ export class Agente {
       }
     }
     return ok();
+  }
+
+  // ---- credenciales de programa (seccion 15) ----
+
+  /**
+   * `entregar`: el valor de una credencial de programa. No pide permiso ni persona (D3) y no mira la boveda: un alias
+   * que no existe y uno de otro tipo responden lo mismo. No cuenta como actividad de la boveda.
+   */
+  private entregar(alias: string): RespuestaEntrega {
+    const t = this.ahora();
+    const no = (error: Extract<RespuestaEntrega, { ok: false }>['error'], mensaje: string, anotar = true): RespuestaEntrega => {
+      if (anotar) this.anotarRechazoEntrega(alias, error, t);
+      return { ok: false, error, mensaje };
+    };
+    if (!this.caja.disponible) return no('no-disponible', CAJA_NO_ABRE);
+    const p = ALIAS_PROGRAMA.test(alias) ? this.caja.obtener(alias) : undefined;
+    if (!p) return no('no-existe', noExistePrograma(alias));
+    if (p.pausada) return no('pausada', `La credencial «${alias}» está pausada.`);
+    let c = this.entregas.get(alias);
+    if (!c || t - c.desde >= MIN || t < c.desde) {
+      c = { desde: t, n: 0, avisado: false };
+      this.entregas.set(alias, c);
+    }
+    if (c.n >= TOPE_ENTREGAS_MIN) {
+      // un solo rechazo anotado por alias y por minuto
+      const primero = !c.avisado;
+      c.avisado = true;
+      return no('demasiadas', `Demasiadas peticiones de «${alias}» en un minuto; espera y vuelve a intentar.`, primero);
+    }
+    c.n++;
+    // nunca el valor: solo que se entrego. El PID y el UID de quien pide no se anotan: Node no da SO_PEERCRED
+    this.anotarSeguro({ hora: new Date(t).toISOString(), alias, uso: 'entregar', destino: '-', codigo: null, origen: 'socket', resultado: 'ok' });
+    return { ok: true, valor: Buffer.from(p.valor).toString('base64') };
+  }
+
+  private anotarRechazoEntrega(alias: string, error: string, t: number): void {
+    if (t - this.rechazosEntrega.desde >= MIN || t < this.rechazosEntrega.desde) this.rechazosEntrega = { desde: t, n: 0 };
+    if (this.rechazosEntrega.n >= MAX_RECHAZOS_ENTREGA_MIN) return;
+    this.rechazosEntrega.n++;
+    // el alias lo escribe quien pide: uno con forma rara no llega al registro (ni a la terminal de quien lo lea)
+    const visible = zAlias.safeParse(alias).success ? alias : '?';
+    this.anotarSeguro({ hora: new Date(t).toISOString(), alias: visible, uso: 'entregar', destino: error, codigo: null, origen: 'socket', resultado: 'rechazado' });
+  }
+
+  // agregar, rotar o reanudar con la frase: la frase prueba que es la persona; la boveda no hace falta abierta
+  private async programaConFrase(frase: string, accion: 'agregar' | 'rotar' | 'reanudar', alias: string, secreto?: string): Promise<Respuesta> {
+    const a = await this.comprobarFrase(frase, accion);
+    if (typeof a === 'string') return falla(a);
+    a.dk.fill(0);
+    return this.aplicarPrograma(accion, alias, secreto, a.contenido.entradas.some((e) => e.alias === alias));
+  }
+
+  // El cambio en la caja de programas, ya decidido que se puede. Corre dentro de la serie. `enBoveda`: el alias ya
+  // lo usa una credencial de la boveda (solo importa al agregar).
+  private async aplicarPrograma(accion: AccionPrograma, alias: string, secreto: string | undefined, enBoveda: boolean): Promise<Respuesta> {
+    if (!this.caja.disponible) return falla(CAJA_NO_ABRE_PERSONA);
+    try {
+      let hecho: boolean;
+      if (accion === 'agregar') {
+        if (!ALIAS_PROGRAMA.test(alias) || secreto === undefined) return falla(PEDIDO_INVALIDO);
+        if (enBoveda || !(await this.caja.agregar(alias, cod.encode(secreto), this.ahora()))) return falla(yaExiste(alias));
+        hecho = true;
+      } else if (accion === 'rotar') {
+        if (secreto === undefined) return falla(PEDIDO_INVALIDO);
+        hecho = await this.caja.rotar(alias, cod.encode(secreto), this.ahora());
+      } else {
+        hecho = await this.caja.pausar(alias, accion === 'pausar');
+      }
+      if (!hecho) return falla(noExistePrograma(alias));
+    } catch {
+      return falla(CAJA_NO_GUARDA);
+    }
+    this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), alias, uso: accion, destino: 'programa', codigo: null, origen: '-', resultado: 'ok' });
+    return ok();
+  }
+
+  // quitar (la frase ya se comprobo) un alias que no esta en la boveda: si es de programa, sale de la caja
+  private async quitarPrograma(alias: string): Promise<Respuesta> {
+    try {
+      if (!this.caja.disponible || !(await this.caja.quitar(alias))) return falla(noExiste(alias));
+    } catch {
+      return falla(CAJA_NO_GUARDA);
+    }
+    this.entregas.delete(alias);
+    this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), alias, uso: 'quitar', destino: 'programa', codigo: null, origen: '-', resultado: 'ok' });
+    return ok();
+  }
+
+  // agregar o rotar sin frase: lo aprueba el telefono, con las mismas condiciones que agregar a la boveda (abierta
+  // y con un telefono). La solicitud es de tipo `agregar`: el telefono muestra el alias, el tipo «programa» y el destino.
+  private async programaConTelefono(d: DatosPrograma, senal: AbortSignal, avisar: () => void): Promise<Respuesta> {
+    this.revisar();
+    if (!this.entradas || !this.dk) return falla('La bóveda está bloqueada; para guardar sin frase tiene que estar abierta.', 'bloqueada');
+    if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
+    if (!this.caja.disponible) return falla(CAJA_NO_ABRE_PERSONA);
+    if (d.programa === 'agregar') {
+      if (this.entradas.some((e) => e.alias === d.alias) || this.caja.obtener(d.alias)) return falla(yaExiste(d.alias));
+    } else if (!this.caja.obtener(d.alias)) {
+      return falla(noExistePrograma(d.alias));
+    }
+    avisar();
+    // nunca el valor en el detalle (11.5)
+    const detalle = { alias: d.alias, tipo: 'programa', destino: d.programa === 'agregar' ? DESTINO_PROGRAMA : DESTINO_ROTAR };
+    const r = await this.aprob.pedir('agregar', detalle, quienPide('cli'), VIGENCIA_LOCAL_MS, senal, { alias: d.alias, datos: d, cancelarAlIrse: true });
+    if (r.ok) return ok();
+    return falla(this.mensajeTelefono(r, `Rechazaste guardar «${d.alias}» en el teléfono.`, 'Guárdala con la frase.', d.alias), r.motivo);
   }
 
   private async permitir(frase: string, alias: string, minutos: number | undefined): Promise<Respuesta> {
@@ -1469,6 +1644,16 @@ export class Agente {
         return true;
       }
       case 'agregar': {
+        const dp = v.datos as Partial<DatosPrograma> | undefined;
+        if (dp && typeof dp === 'object' && (dp.programa === 'agregar' || dp.programa === 'rotar')) {
+          const d = dp as DatosPrograma;
+          return this.enSerie(async () => {
+            this.revisar();
+            if (!this.entradas || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
+            const r = await this.aplicarPrograma(d.programa, d.alias, d.secreto, this.entradas.some((e) => e.alias === d.alias));
+            return r.ok ? true : r.mensaje;
+          });
+        }
         // lo aprobado manda: solo reemplaza si el detalle que vio el dueño lo decia
         const r = await this.agregarAprobado(v.datos as Entrada, generacion, v.detalle.reemplaza === true);
         return r.ok ? true : r.mensaje;
@@ -1656,7 +1841,9 @@ export class Agente {
         ? this.desbloquearConTelefono(ac.signal, avisar)
         : p.op === 'agregar'
           ? this.agregarConTelefono(p.entrada, ac.signal, avisar)
-          : this.generarConTelefono(p, ac.signal, avisar);
+          : p.op === 'programa'
+            ? this.programaConTelefono({ programa: p.programa, alias: p.alias, secreto: p.secreto }, ac.signal, avisar)
+            : this.generarConTelefono(p, ac.signal, avisar);
     void trabajo
       .catch(() => falla('No se pudo pedir la aprobación al teléfono.'))
       .then((r) => responder(s, r));
@@ -1682,6 +1869,7 @@ export class Agente {
     if (!this.entradas || !this.dk) return falla('La bóveda está bloqueada; para guardar sin frase tiene que estar abierta.', 'bloqueada');
     if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
     let reemplaza = false;
+    if (this.caja.obtener(entrada.alias)) return falla(yaExiste(entrada.alias));
     const previa = this.entradas.find((e) => e.alias === entrada.alias);
     if (previa) {
       if (!reemplazarWeb) return falla(`Ya existe una credencial con el alias «${entrada.alias}». Quítala primero con: santo quitar ${entrada.alias}`);
@@ -1730,7 +1918,7 @@ export class Agente {
     }
     const nuevo = p.nuevo ?? p.usuario;
     if (!zAlias.safeParse(nuevo).success) return falla(`«${nuevo}» no sirve como alias de la credencial nueva; indica otro con el segundo argumento.`);
-    if (this.entradas.some((e) => e.alias === nuevo)) {
+    if (this.entradas.some((e) => e.alias === nuevo) || this.caja.obtener(nuevo)) {
       return falla(`Ya existe una credencial con el alias «${nuevo}». Quítala primero con: santo quitar ${nuevo}`);
     }
     avisar();
@@ -1980,7 +2168,7 @@ export class Agente {
 }
 
 // Escribe el ultimo mensaje y cierra la escritura; espera a que salga.
-function responder(s: Socket, msg: Mensaje): Promise<void> {
+function responder(s: Socket, msg: Mensaje | RespuestaEntrega): Promise<void> {
   return new Promise<void>((res) => {
     if (s.destroyed || !s.writable) return res();
     s.once('close', () => res());
