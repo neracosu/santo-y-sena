@@ -157,6 +157,23 @@ class Sustituidor {
 export const TACHADO = '[oculto]';
 const LARGO_MINIMO_SECRETO = 16;
 
+/**
+ * Las formas en que el valor de una cookie puede aparecer en una respuesta: tal cual, codificado, y decodificado
+ * (lo que un sistema imprime al leerla: `$_COOKIE`, phpinfo), tambien con `+` como espacio. Las muy cortas no cuentan.
+ */
+export function formasDeSecreto(v: string): string[] {
+  const formas = new Set<string>([v, encodeURIComponent(v)]);
+  for (const crudo of [v, v.replace(/\+/g, ' ')]) {
+    try {
+      const d = decodeURIComponent(crudo);
+      if (d.length >= LARGO_MINIMO_SECRETO) formas.add(d);
+    } catch {
+      // un %XX mal formado: no hay forma decodificada
+    }
+  }
+  return [...formas];
+}
+
 // Quita del texto los valores de las cookies HttpOnly (literal y en forma encodeURIComponent) y, con la huella de
 // la sesion, cada forma de la clave del sistema y de la semilla TOTP, aunque lleguen partidos entre trozos: retiene a
 // lo sumo (largo del secreto mas largo - 1) caracteres. Ningun secreto cruza un salto de linea, asi que lo que esta
@@ -174,8 +191,7 @@ class Tachador {
     const formas = new Set<string>();
     for (const v of secretos) {
       if (v.length < LARGO_MINIMO_SECRETO) continue;
-      formas.add(v);
-      formas.add(encodeURIComponent(v));
+      for (const f of formasDeSecreto(v)) formas.add(f);
     }
     // en latin1 (un caracter por byte): un valor fuera de ASCII se busca por sus bytes UTF-8
     const lista = [...formas].map((f) => Buffer.from(f, 'utf8').toString('latin1')).sort((a, b) => b.length - a.length);

@@ -62,6 +62,8 @@ function valor(v: string): string {
   return `"${esc}"`;
 }
 
+const LOCALES_DUMP = new Set(['localhost', '127.0.0.1', '::1']);
+
 function contenidoFd3(e: Entrada & { tipo: 'mysql' }): string {
   const p = e.plantilla;
   validarPuerto(p);
@@ -69,6 +71,9 @@ function contenidoFd3(e: Entrada & { tipo: 'mysql' }): string {
   if (p.host !== undefined) {
     s += `host=${valor(p.host)}\n`;
     if (p.puerto !== undefined) s += `port=${p.puerto}\n`;
+    // remoto = cualquier host que no sea de esta maquina: TLS obligatorio y verificado, como en `mysql`. Van las dos
+    // formas (MariaDB y MySQL) con `loose-`: la que el cliente instalado no conoce se ignora en vez de fallar
+    if (!LOCALES_DUMP.has(p.host)) s += 'loose-ssl-verify-server-cert\nloose-ssl-mode=VERIFY_IDENTITY\n';
   } else if (p.socket !== undefined) {
     s += `socket=${valor(p.socket)}\n`;
     if (p.puerto !== undefined) s += `port=${p.puerto}\n`;

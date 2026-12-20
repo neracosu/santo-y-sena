@@ -152,6 +152,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# tope de memoria: una salida enorme que nadie lee no debe agotar la memoria del servidor
+MemoryMax=1G
 Type=simple
 User=santo
 Group=santo

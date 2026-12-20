@@ -392,6 +392,18 @@ describe('reescritor: tachado de las cookies HttpOnly', () => {
       expect(texto, tipo).toContain('a [oculto] b [oculto] c');
     }
   });
+  it('un valor de cookie con %XX tambien se tacha en su forma decodificada (lo que imprime phpinfo o $_COOKIE)', async () => {
+    const crudo = 'admin%7C1893456000%7CAbCdEfGhIjKlMnOp%3D';
+    const visto = decodeURIComponent(crudo);
+    const conMas = 'usuario+de+prueba%3Atoken0123456789';
+    for (const tipo of ['text/html', 'application/json']) {
+      const { texto } = await traducir(tipo, `a ${visto} b ${crudo} c ${decodeURIComponent(conMas.replace(/\+/g, ' '))} d`, { tachar: [crudo, conMas] });
+      expect(texto, tipo).toContain('a [oculto] b [oculto] c [oculto] d');
+    }
+    // un %XX mal formado no rompe nada
+    const { texto } = await traducir('text/html', 'x valor%ZZ-con-porcentaje-malo y', { tachar: ['valor%ZZ-con-porcentaje-malo'] });
+    expect(texto).toContain('x [oculto] y');
+  });
   it('partido entre trozos en cada posicion, tambien de un byte en un byte', async () => {
     const cuerpo = `<p>cookie: sesion=${SECRETO}; y ${encodeURIComponent(SECRETO)}</p>`;
     for (let i = 1; i < cuerpo.length; i++) {

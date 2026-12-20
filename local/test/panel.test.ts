@@ -366,6 +366,9 @@ describe('agregar-web', () => {
     expect(await A().aplicar('sistema', { accion: 'guardar', sistema: { ...sistema('usa'), alias: 'nuevaweb' } })).toBe(true);
     expect(await panel.pedir({ op: 'agregar-web', alias: 'nuevaweb', inicio: 'https://otra.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA }))
       .toMatchObject({ ok: false, mensaje: 'Ya existe una credencial «nuevaweb» que está en uso; ponle otro nombre al sistema.' });
+    // y con la frase tampoco se puede quitar mientras un sistema la use: el sistema quedaria sin clave
+    expect(await op({ op: 'quitar', frase: FRASE, alias: 'nuevaweb' })).toMatchObject({ ok: false, mensaje: expect.stringContaining('la usa un sistema de la puerta') });
+    expect(datos<Array<{ alias: string }>>(await op({ op: 'lista' })).some((e) => e.alias === 'nuevaweb')).toBe(true);
     expect(await panel.pedir({ op: 'agregar-web', alias: 'otra2', inicio: 'https://otra.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA, totp: '1234' })).toMatchObject({ ok: false });
     expect(await panel.pedir({ op: 'agregar-web', alias: 'otra3', inicio: 'http://sin-tls.ejemplo.test/', usuario: 'luis', clave: CLAVE_NUEVA })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
     expect(JSON.stringify(await panel.respuestas())).not.toContain(CLAVE_NUEVA);

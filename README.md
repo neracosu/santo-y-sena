@@ -274,10 +274,14 @@ esperabas una solicitud, recházala.
 | El **valor** de las claves: ni la IA ni un sitio comprometido de tu usuario pueden leer la bóveda ni la memoria del agente | El **uso** durante un permiso vigente: cualquier programa de tu usuario puede usar esa credencial mientras dure |
 | Que el relevo comprometido lea solicitudes, claves o fabrique aprobaciones | Que te roben la frase si tu usuario ya está comprometido (un `santo` falso en el `PATH`) |
 | Que una passkey restaurada en otro aparato abra la bóveda sin emparejar ese aparato | La cuenta de Google tomada **junto con** un teléfono emparejado |
-| Que una aprobación vieja se repita | Una app del teléfono alterada en el servidor que la sirve (se acota con CSP y un HASH publicado) |
+| Que una aprobación vieja se repita | Una app del teléfono alterada en el servidor que la sirve. **Hoy se sirve desde la carpeta web de tu propio usuario**, así que quien tome ese usuario puede cambiarla; la CSP y el HASH publicado **no lo impiden** (el HASH solo cubre `app.js` y `sw.js` y se compara a mano). Pendiente: servirla desde una configuración de Apache de root |
 
 La lista completa, sin rodeos, está en
 [Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan).
+
+El tachado de las claves en la salida es **contra descuidos** (una clave que aparece en un registro o en un error):
+quien controla el comando que se ejecuta puede esquivarlo (partir la clave, comprimirla, invertirla), y `--salida`
+lo apaga para el uso http. No cuentes con él frente a un atacante.
 
 ### Cómo está cuidado
 

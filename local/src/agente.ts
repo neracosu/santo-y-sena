@@ -991,6 +991,9 @@ export class Agente {
       const c = a.contenido;
       const i = c.entradas.findIndex((e) => e.alias === alias);
       if (i < 0) return falla(noExiste(alias));
+      // un sistema de la puerta que la usa quedaria sin clave (y su prueba diaria fallaria sin decir por que)
+      if ((c.sistemas ?? []).some((x) => x.alias === alias))
+        return falla(`La credencial «${alias}» la usa un sistema de la puerta. Quita o cambia ese sistema en el panel primero.`);
       c.entradas.splice(i, 1);
       try {
         await guardarConDk(this.r.boveda, a.dk, c);

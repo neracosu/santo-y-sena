@@ -34,6 +34,11 @@ Lo recorre `../e2e/test/equipo.test.ts` con el agente, el relevo, la app y la pu
 ## Qué puede y qué no puede sacar la persona (diseño 5.8)
 
 - **Nunca:** la contraseña ni la cookie de sesión real. Las tiene la puerta, no su navegador.
+  **Con una excepción de fondo:** quien dentro del sistema puede **ejecutar código o crear otra forma de entrar**
+  (instalar un plugin en WordPress, la Terminal o el administrador de archivos de cPanel, un token de API, una llave
+  SSH) puede capturar la clave en la siguiente entrada automática o dejarse un acceso que sobrevive al corte. Las
+  reglas piden permiso para las rutas conocidas, pero no hay lista que lo cierre: a una persona con ese nivel dentro
+  del sistema no la contiene la puerta. Dale un usuario del sistema con menos permisos.
 - **Sí, pero vale poco:** el pase de la puerta (dura minutos, va atado a su IP y se revoca al cortar) y los datos que
   el propio sistema deja en el navegador, como en el sitio real. Si el sistema solo acepta la IP de la puerta, esos
   datos sacados de ahí no sirven.
@@ -43,6 +48,15 @@ Lo recorre `../e2e/test/equipo.test.ts` con el agente, el relevo, la app y la pu
 
 El detalle está en cada sección de abajo; aquí, todos juntos:
 
+- **Revisión de código del 20/12/2026 (hallazgos abiertos, ninguno arreglado todavía):** una cookie con `Domain=`
+  viaja a cualquier host hermano del dominio que una página haga registrar (si la persona controla un subdominio
+  hermano, recibe la cookie real); un solo miembro puede ocupar los 16 MiB de cuerpos retenidos, o agotar los vales y
+  los pases, y dejar a los demás sin servicio; el puerto local de la puerta cree el `X-Forwarded-For` de cualquier
+  proceso del mismo servidor (otra cuenta se salta los límites por IP); los límites por IP cuentan cada dirección
+  IPv6 por separado; una respuesta larga (descarga, flujo de eventos) no se corta al vencer el pase; un WebSocket
+  activo sin otro tráfico pierde la sesión a los 15 minutos; el pulso y la receta HTTP no usan la salida configurada
+  (`PUERTA_PROPIAS`); los 64 hosts por sistema se agotan y no se liberan; la puerta añade `'self'` al `script-src`
+  de la CSP del sistema; un cuerpo con `Content-Type` binario no se inspecciona aunque lleve JSON.
 - **Inspección de cuerpos:** las reglas leen a lo sumo los primeros **256 KiB** de un cuerpo; lo que venga después
   no se mira (ver «Reglas dentro del sistema» para lo que se rechaza por eso).
 - **Tachado de la clave en las respuestas:** no cubre cuerpos binarios, mensajes de WebSocket, la clave escrita como
@@ -77,7 +91,8 @@ El detalle está en cada sección de abajo; aquí, todos juntos:
   Recalcularlo obligaría a acumular el recurso completo. Se conserva en los de orígenes que la puerta no
   sirve (por ejemplo, un CDN no permitido).
 - **Tachado:** en los cuerpos de texto se cambian por `[oculto]` los valores de las cookies `HttpOnly` del
-  frasco (de 16 o más caracteres; literal y en forma `encodeURIComponent`), aunque lleguen partidos entre
+  frasco (de 16 o más caracteres; literal, en forma `encodeURIComponent` y decodificado, que es como lo imprime
+  el sistema al leerlo), aunque lleguen partidos entre
   trozos, para que una página del sistema que repita la petición (un `phpinfo()`, una página de depuración)
   no muestre la sesión real. Lo mismo, durante toda la sesión, con cada forma de la clave del sistema y de la
   semilla TOTP (de 6 o más caracteres; ver «huella» más abajo), en los cuerpos de texto y en las cabeceras que

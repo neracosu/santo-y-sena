@@ -285,6 +285,8 @@ async function pintar(): Promise<void> {
       );
       break;
     case 'emparejado':
+      // con el permiso ya dado no hay boton que tocar: el buzon nuevo se suscribe solo
+      if ('Notification' in window && Notification.permission === 'granted') suscribir(false).catch(() => undefined);
       n = P.pantallaEmparejado({ avisos: avisosPosibles(), alAvisos: activarAvisos, alSeguir: () => ir({ v: 'inicio' }) });
       break;
     case 'inicio': {

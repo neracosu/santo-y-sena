@@ -109,6 +109,20 @@ describe('metodos, cuerpo y salida', () => {
     expect(vistos[0]!.metodo).toBe('POST');
     expect(vistos[0]!.cuerpo).toBe('{"a":1}');
   });
+  it('un corte mientras espera el cuerpo termina el uso (143) sin esperar la entrada', async () => {
+    const ac = new AbortController();
+    const out: Buffer[] = [];
+    const f: FlujoUso = {
+      entrada: (async function* () { await new Promise(() => undefined); yield new Uint8Array(0); })(),
+      salida: (b) => out.push(Buffer.from(b)),
+      error: () => undefined,
+      senal: ac.signal,
+    };
+    const fin = ejecutarHttp(ent(), ['POST', '/api/x', '--cuerpo', '-'], f, OPC);
+    setTimeout(() => ac.abort(), 30);
+    const c = await Promise.race([fin, new Promise<string>((r) => setTimeout(() => r('colgado'), 1500))]);
+    expect(c).toBe(143);
+  });
   it('sin --cuerpo - no se lee la entrada', async () => {
     await correr(ent(), ['POST', '/api/x'], [Buffer.from('no')]);
     expect(vistos[0]!.cuerpo).toBe('');

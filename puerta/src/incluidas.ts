@@ -48,6 +48,8 @@ export const INCLUIDAS: Record<'cpanel' | 'whm' | 'wordpress', Incluida> = {
       // la API REST (tambien por ?rest_route=) y las acciones de admin-ajax.php (?action= o en el formulario)
       'wp/v2/plugins', 'wp/v2/themes', 'wp/v2/settings', 'install-plugin', 'update-plugin', 'delete-plugin',
       'install-theme', 'delete-theme', 'edit-theme-plugin-file',
+      // subir o activar codigo, todas las opciones y el lote de la API (lleva otras rutas dentro del cuerpo)
+      'update.php', 'plugins.php', 'themes.php', 'options.php', 'upload-plugin', 'upload-theme', 'batch/v1',
     ],
     parametrosDeRuta: ['rest_route', 'action', 'page'],
     descargas: ['export.php', 'export-personal-data', 'wp-admin/export'],

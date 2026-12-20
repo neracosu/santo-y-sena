@@ -44,6 +44,11 @@ describe('haciaReal', () => {
     expect(r['user-agent']).toBe('UA-fijo/1');
   });
 
+  it('quita las cabeceras con que algunos sistemas cambian la ruta que atienden (las reglas vieron otra)', () => {
+    const r = haciaReal({ ...entrada, 'x-original-url': '/admin/clave', 'x-rewrite-url': '/admin/clave', 'x-original-uri': '/admin/clave' }, ctx);
+    for (const k of ['x-original-url', 'x-rewrite-url', 'x-original-uri']) expect(r).not.toHaveProperty(k);
+  });
+
   it('quita rastros del proxy y fija accept-encoding', () => {
     const r = haciaReal(entrada, ctx);
     for (const k of ['x-forwarded-for', 'x-forwarded-proto', 'forwarded', 'via', 'connection', 'x-real-ip', 'cf-connecting-ip', 'x-client-ip']) expect(r).not.toHaveProperty(k);

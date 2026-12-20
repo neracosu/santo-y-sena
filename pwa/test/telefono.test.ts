@@ -3,7 +3,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { p256 } from '@noble/curves/nist.js';
 import {
   azar, b64u, concatenar, deB64u, firmaNueva, firmar, hmacSha256, hpkeAbrir, hpkeNuevo, hpkeSellarAuth, type Bytes,
@@ -444,6 +444,27 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect((await tel.datosPublicos())?.idTel).toBe('nuevoIdTel1');
     expect(await almacen.leer('telAnterior')).toBeUndefined();
     expect((await dejarEn(viejo)).status).toBe(404);
+  });
+
+  it('si al volver a emparejar falla la creacion del buzon nuevo, el emparejamiento anterior sigue intacto', async () => {
+    const { tel } = await emparejados();
+    await tel.recibir(0);
+    expect(await tel.fase()).toBe('listo');
+    const otroAgente = await agenteNuevo();
+    const enlace = `#p=${b64u(azar(16))}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`;
+    const real = globalThis.fetch;
+    const espia = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) => {
+      if (init?.method === 'POST' && String(u).endsWith('/api/buzon')) return new Response('{"error":"x"}', { status: 429 });
+      return real(u as RequestInfo, init);
+    });
+    try {
+      await expect(tel.emparejar(leerEnlace(enlace), 'x')).rejects.toThrow();
+    } finally {
+      espia.mockRestore();
+    }
+    // sigue emparejado con el de antes y puede leer su buzon
+    expect(await tel.fase()).toBe('listo');
+    await tel.recibir(0);
   });
 
   it('si el emparejamiento nuevo no se confirma en 10 minutos, vuelve el anterior', async () => {

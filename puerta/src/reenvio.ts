@@ -19,7 +19,7 @@ import {
   alResponder, aprobarRuta, CABECERAS_DE_METODO, caminoConPuntos, decidirPeticion, paginaDeRuta, porRitmo, type Analisis, type Aprobaciones, type Clase,
   type Retenido, type Ritmo, type Veredicto,
 } from './reglas.js';
-import { codificacionConocida, reescritor, TACHADO, type Hallazgos } from './reescribir.js';
+import { codificacionConocida, formasDeSecreto, reescritor, TACHADO, type Hallazgos } from './reescribir.js';
 import { ErrorEntrada, pareceCaida, type Sesion, type Sesiones } from './sesiones.js';
 import { mapaDe } from './traducir.js';
 import type { Sistema } from './tipos.js';
@@ -880,7 +880,7 @@ function tacharCabeceras(cab: Record<string, string | string[]>, secretos: strin
   const uno = (v: string): string => {
     let t = sesion.huella.tachar(v, TACHADO);
     for (const x of largos) {
-      for (const f of [x, encodeURIComponent(x)]) t = t.split(f).join(TACHADO).split(Buffer.from(f, 'utf8').toString('latin1')).join(TACHADO);
+      for (const f of formasDeSecreto(x)) t = t.split(f).join(TACHADO).split(Buffer.from(f, 'utf8').toString('latin1')).join(TACHADO);
     }
     return t;
   };

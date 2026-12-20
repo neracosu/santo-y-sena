@@ -21,6 +21,8 @@ export function haciaReal(
   for (const [k, v] of Object.entries(cab)) {
     if (v === undefined) continue;
     if (esHop(k) || k === 'forwarded' || k === 'via' || k === 'x-real-ip' || k === 'cf-connecting-ip' || k === 'x-client-ip' || k.startsWith('x-forwarded-')) continue;
+    // con estas algunos sistemas atienden otra ruta que la de la peticion: las reglas decidieron con la de la peticion
+    if (k === 'x-original-url' || k === 'x-rewrite-url' || k === 'x-original-uri') continue;
     if (k === 'host' || k === 'cookie' || k === 'user-agent' || k === 'origin' || k === 'referer' || k === 'accept-encoding') continue;
     sal[k] = v;
   }

@@ -118,10 +118,27 @@ export function autenticar(e: Entrada & { tipo: 'http' }, u: URL, extra: [string
   return { url, cab };
 }
 
-async function leerEntrada(f: FlujoUso): Promise<Buffer> {
+// Lee el cuerpo de la entrada. Un corte (bloquear, revocar, quien pidio se fue) no espera a que la entrada termine:
+// devuelve null y el uso acaba; si no, el uso quedaria «en curso» con el secreto en memoria.
+async function leerEntrada(f: FlujoUso): Promise<Buffer | null> {
   const trozos: Buffer[] = [];
-  for await (const b of f.entrada) trozos.push(Buffer.from(b));
-  return Buffer.concat(trozos);
+  const leer = (async (): Promise<Buffer> => {
+    for await (const b of f.entrada) trozos.push(Buffer.from(b));
+    return Buffer.concat(trozos);
+  })();
+  leer.catch(() => undefined);
+  if (f.senal.aborted) return null;
+  let soltar = (): void => undefined;
+  const corte = new Promise<null>((res) => {
+    const h = (): void => res(null);
+    f.senal.addEventListener('abort', h, { once: true });
+    soltar = () => f.senal.removeEventListener('abort', h);
+  });
+  try {
+    return await Promise.race([leer, corte]);
+  } finally {
+    soltar();
+  }
 }
 
 export async function ejecutarHttp(e: Entrada, args: string[], flujo: FlujoUso, o: Opciones = {}): Promise<number> {
@@ -143,6 +160,7 @@ export async function ejecutarHttp(e: Entrada, args: string[], flujo: FlujoUso, 
 
   try {
     const cuerpo = pedido.cuerpo ? await leerEntrada(flujo) : undefined;
+    if (cuerpo === null) return 143;
     let metodo = pedido.metodo;
     let enviar = cuerpo;
     let resp: Response;

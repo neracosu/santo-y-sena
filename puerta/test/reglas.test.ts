@@ -93,6 +93,19 @@ describe('antesDeReenviar', () => {
     expect(antesDeReenviar(s, 'p', 'OPTIONS', '/password', ritmoLibre())).toEqual({ que: 'pasa' });
     expect(antesDeReenviar(s, 'p', 'OPTIONS', '/x?pwd=1', ritmoLibre())).toMatchObject({ que: 'bloquea', regla: 'clave' });
   });
+  it('wordpress: subir o activar un plugin o un tema, las opciones y el lote de la API piden permiso', () => {
+    const wp = sis({ plantilla: 'wordpress' });
+    for (const [metodo, r] of [
+      ['POST', '/wp-admin/update.php?action=upload-plugin'], ['POST', '/wp-admin/update.php?action=upload-theme'],
+      ['GET', '/wp-admin/plugins.php?action=activate&plugin=x%2Fx.php'], ['GET', '/wp-admin/themes.php?action=activate&stylesheet=x'],
+      ['POST', '/wp-admin/options.php'], ['POST', '/wp-json/batch/v1'], ['POST', '/?rest_route=/batch/v1'],
+    ] as const) {
+      expect(antesDeReenviar(wp, 'p', metodo, r, ritmoLibre()), r).toMatchObject({ que: 'pide' });
+    }
+    // lo corriente sigue pasando
+    expect(antesDeReenviar(wp, 'p', 'GET', '/wp-admin/edit.php', ritmoLibre())).toMatchObject({ que: 'pasa' });
+  });
+
   it('un segmento de punto (., .., .;x, ..;x, %2e) se rechaza: 400 con la regla ruta (Ruling 47)', () => {
     const wp = sis({ plantilla: 'wordpress' });
     for (const r of [

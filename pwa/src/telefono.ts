@@ -236,8 +236,6 @@ export class Telefono {
     const pk = await crearPasskey(this.d.credenciales, { userId: azar(16), nombre, challenge: azar(32) });
     const llavePrf = await llavePrfDe(pk.prf);
     pk.prf.fill(0);
-    // lo de un emparejamiento anterior se aparta (no se borra) solo si la passkey nueva salio bien
-    await this.apartarAnterior();
 
     const lecturaP256 = await p256Nueva();
     const pkLecturaP256 = await publicaP256(lecturaP256.publicKey);
@@ -275,8 +273,12 @@ export class Telefono {
     const mac = macEmparejar(e.secreto, transcripcion);
     const codigo = codigoEmparejar(e.secreto, transcripcion);
 
-    const relevo = this.relevo(datos);
+    const relevo = this.clienteDe(datos);
     await relevo.crear(pkLecturaP256);
+    // lo de un emparejamiento anterior se aparta (no se borra) solo con la passkey y el buzon nuevos ya creados:
+    // si algo fallo antes (la red, un tope del relevo), el anterior sigue intacto
+    await this.apartarAnterior();
+    this.cliente = relevo;
     this.registrado = true;
     await this.d.almacen.guardar('tel', datos);
     this.prfEmparejo = { llave: llavePrf, hasta: this.reloj() + VIDA_EMPAREJO_MS };

@@ -72,6 +72,19 @@ describe('mysqldump (binario con la clave por fd 3)', () => {
     expect(JSON.stringify(r.argv)).not.toContain(CLAVE);
     expect(r.fd3).toBe(`[client]\nuser="lector"\npassword="${CLAVE}"\nhost="localhost"\nport=3306\n[mysql]\nlocal-infile=0\n`);
   });
+  it('hacia un servidor que no es de esta maquina exige TLS verificado (MariaDB y MySQL); en local no', async () => {
+    const { f, out } = flujo();
+    expect(await ejecutarMysql(ent({ ...PD, host: 'db.ejemplo.test' }), ['tienda'], f, { binario: FALSO, dump: true })).toBe(0);
+    const fd3 = JSON.parse(out()).fd3 as string;
+    expect(fd3).toContain('host="db.ejemplo.test"\n');
+    expect(fd3).toContain('loose-ssl-verify-server-cert\n');
+    expect(fd3).toContain('loose-ssl-mode=VERIFY_IDENTITY\n');
+    // las dos van en [client], antes de [mysql]
+    expect(fd3.indexOf('loose-ssl-mode')).toBeLessThan(fd3.indexOf('[mysql]'));
+    const l = flujo();
+    expect(await ejecutarMysql(ent({ ...PD, host: '127.0.0.1' }), ['tienda'], l.f, { binario: FALSO, dump: true })).toBe(0);
+    expect(JSON.parse(l.out()).fd3).not.toContain('ssl');
+  });
   it('usa socket cuando hay socket', async () => {
     const { f, out } = flujo();
     await ejecutarMysql(ent({ socket: '/var/lib/mysql/mysql.sock', usuario: 'u', bases: ['t'], permiteDump: true }), ['t'], f, { binario: FALSO, dump: true });
