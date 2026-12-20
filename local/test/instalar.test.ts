@@ -127,6 +127,15 @@ describe('archivos fijos de instalar.sh', () => {
     expect(p.slice(comparar, p.indexOf('\n', comparar))).toContain('|| falla');
   });
 
+  it('la pagina de quien recibe un enlace (recibir.html y recibir.js) es parte de lo que se prepara y se instala', () => {
+    const p = leer('preparar.sh');
+    expect(p).toContain('for f in index.html app.js sw.js recibir.html recibir.js; do');
+    const i = leer('instalar.sh');
+    // en la carpeta de preparacion y en la copia que queda instalada
+    expect(i).toContain('-f:pwa/dist/sw.js -f:pwa/dist/recibir.html -f:pwa/dist/recibir.js; do');
+    expect(i).toContain('pwa/dist/sw.js pwa/dist/recibir.html pwa/dist/recibir.js; do');
+  });
+
   it('el heredoc LANZADOR es identico byte a byte a lanzador-santo.sh', () => {
     expect(heredoc(leer('instalar.sh'), 'LANZADOR')).toBe(leer('lanzador-santo.sh'));
   });

@@ -26,10 +26,11 @@
 9. [Seguridad: qué protege y qué no](#seguridad-qué-protege-y-qué-no)
 10. [Hoja de ruta](#hoja-de-ruta)
 11. [La puerta](#la-puerta)
-12. [Desarrollo](#desarrollo)
-13. [Instalación](#instalación)
-14. [Documentos](#documentos)
-15. [Licencia](#licencia)
+12. [Enlaces (fase 2)](#enlaces-fase-2)
+13. [Desarrollo](#desarrollo)
+14. [Instalación](#instalación)
+15. [Documentos](#documentos)
+16. [Licencia](#licencia)
 
 ---
 
@@ -175,8 +176,8 @@ santo-y-sena/
 | [`nucleo/`](nucleo) | Primitivas (HPKE, X25519, ChaCha20-Poly1305, P-256), el protocolo de apertura aprobada y la verificación de WebAuthn | Dentro de las demás piezas | `@santo-y-sena/nucleo` |
 | [`protocolo/`](protocolo) | [`ESPECIFICACION.md`](protocolo/ESPECIFICACION.md), `vectores-v1.json` y los modelos de [ProVerif](protocolo/proverif/LEEME.md) | No corre: es la referencia | — |
 | [`local/`](local) | Agente (servicio `santo-agente`), bóveda, CLI `santo`, usos (SSH, MySQL, HTTP) y servidor MCP | En el servidor, con el usuario `santo` | `@santo-y-sena/local` |
-| [`relevo/`](relevo) | Buzones de mensajes opacos, Web Push y servidor de la PWA (servicio `santo-relevo`, `127.0.0.1:3050`) | Detrás de Apache, en `app.santoysena.app/api/` | `@santo-y-sena/relevo` |
-| [`pwa/`](pwa) | Emparejar, ver solicitudes, aprobar con la huella, revocar y bloquear | En el teléfono, desde `app.santoysena.app/app/` | `@santo-y-sena/pwa` |
+| [`relevo/`](relevo) | Buzones de mensajes opacos, Web Push, servidor de la PWA y servidor de los enlaces de la fase 2 (servicio `santo-relevo`, `127.0.0.1:3050`) | Detrás de Apache, en `app.santoysena.app/api/` | `@santo-y-sena/relevo` |
+| [`pwa/`](pwa) | Emparejar, ver solicitudes, aprobar con la huella, revocar y bloquear; enviar una clave por un enlace y la página de quien la recibe | En el teléfono, desde `app.santoysena.app/app/` | `@santo-y-sena/pwa` |
 | [`puerta/`](puerta) | Proxy inverso con subdominios opacos, entrada con Chromium, reglas, portal con QR y la API de la app del miembro (servicio `santo-puerta`, `127.0.0.1:3060`; sin instalar) | Detrás de Apache, en el dominio de la puerta | `@santo-y-sena/puerta` |
 | [`e2e/`](e2e) | Agente, relevo, PWA y puerta reales, con un Chromium que hace de teléfonos y de computadora | Solo en desarrollo | `@santo-y-sena/e2e` |
 
@@ -274,7 +275,7 @@ esperabas una solicitud, recházala.
 | El **valor** de las claves: ni la IA ni un sitio comprometido de tu usuario pueden leer la bóveda ni la memoria del agente | El **uso** durante un permiso vigente: cualquier programa de tu usuario puede usar esa credencial mientras dure |
 | Que el relevo comprometido lea solicitudes, claves o fabrique aprobaciones | Que te roben la frase si tu usuario ya está comprometido (un `santo` falso en el `PATH`) |
 | Que una passkey restaurada en otro aparato abra la bóveda sin emparejar ese aparato | La cuenta de Google tomada **junto con** un teléfono emparejado |
-| Que una aprobación vieja se repita | Una app del teléfono alterada por quien tome **root** o el servicio del relevo. La app vive en su propio origen (`app.santoysena.app`), que Apache publica con una configuración de root: tu usuario normal (un sitio comprometido, la IA) no puede cambiarla ni poner otra página en ese origen. El HASH publicado solo cubre `app.js` y `sw.js` y se compara a mano |
+| Que una aprobación vieja se repita | Una app del teléfono alterada por quien tome **root** o el servicio del relevo. La app vive en su propio origen (`app.santoysena.app`), que Apache publica con una configuración de root: tu usuario normal (un sitio comprometido, la IA) no puede cambiarla ni poner otra página en ese origen. El HASH publicado solo cubre `app.js`, `sw.js` y `recibir.js` y se compara a mano |
 
 La lista completa, sin rodeos, está en
 [Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan).
@@ -306,7 +307,7 @@ flowchart LR
     F0["Fase 0<br/>Protocolo"]:::hecho --> F1a["Fase 1a<br/>Programa local"]:::hecho
     F1a --> F1b["Fase 1b<br/>Teléfono aprobador"]:::hecho
     F1b --> P["La puerta<br/>entrar sin conocer la clave"]:::curso
-    P --> F2["Fase 2<br/>Enlaces persona a persona"]:::pend
+    P --> F2["Fase 2<br/>Enlaces persona a persona"]:::curso
     F2 --> F3["Fase 3<br/>Equipos y plan de pago"]:::pend
     F3 --> F4["Fase 4<br/>Librería para código"]:::pend
     classDef hecho fill:#1f7a3a,color:#fff,stroke:#145226
@@ -320,7 +321,7 @@ flowchart LR
 | **1a · Programa local** | Agente, bóveda, CLI `santo` y servidor MCP (nivel *Blindado*) | ✅ Instalada |
 | **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Falta probarla en los teléfonos reales |
 | **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas, revisadas y probadas de punta a punta. Faltan dos arreglos, instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
-| **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | ⏳ Pendiente |
+| **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Primera entrega (texto) construida y probada de punta a punta: servidor, app de quien envía y página de quien recibe. Sin instalar. Faltan los archivos adjuntos y lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
 | **3 · Equipos y pago** | Varias personas, aprobadores de respaldo, plan de pago | ⏳ Pendiente |
 | **4 · Librería** | Usar Santo y Seña desde el código de una aplicación | ⏳ Pendiente |
 
@@ -394,6 +395,48 @@ bancos, que bloquean los navegadores automatizados o atan la sesión al equipo.
 
 ---
 
+## Enlaces (fase 2)
+
+**Qué es.** Pasarle una clave a otra persona con un enlace que solo se abre cuando quien la envía lo aprueba. Es el
+protocolo «apertura aprobada» de [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md) (§1 a §10) con su
+transporte (§14). El secreto se cifra en el aparato de quien envía; el servidor guarda solo el cifrado, y para
+abrirlo hacen falta dos mitades de la llave: una va en el enlace y la otra la entrega el aparato de quien envía,
+cifrada para el navegador que aprobó.
+
+**Estado.** Construido y probado de punta a punta (texto de hasta 64 KiB). **No está instalado.** Los archivos
+adjuntos y el resto de la segunda entrega no están hechos.
+
+**Cómo se usa.**
+
+1. Quien envía abre la app (`/app/`) y toca **«Enviar una clave»**. No hace falta tener la caja ni un teléfono
+   emparejado: la app crea una identidad en ese navegador la primera vez. Escribe la clave, una nota para sí (se
+   queda en su teléfono) y cuánto dura el enlace (24 horas, 3 días o 7 días).
+2. La app muestra el enlace **una sola vez** (no lo guarda) para compartirlo o copiarlo.
+3. Quien recibe abre el enlace (`/i/<id>#…`). Su página comprueba que el servidor le sirve lo de quien creó el
+   enlace y le muestra un **código de 4 dígitos**.
+4. Quien recibe **llama** a quien envía y le dicta el código. Quien envía lo teclea en «Mis enlaces» y aprueba. El
+   código prueba qué aparato abrió el enlace: por eso se pide por llamada y no por el mismo chat del enlace.
+5. La clave aparece en la página de quien recibe y el servidor borra el cifrado. Con cinco intentos fallidos el
+   enlace se destruye; quien envía puede cancelarlo cuando quiera.
+
+Si alguien más intenta abrir el enlace mientras hay una solicitud esperando, la app avisa («puede que el enlace se
+haya filtrado») y deja descartar la solicitud o cancelar el enlace.
+
+**Qué no cubre.** Lo de la §9 de la especificación (quien recibe puede copiar la clave; un aparato tomado; los
+metadatos que ve el servidor; una llamada en la que suplantan la voz; la disponibilidad; el largo del secreto; un
+enlace reemplazado entero antes de llegar), y además:
+
+- **El código de la página de quien recibe lo sirve el servidor.** Un servidor malicioso (o quien tome root) puede
+  servir otra página que robe la mitad de la llave que va en el enlace o la clave ya abierta. `pwa/HASH` publica el
+  hash de `recibir.js` para compararlo a mano, pero el navegador no lo comprueba solo.
+- **El navegador que ve quien envía lo dice el servidor** («Chrome en Android»): es una pista, no un hecho.
+- **El servidor puede calcular el código de 4 dígitos.** La seguridad no depende de que sea secreto, sino de que
+  quien envía lo reciba por la llamada, de la voz de quien espera la clave.
+- **Los enlaces viven en el navegador de quien envía.** Si borra los datos de ese navegador, pierde los enlaces
+  pendientes (nadie más puede aprobarlos).
+
+---
+
 ## Desarrollo
 
 ### Requisitos
@@ -422,9 +465,9 @@ cd pwa && node construir.mjs          # la prueba usa pwa/dist tal cual
 cd ../e2e && npm ci && npx vitest run
 ```
 
-Tres pruebas: el teléfono del dueño (emparejar, desbloquear y aprobar un permiso), la puerta con un navegador real
-y el equipo entrando por la puerta de punta a punta (`npm run test:equipo`; necesita también
-`cd puerta && node calce/construir.mjs`). Detalle en [`e2e/LEEME.md`](e2e/LEEME.md).
+Cuatro pruebas: el teléfono del dueño (emparejar, desbloquear y aprobar un permiso), la puerta con un navegador real,
+el equipo entrando por la puerta de punta a punta (`npm run test:equipo`; necesita también
+`cd puerta && node calce/construir.mjs`) y los enlaces persona a persona con dos navegadores (`npm run test:enlaces`). Detalle en [`e2e/LEEME.md`](e2e/LEEME.md).
 
 ### El modelo formal
 
@@ -439,7 +482,8 @@ protocolo/proverif/verificar.sh       # imprime OK o FALLA por archivo
 - **Un build a la vez** en el servidor.
 - **La especificación manda:** si cambia algo criptográfico, primero cambia `protocolo/ESPECIFICACION.md`, sus
   vectores y su modelo.
-- **`pwa/HASH`** es el hash publicado del build de la app del teléfono. Si cambia la PWA, cambia el HASH.
+- **`pwa/HASH`** tiene los hashes publicados del build de la app del teléfono (`app.js`, `sw.js`) y de la página de
+  quien recibe un enlace (`recibir.js`). Si cambia la PWA, cambia el HASH.
 - Los diseños y planes de construcción de cada fase son documentos internos y no están en este repositorio; lo
   que el programa cumple está en `protocolo/ESPECIFICACION.md` y en los LEEME.
 

@@ -455,7 +455,7 @@ DUENO="$(stat -c %U -- "$STAGING")"
 [ "$DUENO" != root ] || falla "la carpeta de preparación es de root; debe armarla $USUARIO_IA con preparar.sh."
 [ "$DUENO" = "$USUARIO_IA" ] || falla "la carpeta de preparación es de $DUENO; se espera $USUARIO_IA."
 # lo lee el dueno, no root: la marca de preparar.sh y las dependencias ya instaladas
-for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs -d:relevo/node_modules -f:relevo/dist/servidor.js -f:relevo/dist/push.js -f:relevo/bin/relevo.mjs -f:pwa/dist/index.html -f:pwa/dist/app.js -f:pwa/dist/sw.js; do
+for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs -d:relevo/node_modules -f:relevo/dist/servidor.js -f:relevo/dist/push.js -f:relevo/bin/relevo.mjs -f:pwa/dist/index.html -f:pwa/dist/app.js -f:pwa/dist/sw.js -f:pwa/dist/recibir.html -f:pwa/dist/recibir.js; do
   runuser -u "$DUENO" -- test "${f%%:*}" "$STAGING/${f#*:}" ||
     falla "falta $STAGING/${f#*:}: no es una carpeta de preparación completa (corre de nuevo preparar.sh)."
 done
@@ -620,7 +620,7 @@ find "$NUEVO" -type f -exec chmod 644 {} +
 find "$NUEVO" -type f -path "$NUEVO/local/bin/santo.mjs" -exec chmod 755 {} +
 # 4) lo minimo para que arranque, como archivos regulares
 for f in local/bin/santo.mjs local/dist/cli.js local/package.json nucleo/dist/primitivas.js nucleo/package.json \
-  relevo/bin/relevo.mjs relevo/dist/servidor.js relevo/dist/push.js relevo/package.json pwa/dist/index.html pwa/dist/app.js pwa/dist/sw.js; do
+  relevo/bin/relevo.mjs relevo/dist/servidor.js relevo/dist/push.js relevo/package.json pwa/dist/index.html pwa/dist/app.js pwa/dist/sw.js pwa/dist/recibir.html pwa/dist/recibir.js; do
   [ -f "$NUEVO/$f" ] && [ ! -L "$NUEVO/$f" ] || falla "falta $f en la copia (corre de nuevo preparar.sh)."
 done
 [ "$(realpath -m -- "$NUEVO/local/node_modules/@santo-y-sena/nucleo")" = "$NUEVO/nucleo" ] ||

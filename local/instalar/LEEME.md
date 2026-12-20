@@ -158,7 +158,8 @@ aplica `micuenta`) ya no lleva proxy: solo manda los enlaces viejos de `/app/` a
 
 ### Comprobar que la PWA servida es la publicada
 
-`pwa/HASH` (en el repositorio) tiene el SHA-256 de `app.js` y `sw.js` tal como los construye el commit.
+`pwa/HASH` (en el repositorio) tiene el SHA-256 de `app.js`, `sw.js` y `recibir.js` (la página de quien recibe un
+enlace) tal como los construye el commit.
 `preparar.sh` se detiene si al construir la PWA ese archivo cambia: lo que se instala es lo publicado. Para
 comparar con lo que sirve app.santoysena.app (desde cualquier máquina, por ejemplo después de instalar o si algo
 te parece raro):
@@ -166,7 +167,8 @@ te parece raro):
 ```bash
 curl -fsS https://app.santoysena.app/app/app.js | sha256sum
 curl -fsS https://app.santoysena.app/app/sw.js | sha256sum
-cat pwa/HASH                     # en el commit que instalaste: los dos números deben coincidir
+curl -fsS https://app.santoysena.app/app/recibir.js | sha256sum
+cat pwa/HASH                     # en el commit que instalaste: los tres números deben coincidir
 ```
 
 Si no coinciden, no apruebes nada en el teléfono hasta saber por qué (ver
@@ -327,7 +329,7 @@ Con el teléfono aprobador (fase 1b):
   relevo: al aprobar algo legítimo podría quedarse con la llave del teléfono y abrir la bóveda. El HASH publicado
   permite compararla con lo servido, a mano (ver
   [Comprobar que la PWA servida es la publicada](#comprobar-que-la-pwa-servida-es-la-publicada)); hoy cubre
-  `app.js` y `sw.js`, no el HTML ni el CSS. Lo cierra una app instalada (fase 2).
+  `app.js`, `sw.js` y `recibir.js`, no el HTML ni el CSS. Lo cierra una app instalada (fase 2).
 - **La passkey se sincroniza con tu cuenta de Google.** Proteger esa cuenta es parte de proteger la bóveda:
   usa la verificación en dos pasos. La passkey sola, en otro aparato, no abre la bóveda (las llaves del
   teléfono no salen de él), pero la cuenta de Google tomada junto con un teléfono emparejado sí.

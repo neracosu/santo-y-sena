@@ -160,3 +160,40 @@ Tarda de 60 a 150 s según la carga del servidor (el límite que la prueba se po
   permiso de hoy», el 403 del cambio de clave y el 404 del `favicon.ico` que Chromium pide solo y el panel no tiene.
 - **Ruido conocido:** Node avisa `MaxListenersExceededWarning` (11 oyentes de `close` en una respuesta) desde el
   `pipeline` de `puerta/src/reenvio.ts`: son los oyentes fijos de una respuesta reescrita, no crecen con el uso.
+
+# Enlaces persona a persona (fase 2)
+
+`test/enlaces.test.ts` recorre los enlaces con las piezas reales: el **relevo** (`relevo/src`) con los enlaces
+encendidos (opción `enlaces`, un archivo en un directorio temporal) sirve la **PWA construida** (`pwa/dist`: la app
+y la página `recibir.html` con `recibir.js`) y un solo Chromium hace de las dos personas en contextos separados:
+quien envía (la app, `https://app.santoysena.app/app/`, sin emparejar nada) y quien recibe (un contexto nuevo por
+cada apertura, en `https://app.santoysena.app/i/<id>#…`).
+
+```
+cd pwa && node construir.mjs          # la prueba usa pwa/dist tal cual
+cd ../e2e && npm ci && npm run test:enlaces
+```
+
+Tarda de 40 a 70 s. Usa el certificado de `test/tls-global.ts` y el terminador TLS de `test/comun.ts`, como
+`equipo.test.ts`. No hay agente ni autenticador virtual: los enlaces no usan passkey.
+
+## Qué recorre
+
+1. Sin emparejar nada, la portada ofrece «Enviar una clave» y sigue explicando cómo emparejar.
+2. **Recorrido feliz:** quien envía crea el enlace (la prueba lo lee de la pantalla «Enlace creado»); quien recibe
+   lo abre y ve el código; quien envía ve «Navegador (según el servidor)» y la advertencia de la llamada, teclea el
+   código y aprueba; quien recibe ve el secreto (dos líneas, con acentos) y «Ya se borró del servidor». El archivo
+   del relevo queda con `c` y `nonce` en `null` y `GET /api/enlaces/<id>` da 404. El fragmento salió de la barra,
+   no aparece en ninguna petición de quien recibe (URL, cuerpo ni cabeceras) y su página no guardó nada
+   (`localStorage`, `sessionStorage`, cookies, IndexedDB, service worker).
+3. **Código equivocado:** cuenta un fallo en la app («Quedan 4 intentos») y en el relevo; quien recibe ve «La
+   aprobación no fue concedida», toca «Intentar de nuevo», sale otro código y esta vez abre.
+4. **Enlace filtrado:** con una solicitud esperando, un segundo navegador ve «ya se está abriendo en otro lugar»;
+   quien envía ve el aviso de posible filtración, descarta la solicitud (sin contar fallo) y después cancela el
+   enlace: el relevo lo borra entero y el segundo navegador ve «ya no está disponible».
+5. **Enlace incompleto o con otra huella:** la página no muestra código, y con el enlace incompleto no pide nada.
+6. Sin errores de página ni violaciones de CSP en ningún contexto. Los únicos errores de consola admitidos son los
+   que Chromium anota por el 409 y el 404 que el escenario del enlace filtrado provoca a propósito.
+
+Los avisos push no se prueban aquí (los cubren `relevo/test/enlaces.test.ts` y `pwa/test/enlaces.test.ts`): la app
+ve las solicitudes con su espera larga mientras está a la vista.

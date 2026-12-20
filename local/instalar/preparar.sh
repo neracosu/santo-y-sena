@@ -64,7 +64,7 @@ echo "== 3/8 Compilar relevo"
 
 echo "== 4/8 Construir la PWA"
 (cd "$RAIZ/pwa" && npm run --silent construir)
-for f in index.html app.js sw.js; do
+for f in index.html app.js sw.js recibir.html recibir.js; do
   [ -f "$RAIZ/pwa/dist/$f" ] || falla "la PWA no dejó dist/$f"
 done
 # el build tiene que dar el HASH publicado en el repo: si no, lo que se serviria no es lo que se puede comparar
