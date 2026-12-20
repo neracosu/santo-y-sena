@@ -1480,8 +1480,8 @@ Reglas:
   con `ok:true` y un `valor` que no sea base64 estándar, y PUEDE tratar igual una clave de `error` que no
   conozca. NO DEBE copiar a sus mensajes de error nada de lo recibido.
 - Quien pide DEBE leer la respuesta en seguida. El agente espera como mucho 5 s a que el cliente reciba su
-  respuesta final (la de esta operación y la de cualquier otra del socket); pasado ese plazo corta la conexión y
-  descarta lo que faltaba por mandar. El tamaño máximo del valor sigue siendo el de §15.1.
+  respuesta (la de esta operación y la de las demás de un pedido y una respuesta; no el final de un `usar`);
+  pasado ese plazo corta la conexión y descarta lo que faltaba por mandar. El tamaño máximo del valor sigue siendo el de §15.1.
 
 ### 15.4 Cambios: quién los aprueba
 

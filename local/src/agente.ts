@@ -101,7 +101,7 @@ const TOPE_DESTINO = 512;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
 const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MAX_MS = 30_000;
-/** lo que el agente espera a que un cliente reciba su respuesta final antes de cortarle la conexion */
+/** lo que el agente espera a que un cliente reciba la respuesta de una operacion de un solo pedido antes de cortarle la conexion */
 export const PLAZO_RESPUESTA_MS = 5000;
 // rechazos de `entregar` que se anotan por minuto: quien insiste no llena el registro
 const MAX_RECHAZOS_ENTREGA_MIN = 60;
@@ -763,14 +763,14 @@ export class Agente {
           const p = zPedido.safeParse(m);
           if (!p.success) {
             if ((m as { t?: unknown } | null)?.t === 'codigo') this.anotarCodigoAjeno();
-            return await responder(s, falla(PEDIDO_INVALIDO));
+            return await responder(s, falla(PEDIDO_INVALIDO), true);
           }
           if (p.data.op === 'emparejar') {
             ses = await this.empezarEmparejar(s, p.data);
             if (!ses) return;
             continue;
           }
-          if (p.data.op === 'entregar') return await responder(s, this.entregar(p.data.alias));
+          if (p.data.op === 'entregar') return await responder(s, this.entregar(p.data.alias), true);
           // agregar o rotar una credencial de programa sin frase: lo aprueba el telefono
           if ((p.data.op === 'rotar' || (p.data.op === 'agregar' && p.data.entrada.tipo === 'programa')) && p.data.frase === undefined) {
             const d: DatosPrograma =
@@ -791,7 +791,7 @@ export class Agente {
             conTelefono = true;
             continue;
           }
-          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data as Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar | PedidoEntregar>));
+          if (p.data.op !== 'usar') return await responder(s, await this.operar(p.data as Exclude<PedidoValido, PedidoUsar | PedidoEmparejar | PedidoGenerar | PedidoEntregar>), true);
           uso = await this.usar(s, p.data);
           if (!uso) return;
           continue;
@@ -805,7 +805,7 @@ export class Agente {
         }
       }
     } catch (e) {
-      if (e instanceof SyntaxError) await responder(s, falla(PEDIDO_INVALIDO));
+      if (e instanceof SyntaxError) await responder(s, falla(PEDIDO_INVALIDO), true);
     } finally {
       // si el cliente cierra su lado a mitad de un uso, se da por ido y el uso se aborta
       s.destroy();
@@ -2202,12 +2202,14 @@ export class Agente {
   }
 }
 
-// Escribe el ultimo mensaje y cierra la escritura; espera a que salga. Con plazo: a un cliente que pide y no lee
-// (la respuesta de `entregar` puede pasar de 700 KiB) se le corta la conexion en vez de guardarle la respuesta.
-function responder(s: Socket, msg: Mensaje | RespuestaEntrega): Promise<void> {
+// Escribe el ultimo mensaje y cierra la escritura; espera a que salga. `conPlazo` es para las operaciones de un
+// pedido y una respuesta: a un cliente que pide y no lee (la respuesta de `entregar` puede pasar de 700 KiB) se le
+// corta la conexion en vez de guardarle la respuesta. El final de un `usar` no lleva plazo: quien recibe su salida
+// puede ir lento a proposito (una tuberia), y ese camino ya tiene su propio freno.
+function responder(s: Socket, msg: Mensaje | RespuestaEntrega, conPlazo = false): Promise<void> {
   return new Promise<void>((res) => {
     if (s.destroyed || !s.writable) return res();
-    const plazo = setTimeout(() => s.destroy(), PLAZO_RESPUESTA_MS);
+    const plazo = conPlazo ? setTimeout(() => s.destroy(), PLAZO_RESPUESTA_MS) : undefined;
     const listo = () => {
       clearTimeout(plazo);
       res();
