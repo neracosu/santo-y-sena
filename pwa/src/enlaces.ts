@@ -191,7 +191,7 @@ export class Emisor {
 
   /** true si hay algo que sondear: algun enlace sin terminar o algo pendiente de avisarle a S. */
   async hayVivos(): Promise<boolean> {
-    return (await this.leerLista()).some((g) => g.fin === null || g.cancelar);
+    return (await this.leerLista()).some((g) => g.fin === null || g.cancelar || g.rechazo !== null);
   }
 
   // ---------- red ----------
@@ -399,14 +399,14 @@ export class Emisor {
         if (await this.borrarEnS(id)) lista.splice(lista.indexOf(g), 1);
         continue;
       }
-      if (g.fin !== null) continue;
-      if (g.liberar) {
+      if (g.liberar && g.fin === null) {
         const r = await this.pedir('POST', `/api/enlaces/${id}/liberar`, { version: 1, id });
         if (r.status >= 500) throw new ErrorRelevo(r.status);
         g.liberar = false;
         otraVez = true;
         continue;
       }
+      // el rechazo tambien se avisa si aqui el enlace ya quedo destruido (quinto fallo): asi S borra el cifrado
       if (g.rechazo) {
         // solo si S sigue con esa misma solicitud: nunca se rechaza una que llego despues
         const laMisma = item?.solicitud?.compromisoTexto === g.rechazo.compromiso && item.estado !== 'aprobada';
@@ -418,6 +418,7 @@ export class Emisor {
         g.rechazo = null;
         if (laMisma) continue;
       }
+      if (g.fin !== null) continue;
       if (g.aprobacion) {
         const entregada = item?.estado === 'aprobada' || item?.estado === 'usada';
         const laMisma = !entregada && gd.aprobadaPara !== null && item?.solicitud?.pkRTexto === b64u(gd.aprobadaPara);

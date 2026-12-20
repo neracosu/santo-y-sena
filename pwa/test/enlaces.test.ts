@@ -451,6 +451,32 @@ describe('E: reintentos de red sin efectos dobles', () => {
     expect((await visto(e, id)).fallos).toBe(1);
   });
 
+  it('el quinto fallo sin red: k_aprob se borra ya, y S se entera (y borra c) en la siguiente sincronizacion', async () => {
+    let cortar = false;
+    const f: typeof fetch = async (u, init) => {
+      if (cortar && String(u).endsWith('/rechazo')) throw new TypeError('sin red');
+      return fetch(u, init);
+    };
+    const { e, s, almacen } = await montar({ fetch: f });
+    const { id, enlace } = await e.crear('secreto', {});
+    let ultimo!: ReceptorDePrueba;
+    for (let n = 1; n <= 5; n++) {
+      const { r, codigo } = await hastaElCodigo(s, e, enlace);
+      ultimo = r;
+      cortar = n === 5;
+      await expect(e.aprobar(id, otroCodigo(codigo))).rejects.toThrow('El código no coincide.');
+    }
+    expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(0);
+    expect((await visto(e, id)).estado).toBe('destruida');
+    expect(await sinCifrado(s, id)).toBe(false);
+    expect(await e.hayVivos()).toBe(true);
+    cortar = false;
+    await e.sincronizar();
+    expect(await ultimo.paso()).toMatchObject({ paso: 9, motivo: 'codigo' });
+    expect(await sinCifrado(s, id)).toBe(true);
+    expect(await e.hayVivos()).toBe(false);
+  });
+
   it('el rechazo cuya respuesta se pierde no rechaza la solicitud siguiente', async () => {
     const red = perdiendoRespuestas('/rechazo', 1);
     const { e, s, almacen } = await montar({ fetch: red.f });
