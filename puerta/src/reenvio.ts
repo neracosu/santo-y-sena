@@ -585,6 +585,7 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     pagina(paginas.sistemaCaido(sistema.nombre, esTiempo(e) ? 504 : 502));
   };
 
+  const aplazadaAntes = sesion.aplazada;
   let resp: Dispatcher.ResponseData;
   try {
     resp = await pedir(sesion);
@@ -604,6 +605,19 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // la clave (se decide al terminar de leerla); si no, o si no se puede saber, la sesion queda como entrada, haya o no
   // una cookie HttpOnly nueva (un sistema PHP o una entrada en dos pasos no la ponen)
   let concluida = !conFicha;
+  // una redireccion hacia un origen de este mismo sistema (el del envio u otro de los suyos)
+  const redireccionPropia = (x: Dispatcher.ResponseData): boolean => {
+    const loc = x.headers.location;
+    if (x.statusCode < 300 || x.statusCode >= 400 || typeof loc !== 'string') return false;
+    try {
+      return mapa.aPuerta(new URL(loc, urlReal).href) !== null;
+    } catch {
+      return false;
+    }
+  };
+  // esta peticion es la pagina que sigue a esa redireccion (si es HTML y no otra redireccion, concluye al terminar)
+  // (la que ya estaba aplazada ANTES de pedir: una respuesta que salio antes del envio con ficha no decide nada)
+  const sigueAFicha = !conFicha && metodo === 'GET' && aplazadaAntes !== undefined;
   const llegadaTrasFicha = (): string => {
     let l = urlReal;
     const loc = resp.headers.location;
@@ -624,6 +638,13 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
     concluida = true;
     r.sesiones.trasFicha(persona, sistema.id, sesion, pideClave ? { ok: false } : { ok: true, llegada: llegadaTrasFicha(), ua: uaPersona });
   };
+
+  // una redireccion propia no dice si entro (Ruling 54): lo dira la pagina que el navegador pida despues. Se aplaza al
+  // ver las cabeceras, antes de que el navegador pueda seguirla
+  if (conFicha && redireccionPropia(resp)) {
+    concluida = true;
+    r.sesiones.aplazarFicha(persona, sistema.id, sesion, { llegada: llegadaTrasFicha(), ua: uaPersona, envio: sinConsulta(urlReal) });
+  }
 
   // durante la espera tras una reentrada inutil no se reentra: un GET recibe la respuesta tal cual;
   // lo que no se puede repetir recibe la pagina 503, para que la persona sepa que no entro
@@ -721,11 +742,17 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   // escalon 4: mientras la persona no entro ni gasto su ficha, cada pagina HTML trae una ficha nueva y el usuario para el calce (que los
   // escribe en los campos de la receta, o en los que encuentre); nunca la clave
   const datosCalce: Record<string, unknown> = { pares: mapa.pares() };
+  const fichaNueva = (): string => {
+    const u = sinConsulta(urlReal);
+    const vistas = (sesion.paginasFicha ??= []);
+    if (!vistas.includes(u) && vistas.length < 8) vistas.push(u);
+    return r.fichas.nueva(persona, sistema.id);
+  };
   const esHtml = /^\s*text\/html\s*(;|$)/i.test(str(resp.headers['content-type']) ?? '');
   if (g?.entrada === 'persona' && sesion.porEntrar && !sesion.fichaEnviada && esHtml && !sinCuerpo && resp.statusCode !== 206) {
     const receta = g.receta ?? (g.plantilla ? INCLUIDAS[g.plantilla].receta : null);
     datosCalce.entrada = {
-      ficha: r.fichas.nueva(persona, sistema.id), usuario: sesion.usuario ?? '', ...(receta ? { selUsuario: receta.usuario, selClave: receta.clave } : {}),
+      ficha: fichaNueva(), usuario: sesion.usuario ?? '', ...(receta ? { selUsuario: receta.usuario, selClave: receta.clave } : {}),
     };
     // una pagina con ficha nunca se guarda en cache (la ficha es de un solo uso)
     cabeceras['cache-control'] = 'no-store';
@@ -797,6 +824,19 @@ export async function reenviar(r: Reenvio, acceso: Acceso, req: IncomingMessage,
   const alTerminar = (err: NodeJS.ErrnoException | null): void => {
     // la respuesta al envio con la ficha volvio a mostrar un campo de clave: el sistema no acepto la entrada
     concluir(hallazgos.campoDeClave);
+    // escalon 4 (Ruling 54): la pagina que siguio a la redireccion tras la ficha dice si la entrada sirvio; una
+    // respuesta cortada solo cuenta si ya mostro el campo de clave
+    if (sigueAFicha && sesion.aplazada === aplazadaAntes && esHtml && !redireccionPropia(resp) && (!err || hallazgos.campoDeClave)) {
+      let llegada = sesion.huella.lleva(urlReal) ? sinConsulta(urlReal) : urlReal;
+      if (sesion.huella.lleva(llegada)) llegada = sistema.inicio;
+      // rechazo solo si es una pagina de entrada la que vuelve a pedir la clave (la de inicio, una que entrego ficha
+      // o la del envio): otra pagina con un campo de clave (un «confirma con tu clave» ya adentro) no lo es
+      const u = sinConsulta(urlReal);
+      const enEntrada = u === sesion.entrada || u === aplazadaAntes!.envio || (sesion.paginasFicha ?? []).includes(u);
+      const rechazo = hallazgos.campoDeClave && enEntrada;
+      // una pagina de error (4xx, 5xx) sin campo de clave no dice nada: decide el plazo
+      if (rechazo || (resp.statusCode >= 200 && resp.statusCode < 300)) r.sesiones.concluirAplazada(persona, sistema.id, sesion, rechazo, llegada);
+    }
     if (comprimida) {
       if (!err) r.ajustes.anotarBien(sistema.id, 'descompresion');
       else if (typeof err.code === 'string' && /^(Z_|ERR_BROTLI)/.test(err.code)) r.ajustes.anotarFallo(sistema.id, 'descompresion');

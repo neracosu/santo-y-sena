@@ -97,6 +97,8 @@ const ESPERA_BUZON_S = 25;
 export const ESPERA_APROBACION_MS = 60_000;
 // el destino que viaja en el detalle de una solicitud (que mide hasta 4096 bytes)
 const TOPE_DESTINO = 512;
+/** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
+const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MAX_MS = 30_000;
 
 export const MENSAJE_BLOQUEADA =
@@ -1100,16 +1102,31 @@ export class Agente {
     }
   }
 
-  // Dos filas, cada una en orden y de a uno, fuera del bucle del buzon: el panel (13.3) no espera detras de una
-  // accion aprobada que sigue en marcha ni de un envio que reintenta ante el tope del relevo (un `cortar` no puede
-  // tardar por eso); lo demas (respuestas, bloquear, revocar, emparejar) conserva su orden de llegada entre si.
-  private filaPanel: Promise<void> = Promise.resolve();
+  // Fuera del bucle del buzon, pero en orden de llegada y de a uno: abrir y verificar cada mensaje es solo
+  // criptografia local, y el `ts` creciente que comparten bloquear, revocar y panel (11.8, 13.3) exige ese orden.
+  // Lo unico lento, ejecutar una respuesta (la accion aprobada), va en su propia fila: asi un `cortar` o un
+  // `bloquear` no esperan detras de una accion en marcha ni de un envio que reintenta ante el tope del relevo.
   private filaBuzon: Promise<void> = Promise.resolve();
+  private filaRespuestas: Promise<void> = Promise.resolve();
+  private respuestasEnFila = 0;
 
   private despacharBuzon(c: object): void {
-    const paso = () => this.procesarBuzon(c).catch(() => undefined);
-    if ((c as Record<string, unknown>).t === 'panel') this.filaPanel = this.filaPanel.then(paso);
-    else this.filaBuzon = this.filaBuzon.then(paso);
+    this.filaBuzon = this.filaBuzon.then(() => (this.cerrando ? undefined : this.procesarBuzon(c).catch(() => undefined)));
+  }
+
+  // La respuesta ya abierta se ejecuta aparte, en su orden. Con la fila llena se descarta (la solicitud vence sola).
+  private encolarRespuesta(j: Record<string, unknown>): void {
+    if (this.respuestasEnFila >= MAX_RESPUESTAS_EN_FILA) {
+      this.anotarAprobacion({ uso: 'respuesta-descartado', alias: '-', destino: '-', origen: 'tel', resultado: 'rechazado' });
+      return;
+    }
+    this.respuestasEnFila++;
+    this.filaRespuestas = this.filaRespuestas
+      .then(() => (this.cerrando ? undefined : this.aprob.respuesta(j)))
+      .catch(() => undefined)
+      .finally(() => {
+        this.respuestasEnFila--;
+      });
   }
 
   // Un mensaje del buzon del agente: emparejar (11.4), respuesta (11.6) o control (11.8).
@@ -1120,7 +1137,7 @@ export class Agente {
       const { disp } = await this.relevo();
       const j = await abrirDelBuzon(disp.parAgente, cuerpo, cuerpo.t);
       if (!j) return this.anotarAprobacion({ uso: `${cuerpo.t}-descartado`, alias: '-', destino: '-', origen: 'tel', resultado: 'rechazado' });
-      if (cuerpo.t === 'respuesta') return this.aprob.respuesta(j);
+      if (cuerpo.t === 'respuesta') return this.encolarRespuesta(j);
       const ctl = this.aprob.control(j);
       if (!ctl) return;
       if (ctl.t === 'bloquear') {

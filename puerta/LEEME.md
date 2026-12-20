@@ -426,6 +426,17 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
   exención de la regla del campo de clave vale solo para ese envío. Para otro intento (CAPTCHA mal escrito, clave
   rechazada) la persona vuelve a entrar desde el portal: al canjear un vale firmado nuevo, la sesión que ya gastó su
   ficha se suelta (con su intento de salida real) y la siguiente página trae una sesión nueva con ficha.
+- **Redirección tras el envío (Ruling 54):** si el sistema contesta el envío con una redirección a un origen suyo, no
+  se concluye nada todavía (se aplaza al ver las cabeceras). Decide la primera página HTML que el navegador pida
+  después (las redirecciones propias intermedias no cuentan, ni una respuesta que ya venía en camino antes del envío):
+  si es una página de entrada (la de `inicio`, una que entregó ficha a esa sesión o la del envío) y trae un campo de
+  clave, es un rechazo; otra página con respuesta 2xx (también una de dentro con un «confirma con tu clave») es la
+  entrada, con esa página como llegada; una página de error sin campo de clave no decide. Si nada decide en 30 s,
+  queda como entrada, pero sin borrar los rechazos acumulados y con la espera base (60 s) antes de otra entrada. Soltar
+  la sesión con la conclusión aún aplazada (volver a entrar desde el portal, salir, un corte) cuenta como un rechazo,
+  sin aviso. La espera por rechazos sobrevive a la salida de la propia persona (un corte del dueño sí la reinicia). Límites conocidos: un sistema que rechaza
+  llevando a otra página sin campo de clave no se distingue de una entrada; y donde la entrada y la llegada comparten
+  ruta, cualquier campo de clave en la página de llegada se toma por rechazo.
 - **Tras el envío:** solo es un rechazo si la respuesta vuelve a mostrar un campo de clave: espera creciente (60 s,
   doblando hasta 15 min; durante ella la sesión nueva no se arma y la persona ve «No pudimos entrar») y aviso
   `entrada-fallida`. Nunca `clave-cambiada`: la puerta no sabe si falló la clave o el CAPTCHA. En cualquier otro caso,

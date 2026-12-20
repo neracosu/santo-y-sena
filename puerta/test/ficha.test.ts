@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
 import { campoDeFicha, FICHA, Fichas, ponerClave, vigiaDeFicha } from '../src/ficha.js';
 import { crearPuerta } from '../src/servidor.js';
+import { aplazoFicha } from '../src/sesiones.js';
 import type { Clave } from '../src/tipos.js';
 import { AgenteFalso, idPersonaAlAzar, sistemaGuardado } from './fijos/agente-falso.js';
 import { CLAVE, panelClasico, USUARIO, type OpcionesPanel, type SistemaDeMentira } from './fijos/sistemas.js';
@@ -392,6 +393,81 @@ describe('escalon 4 a traves de la puerta', () => {
     const nueva = await m.c1.pedir(`https://${m.host}/`);
     expect(nueva.estado).toBe(200);
     expect(configDe(nueva).entrada?.ficha).toMatch(FICHA);
+  });
+
+  const motivosDeEntrada = (m: Montaje): unknown[] =>
+    readFileSync(m.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.evento === 'entrada').map((l) => l.motivo);
+
+  for (const forma of [true, 'vuelta', 'login'] as const) {
+    it(`un rechazo contestado con redireccion ${forma === true ? 'a la pagina de entrada' : forma === 'vuelta' ? 'que termina en la pagina de entrada' : 'al formulario en otra ruta'} es un rechazo: espera y aviso (Ruling 54)`, async () => {
+      const m = await montar({ vuelveAlRechazar: forma }, 'clave-mala-otra-vez');
+      const ficha = await fichaDe(m.c1, m.host);
+      let r = await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${ficha}`);
+      expect(r.estado).toBe(302);
+      // con la redireccion sola todavia no se sabe: ni entrada ni rechazo
+      expect(motivosDeEntrada(m)).toEqual([]);
+      // el navegador sigue la redireccion hasta la pagina que vuelve a pedir la clave
+      for (let i = 0; i < 3 && r.estado === 302; i++) r = await m.c1.pedir(new URL(String(r.cabeceras.location), `https://${m.host}/`).href);
+      expect(r.estado).toBe(200);
+      expect(r.texto).toContain('<form method="post" action="/login">');
+      expect(configDe(r).entrada).toBeUndefined();
+      await hasta(() => m.agente.avisos.some((a) => a.clase === 'entrada-fallida' && a.idSistema === 'a'));
+      expect(m.puerta.contexto.sesiones.restanteRechazo(m.p1, 'a')).toBeGreaterThan(0);
+      expect(motivosDeEntrada(m)).toEqual(['rechazada']);
+      // una segunda pagina con campo de clave no cuenta otro rechazo
+      await m.c1.pedir(`https://${m.host}/`);
+      await espera(50);
+      expect(motivosDeEntrada(m)).toEqual(['rechazada']);
+      // volver a entrar desde el portal no salta la espera: nada llega al sistema
+      const vistosAntes = m.real.vistos.length;
+      await m.volver(m.c1, m.p1, 'a', m.host);
+      expect((await m.c1.pedir(`https://${m.host}/`)).estado).toBe(502);
+      expect(m.real.vistos.length).toBe(vistosAntes);
+    });
+  }
+
+  it('si nadie pide la pagina siguiente a la redireccion, al vencer el plazo queda como entrada (no se sabe), sin aviso', async () => {
+    const m = await montar({ vuelveAlRechazar: true }, 'clave-mala-otra-vez');
+    const antes = aplazoFicha.ms;
+    aplazoFicha.ms = 150;
+    try {
+      const ficha = await fichaDe(m.c1, m.host);
+      expect((await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${ficha}`)).estado).toBe(302);
+      await hasta(() => motivosDeEntrada(m).length > 0);
+      expect(motivosDeEntrada(m)).toEqual(['ok']);
+      expect(m.agente.avisos.some((a) => a.clase === 'entrada-fallida')).toBe(false);
+      // lo que no se sabe no es un exito: queda la espera base antes de otra entrada
+      expect(m.puerta.contexto.sesiones.restanteRechazo(m.p1, 'a')).toBeGreaterThan(0);
+    } finally {
+      aplazoFicha.ms = antes;
+    }
+  });
+
+  it('mandar la ficha y volver a entrar sin mirar la pagina siguiente no salta la espera', async () => {
+    const m = await montar({ vuelveAlRechazar: true }, 'clave-mala-otra-vez');
+    const ficha = await fichaDe(m.c1, m.host);
+    expect((await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${ficha}`)).estado).toBe(302);
+    const vistosAntes = m.real.vistos.length;
+    await m.volver(m.c1, m.p1, 'a', m.host);
+    expect(m.puerta.contexto.sesiones.restanteRechazo(m.p1, 'a')).toBeGreaterThan(0);
+    expect((await m.c1.pedir(`https://${m.host}/`)).estado).toBe(502);
+    expect(m.real.vistos.length).toBe(vistosAntes);
+    expect(logins(m)).toBe(1);
+  });
+
+  it('la salida de la propia persona no borra la espera por un rechazo', async () => {
+    const m = await montar({}, 'clave-que-no-sirve');
+    const ficha = await fichaDe(m.c1, m.host);
+    expect((await enviar(m.c1, m.host, `usuario=${USUARIO}&clave=${ficha}`)).estado).toBe(200);
+    await hasta(() => m.agente.avisos.some((a) => a.clase === 'entrada-fallida'));
+    const ses = m.puerta.contexto.sesiones;
+    expect(ses.restanteRechazo(m.p1, 'a')).toBeGreaterThan(0);
+    ses.cerrar(m.p1, 'a', { conservaEspera: true });
+    expect(ses.restanteRechazo(m.p1, 'a')).toBeGreaterThan(0);
+    const vistosAntes = m.real.vistos.length;
+    await m.volver(m.c1, m.p1, 'a', m.host);
+    expect((await m.c1.pedir(`https://${m.host}/`)).estado).toBe(502);
+    expect(m.real.vistos.length).toBe(vistosAntes);
   });
 
   it('la pagina de entrada con ficha no se sirve desde cache: sin validadores hacia el sistema y no-store hacia el navegador', async () => {

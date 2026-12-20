@@ -99,6 +99,9 @@ export interface OpcionesPanel {
   venceMs?: number;
   lento?: 'cuelga' | 'corta';
   errorAlRechazar?: boolean;
+  // una clave mala en /login da 302 a la pagina de entrada (true), a /volver, que a su vez redirige a ella ('vuelta'),
+  // o a GET /login?error=1, que muestra el formulario en una ruta distinta de la de inicio ('login')
+  vuelveAlRechazar?: boolean | 'vuelta' | 'login';
   ecoAlRechazar?: boolean;
   raro?: boolean | 'cpanel'; // `panelRaro`: el formulario no tiene <input> ni campo de clave (textareas y un enlace con JavaScript)
   php?: boolean;
@@ -310,10 +313,13 @@ export async function panelClasico(opts: OpcionesPanel = {}): Promise<SistemaDeM
       return html(res, 200, formulario(), val);
     }
     if (metodo === 'GET' && ruta === '/') return html(res, 200, formulario(), opts.errorAlRechazar ? { 'set-cookie': 'visita=1; Path=/' } : {});
+    if (metodo === 'GET' && ruta === '/volver' && opts.vuelveAlRechazar) return redirigir(res, '/');
+    if (metodo === 'GET' && ruta === '/login' && opts.vuelveAlRechazar === 'login') return html(res, 200, formulario('Usuario o clave incorrectos.'));
     if (metodo === 'GET' && ruta === '/error') return html(res, 200, '<!doctype html><h1>Error</h1><p>No se pudo entrar.</p>');
     if (metodo === 'POST' && ruta === '/login' && !opts.dosPasos) {
       if (credencialesBuenas(form.get('usuario'), form.get('clave'))) return pasarPorCredenciales(res);
       if (opts.ecoAlRechazar) return html(res, 200, formulario(`La clave «${form.get('clave') ?? ''}» no es correcta.`));
+      if (opts.vuelveAlRechazar) return redirigir(res, opts.vuelveAlRechazar === 'vuelta' ? '/volver' : opts.vuelveAlRechazar === 'login' ? '/login?error=1' : '/?error=1');
       if (opts.errorAlRechazar) return redirigir(res, '/error');
       return html(res, 200, formulario('Usuario o clave incorrectos.'));
     }

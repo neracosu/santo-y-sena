@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | **Sitio** | [santoysena.app](https://santoysena.app) |
-| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: entregas 1 y 2 construidas, revisadas y probadas de punta a punta (18/12/2026); dos fallas abiertas, sin instalar ni unir a `main` |
+| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: entregas 1 y 2 construidas, revisadas y probadas de punta a punta (18/12/2026) y sus dos fallas arregladas (19/12/2026); sin instalar ni unir a `main` |
 | **Para quién** | Hoy: una persona técnica que trabaja con una IA en su servidor. Mañana: equipos de pymes que se pasan claves por WhatsApp |
 | **Idioma** | Español de Venezuela en todo lo visible |
 | **Repositorio** | Privado |
@@ -359,14 +359,16 @@ Las dos están construidas en la rama `puerta-entrega-2` y la prueba de punta a 
 reales. Cada tarea pasó su revisión, y al final hubo una revisión de toda la rama con una tanda de arreglos
 (18/12/2026). **Nada de la puerta está instalado ni unido a `main` todavía.**
 
-Quedan abiertas dos fallas que encontró la última revisión, por arreglar antes de unir:
+Las dos fallas que encontró esa revisión se arreglaron el 19/12/2026, con sus pruebas:
 
-- **Sistemas con CAPTCHA (la persona llena la entrada y la puerta pone la clave):** un rechazo que el sistema
-  contesta con una redirección a su página de entrada se cuenta como entrada buena, sin espera ni aviso. Esta
-  forma de entrar **no debe usarse con sistemas reales** hasta decidir qué hacer con los sistemas que entregan su
+- **«Cortar ahora» ya no espera detrás del buzón.** El agente verifica cada mensaje en orden de llegada y solo
+  ejecuta aparte lo aprobado, así que un corte (o un bloqueo) no se retrasa por una acción aprobada que sigue en
+  marcha ni por un envío que reintenta ante el tope del relevo.
+- **Sistemas con CAPTCHA (la persona llena la entrada y la puerta pone la clave):** una redirección tras el envío
+  ya no cuenta como entrada. Se espera la página que el navegador pide después: si es la de entrada y vuelve a
+  pedir la clave, es un rechazo, con su espera y su aviso. Salir ya no borra esa espera. Esta forma de
+  entrar **sigue sin deber usarse con sistemas reales** hasta decidir qué hacer con los sistemas que entregan su
   sesión en una cookie legible o en un token.
-- **«Cortar ahora» puede tardar 1 a 2 minutos** si el relevo está rechazando mensajes del agente por su tope: el
-  reintento retiene el buzón. El corte normal no se retrasa.
 
 Y falta, con Neri:
 

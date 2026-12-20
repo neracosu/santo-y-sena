@@ -61,7 +61,17 @@ export interface Sesion {
   // escalon 4 (Ruling 48): un envio con ficha ya salio hacia el sistema real. Una sola ficha por sesion: desde aqui no
   // hay mas fichas, y la sesion cuenta como «posiblemente dentro» (al cerrarla siempre se intenta la salida real)
   fichaEnviada?: boolean;
+  // escalon 4 (Ruling 54): el sistema contesto el envio con la ficha con una redireccion propia. Todavia no se sabe
+  // si entro: lo dice la primera pagina HTML que el navegador pida despues (si es la de entrada y vuelve a pedir la
+  // clave, es un rechazo); si nadie la pide antes de `aplazoFicha.ms`, queda como entrada
+  aplazada?: { llegada: string; ua: string; envio: string; reloj: NodeJS.Timeout };
+  // escalon 4: paginas (sin consulta) que entregaron una ficha a esta sesion; cuentan como paginas de entrada al
+  // decidir si la que sigue a la redireccion es un rechazo (el formulario puede no estar en `inicio`)
+  paginasFicha?: string[];
 }
+
+/** Escalon 4: cuanto se espera la pagina siguiente a una redireccion tras la ficha antes de dar la entrada por buena. */
+export const aplazoFicha = { ms: 30_000 };
 
 const sinConsulta = (url: string): string => {
   const u = new URL(url);
@@ -171,7 +181,10 @@ export class Sesiones {
     const k = this.llave(persona, s.id);
     let c = this.casillas.get(k);
     if (!c) {
-      c = { sistema: s, sesion: null, caida: false, receta: null, usadoEn: 0, creadaEn: 0, entrando: null, cerrada: false, rechazos: 0, noAntesDe: 0 };
+      // la espera por rechazos sobrevive a la salida de la propia persona (`cerrar` con conservaEspera)
+      const e = this.esperas.get(k);
+      this.esperas.delete(k);
+      c = { sistema: s, sesion: null, caida: false, receta: null, usadoEn: 0, creadaEn: 0, entrando: null, cerrada: false, rechazos: e?.rechazos ?? 0, noAntesDe: e?.noAntesDe ?? 0 };
       this.casillas.set(k, c);
     }
     c.sistema = s;
@@ -303,7 +316,8 @@ export class Sesiones {
 
   /** Ms que faltan de la espera tras un rechazo (0: sin espera). */
   restanteRechazo(persona: string, idSistema: string): number {
-    const c = this.casillas.get(this.llave(persona, idSistema));
+    const k = this.llave(persona, idSistema);
+    const c = this.casillas.get(k) ?? this.esperas.get(k);
     return c ? Math.max(0, c.noAntesDe - this.reloj()) : 0;
   }
 
@@ -346,11 +360,58 @@ export class Sesiones {
   }
 
   // Sale del sistema real con todo lo que la puerta sabe de una sesion que pudo quedar dentro, y vacia su frasco.
+  // Una sesion que se suelta con la conclusion aun aplazada (no se llego a ver la pagina siguiente) cuenta como un
+  // rechazo, sin aviso: si no, mandar la ficha y volver a entrar sin mirar la respuesta saltaria la espera.
+  private soltarAplazada(c: Casilla): void {
+    const a = c.sesion?.aplazada;
+    if (!a) return;
+    clearTimeout(a.reloj);
+    delete c.sesion!.aplazada;
+    c.rechazos++;
+    c.noAntesDe = this.reloj() + Math.min(ESPERA_BASE_MS * 2 ** (c.rechazos - 1), ESPERA_TOPE_MS);
+  }
+
   private soltarPosible(c: Casilla): void {
+    this.soltarAplazada(c);
     const vieja = c.sesion;
     if (!vieja) return;
     this.salirDelReal(c.sistema, vieja.frasco, vieja.ua);
     vieja.frasco.vaciar();
+  }
+
+  // Rechazos seguidos y espera de las casillas ya cerradas, para que cerrar la sesion no las borre.
+  private readonly esperas = new Map<string, { rechazos: number; noAntesDe: number }>();
+
+  private guardarEspera(k: string, c: Casilla): void {
+    const t = this.reloj();
+    // lo vencido hace mas que la espera maxima ya no cuenta
+    for (const [q, e] of this.esperas) if (e.noAntesDe + ESPERA_TOPE_MS < t) this.esperas.delete(q);
+    if (c.rechazos > 0 && c.noAntesDe + ESPERA_TOPE_MS >= t) this.esperas.set(k, { rechazos: c.rechazos, noAntesDe: c.noAntesDe });
+  }
+
+  /**
+   * Escalon 4 (Ruling 54): el envio con la ficha recibio una redireccion propia del sistema. No se concluye nada: se
+   * espera la primera pagina HTML que el navegador pida despues (`concluirAplazada`), como mucho `aplazoFicha.ms`.
+   */
+  aplazarFicha(persona: string, idSistema: string, sesion: Sesion, r: { llegada: string; ua: string; envio: string }): void {
+    const c = this.casillas.get(this.llave(persona, idSistema));
+    if (!c || c.cerrada || c.sesion !== sesion || !sesion.porEntrar || sesion.aplazada) return;
+    const reloj = setTimeout(() => this.concluirAplazada(persona, idSistema, sesion, null), aplazoFicha.ms);
+    reloj.unref();
+    sesion.aplazada = { ...r, reloj };
+  }
+
+  /**
+   * La pagina que siguio a la redireccion: `pideClave` true es un rechazo; false, la entrada (con esa pagina como
+   * llegada); null, nadie la pidio a tiempo: no se sabe y queda como entrada, con la llegada de la redireccion, pero
+   * sin borrar los rechazos acumulados y con la espera base antes de otra entrada (lo que no se sabe no es un exito).
+   */
+  concluirAplazada(persona: string, idSistema: string, sesion: Sesion, pideClave: boolean | null, llegada?: string): void {
+    const a = sesion.aplazada;
+    if (!a) return;
+    clearTimeout(a.reloj);
+    delete sesion.aplazada;
+    this.trasFicha(persona, idSistema, sesion, pideClave ? { ok: false } : { ok: true, llegada: llegada ?? a.llegada, ua: a.ua, ...(pideClave === null ? { sinSaber: true } : {}) });
   }
 
   /**
@@ -358,7 +419,7 @@ export class Sesiones {
    * `ua` del navegador); si no (la respuesta volvio a pedir la clave), es un rechazo como el de la entrada con
    * Chromium: espera creciente y aviso. La sesion rechazada no recibe otra ficha: se vuelve a entrar desde el portal.
    */
-  trasFicha(persona: string, idSistema: string, sesion: Sesion, r: { ok: true; llegada: string; ua: string } | { ok: false }): void {
+  trasFicha(persona: string, idSistema: string, sesion: Sesion, r: { ok: true; llegada: string; ua: string; sinSaber?: true } | { ok: false }): void {
     const c = this.casillas.get(this.llave(persona, idSistema));
     if (!c || c.cerrada || c.sesion !== sesion || !sesion.porEntrar) return;
     const t = this.reloj();
@@ -374,8 +435,11 @@ export class Sesiones {
       this.avisar('entrada-fallida', persona, idSistema);
       return;
     }
-    c.rechazos = 0;
-    c.noAntesDe = 0;
+    if (r.sinSaber) c.noAntesDe = Math.max(c.noAntesDe, t + ESPERA_BASE_MS);
+    else {
+      c.rechazos = 0;
+      c.noAntesDe = 0;
+    }
     sesion.porEntrar = false;
     delete sesion.usuario;
     sesion.ua = r.ua;
@@ -406,7 +470,9 @@ export class Sesiones {
     return !!c && c.sesion === s && !c.caida;
   }
 
-  cerrar(persona: string, idSistema?: string): void {
+  // `conservaEspera`: la salida que pide la propia persona no borra su espera por rechazos (si no, salir la saltaria);
+  // un corte u otro cierre del lado del dueño si la reinicia, como siempre.
+  cerrar(persona: string, idSistema?: string, o: { conservaEspera?: boolean } = {}): void {
     for (const [k, c] of [...this.casillas]) {
       const [p, id] = k.split('\u0000');
       if (p !== persona || (idSistema !== undefined && id !== idSistema)) continue;
@@ -414,8 +480,10 @@ export class Sesiones {
       // primero se toma lo que la salida necesita; despues el frasco se vacia (el pase ya murio: esto no frena nada).
       // Escalon 4: sin ficha enviada no hay sesion real que cerrar; con ella, siempre se intenta (Ruling 48)
       if (c.sesion && (c.sesion.fichaEnviada || (!c.caida && !c.sesion.porEntrar))) this.salirDelReal(c.sistema, c.sesion.frasco, c.sesion.ua);
+      this.soltarAplazada(c);
       c.sesion?.frasco.vaciar();
       this.casillas.delete(k);
+      if (o.conservaEspera) this.guardarEspera(k, c);
       if (c.entrando) {
         const pendiente = c.entrando.then(() => undefined, () => undefined);
         this.viejas.set(k, pendiente);

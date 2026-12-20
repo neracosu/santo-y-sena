@@ -490,6 +490,38 @@ describe('cortar no espera envios atascados en el relevo (Ruling 55)', () => {
   });
 });
 
+describe('el orden entre bloquear y el panel se conserva (revision del Ruling 55)', () => {
+  it('con una accion aprobada en marcha, un bloquear seguido de un cortar: los dos valen y ninguno espera', async () => {
+    const { id } = await persona({ sistemas: ['uno'] });
+    const cp: Entrada = { alias: 'cp', tipo: 'http', secreto: 'TOKENCPANELINVENTADO0123456789ABCDEF', plantilla: { base: 'https://cpanel.ejemplo.test:2083', auth: { forma: 'cpanel', usuario: 'micuenta' } } };
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: cp })).ok).toBe(true);
+    let soltar!: () => void;
+    const suelto = new Promise<void>((res) => (soltar = res));
+    let llego!: () => void;
+    const enCpanel = new Promise<void>((res) => (llego = res));
+    fetchCpanel = async (u, i) => (llego(), await suelto, cpanelBien(u, i));
+    try {
+      const d = await conexion({ op: 'generar', tipo: 'mysql', admin: 'cp', nuevo: 'tienda_rw', usuario: 'tienda', base: 'tienda', soloLectura: false, origen: 'cli' });
+      expect(await tel.aprobar((await solicitudNueva(tel)).id)).toBe('ok');
+      await enCpanel;
+      // el ts del bloquear es menor que el del cortar: si el cortar se verificara antes, el bloquear se perderia
+      await tel.bloquear();
+      // el panel de prueba lleva su propia cuenta de ts: aqui va uno posterior al del bloquear, como en el telefono real
+      await panel.enviar({ op: 'cortar', idPersona: id }, { ts: Date.now() + 1000 });
+      const abierta = async () => ((await op({ op: 'estado' })) as unknown as { datos: { desbloqueada: boolean } }).datos.desbloqueada;
+      await hasta(async () => !(await abierta()), 2000);
+      await hasta(() => eventosDe('cortar').length > 0, 2000);
+      expect(A().cortada(id)).toBe(true);
+      soltar();
+      // lo aprobado antes del bloqueo no se guarda
+      expect((await d.fin).at(-1)).toMatchObject({ t: 'respuesta', ok: false });
+    } finally {
+      soltar();
+      fetchCpanel = cpanelBien;
+    }
+  });
+});
+
 describe('registro y campos: la puerta contesta con puerta.resultado', () => {
   it('registro manda {t:registro, n, filtro} y contesta al telefono con lo que llegue', async () => {
     const { id } = await persona();

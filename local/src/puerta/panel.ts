@@ -29,6 +29,7 @@ export const VENTANA_AVISO_MS = 10 * 60_000;
 // tope global de avisos por ventana: una puerta que se descontrola no inunda el telefono
 const MAX_AVISOS_VENTANA = 30;
 const MAX_EN_CURSO = 8;
+const MAX_LLENAS_EN_VUELO = 4;
 export const BOVEDA_BLOQUEADA = 'La bóveda está bloqueada';
 export const CORTADAS_ILEGIBLE = 'La lista de personas cortadas no se pudo leer: todas siguen cortadas hasta que cambies a cada una con tu huella.';
 const PEDIDO_INVALIDO = 'Pedido inválido';
@@ -159,6 +160,7 @@ export function textoRespuesta(ts: number, datos: unknown, tope = TOPE_TEXTO_PAN
 
 export class Panel {
   private enCurso = 0;
+  private llenasEnVuelo = 0;
   private readonly avisados = new Map<string, number>();
   private avisosVentana: number[] = [];
 
@@ -188,7 +190,13 @@ export class Panel {
     const cuenta = p?.op !== 'cortar';
     if (cuenta && this.enCurso >= MAX_EN_CURSO) {
       // sin esperar: el envio puede reintentar mas de un minuto ante el tope del relevo y un cortar detras no espera
-      void this.responder(v.tel, v.ts, falla('Hay demasiadas operaciones en curso; intenta de nuevo en un momento.'));
+      // (y como mucho unas pocas a la vez: cada una puede reintentar y gasta del cupo del relevo)
+      if (this.llenasEnVuelo < MAX_LLENAS_EN_VUELO) {
+        this.llenasEnVuelo++;
+        void this.responder(v.tel, v.ts, falla('Hay demasiadas operaciones en curso; intenta de nuevo en un momento.')).finally(() => {
+          this.llenasEnVuelo--;
+        });
+      }
       return;
     }
     if (cuenta) this.enCurso++;

@@ -907,7 +907,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         alSalir: (persona, idSistema) => {
           // el pase muere primero; la salida del sistema real corre aparte y no frena nada
           pases.revocar(persona, idSistema);
-          sesiones.cerrar(persona, idSistema);
+          sesiones.cerrar(persona, idSistema, { conservaEspera: true });
           evento('salida', persona, idSistema);
         },
         restanteEspera,
