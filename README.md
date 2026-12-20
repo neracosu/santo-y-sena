@@ -484,6 +484,5 @@ cambiarlos justo antes de que root los use.
 
 ## Licencia
 
-`relevo/`, `pwa/` y `puerta/` declaran **AGPL-3.0-only** en su `package.json`.
-`nucleo/` y `local/` todavía no declaran licencia, y el repositorio no tiene un archivo `LICENSE`: está pendiente
-de decidir antes de publicar el código.
+Todo el repositorio se publica bajo **AGPL-3.0-only**: el texto está en [`LICENSE`](LICENSE) y cada paquete lo
+declara en su `package.json`.
