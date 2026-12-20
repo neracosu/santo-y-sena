@@ -1576,8 +1576,8 @@ con uno anterior (antes de 8.2 la traza de una conexión fallida lleva la contra
 
 ## 16. Equipos: nómina y pase de plan (fase 3)
 
-Cuatro documentos firmados (la nómina, el alta de un miembro, el pase de plan y la entrada de la bitácora) que S
-guarda y reparte pero no puede fabricar. No cambian nada de §1 a §14. Los formatos
+Cinco documentos firmados (la nómina, el alta de un miembro, su baja, el pase de plan y la entrada de la bitácora)
+que S guarda y reparte pero no puede fabricar. No cambian nada de §1 a §14. Los formatos
 son binarios, con **todos los campos de largo fijo** y las convenciones de §3 (`||`, enteros big-endian, Ed25519
 estricto). Etiquetas de dominio nuevas, distintas de las anteriores y sin que una sea prefijo de otra:
 
@@ -1588,6 +1588,7 @@ estricto). Etiquetas de dominio nuevas, distintas de las anteriores y sin que un
 | `SyS v1 nombres` | `info` del HKDF de la llave de los nombres |
 | `SyS v1 pase-plan` | prefijo de lo que firma la llave de emisión |
 | `SyS v1 alta-equipo` | prefijo de lo que firma quien pide unirse |
+| `SyS v1 baja-equipo` | prefijo de lo que firma quien pide salir |
 | `SyS v1 bitacora-entrada` | prefijo de lo que firma el aparato que hizo una acción auditada |
 | `SyS v1 bitacora-cadena` | hash que encadena la bitácora |
 
@@ -1640,6 +1641,15 @@ firmas válidas mostradas a clientes distintos: un administrador quitado puede, 
 propia para quien todavía no vio su salida. Quien deja el equipo conserva `k_equipo`: sigue pudiendo leer los
 nombres hasta que el equipo cambie de llave (fuera de esta entrega).
 
+**En el administrador se confía para atar nombre y llaves.** La nómina prueba que un administrador firmó «este
+`ik`, con esta llave HPKE, se llama así»; no prueba que sea verdad. Un administrador (o quien tenga su llave)
+puede incorporar identidades que nadie pidió, con el nombre que quiera, y puede publicar una nómina que le cambie
+a un miembro su llave HPKE: las custodias que después se cifren para ese miembro las abriría quien tenga la llave
+nueva. Los demás miembros no tienen cómo notarlo salvo comparando por otro canal la huella corta de la llave (los
+8 primeros caracteres hexadecimales de `ik`, que la app muestra junto a cada nombre; es una ayuda contra
+confusiones, no una prueba: 32 bits se pueden buscar). Dos miembros con el mismo nombre visible son posibles; el
+cliente DEBERÍA avisarlo, comparando los nombres tras normalizarlos (NFKC, sin mayúsculas ni espacios).
+
 ### Alta de un miembro
 
 La **invitación al equipo** es el texto
@@ -1667,7 +1677,23 @@ La firma prueba que el candidato tiene la privada de ese `ik`. **No prueba que h
 que conozca el `equipo` puede mandar un alta. El administrador DEBE abrir `nombre_cifrado` con `k_equipo` antes
 de incorporarla (solo quien tiene `k_equipo` pudo cifrar un nombre para ese `ik`) y decidir con el nombre a la
 vista; el alta entra al equipo solo cuando un administrador firma la nómina siguiente con ese miembro. S no puede
-fabricar un alta que abra con `k_equipo`, pero sí callarse una o repetir una vieja.
+fabricar un alta que abra con `k_equipo`, pero sí callarse una o repetir una vieja. El administrador DEBE ignorar
+el alta de un `ik` que ya está en la nómina verificada: incorporarla otra vez le cambiaría a ese miembro el nombre
+o la llave HPKE.
+
+**Baja.** Quien quiere salir lo firma con su `ik`, para la nómina vigente:
+
+```
+cuerpo = uint8(version) || equipo(16) || ik(32) || eslabon(32)                         (81 bytes)
+firma  = Ed25519.Sign(ik, "SyS v1 baja-equipo" || cuerpo)
+baja   = cuerpo || firma                                                               (145 bytes)
+```
+
+`version = 1`; `eslabon` es el de la última nómina que quien sale verificó. S le entrega la baja al administrador,
+que DEBE comprobar el largo, la `version`, el `equipo`, la firma con el `ik` del cuerpo, que ese `ik` está en su
+nómina vigente y que `eslabon` es el de esa nómina, antes de firmar una nómina que lo quite «porque pidió salir».
+Sin baja válida, S no puede hacer pasar por voluntaria la salida de nadie; una baja vieja no sirve para otra
+nómina.
 
 ### Pase de plan
 
@@ -1727,12 +1753,24 @@ del registro previo, cada `hash` recalculado, y de cada entrada el largo, la `ve
 `equipo` es el suyo y la firma con el `actor` del cuerpo. Un tramo puede empezar en cualquier número (lo anterior
 está oculto o borrado): su primer `anterior` se toma como viene.
 
-**Lo que no cubre.** S no puede inventar una entrada (no tiene la firma del aparato) ni cambiar o quitar una del
-medio sin que se note; sí puede callarse entradas del final, no registrar una acción que el aparato no anota, y
-elegir el `sello`. Qué entrada acompaña a qué petición, cuánto tiempo se guarda y quién puede leerla lo decide el
-servidor de equipos, no este documento.
+El sello no lleva ningún secreto: S puede recalcular la cadena entera sobre las entradas que elija. Por eso quien
+lee DEBE además:
 
-Vectores de las cuatro piezas: `protocolo/vectores-fase-3.json` (mismo azar determinista de §10; el orden de
+1. **Exigir que el `actor` de cada entrada esté en alguna nómina verificada** de la cadena del equipo (la vigente o
+   una anterior). Una entrada firmada por una llave que nunca fue del equipo invalida la lectura.
+2. **Guardar la cabeza** `(n, hash)` del último registro que verificó, y exigir que lo que S le dé después la
+   extienda: si trae el registro `n`, su `hash` es el guardado; si trae el `n + 1`, su `anterior` es el guardado; y
+   no puede terminar antes de `n`. Solo se acepta no encontrar la cabeza cuando la retención ya la dejó fuera.
+
+**Lo que cubre y lo que no.** Con esas dos reglas, S **no puede inventar** entradas de un miembro (no tiene su
+firma) **ni cambiar, quitar o reordenar lo que un administrador ya vio** (ese administrador lo nota). S **sí puede
+omitir** entradas que ningún administrador ha visto todavía, repetirlas o darlas en otro orden, no registrar una
+acción que el aparato no anota, y elegir el `sello`. La cabeza la guarda cada aparato: a un administrador que lee
+por primera vez, o en un aparato nuevo, S puede mostrarle la historia que arme con entradas auténticas; y dos
+administradores no comparan sus cabezas entre sí. Qué entrada acompaña a qué petición, cuánto tiempo se guarda y
+quién puede leerla lo decide el servidor de equipos, no este documento.
+
+Vectores de las cinco piezas: `protocolo/vectores-fase-3.json` (mismo azar determinista de §10; el orden de
 extracción está en su campo `notas`).
 
 ## 17. Aprobadores de respaldo (fase 3)
@@ -1781,7 +1819,10 @@ B, al recibir una custodia de S:
 2. `k_aprob = HPKE.OpenBase(sk_B, enc, info = "SyS v1 custodia" || id, aad = D || firma_D, ct)`; DEBE medir 32 bytes.
 3. Guarda `{id, k_aprob, vence, SHA-256(nonce || c)}` y cumple **todo lo normativo para E de §7** con su propio
    estado: su propio contador de fallos con tope 5, una sola solicitud activa, las 24 horas de la solicitud, una
-   sola aprobación, y borra `k_aprob` al 5.º fallo, con el acuse o al pasar `vence`.
+   sola aprobación, y borra `k_aprob` al 5.º fallo, con el acuse o al pasar `vence`. Ese estado **no depende de que
+   S siga listando la custodia**: B guarda por `id`, hasta `vence`, cuántos fallos lleva y si ya aprobó o agotó, y
+   si S deja de listarla y la vuelve a listar B retoma la cuenta donde iba; agotada o aprobada, no la vuelve a
+   descargar.
 
 Los pasos 1 a 4 de §5 son los mismos, con B en el lugar de E: B recibe `C`, solo entonces genera el reto (el `n_E`
 de las fórmulas), verifica la revelación y teclea el código que R le dicta **en una llamada entre R y B**. El

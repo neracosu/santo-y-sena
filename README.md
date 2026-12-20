@@ -478,7 +478,13 @@ protocolo de las §16 y §17 de [`protocolo/ESPECIFICACION.md`](protocolo/ESPECI
   navegador de quien recibe la verifica contra la huella que va en el enlace: el servidor no puede inventar un
   respaldo.
 - **La auditoría va firmada y encadenada.** Cada anotación la firma el teléfono que hizo la acción; el teléfono del
-  administrador comprueba la cadena completa antes de mostrarla.
+  administrador comprueba la cadena completa antes de mostrarla, exige que cada firma sea de alguien que estuvo en
+  la lista del equipo y recuerda hasta dónde leyó. El servidor no puede inventar anotaciones de un miembro ni
+  cambiar lo que un administrador ya vio; sí puede omitir anotaciones que ningún administrador ha visto todavía.
+- **Salir del equipo lo firma quien sale.** El servidor no puede hacer que un administrador quite a alguien
+  diciendo que «pidió salir».
+- **Junto a cada nombre va la huella corta de su llave**, y la app avisa si dos personas del equipo tienen el mismo
+  nombre.
 
 **Qué es abierto y qué es cerrado.**
 
@@ -511,6 +517,13 @@ decidido.**
 - **Una lista vieja para quien nunca vio la nueva.** La cadena impide retroceder a quien ya vio una versión, pero el
   servidor puede mostrarle una lista vieja a un teléfono que todavía no vio la nueva, o dos ramas a personas
   distintas.
+- **En los administradores se confía.** Son quienes dicen qué nombre va con qué llaves: un administrador (o quien
+  le tome el teléfono) puede incorporar identidades que nadie pidió, con el nombre que quiera, y puede cambiarle a
+  un miembro la llave con la que se le cifran las custodias. La huella junto al nombre ayuda a notarlo si se
+  compara por otro canal; es corta, no es una prueba.
+- **La auditoría puede estar incompleta por el final.** El servidor puede callarse anotaciones que ningún
+  administrador ha visto todavía, y a un administrador que la lee por primera vez (o en un teléfono nuevo) puede
+  mostrarle solo una parte.
 - **Quien sale del equipo conserva la llave de los nombres**: no se cambia al salir alguien.
 - **Un equipo por teléfono**, y la pertenencia vive en ese navegador: si se borran sus datos hay que pedir otra
   invitación.

@@ -493,6 +493,9 @@ RESULT event(ReceptorFirmaRespaldoValida(i,k,spk(ssk_b[]),x,hc_5)) ==> event(Res
   malicioso**: con respaldos lo cuenta S (la especificación lo declara como límite). Cada aprobador cumple su tope
   de 5, pero un S malicioso consigue hasta `5 × (1 + número de respaldos)` intentos. En el modelo E y B atienden
   sin límite. Tampoco se modelan «una sola aprobación», los vencimientos ni el borrado de `k_aprob`.
+- **El contador de fallos de cada respaldo tampoco se modela**: que B conserve su cuenta por `id` hasta `vence`
+  aunque S deje de listar la custodia y la vuelva a listar (la especificación lo exige) es una regla del aparato
+  que comprueban las pruebas de la app, no ProVerif.
 - **El azar del código** (1 entre 10 000 por intento) sigue siendo un argumento en papel, como en la apertura
   aprobada. `apertura-respaldo-codigo-corto.pv` sí comprueba el papel del compromiso `C` cuando el reto lo genera
   un respaldo (`forjar_nR`, `forjar_nE`), con `set preciseActions = true.` por la misma razón que
