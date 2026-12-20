@@ -91,8 +91,32 @@ interface ItemS {
   solicitud: { compromiso: Bytes; compromisoTexto: string; navegador: string; pkR: Bytes | null; pkRTexto: string | null; nR: Bytes | null } | null;
 }
 
+/**
+ * Exclusion entre contextos (ventanas, pestanas) del mismo origen: corre `f` cuando nadie mas tiene el candado de
+ * ese nombre. Es lo que hace `navigator.locks.request`.
+ */
+export type Candado = <T>(nombre: string, f: () => Promise<T>) => Promise<T>;
+
+/** Web Locks del navegador, o null si no los tiene. */
+export function candadoDelNavegador(): Candado | null {
+  const locks = typeof navigator === 'undefined' ? undefined : (navigator as { locks?: LockManager }).locks;
+  if (!locks || typeof locks.request !== 'function') return null;
+  return <T>(nombre: string, f: () => Promise<T>): Promise<T> => locks.request(nombre, f) as Promise<T>;
+}
+
+const SIN_CANDADO: Candado = (_nombre, f) => f();
+const CANDADO_LISTA = 'santo-y-sena:enlaces:lista';
+const CANDADO_IDENTIDAD = 'santo-y-sena:enlaces:identidad';
+/** Tope de cada peticion que se hace con el candado tomado: otra ventana no espera mas que esto por una red colgada. */
+const PLAZO_CON_CANDADO_MS = 20_000;
+
 export interface OpcionesEmisor {
   almacen: Almacen;
+  /**
+   * Exclusion entre ventanas para todo leer-modificar-guardar. Por omision, Web Locks si el navegador los tiene;
+   * null (o un navegador sin ellos) deja solo la fusion segura al guardar.
+   */
+  candado?: Candado | null;
   /** '' en el navegador (mismo origen); http://127.0.0.1:<puerto> en las pruebas. */
   base?: string;
   /** El origen que va en el enlace (`https://<host>`), sin barra final. */
@@ -107,6 +131,36 @@ const enc = new TextEncoder();
 const VACIO = new Uint8Array(0);
 
 const iguales = (a: Bytes, b: Bytes): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * Funde en `g` (lo que esta ventana va a guardar) lo que hay guardado ahora (`a`), que pudo escribir otra ventana
+ * despues de que esta leyo. Solo en el sentido que no se puede deshacer: los fallos no bajan, lo cancelado o
+ * terminado no revive, un k_aprob borrado no vuelve y una aprobacion ya dada no se olvida. Con un solo contexto
+ * (o con el candado) no cambia nada.
+ */
+function fundir(g: Guardada, a: Guardada): void {
+  const mg = g.guardado;
+  const ag = a.guardado;
+  if (ag.fallos > mg.fallos) {
+    // la otra ventana conto un fallo que esta no vio: ese fallo cerro la solicitud que esta tenia por activa
+    mg.fallos = ag.fallos;
+    mg.solicitudActiva = ag.solicitudActiva;
+    mg.posiblementeFiltrada = ag.posiblementeFiltrada;
+    g.retoEntregado = a.retoEntregado;
+    g.rechazo = a.rechazo;
+    g.rechazado = a.rechazado ?? null;
+  }
+  if (a.cancelar && !g.cancelar) {
+    g.cancelar = true;
+    g.aprobacion = null;
+    g.rechazo = null;
+    g.liberar = false;
+  }
+  if ((ag.destruida || ag.kAprob.length !== 32 || g.cancelar) && !(mg.destruida && mg.kAprob.length === 0)) olvidarAprobacion(mg);
+  if (ag.agotada) mg.agotada = true;
+  if (a.fin !== null && g.fin === null) g.fin = a.fin;
+  if (ag.aprobadaPara !== null && mg.aprobadaPara === null) mg.aprobadaPara = ag.aprobadaPara;
+}
 
 function bytes32(x: unknown): Bytes | null {
   if (typeof x !== 'string' || x.length !== 43) return null;
@@ -155,6 +209,9 @@ export class Emisor {
   private readonly base: string;
   private readonly reloj: () => number;
   private readonly f: typeof fetch;
+  private readonly candado: Candado;
+  /** Los id que esta ventana tenia en la mano al leer la lista (y los que guardo despues): para la fusion al guardar. */
+  private leidos = new Set<string>();
   private ultimoTs = 0;
   private cola: Promise<unknown> = Promise.resolve();
   /** Lo ultimo que dijo S (solo en memoria): de aqui salen el navegador y la revelacion, nunca C ni n_E. */
@@ -166,37 +223,88 @@ export class Emisor {
     this.base = o.base ?? '';
     this.reloj = o.reloj ?? (() => Date.now());
     this.f = o.fetch ?? ((...a) => fetch(...a));
+    this.candado = o.candado === undefined ? (candadoDelNavegador() ?? SIN_CANDADO) : (o.candado ?? SIN_CANDADO);
   }
 
   // ---------- almacen ----------
 
-  /** Una operacion a la vez sobre la lista: el sondeo y los botones no se pisan. */
+  /**
+   * Una operacion a la vez sobre la lista: el sondeo y los botones no se pisan, ni dentro de esta ventana (la
+   * cola) ni con otras ventanas del mismo origen (el candado). Cada operacion vuelve a leer la lista al empezar.
+   * La espera larga del estado va siempre por fuera; las peticiones cortas que van por dentro tienen plazo.
+   */
   private enSerie<T>(f: () => Promise<T>): Promise<T> {
-    const p = this.cola.then(f, f);
+    const conCandado = (): Promise<T> => this.candado(CANDADO_LISTA, f);
+    const p = this.cola.then(conCandado, conCandado);
     this.cola = p.catch(() => undefined);
     return p;
   }
 
-  private async leerLista(): Promise<Guardada[]> {
+  private async leerCruda(): Promise<Guardada[]> {
     return (await this.o.almacen.leer<Guardada[]>(CLAVE_LISTA)) ?? [];
   }
 
+  /** La lista para trabajar sobre ella (dentro de `enSerie`): recuerda que id tenia, para la fusion al guardar. */
+  private async leerLista(): Promise<Guardada[]> {
+    const lista = await this.leerCruda();
+    this.leidos = new Set(lista.map((g) => g.guardado.id));
+    return lista;
+  }
+
+  /**
+   * Guarda la lista fundiendola con lo que haya guardado en ese momento (defensa por si no hay candado, o falla):
+   * lo que otra ventana borro no revive, lo que otra ventana creo se conserva, y cada enlace pasa por `fundir`.
+   */
   private async guardarLista(lista: Guardada[]): Promise<void> {
-    await this.o.almacen.guardar(CLAVE_LISTA, lista);
+    const actual = await this.leerCruda();
+    const mias = new Map(lista.map((g) => [g.guardado.id, g]));
+    const salida: Guardada[] = [];
+    const puestas = new Set<string>();
+    for (const a of actual) {
+      const id = a.guardado.id;
+      const g = mias.get(id);
+      if (g) {
+        if (g !== a) fundir(g, a);
+        salida.push(g);
+        puestas.add(id);
+      } else if (!this.leidos.has(id)) {
+        salida.push(a); // la creo otra ventana despues de que esta leyo
+      }
+      // si esta ventana la tenia y ya no esta en `lista`, la quito esta ventana: no se guarda
+    }
+    for (const g of lista) {
+      const id = g.guardado.id;
+      // lo que no esta guardado y esta ventana ya tenia, lo borro otra ventana: no revive. Lo demas es nuevo de aqui.
+      if (!puestas.has(id) && !this.leidos.has(id)) {
+        salida.push(g);
+        puestas.add(id);
+      }
+    }
+    await this.o.almacen.guardar(CLAVE_LISTA, salida);
+    for (const id of puestas) this.leidos.add(id);
   }
 
   /** IK_E: se crea la primera vez y queda en el almacen de este navegador. Quien borra los datos la pierde. */
   async identidad(): Promise<IdentidadEmisor> {
-    const ya = await this.o.almacen.leer<IdentidadEmisor>(CLAVE_IDENTIDAD);
-    if (ya && ya.publica instanceof Uint8Array && ya.publica.length === 32 && ya.privada instanceof Uint8Array) return ya;
-    const nueva = firmaNueva();
-    await this.o.almacen.guardar(CLAVE_IDENTIDAD, nueva);
-    return nueva;
+    const leer = async (): Promise<IdentidadEmisor | null> => {
+      const ya = await this.o.almacen.leer<IdentidadEmisor>(CLAVE_IDENTIDAD);
+      return ya && ya.publica instanceof Uint8Array && ya.publica.length === 32 && ya.privada instanceof Uint8Array ? ya : null;
+    };
+    const ya = await leer();
+    if (ya) return ya;
+    // dos ventanas que la piden a la vez no crean dos: la segunda encuentra la de la primera
+    return this.candado(CANDADO_IDENTIDAD, async () => {
+      const otra = await leer();
+      if (otra) return otra;
+      const nueva = firmaNueva();
+      await this.o.almacen.guardar(CLAVE_IDENTIDAD, nueva);
+      return nueva;
+    });
   }
 
   /** true si hay algo que sondear: algun enlace sin terminar o algo pendiente de avisarle a S. */
   async hayVivos(): Promise<boolean> {
-    return (await this.leerLista()).some((g) => g.fin === null || g.cancelar || g.rechazo !== null);
+    return (await this.leerCruda()).some((g) => g.fin === null || g.cancelar || g.rechazo !== null);
   }
 
   // ---------- red ----------
@@ -207,7 +315,7 @@ export class Emisor {
     return this.ultimoTs;
   }
 
-  private async pedir(metodo: string, ruta: string, cuerpo?: object, o: { firmada?: boolean; consulta?: string; senal?: AbortSignal } = {}): Promise<Response> {
+  private async pedir(metodo: string, ruta: string, cuerpo?: object, o: { firmada?: boolean; consulta?: string; senal?: AbortSignal; plazoMs?: number } = {}): Promise<Response> {
     const datos = cuerpo === undefined ? VACIO : enc.encode(JSON.stringify(cuerpo));
     const cab: Record<string, string> = {};
     if (cuerpo !== undefined) cab['content-type'] = 'application/json';
@@ -216,18 +324,25 @@ export class Emisor {
       const ts = this.ts();
       cab['x-santo-firma'] = cabeceraFirma(ts, firmar(ik.privada, bytesFirmaRelevo(metodo, ruta, ts, datos)));
     }
+    // con plazo, la peticion se corta sola (y sale como un fallo de red cualquiera)
+    const senal = o.senal ?? (o.plazoMs !== undefined && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(o.plazoMs) : undefined);
     try {
       return await this.f(this.base + ruta + (o.consulta ?? ''), {
         method: metodo,
         headers: cab,
         cache: 'no-store',
         ...(cuerpo === undefined ? {} : { body: datos.slice().buffer as ArrayBuffer }),
-        ...(o.senal ? { signal: o.senal } : {}),
+        ...(senal ? { signal: senal } : {}),
       });
     } catch (e) {
       if ((e as { name?: string } | null)?.name === 'AbortError') throw e;
       throw new ErrorRelevo(0);
     }
+  }
+
+  /** Una peticion corta de las que se hacen con el candado de la lista tomado: con plazo. */
+  private pedirCorta(metodo: string, ruta: string, cuerpo?: object, o: { firmada?: boolean } = {}): Promise<Response> {
+    return this.pedir(metodo, ruta, cuerpo, { ...o, plazoMs: PLAZO_CON_CANDADO_MS });
   }
 
   private static async codigoDe(r: Response): Promise<string> {
@@ -406,7 +521,7 @@ export class Emisor {
         continue;
       }
       if (g.liberar && g.fin === null) {
-        const r = await this.pedir('POST', `/api/enlaces/${id}/liberar`, { version: 1, id });
+        const r = await this.pedirCorta('POST', `/api/enlaces/${id}/liberar`, { version: 1, id });
         if (r.status >= 500) throw new ErrorRelevo(r.status);
         g.liberar = false;
         otraVez = true;
@@ -417,7 +532,7 @@ export class Emisor {
         // solo si S sigue con esa misma solicitud: nunca se rechaza una que llego despues
         const laMisma = item?.solicitud?.compromisoTexto === g.rechazo.compromiso && item.estado !== 'aprobada';
         if (laMisma) {
-          const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, g.rechazo.motivo));
+          const r = await this.pedirCorta('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, g.rechazo.motivo));
           if (r.status >= 500) throw new ErrorRelevo(r.status);
           otraVez = true;
         }
@@ -429,7 +544,7 @@ export class Emisor {
         const entregada = item?.estado === 'aprobada' || item?.estado === 'usada';
         const laMisma = !entregada && gd.aprobadaPara !== null && item?.solicitud?.pkRTexto === b64u(gd.aprobadaPara);
         if (laMisma) {
-          const r = await this.pedir('POST', `/api/enlaces/${id}/aprobacion`, g.aprobacion);
+          const r = await this.pedirCorta('POST', `/api/enlaces/${id}/aprobacion`, g.aprobacion);
           if (r.status >= 500) throw new ErrorRelevo(r.status);
           otraVez = true;
         }
@@ -487,7 +602,7 @@ export class Emisor {
         g.rechazo = { motivo: 'codigo', compromiso: s.compromisoTexto };
         g.rechazado = s.compromisoTexto;
         await this.guardarLista(lista);
-        const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
+        const r = await this.pedirCorta('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
         if (r.status >= 500) throw new ErrorRelevo(r.status);
         g.rechazo = null;
         otraVez = true;
@@ -498,7 +613,7 @@ export class Emisor {
 
   private async mandarReto(g: Guardada, nE: Bytes, compromiso: string): Promise<void> {
     const id = g.guardado.id;
-    const r = await this.pedir('POST', `/api/enlaces/${id}/reto`, { ...codificarReto(id, nE), compromiso });
+    const r = await this.pedirCorta('POST', `/api/enlaces/${id}/reto`, { ...codificarReto(id, nE), compromiso });
     if (r.status >= 500) throw new ErrorRelevo(r.status);
     // 409: S ya tiene otra solicitud; el proximo estado lo dira
     if (r.status === 204) g.retoEntregado = true;
@@ -506,7 +621,7 @@ export class Emisor {
 
   /** true si S ya no tiene el enlace (lo borro ahora o no lo tenia). */
   private async borrarEnS(id: string): Promise<boolean> {
-    const r = await this.pedir('DELETE', `/api/enlaces/${id}`);
+    const r = await this.pedirCorta('DELETE', `/api/enlaces/${id}`);
     if (r.status === 204 || r.status === 404) return true;
     throw new ErrorRelevo(r.status);
   }
@@ -546,7 +661,7 @@ export class Emisor {
       const compromiso = s.compromisoTexto;
 
       // el registro lo sirve S y no se le cree: el nucleo lo compara con lo que E guardo al crear
-      const rr = await this.pedir('GET', `/api/enlaces/${id}`, undefined, { firmada: false });
+      const rr = await this.pedirCorta('GET', `/api/enlaces/${id}`, undefined, { firmada: false });
       if (rr.status === 404) throw new ErrorEnvio('El servidor ya no tiene este enlace.');
       if (rr.status !== 200) throw new ErrorRelevo(rr.status);
       let registro: RegistroInvitacion;
@@ -570,7 +685,7 @@ export class Emisor {
           await this.guardarLista(lista);
           // si no llega ahora, sincronizar lo repite; el fallo ya esta contado aqui, que es lo que vale
           try {
-            const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
+            const r = await this.pedirCorta('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
             if (r.status < 500) g.rechazo = null;
           } catch {
             // queda pendiente
@@ -596,7 +711,7 @@ export class Emisor {
       // la entrega queda guardada antes de salir: si no llega, se repite la misma (S acepta la misma dos veces)
       g.aprobacion = cable;
       await this.guardarLista(lista);
-      const r = await this.pedir('POST', `/api/enlaces/${id}/aprobacion`, cable);
+      const r = await this.pedirCorta('POST', `/api/enlaces/${id}/aprobacion`, cable);
       if (r.status >= 500) throw new ErrorRelevo(r.status);
       g.aprobacion = null;
       await this.guardarLista(lista);
@@ -617,7 +732,7 @@ export class Emisor {
       g.rechazo = { motivo: 'rechazado-por-emisor', compromiso };
       g.rechazado = compromiso;
       await this.guardarLista(lista);
-      const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'rechazado-por-emisor'));
+      const r = await this.pedirCorta('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'rechazado-por-emisor'));
       if (r.status >= 500) throw new ErrorRelevo(r.status);
       g.rechazo = null;
       await this.guardarLista(lista);
@@ -634,7 +749,7 @@ export class Emisor {
       g.retoEntregado = false;
       g.liberar = true;
       await this.guardarLista(lista);
-      const r = await this.pedir('POST', `/api/enlaces/${id}/liberar`, { version: 1, id });
+      const r = await this.pedirCorta('POST', `/api/enlaces/${id}/liberar`, { version: 1, id });
       if (r.status >= 500) throw new ErrorRelevo(r.status);
       g.liberar = false;
       const item = this.items.get(id);

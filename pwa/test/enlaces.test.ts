@@ -3,8 +3,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { b64u } from '@santo-y-sena/nucleo/primitivas';
 import { codificarRevelacion, iniciarApertura, leerEnlace, type GuardadoEmisor, type IdentidadEmisor } from '@santo-y-sena/nucleo/enlaces';
-import { AlmacenMemoria } from '../src/almacen.js';
-import { Emisor, ErrorEnvio, type EnlaceVisto } from '../src/enlaces.js';
+import { AlmacenMemoria, type Almacen } from '../src/almacen.js';
+import { Emisor, ErrorEnvio, type Candado, type EnlaceVisto } from '../src/enlaces.js';
 import { ErrorRelevo } from '../src/relevo.js';
 import { AlmacenEspia } from './ayuda-tel.js';
 import { firmada, levantarS, ORIGEN, ReceptorDePrueba, sinCifrado, T0, type S } from './ayuda-enlaces.js';
@@ -545,6 +545,196 @@ describe('E: reintentos de red sin efectos dobles', () => {
     expect(await fallosEnS(s, almacen, id)).toBe(1);
     await e.aprobar(id, otra.codigo);
     expect(await otra.r.abrir()).toBe('secreto');
+  });
+});
+
+describe('E: dos ventanas sobre el mismo almacen', () => {
+  /** Como IndexedDB: cada lectura y cada escritura es una copia; dos ventanas no comparten objetos en memoria. */
+  class AlmacenCopias extends AlmacenMemoria {
+    override async leer<T>(clave: string): Promise<T | undefined> {
+      return structuredClone(await super.leer<T>(clave));
+    }
+    override async guardar(clave: string, valor: unknown): Promise<void> {
+      await super.guardar(clave, structuredClone(valor));
+    }
+  }
+  /** Un navegador sin Web Locks. */
+  const sinCandado: Candado = (_nombre, f) => f();
+  /** Lo que hace `navigator.locks.request` entre las ventanas de un mismo origen: una a la vez por nombre. */
+  function candadoCompartido(): Candado {
+    const colas = new Map<string, Promise<unknown>>();
+    return (nombre, f) => {
+      const p = (colas.get(nombre) ?? Promise.resolve()).then(f, f);
+      colas.set(nombre, p.catch(() => undefined));
+      return p;
+    };
+  }
+  /** Una puerta que retiene la primera llamada que cumple `cuando` hasta `abrir()` (o hasta `maxMs`). */
+  function puerta(maxMs = 0) {
+    let abrir!: () => void;
+    let llegar!: () => void;
+    const abierta = new Promise<void>((ok) => (abrir = ok));
+    const detenida = new Promise<void>((ok) => (llegar = ok));
+    let usada = false;
+    return {
+      abrir,
+      detenida,
+      async pasar(cuando: boolean): Promise<void> {
+        if (usada || !cuando) return;
+        usada = true;
+        llegar();
+        await (maxMs > 0 ? Promise.race([abierta, new Promise<void>((ok) => setTimeout(ok, maxMs))]) : abierta);
+      },
+    };
+  }
+  /** Dos ventanas (A y B) sobre el mismo almacen y el mismo S. `fetchA` es la red de A. */
+  async function dosVentanas(o: { candado: Candado; fetchA?: typeof fetch; fetchB?: typeof fetch; almacenA?: (base: Almacen) => Almacen }) {
+    const s = await levantarS();
+    cierres.push(s.cerrar);
+    const almacen = new AlmacenCopias();
+    const comun = { base: s.base, origen: ORIGEN, reloj: () => s.reloj.t, candado: o.candado };
+    const a = new Emisor({ ...comun, almacen: o.almacenA ? o.almacenA(almacen) : almacen, ...(o.fetchA ? { fetch: o.fetchA } : {}) });
+    // el reloj de B va 30 s adelante: con el reloj quieto de la prueba, dos ventanas firmarian la misma peticion con
+    // la misma hora y S rechazaria la segunda por repetida
+    const b = new Emisor({ ...comun, reloj: () => s.reloj.t + 30_000, almacen, ...(o.fetchB ? { fetch: o.fetchB } : {}) });
+    return { s, almacen, a, b };
+  }
+
+  it('sin Web Locks: una escritura atrasada de la otra ventana no baja el contador de fallos', async () => {
+    const p = puerta();
+    const fetchA: typeof fetch = async (u, init) => {
+      await p.pasar(String(u).endsWith('/reto'));
+      return fetch(u, init);
+    };
+    const { s, almacen, a, b } = await dosVentanas({ candado: sinCandado, fetchA });
+    const { id, enlace } = await a.crear('secreto', {});
+    const r = new ReceptorDePrueba(s, enlace);
+    await r.solicitar();
+    // A leyo la lista (0 fallos) y se queda a medias, con su reto en camino
+    const deA = a.sincronizar();
+    await p.detenida;
+    // mientras, en B: el reto sale (el mismo n_E), llega la revelacion y la persona teclea un codigo malo
+    await b.sincronizar();
+    const codigo = await r.revelar();
+    await b.sincronizar();
+    await expect(b.aprobar(id, otroCodigo(codigo))).rejects.toThrow('El código no coincide.');
+    expect((await guardadoDe(almacen, id))!.fallos).toBe(1);
+    // A termina y guarda lo que tenia en la mano
+    p.abrir();
+    await deA;
+    expect((await guardadoDe(almacen, id))!.fallos).toBe(1);
+    expect((await guardadoDe(almacen, id))!.solicitudActiva).toBeNull();
+    expect((await visto(a, id)).fallos).toBe(1);
+    expect((await visto(b, id)).fallos).toBe(1);
+    // y el tope sigue siendo 5 en total, no 5 por ventana
+    for (let n = 2; n <= 5; n++) {
+      const otro = await hastaElCodigo(s, n % 2 ? a : b, enlace);
+      await expect((n % 2 ? b : a).sincronizar().then(() => (n % 2 ? b : a).aprobar(id, otroCodigo(otro.codigo)))).rejects.toThrow('El código no coincide.');
+    }
+    expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(0);
+    expect((await visto(a, id)).estado).toBe('destruida');
+    expect((await visto(b, id)).estado).toBe('destruida');
+  });
+
+  it('sin Web Locks: un enlace cancelado en la otra ventana no resucita, ni vuelve su k_aprob', async () => {
+    for (const conRed of [true, false]) {
+      const p = puerta();
+      const fetchA: typeof fetch = async (u, init) => {
+        await p.pasar(String(u).endsWith('/reto'));
+        return fetch(u, init);
+      };
+      // sin red en B el enlace queda «cancelando»: sigue en la lista, ya sin k_aprob
+      const fetchB: typeof fetch = async (u, init) => {
+        if (!conRed && init?.method === 'DELETE') throw new TypeError('sin red');
+        return fetch(u, init);
+      };
+      const { s, almacen, a, b } = await dosVentanas({ candado: sinCandado, fetchA, fetchB });
+      const { id, enlace } = await a.crear('secreto', {});
+      const otro = await a.crear('otro', {});
+      await new ReceptorDePrueba(s, enlace).solicitar();
+      const deA = a.sincronizar();
+      await p.detenida;
+      expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(32);
+      if (conRed) await b.cancelar(id);
+      else await expect(b.cancelar(id)).rejects.toThrow(ErrorRelevo);
+      // en B, ademas, se crea un enlace que A no conoce
+      const nuevo = await b.crear('nuevo', {});
+      p.abrir();
+      await deA.catch(() => undefined);
+      const quedan = await guardadas(almacen);
+      if (conRed) {
+        expect(quedan.map((g) => g.guardado.id).sort()).toEqual([otro.id, nuevo.id].sort());
+      } else {
+        expect(quedan.map((g) => g.guardado.id).sort()).toEqual([id, otro.id, nuevo.id].sort());
+        expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(0);
+        expect((await visto(a, id)).estado).toBe('cancelando');
+      }
+      expect((await guardadoDe(almacen, otro.id))!.kAprob).toHaveLength(32);
+      expect((await guardadoDe(almacen, nuevo.id))!.kAprob).toHaveLength(32);
+    }
+  });
+
+  it('con candado: las dos ventanas atienden la misma solicitud a la vez y sale un solo n_E', async () => {
+    const candado = candadoCompartido();
+    const retos: string[] = [];
+    const anotar: typeof fetch = async (u, init) => {
+      if (String(u).endsWith('/reto')) retos.push((JSON.parse(new TextDecoder().decode(init!.body as ArrayBuffer)) as { n_e: string }).n_e);
+      return fetch(u, init);
+    };
+    // A se detiene justo antes de guardar su n_E: sin candado, B leeria la lista sin el y generaria otro
+    const p = puerta(400);
+    let dentro = false;
+    const almacenA = (base: Almacen): Almacen => ({
+      leer: (c) => base.leer(c),
+      borrar: (c) => base.borrar(c),
+      vaciar: () => base.vaciar(),
+      guardar: async (c, v) => {
+        await p.pasar(dentro && c === 'enlaces:lista');
+        await base.guardar(c, v);
+      },
+    });
+    const { s, almacen, a, b } = await dosVentanas({ candado, fetchA: anotar, fetchB: anotar, almacenA });
+    const { id, enlace } = await a.crear('secreto', {});
+    await a.sincronizar();
+    await b.sincronizar();
+    const r = new ReceptorDePrueba(s, enlace);
+    await r.solicitar();
+    dentro = true;
+    const deA = a.sincronizar();
+    await p.detenida;
+    const deB = b.sincronizar();
+    const [ra, rb] = await Promise.all([deA, deB]);
+    expect([...ra.nuevas, ...rb.nuevas]).toEqual([id]);
+    expect(new Set(retos).size).toBe(1);
+    const enS = (await r.paso()).n_e;
+    expect(b64u((await guardadoDe(almacen, id))!.solicitudActiva!.nE)).toBe(enS);
+    // y el codigo que dicta quien recibe es el que cualquiera de las dos ventanas acepta
+    const codigo = await r.revelar();
+    await b.aprobar(id, codigo);
+    expect(await r.abrir()).toBe('secreto');
+  });
+
+  it('con candado: la espera larga de una ventana no detiene a la otra', async () => {
+    const { a, b } = await dosVentanas({ candado: candadoCompartido() });
+    await a.crear('uno', {});
+    await a.sincronizar();
+    const ctl = new AbortController();
+    const espera = a.sincronizar(20, ctl.signal).catch(() => undefined);
+    await new Promise((ok) => setTimeout(ok, 200));
+    const t = Date.now();
+    const { id } = await b.crear('dos', {});
+    expect((await b.lista()).map((x) => x.id)).toContain(id);
+    await b.cancelar(id);
+    expect(Date.now() - t).toBeLessThan(8000);
+    ctl.abort();
+    await espera;
+  });
+
+  it('IK_E se crea una sola vez aunque dos ventanas la pidan a la vez', async () => {
+    const { almacen, a, b } = await dosVentanas({ candado: candadoCompartido() });
+    const [ia, ib] = await Promise.all([a.identidad(), b.identidad()]);
+    expect(ia.publica).toEqual(ib.publica);
+    expect((await identidadDe(almacen)).publica).toEqual(ia.publica);
   });
 });
 

@@ -294,6 +294,9 @@ Adivinar el código es un intento de 1 entre 10 000 por solicitud, y E limita lo
 - **Llamada de voz comprometida.** Si el atacante suplanta la voz de R ante E, E puede aprobar a un
   impostor. El protocolo supone que E reconoce a R.
 - **Disponibilidad.** S puede negarse a servir, borrar o retrasar mensajes (denegación de servicio).
+- **Borrado de `k_aprob` con la aplicación de E cerrada.** E solo borra `k_aprob` (§7: al vencer, con el acuse o
+  al 5.º fallo) cuando su aplicación está abierta; hasta entonces `k_aprob` sigue guardada en su dispositivo,
+  aunque E ya no aprueba nada con un enlace vencido.
 - **Longitud de `m`.** Se revela exacta: `|c| = |m| + 16`.
 - **Confianza inicial en el enlace.** Si el enlace llega por un canal que el atacante reemplazó entero
   (enlace y huella), R verifica contra la huella equivocada. La huella protege contra un `IK_E`
@@ -1310,6 +1313,14 @@ Repetir una petición no rompe nada: el mismo `reto` o la misma `aprobacion` otr
 `rechazo` sin solicitud abierta, dan `orden` y no cuentan. `liberar` descarta la solicitud abierta y el aviso de
 «posiblemente filtrada» sin contar fallo. Con ese aviso puesto la solicitud abierta puede seguir hasta la
 aprobación: quien la detiene es E (§7), no S.
+
+Un `rechazo` que S contesta con un error no se da por aplicado, pero el fallo ya está contado en E: mientras S
+siga mostrando esa misma solicitud (el mismo `C`), E NO DEBE generar otro `n_E` para ella ni aprobarla.
+
+Si E tiene varias ventanas abiertas sobre el mismo estado guardado, DEBE hacer cada leer-modificar-guardar de ese
+estado en exclusión entre ellas (en el navegador, Web Locks) o, si no puede, fundir al guardar de modo que el
+contador de fallos nunca baje, una invitación cancelada o terminada no reviva, un `k_aprob` borrado no vuelva y
+una aprobación ya dada no se olvide. La espera larga del estado no se hace con esa exclusión tomada.
 
 `suscripcion` es una suscripción Web Push o `null` (quitarla). Si la hay, S envía un aviso con la carga fija
 `{"t":"enlace"}` cada vez que acepta una solicitud nueva, y nada más. S la guarda solo mientras ese `IK_E` tenga
