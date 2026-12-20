@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, existsSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:net';
-import { Agente, TOPE_ENTREGAS_MIN, type Ejecutores } from '../src/agente.js';
+import { Agente, type Ejecutores } from '../src/agente.js';
 import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
 import { leerRegistro } from '../src/registro.js';
@@ -217,27 +217,75 @@ describe('entregar', () => {
     expect((await op({ op: 'lista' })).ok).toBe(true);
   });
 
-  it(`tope de ${TOPE_ENTREGAS_MIN} entregas por minuto por alias; al minuto vuelve`, async () => {
-    expect(TOPE_ENTREGAS_MIN).toBe(600);
+  it('no hay tope de entregas: un sitio PHP pide en cada peticion web y no se queda sin clave', async () => {
     await preparar();
     expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('tienda-db') })).ok).toBe(true);
-    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('otra') })).ok).toBe(true);
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 700; i++) {
       const e = await entregar('tienda-db');
       if (!e.ok) throw new Error(`fallo la entrega ${i + 1}: ${e.error}`);
     }
-    expect(await entregar('tienda-db')).toEqual({ ok: false, error: 'demasiadas', mensaje: 'Demasiadas peticiones de «tienda-db» en un minuto; espera y vuelve a intentar.' });
-    // el tope es por alias
-    expect(valorDe(await entregar('otra'))).toBe(VALOR);
-    ahora += 59_000;
-    expect(await entregar('tienda-db')).toMatchObject({ ok: false, error: 'demasiadas' });
-    ahora += 1_000;
     expect(valorDe(await entregar('tienda-db'))).toBe(VALOR);
-    // en el registro: las 600 del primer minuto y un solo rechazo anotado, no uno por intento
-    const filas = registro().filter((f) => f.uso === 'entregar' && f.alias === 'tienda-db');
-    expect(filas.filter((f) => f.resultado === 'ok').length).toBe(601);
-    expect(filas.filter((f) => f.resultado === 'rechazado').length).toBe(1);
   }, 60_000);
+
+  it('las entregas se agregan en el registro: la primera de cada alias y minuto al momento, y un resumen con las demas', async () => {
+    await preparar();
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('tienda-db') })).ok).toBe(true);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('otra') })).ok).toBe(true);
+    const t0 = ahora;
+    const deEntregas = () => registro().filter((f) => f.uso === 'entregar');
+    const base = { uso: 'entregar', destino: '-', codigo: null, origen: 'socket', resultado: 'ok' };
+    await entregar('tienda-db');
+    // la primera queda anotada al momento, con la forma de siempre (sin `veces`)
+    expect(deEntregas()).toEqual([{ hora: new Date(t0).toISOString(), alias: 'tienda-db', ...base }]);
+    for (let i = 0; i < 40; i++) {
+      ahora += 1000;
+      await entregar('tienda-db');
+    }
+    await entregar('otra');
+    // mientras dura el minuto no se escribe una linea por entrega
+    expect(deEntregas().map((f) => f.alias)).toEqual(['tienda-db', 'otra']);
+    // al cerrar el minuto, la entrega siguiente abre otro y deja el resumen del anterior, con la hora de su ultima entrega
+    ahora = t0 + 60_000;
+    await entregar('tienda-db');
+    expect(deEntregas()).toEqual([
+      { hora: new Date(t0).toISOString(), alias: 'tienda-db', ...base },
+      { hora: new Date(t0 + 40_000).toISOString(), alias: 'otra', ...base },
+      { hora: new Date(t0 + 40_000).toISOString(), alias: 'tienda-db', ...base, veces: 40 },
+      { hora: new Date(t0 + 60_000).toISOString(), alias: 'tienda-db', ...base },
+    ]);
+    // un alias con una sola entrega en su minuto no deja resumen
+    ahora = t0 + 200_000;
+    await entregar('otra');
+    expect(deEntregas().filter((f) => f.alias === 'otra').length).toBe(2);
+    expect(deEntregas().some((f) => f.alias === 'otra' && f.veces !== undefined)).toBe(false);
+  });
+
+  it('`registro` y el cierre del agente escriben lo que este contado, para que no se pierda', async () => {
+    await preparar();
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('tienda-db') })).ok).toBe(true);
+    for (let i = 0; i < 5; i++) await entregar('tienda-db');
+    const veces = () => registro().filter((f) => f.uso === 'entregar' && f.alias === 'tienda-db').map((f) => f.veces ?? 1);
+    expect(veces()).toEqual([1]);
+    // quien mira el registro ve la cuenta al dia
+    const rr = (await op({ op: 'registro', ultimos: 2 })) as { datos: Array<{ uso: string; veces?: number }> };
+    expect(rr.datos.map((f) => [f.uso, f.veces])).toEqual([['entregar', undefined], ['entregar', 4]]);
+    // las del mismo minuto que siguen se cuentan aparte: nada se cuenta dos veces
+    for (let i = 0; i < 3; i++) await entregar('tienda-db');
+    await reiniciar();
+    expect(veces()).toEqual([1, 4, 3]);
+    // tras un arranque, la primera entrega vuelve a anotarse al momento
+    await entregar('tienda-db');
+    expect(veces()).toEqual([1, 4, 3, 1]);
+  });
+
+  it('quitar una credencial deja anotado lo que tenia contado', async () => {
+    await preparar();
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('tienda-db') })).ok).toBe(true);
+    for (let i = 0; i < 3; i++) await entregar('tienda-db');
+    expect((await op({ op: 'quitar', frase: FRASE, alias: 'tienda-db' })).ok).toBe(true);
+    const filas = registro().filter((f) => f.alias === 'tienda-db' && (f.uso === 'entregar' || f.uso === 'quitar'));
+    expect(filas.map((f) => [f.uso, f.veces])).toEqual([['entregar', undefined], ['entregar', 2], ['quitar', undefined]]);
+  });
 
   it('cada entrega queda en el registro, sin el valor', async () => {
     await preparar();

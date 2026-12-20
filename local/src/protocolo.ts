@@ -50,7 +50,7 @@ export type EntradaPrograma = { alias: string; tipo: 'programa'; secreto: string
 /** Respuesta de `entregar`: sin `t`; `valor` es el valor en base64 estandar. */
 export type RespuestaEntrega =
   | { ok: true; valor: string }
-  | { ok: false; error: 'no-existe' | 'pausada' | 'demasiadas' | 'no-disponible'; mensaje: string };
+  | { ok: false; error: 'no-existe' | 'pausada' | 'no-disponible'; mensaje: string };
 
 /** Asercion WebAuthn del miembro, en base64url sin relleno (13.5). */
 export type AsercionPuerta = { credId: string; authenticatorData: string; clientDataJSON: string; firma: string };

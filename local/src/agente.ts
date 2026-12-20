@@ -101,8 +101,6 @@ const TOPE_DESTINO = 512;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
 const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MAX_MS = 30_000;
-/** entregas de una credencial de programa por minuto y por alias (seccion 15) */
-export const TOPE_ENTREGAS_MIN = 600;
 // rechazos de `entregar` que se anotan por minuto: quien insiste no llena el registro
 const MAX_RECHAZOS_ENTREGA_MIN = 60;
 
@@ -444,8 +442,10 @@ export class Agente {
   private readonly panel: Panel;
   // la caja de programas (seccion 15): abierta desde que arranca, aunque la boveda este bloqueada
   private readonly caja: CajaProgramas;
-  // entregas de cada alias en el minuto en curso, y rechazos anotados en el minuto en curso
-  private readonly entregas = new Map<string, { desde: number; n: number; avisado: boolean }>();
+  // Entregas de cada alias en su minuto en curso (15.5). No es un freno: la primera se anota al momento y las
+  // demas se cuentan en `extra` hasta que se escribe su resumen. Solo hay alias que existen en la caja.
+  private readonly entregas = new Map<string, { desde: number; extra: number; ultima: number }>();
+  // rechazos anotados en el minuto en curso
   private rechazosEntrega = { desde: 0, n: 0 };
 
   constructor(o: OpcionesAgente) {
@@ -598,6 +598,7 @@ export class Agente {
     this.servidor = undefined;
     if (srv) await new Promise<void>((res) => srv.close(() => res()));
     this.bloquear();
+    this.vaciarEntregas(true);
     this.caja.cerrar();
   }
 
@@ -627,6 +628,7 @@ export class Agente {
       }
     }
     this.aprob.vencer();
+    this.vaciarEntregas(false);
     for (const ses of [...this.sesiones.values()]) {
       if (t > ses.vence && ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
     }
@@ -826,6 +828,8 @@ export class Agente {
           ...this.caja.lista().map((x) => ({ alias: x.alias, tipo: 'programa', destino: DESTINO_PROGRAMA, vence: null, pausada: x.pausada })),
         ]);
       case 'registro':
+        // lo contado y aun sin escribir (15.5) sale antes de leer
+        this.vaciarEntregas(true);
         try {
           return ok(leerRegistro(this.r.registro, p.ultimos));
         } catch {
@@ -1092,29 +1096,48 @@ export class Agente {
    */
   private entregar(alias: string): RespuestaEntrega {
     const t = this.ahora();
-    const no = (error: Extract<RespuestaEntrega, { ok: false }>['error'], mensaje: string, anotar = true): RespuestaEntrega => {
-      if (anotar) this.anotarRechazoEntrega(alias, error, t);
+    const no = (error: Extract<RespuestaEntrega, { ok: false }>['error'], mensaje: string): RespuestaEntrega => {
+      this.anotarRechazoEntrega(alias, error, t);
       return { ok: false, error, mensaje };
     };
     if (!this.caja.disponible) return no('no-disponible', CAJA_NO_ABRE);
     const p = ALIAS_PROGRAMA.test(alias) ? this.caja.obtener(alias) : undefined;
     if (!p) return no('no-existe', noExistePrograma(alias));
     if (p.pausada) return no('pausada', `La credencial «${alias}» está pausada.`);
+    // Sin tope de entregas: un sitio PHP pide en cada peticion web, y a quien roba le basta una. En el registro, la
+    // primera de cada alias y minuto va al momento (tambien la primera tras un arranque); las demas, en un resumen.
     let c = this.entregas.get(alias);
-    if (!c || t - c.desde >= MIN || t < c.desde) {
-      c = { desde: t, n: 0, avisado: false };
-      this.entregas.set(alias, c);
+    if (c && (t - c.desde >= MIN || t < c.desde)) {
+      this.resumirEntregas(alias, c);
+      c = undefined;
     }
-    if (c.n >= TOPE_ENTREGAS_MIN) {
-      // un solo rechazo anotado por alias y por minuto
-      const primero = !c.avisado;
-      c.avisado = true;
-      return no('demasiadas', `Demasiadas peticiones de «${alias}» en un minuto; espera y vuelve a intentar.`, primero);
+    if (c) {
+      c.extra++;
+      c.ultima = t;
+    } else {
+      this.entregas.set(alias, { desde: t, extra: 0, ultima: t });
+      // nunca el valor: solo que se entrego. El PID y el UID de quien pide no se anotan: Node no da SO_PEERCRED
+      this.anotarSeguro({ hora: new Date(t).toISOString(), alias, uso: 'entregar', destino: '-', codigo: null, origen: 'socket', resultado: 'ok' });
     }
-    c.n++;
-    // nunca el valor: solo que se entrego. El PID y el UID de quien pide no se anotan: Node no da SO_PEERCRED
-    this.anotarSeguro({ hora: new Date(t).toISOString(), alias, uso: 'entregar', destino: '-', codigo: null, origen: 'socket', resultado: 'ok' });
     return { ok: true, valor: Buffer.from(p.valor).toString('base64') };
+  }
+
+  // La fila que resume las entregas contadas de un alias: cuantas mas hubo y la hora de la ultima.
+  private resumirEntregas(alias: string, c: { extra: number; ultima: number }): void {
+    if (c.extra === 0) return;
+    this.anotarSeguro({ hora: new Date(c.ultima).toISOString(), alias, uso: 'entregar', destino: '-', codigo: null, origen: 'socket', resultado: 'ok', veces: c.extra });
+    c.extra = 0;
+  }
+
+  // Escribe los resumenes de las ventanas ya cerradas y las olvida. Con `todas` (alguien lee el registro, o el
+  // agente cierra) escribe tambien lo contado en las abiertas, que siguen contando desde cero.
+  private vaciarEntregas(todas: boolean): void {
+    const t = this.ahora();
+    for (const [alias, c] of this.entregas) {
+      const cerrada = t - c.desde >= MIN || t < c.desde;
+      if (cerrada || todas) this.resumirEntregas(alias, c);
+      if (cerrada) this.entregas.delete(alias);
+    }
   }
 
   private anotarRechazoEntrega(alias: string, error: string, t: number): void {
@@ -1165,6 +1188,8 @@ export class Agente {
     } catch {
       return falla(CAJA_NO_GUARDA);
     }
+    const contadas = this.entregas.get(alias);
+    if (contadas) this.resumirEntregas(alias, contadas);
     this.entregas.delete(alias);
     this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), alias, uso: 'quitar', destino: 'programa', codigo: null, origen: '-', resultado: 'ok' });
     return ok();
