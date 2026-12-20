@@ -22,6 +22,12 @@ RequestHeader unset X-Forwarded-For
 RequestHeader set X-Forwarded-For "expr=%{REMOTE_ADDR}"
 RequestHeader set X-Forwarded-Proto "https"
 
+# La puerta solo le cree el X-Forwarded-For a quien traiga este secreto (el de /var/lib/santo-puerta/proxy.secreto,
+# que la puerta escribe al arrancar). Asi otro proceso del servidor que hable directo con 127.0.0.1:3060 no elige
+# su IP ni se salta la atadura del pase a la IP. Al copiar la plantilla se cambia SECRETO_DEL_PROXY por su valor
+# (LEEME.md) y el archivo queda con modo 600: las demas cuentas no deben leerlo. La puerta no lo reenvia al sistema.
+RequestHeader set X-Santo-Proxy "SECRETO_DEL_PROXY"
+
 # El pase y las cookies del sistema viajan tal cual: Apache no reescribe cabeceras Set-Cookie ni Location
 # (la puerta ya escribe las cookies sin Domain), por eso aqui no hay reglas de reescritura de respuestas.
 # upgrade=websocket: deja pasar los WebSocket de los sistemas.

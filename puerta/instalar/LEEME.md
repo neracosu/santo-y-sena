@@ -109,11 +109,13 @@ Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa
    2. **Comprobar el nombre real de la carpeta del comodín**: `ls /var/cpanel/userdata/<usuario>/` (cPanel la
       nombra con su versión «segura» del `*`, normalmente `_wildcard_.<dominio>`; si es otra, usar esa en las rutas
       de abajo) y, en el `httpd.conf` generado, el `ServerName`/`ServerAlias` de ese host.
-   3. Poner el contenido de la plantilla (sin cambios: no lleva el dominio) en el `include` del host con TLS **del
+   3. Poner el contenido de la plantilla (no lleva el dominio; solo se cambia `SECRETO_DEL_PROXY` por el contenido
+      de `/var/lib/santo-puerta/proxy.secreto`, con `sed` como en `relevo/instalar/LEEME-apache.md`, sin mostrarlo ni
+      pasarlo por la línea de comandos) en el `include` del host con TLS **del
       comodín** y, si se quiere servir también `<dominio>` sin subdominio, en el del dominio:
       `/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/_wildcard_.<dominio>/puerta.conf` y
       `/etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/<dominio>/puerta.conf`
-      (crear las carpetas si faltan, dueño root, `644`).
+      (crear las carpetas si faltan, dueño root; los archivos con modo `600`, porque llevan el secreto).
    4. El puerto 80 (`/etc/apache2/conf.d/userdata/std/2_4/<usuario>/_wildcard_.<dominio>/` y
       `/etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/`) **no lleva el proxy**: la puerta solo sirve por
       `https` (su cookie es `Secure`). Basta dejarlo vacío, o poner ahí una redirección a `https` si se quiere

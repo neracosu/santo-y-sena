@@ -47,6 +47,8 @@ describe('haciaReal', () => {
   it('quita las cabeceras con que algunos sistemas cambian la ruta que atienden (las reglas vieron otra)', () => {
     const r = haciaReal({ ...entrada, 'x-original-url': '/admin/clave', 'x-rewrite-url': '/admin/clave', 'x-original-uri': '/admin/clave' }, ctx);
     for (const k of ['x-original-url', 'x-rewrite-url', 'x-original-uri']) expect(r).not.toHaveProperty(k);
+    // el secreto entre Apache y la puerta nunca sale hacia el sistema real
+    expect(haciaReal({ ...entrada, 'x-santo-proxy': 'SECRETO' }, ctx)).not.toHaveProperty('x-santo-proxy');
   });
 
   it('quita rastros del proxy y fija accept-encoding', () => {

@@ -23,6 +23,8 @@ export function haciaReal(
     if (esHop(k) || k === 'forwarded' || k === 'via' || k === 'x-real-ip' || k === 'cf-connecting-ip' || k === 'x-client-ip' || k.startsWith('x-forwarded-')) continue;
     // con estas algunos sistemas atienden otra ruta que la de la peticion: las reglas decidieron con la de la peticion
     if (k === 'x-original-url' || k === 'x-rewrite-url' || k === 'x-original-uri') continue;
+    // el secreto entre Apache y la puerta (ipDe) no sale hacia el sistema real
+    if (k === 'x-santo-proxy') continue;
     if (k === 'host' || k === 'cookie' || k === 'user-agent' || k === 'origin' || k === 'referer' || k === 'accept-encoding') continue;
     sal[k] = v;
   }

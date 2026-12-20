@@ -145,4 +145,4 @@ node --input-type=module -e "await import(process.argv[1]);" "$STAGING/puerta/di
 echo
 echo "Listo: $STAGING"
 echo "Siguiente paso, como root: copiar local/instalar/ a /root/santo-instalar y correr desde ahí"
-echo "  /root/santo-instalar/instalar.sh $STAGING   (ver local/instalar/LEEME.md, paso 2)"
+echo "  SANTO_USUARIO_IA=$(id -un) /root/santo-instalar/instalar.sh $STAGING   (ver local/instalar/LEEME.md, paso 2)"

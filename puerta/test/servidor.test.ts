@@ -53,6 +53,14 @@ describe('ipDe y hostDe', () => {
     expect(ipDe(req('127.0.0.1', {}))).toBe('127.0.0.1');
     expect(ipDe(req('127.0.0.1', { 'x-forwarded-for': '1.2.3.4, ' }))).toBe('127.0.0.1');
   });
+  it('con secreto de proxy, X-Forwarded-For solo cuenta si llega X-Santo-Proxy correcto', () => {
+    const S = 'a'.repeat(43);
+    expect(ipDe(req('127.0.0.1', { 'x-forwarded-for': '1.2.3.4' }), S)).toBe('127.0.0.1');
+    expect(ipDe(req('127.0.0.1', { 'x-forwarded-for': '1.2.3.4', 'x-santo-proxy': 'a'.repeat(42) + 'b' }), S)).toBe('127.0.0.1');
+    expect(ipDe(req('127.0.0.1', { 'x-forwarded-for': '1.2.3.4', 'x-santo-proxy': 'a' }), S)).toBe('127.0.0.1');
+    expect(ipDe(req('127.0.0.1', { 'x-forwarded-for': '1.2.3.4', 'x-santo-proxy': S }), S)).toBe('1.2.3.4');
+    expect(ipDe(req('9.9.9.9', { 'x-forwarded-for': '1.2.3.4', 'x-santo-proxy': S }), S)).toBe('9.9.9.9');
+  });
   it('hostDe: minusculas y sin puerto', () => {
     expect(hostDe({ headers: { host: 'P-ABC.Puerta.Test:443' } } as never)).toBe('p-abc.puerta.test');
     expect(hostDe({ headers: {} } as never)).toBe('');

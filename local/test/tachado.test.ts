@@ -46,6 +46,19 @@ describe('tachado en flujo', () => {
     expect(tachar([sec], [encodeURIComponent(sec)])).toBe('****');
   });
 
+  it('tacha la clave escrita como texto JSON (con \\/, \\" y \\uXXXX) y con entidades HTML', () => {
+    const raro = 'p/a"s<s&w\'o>rd\\ñ-123';
+    // JSON tal como lo da JSON.stringify, con la barra escapada (PHP json_encode) y con todo lo no ASCII en \u
+    const json = JSON.stringify(raro).slice(1, -1);
+    expect(tachar([raro], [`{"clave":"${json}"}`])).toBe('{"clave":"****"}');
+    expect(tachar([raro], [`{"clave":"${json.replace(/\//g, '\\/')}"}`])).toBe('{"clave":"****"}');
+    const ascii = json.replace(/\//g, '\\/').replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    expect(tachar([raro], [`{"clave":"${ascii}"}`])).toBe('{"clave":"****"}');
+    // HTML: las cinco entidades, con &#39;, &#x27; y &#039; para el apostrofo
+    const html = (ap: string) => raro.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, ap);
+    for (const ap of ['&#39;', '&#x27;', '&#039;', '&apos;']) expect(tachar([raro], [`<td>${html(ap)}</td>`])).toBe('<td>****</td>');
+  });
+
   it('tacha un secreto partido en 2 y en 3 trozos', () => {
     expect(tachar([SEC], ['uno ' + SEC.slice(0, 7), SEC.slice(7) + ' dos'])).toBe('uno **** dos');
     expect(tachar([SEC], ['uno ' + SEC.slice(0, 5), SEC.slice(5, 14), SEC.slice(14) + ' dos'])).toBe('uno **** dos');

@@ -40,7 +40,22 @@ function formas(s: Uint8Array): Uint8Array[] {
   const texto = new TextDecoder().decode(s);
   const pct = encodeURIComponent(texto);
   out.push(t.encode(pct), t.encode(pct.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase())));
+  // como texto dentro de un JSON (una API que devuelve la clave) y dentro de un HTML (una pagina que la muestra):
+  // solo cambian si la clave trae comillas, barras, &, <, > o letras fuera de ASCII
+  for (const f of [...formasJson(texto), ...formasHtml(texto)]) if (f !== texto) out.push(t.encode(f));
   return out;
+}
+
+function formasJson(texto: string): string[] {
+  const j = JSON.stringify(texto).slice(1, -1);
+  const barra = j.replace(/\//g, '\\/'); // json_encode de PHP escapa la barra
+  const u = (x: string) => x.replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return [j, barra, u(j), u(barra)];
+}
+
+function formasHtml(texto: string): string[] {
+  const base = texto.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return ['&#39;', '&#x27;', '&#039;', '&apos;'].map((ap) => base.replace(/'/g, ap));
 }
 
 // Partes de una llave PEM: cada linea base64 de 8 o mas caracteres y el cuerpo unido sin saltos.

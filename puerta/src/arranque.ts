@@ -2,8 +2,8 @@
 // comandos lo ve `ps`), guarda el secreto de la instalacion, abre el registro y cierra limpio con SIGTERM/SIGINT.
 // bin/puerta.mjs es solo un envoltorio de `principal`.
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -226,6 +226,34 @@ export interface ExtrasArranque {
   antes?: () => Promise<void>;
 }
 
+/**
+ * El secreto que Apache manda en X-Santo-Proxy. Sale del secreto de la instalacion (no hay otro archivo que cuidar)
+ * y se deja escrito en <estado>/proxy.secreto (600) para que root lo copie al include de Apache.
+ */
+export function secretoDelProxy(estado: string, secreto: Uint8Array): string {
+  const s = createHmac('sha256', secreto).update('SyS v1 puerta proxy').digest('base64url');
+  const ruta = join(estado, 'proxy.secreto');
+  let actual: string | null = null;
+  try {
+    if (lstatSync(ruta).isFile()) actual = String(readFileSync(ruta, 'utf8'));
+  } catch {
+    actual = null;
+  }
+  if (actual !== s + '\n') {
+    try {
+      unlinkSync(ruta);
+    } catch {
+      // no existia
+    }
+    try {
+      writeFileSync(ruta, s + '\n', { flag: 'wx', mode: 0o600 });
+    } catch {
+      throw new ErrorArranque('No se pudo escribir el secreto del proxy de la puerta.');
+    }
+  }
+  return s;
+}
+
 /** Arranca la puerta con la configuracion dada. Lanza ErrorArranque con un mensaje claro si falta algo. */
 export async function arrancar(c: OpcionesArranque, x: ExtrasArranque = {}): Promise<Awaited<ReturnType<typeof crearPuerta>>> {
   try {
@@ -244,6 +272,7 @@ export async function arrancar(c: OpcionesArranque, x: ExtrasArranque = {}): Pro
       dominio: c.dominio,
       puerto: c.puerto,
       secreto,
+      secretoProxy: secretoDelProxy(c.estado, secreto),
       autoridad: autoridadPorSocket(c.socket),
       propias: [...new Set([...direccionesPropias(), ...c.propias])],
       chromium: c.chromium,

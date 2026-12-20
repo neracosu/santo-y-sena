@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
-  cerrarConTope, configDeEntorno, descendientesDe, matarDescendientes, ErrorArranque, leerOCrearSecreto, prepararEstado, TOPE_CIERRE_MS,
+  cerrarConTope, configDeEntorno, descendientesDe, matarDescendientes, ErrorArranque, leerOCrearSecreto, prepararEstado, secretoDelProxy, TOPE_CIERRE_MS,
 } from '../src/arranque.js';
 import { PUERTO_DEFECTO } from '../src/servidor.js';
 import { AgenteFalso, servir, type AgentePorSocket } from './fijos/agente-falso.js';
@@ -133,6 +133,21 @@ describe('la carpeta de estado y el secreto', () => {
     const b = leerOCrearSecreto(estado);
     expect(Buffer.from(b).equals(Buffer.from(a))).toBe(true);
     expect(Buffer.from(readFileSync(join(estado, 'secreto'))).equals(Buffer.from(a))).toBe(true);
+  });
+
+  it('el secreto del proxy sale del de la instalacion: estable, distinto de el, base64url de 43 y en un archivo 600', () => {
+    const estado = join(mkdtempSync(join(tmpdir(), 'pa-')), 'e');
+    prepararEstado(estado);
+    const s = leerOCrearSecreto(estado);
+    const p = secretoDelProxy(estado, s);
+    expect(p).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(p).not.toBe(Buffer.from(s).toString('base64url'));
+    expect(readFileSync(join(estado, 'proxy.secreto'), 'utf8')).toBe(p + '\n');
+    expect(modo(join(estado, 'proxy.secreto'))).toBe(0o600);
+    // repetirlo no cambia nada, y un archivo viejo con otro contenido se corrige
+    writeFileSync(join(estado, 'proxy.secreto'), 'otro\n', { mode: 0o600 });
+    expect(secretoDelProxy(estado, s)).toBe(p);
+    expect(readFileSync(join(estado, 'proxy.secreto'), 'utf8')).toBe(p + '\n');
   });
 
   it('la creacion es atomica: no deja temporales y dos arranques a la vez terminan con el mismo secreto', async () => {

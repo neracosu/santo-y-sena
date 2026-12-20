@@ -48,11 +48,10 @@ Lo recorre `../e2e/test/equipo.test.ts` con el agente, el relevo, la app y la pu
 
 El detalle está en cada sección de abajo; aquí, todos juntos:
 
-- **Revisión de código del 20/12/2026 (hallazgos abiertos, ninguno arreglado todavía):** una cookie con `Domain=`
+- **Revisión de código del 20/12/2026 (hallazgos abiertos):** una cookie con `Domain=`
   viaja a cualquier host hermano del dominio que una página haga registrar (si la persona controla un subdominio
   hermano, recibe la cookie real); un solo miembro puede ocupar los 16 MiB de cuerpos retenidos, o agotar los vales y
-  los pases, y dejar a los demás sin servicio; el puerto local de la puerta cree el `X-Forwarded-For` de cualquier
-  proceso del mismo servidor (otra cuenta se salta los límites por IP); los límites por IP cuentan cada dirección
+  los pases, y dejar a los demás sin servicio; los límites por IP cuentan cada dirección
   IPv6 por separado; una respuesta larga (descarga, flujo de eventos) no se corta al vencer el pase; un WebSocket
   activo sin otro tráfico pierde la sesión a los 15 minutos; el pulso y la receta HTTP no usan la salida configurada
   (`PUERTA_PROPIAS`); los 64 hosts por sistema se agotan y no se liberan; la puerta añade `'self'` al `script-src`
@@ -159,7 +158,10 @@ deja en `dist-calce/calce.js` (menos de 8 KB) con su `HASH`.
   local, 302), `salto?a=<host hermano>`, `calce.<hash>.js`, `reporte` (POST, hasta 4 KiB, solo cuenta) y
   `salud` (solo en `salud.<dominio>`: `{ok, chromium, sesiones, rss}`; 200 solo si `chromium` es `true`, si no 503
   con `ok: false`). Cualquier otra ruta bajo el prefijo da 404 de la puerta.
-- La IP del pase sale de `ipDe`: la última de `X-Forwarded-For` solo si el par del socket es local.
+- La IP del pase sale de `ipDe`: la última de `X-Forwarded-For` solo si el par del socket es local **y** la
+  petición trae `X-Santo-Proxy` con el secreto que solo conocen Apache y la puerta (`proxy.secreto` en su carpeta
+  de estado): otro proceso del servidor que hable directo con el puerto local no elige su IP. Esa cabecera nunca
+  se reenvía al sistema real.
 - Los cuerpos van en flujo (`pipeline`), en los dos sentidos. Si la persona se va, se aborta la petición al
   sistema real; si el sistema se corta a medio cuerpo, se corta también la conexión con la persona.
 - Con una sesión viva, la página de entrada del sistema no se muestra: un GET a ella lleva a la página de

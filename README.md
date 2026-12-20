@@ -279,7 +279,8 @@ esperabas una solicitud, recházala.
 La lista completa, sin rodeos, está en
 [Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan).
 
-El tachado de las claves en la salida es **contra descuidos** (una clave que aparece en un registro o en un error):
+El tachado de las claves en la salida es **contra descuidos** (una clave que aparece en un registro, en un error,
+dentro de un JSON o de una página HTML):
 quien controla el comando que se ejecuta puede esquivarlo (partir la clave, comprimirla, invertirla), y `--salida`
 lo apaga para el uso http. No cuentes con él frente a un atacante.
 

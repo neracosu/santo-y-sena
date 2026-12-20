@@ -1,7 +1,7 @@
 // La puerta: proxy inverso que atiende los subdominios opacos de cada sistema.
 // El navegador solo tiene el pase; la sesion del sistema real vive en el frasco de la puerta.
 // Escucha solo en 127.0.0.1, detras de Apache.
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -38,6 +38,8 @@ export interface OpcionesPuerta {
   fuente?: FuenteDeClaves;
   // con ella (13.7): los sistemas, las claves y los vales firmados salen del agente
   autoridad?: Autoridad;
+  // secreto que Apache manda en X-Santo-Proxy (32 a 128 caracteres base64url); sin el se cree a cualquier par local
+  secretoProxy?: string;
   propias?: string[]; // direcciones de este servidor; por defecto, las de sus interfaces al arrancar
   chromium: string;
   // false (por defecto) lanza Chromium con --no-sandbox; true lo deja con su sandbox (el arranque del servicio lo pide)
@@ -120,12 +122,23 @@ export function hostDe(req: Pick<IncomingMessage, 'headers'>): string {
 
 const LOCALES = new Set(['127.0.0.1', '::ffff:127.0.0.1', '::1']);
 
+function vieneDelProxy(req: Pick<IncomingMessage, 'headers'>, secreto: string | undefined): boolean {
+  if (secreto === undefined) return true;
+  const c = req.headers['x-santo-proxy'];
+  if (typeof c !== 'string') return false;
+  const a = Buffer.from(c, 'utf8');
+  const b = Buffer.from(secreto, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 // IP de quien pide. Detras de Apache el par del socket es local y la IP real es la ULTIMA de
 // X-Forwarded-For (la que agrego Apache). Si el par no es local, la cabecera no cuenta: la controla el cliente.
-export function ipDe(req: Pick<IncomingMessage, 'headers' | 'socket'>): string {
+// Con `secretoProxy` tampoco cuenta si la peticion no trae X-Santo-Proxy con ese valor: otro proceso del servidor
+// que hable directo con el puerto local no elige su IP (ni se salta la atadura del pase a la IP).
+export function ipDe(req: Pick<IncomingMessage, 'headers' | 'socket'>, secretoProxy?: string): string {
   const par = req.socket.remoteAddress ?? '';
   const xff = req.headers['x-forwarded-for'];
-  if (LOCALES.has(par) && typeof xff === 'string') {
+  if (LOCALES.has(par) && typeof xff === 'string' && vieneDelProxy(req, secretoProxy)) {
     const ultima = xff.split(',').at(-1)!.trim();
     if (ultima !== '' && ultima.length <= 64) return ultima;
   }
@@ -144,12 +157,12 @@ export function paseDeCookie(cookie: string | undefined): string | undefined {
 
 // Autentica una peticion por su host, su pase y su IP (tambien lo usa el upgrade de WebSocket).
 // Renueva el pase: quien responda debe reemitir su Set-Cookie (`pases.cabeceraSetCookie(acceso.pase)`).
-export function autenticar(ctx: Pick<ContextoPuerta, 'origenes' | 'pases'>, req: Pick<IncomingMessage, 'headers' | 'socket'>): Acceso | null {
+export function autenticar(ctx: Pick<ContextoPuerta, 'origenes' | 'pases'> & { opciones?: Pick<OpcionesPuerta, 'secretoProxy'> }, req: Pick<IncomingMessage, 'headers' | 'socket'>): Acceso | null {
   const host = hostDe(req);
   const destino = ctx.origenes.resolver(host);
   if (!destino) return null;
   const pase = paseDeCookie(req.headers.cookie);
-  const ip = ipDe(req);
+  const ip = ipDe(req, ctx.opciones?.secretoProxy);
   const v = ctx.pases.verificar(pase, host, ip);
   if (!v || v.idSistema !== destino.sistema.id) return null;
   return { persona: v.persona, sistema: destino.sistema, origenReal: destino.origenReal, host, ip, pase: pase! };
@@ -356,7 +369,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
         ...(o.soloPruebas?.esperaCuerpoMs !== undefined ? { esperaCuerpoMs: o.soloPruebas.esperaCuerpoMs } : {}),
         pkVales: () => pkVales,
         suspension: () => (reloj() - ultimaBuena <= SIN_SINCRONIZAR_MS ? null : ultimoFallo),
-        admitida, sabidaCortada, ipDe, paseDe: paseDeCookie,
+        admitida, sabidaCortada, ipDe: (req) => ipDe(req, o.secretoProxy), paseDe: paseDeCookie,
       }
     : null;
   const limiteApi = nuevoLimitadorApi(reloj);
@@ -704,7 +717,7 @@ export async function crearPuerta(o: OpcionesPuerta): Promise<{
       const crudoVolver = url.searchParams.get('volver');
       const volver = crudoVolver === null ? null : volverLocal(crudoVolver);
       if (crudoVolver !== null && volver === null) return enviar(res, paginas.peticionMala());
-      const ip = ipDe(req);
+      const ip = ipDe(req, o.secretoProxy);
       // `vf`: el vale firmado del agente (13.6), solo con la autoridad; `vale`: el aleatorio de la entrega 1 y del salto
       const vf = url.searchParams.get('vf');
       let pase: string | null;
