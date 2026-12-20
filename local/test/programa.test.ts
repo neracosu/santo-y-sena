@@ -352,7 +352,9 @@ describe('lista y estado', () => {
     await preparar();
     expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('tienda-db') })).ok).toBe(true);
     const e = await op({ op: 'estado' });
-    expect(e as unknown).toMatchObject({ ok: true, datos: { programasDisponible: true } });
+    expect(e as unknown).toMatchObject({ ok: true, datos: { programasDisponible: true, programas: 1 } });
     expect(JSON.stringify(e)).not.toContain('tienda-db');
+    expect((await op({ op: 'quitar', frase: FRASE, alias: 'tienda-db' })).ok).toBe(true);
+    expect((await op({ op: 'estado' })) as unknown).toMatchObject({ datos: { programas: 0 } });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -134,6 +134,45 @@ describe('archivos fijos de instalar.sh', () => {
     // en la carpeta de preparacion y en la copia que queda instalada
     expect(i).toContain('-f:pwa/dist/sw.js -f:pwa/dist/recibir.html -f:pwa/dist/recibir.js; do');
     expect(i).toContain('pwa/dist/sw.js pwa/dist/recibir.html pwa/dist/recibir.js; do');
+  });
+
+  it('las librerias (fase 4) se preparan y quedan en /opt/santo/librerias, de root y solo lectura, sin reiniciar el agente', () => {
+    const p = leer('preparar.sh');
+    // estan en el repo antes de construir nada, se copian archivo por archivo y la de Node carga desde la preparacion
+    expect(p).toContain('for f in LEEME.md php/Secreto.php node/secreto.mjs node/secreto.d.mts; do');
+    expect(p).toContain('[ -f "$RAIZ/librerias/$f" ] || falla "falta $RAIZ/librerias/$f');
+    expect(p).toContain('mkdir -p "$STAGING/librerias/php" "$STAGING/librerias/node"');
+    expect(p).toContain('cp "$RAIZ/librerias/$f" "$STAGING/librerias/$f"');
+    expect(p).toContain('"$STAGING/librerias/node/secreto.mjs" ||');
+    expect(p).toContain('#   <carpeta>/librerias/{LEEME.md,php/Secreto.php,node/secreto.mjs,node/secreto.d.mts}');
+    // los pasos de preparar siguen siendo ocho
+    expect(p.match(/^echo "== \d\/8 /gm)?.length).toBe(8);
+    const i = leer('instalar.sh');
+    // en la carpeta de preparacion y en la copia que queda instalada
+    expect(i).toContain('-f:local/bin/santo.mjs -f:librerias/LEEME.md -f:librerias/php/Secreto.php -f:librerias/node/secreto.mjs -f:librerias/node/secreto.d.mts -d:relevo/node_modules');
+    expect(i).toContain('nucleo/package.json librerias/LEEME.md librerias/php/Secreto.php librerias/node/secreto.mjs librerias/node/secreto.d.mts \\');
+    // el paso de la copia lo dice; no hay un paso nuevo
+    expect(i).toContain('(lleva nucleo, local, relevo, pwa/dist y librerias)"');
+    // se normalizan con todo lo demas: de root, carpetas 755 y archivos 644 (nadie mas las escribe)
+    expect(i).toContain('chown -R -h root:root "$NUEVO"');
+    expect(i).toContain('find "$NUEVO" -type f -exec chmod 644 {} +');
+    // nada ejecutable ni enlaces dentro de librerias
+    expect(i).toContain('raro="$(find "$NUEVO/librerias" ! -type f ! -type d -print -quit)"');
+    // cambiar solo las librerias no reinicia el agente (ni bloquea la boveda)
+    const agente = i.slice(i.indexOf('CAMBIOS_AGENTE=1'), i.indexOf('if [ "$CAMBIOS" -eq 0 ]; then'));
+    expect(agente).toContain('"$NUEVO/nucleo" "$DESTINO/nucleo"');
+    expect(agente).toContain('"$NUEVO/local" "$DESTINO/local"');
+    expect(agente).not.toContain('librerias');
+    // desinstalar borra /opt/santo entero: las librerias se van con el
+    expect(leer('desinstalar.sh')).toContain('/opt/santo');
+  });
+
+  it('las librerias que se instalan son las del repo: un archivo PHP y un modulo ESM, sin nada mas en su carpeta', () => {
+    const raiz = new URL('../../librerias/', import.meta.url);
+    const lista = (d: string) => readdirSync(new URL(d, raiz)).sort();
+    expect(lista('.')).toEqual(['LEEME.md', 'node', 'php']);
+    expect(lista('php/')).toEqual(['Secreto.php']);
+    expect(lista('node/')).toEqual(['secreto.d.mts', 'secreto.mjs']);
   });
 
   it('el heredoc LANZADOR es identico byte a byte a lanzador-santo.sh', () => {

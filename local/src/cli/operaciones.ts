@@ -93,6 +93,7 @@ type Estado = {
   creada?: string | null;
   pausaHasta?: string | null;
   programasDisponible?: boolean;
+  programas?: number;
   puerta?: { conectada: boolean; dominio: string | null; jornada: number };
 };
 
@@ -114,6 +115,10 @@ export async function estado(io: IoCompleta): Promise<number> {
   }
   if (e.programasDisponible === false) linea(io.salida, 'Aviso: la caja de programas no se pudo abrir; ningún programa recibe su clave. Revisa el registro del servicio (journalctl -u santo-agente).');
   linea(io.salida, AVISO_NIVEL);
+  // la excepcion al aviso de nivel: las de programa si llegan a este usuario
+  if (typeof e.programas === 'number' && e.programas > 0) {
+    linea(io.salida, `Credenciales de programa: ${e.programas}. Su valor SÍ se entrega a cualquier programa que corra como este usuario (santo lista las muestra).`);
+  }
   return 0;
 }
 

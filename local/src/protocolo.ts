@@ -17,13 +17,13 @@ export type Pedido =
   | { op: 'iniciar'; frase: string }
   // sin frase: lo aprueba el telefono (11.7)
   | { op: 'desbloquear'; frase?: string }
-  // una entrada de tipo `programa` va a la caja de programas, no a la boveda (seccion 14)
+  // una entrada de tipo `programa` va a la caja de programas, no a la boveda (seccion 15)
   | { op: 'agregar'; frase?: string; entrada: Entrada | EntradaPrograma }
   // generar un usuario MySQL por cPanel: lo aprueba el telefono y la clave solo va al telefono (11.7);
   // `nuevo` es el alias de la credencial nueva (por defecto, el `usuario` tal como se escribio, sin prefijo)
   | { op: 'generar'; tipo: 'mysql'; admin: string; nuevo?: string; usuario: string; base: string; soloLectura: boolean; origen: 'cli' | 'mcp' }
   | { op: 'quitar'; frase: string; alias: string }
-  // credenciales de programa (seccion 14): rotar pide a la persona (frase o telefono), reanudar la frase, pausar nada
+  // credenciales de programa (seccion 15): rotar pide a la persona (frase o telefono), reanudar la frase, pausar nada
   | { op: 'rotar'; frase?: string; alias: string; secreto: string }
   | { op: 'pausar'; alias: string }
   | { op: 'reanudar'; frase: string; alias: string }
@@ -44,7 +44,7 @@ export type Pedido =
       limiteMs?: number;
     };
 
-/** Credencial que un programa pide con su valor (seccion 14). El valor es texto; no lleva plantilla. */
+/** Credencial que un programa pide con su valor (seccion 15). El valor es texto; no lleva plantilla. */
 export type EntradaPrograma = { alias: string; tipo: 'programa'; secreto: string };
 
 /** Respuesta de `entregar`: sin `t`; `valor` es el valor en base64 estandar. */

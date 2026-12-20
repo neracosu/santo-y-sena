@@ -101,7 +101,7 @@ const TOPE_DESTINO = 512;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
 const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MAX_MS = 30_000;
-/** entregas de una credencial de programa por minuto y por alias (seccion 14) */
+/** entregas de una credencial de programa por minuto y por alias (seccion 15) */
 export const TOPE_ENTREGAS_MIN = 600;
 // rechazos de `entregar` que se anotan por minuto: quien insiste no llena el registro
 const MAX_RECHAZOS_ENTREGA_MIN = 60;
@@ -440,7 +440,7 @@ export class Agente {
   private readonly servicioPuerta: ServicioPuerta;
   // el panel del dueño (13.3): operaciones y avisos por los buzones del relevo
   private readonly panel: Panel;
-  // la caja de programas (seccion 14): abierta desde que arranca, aunque la boveda este bloqueada
+  // la caja de programas (seccion 15): abierta desde que arranca, aunque la boveda este bloqueada
   private readonly caja: CajaProgramas;
   // entregas de cada alias en el minuto en curso, y rechazos anotados en el minuto en curso
   private readonly entregas = new Map<string, { desde: number; n: number; avisado: boolean }>();
@@ -896,6 +896,8 @@ export class Agente {
       creada: this.creada(),
       // false: el archivo de la caja o su llave no se pudieron leer y ningun programa recibe su clave
       programasDisponible: this.caja.disponible,
+      // cuantas hay (no cuales): `santo estado` recuerda que su valor si se entrega
+      programas: this.caja.lista().length,
     };
   }
 
@@ -1080,7 +1082,7 @@ export class Agente {
     return ok();
   }
 
-  // ---- credenciales de programa (seccion 14) ----
+  // ---- credenciales de programa (seccion 15) ----
 
   /**
    * `entregar`: el valor de una credencial de programa. No pide permiso ni persona (D3) y no mira la boveda: un alias

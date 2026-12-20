@@ -119,6 +119,13 @@ afterEach(async () => {
   impreso.length = 0;
 });
 
+describe('santo estado sin credenciales de programa', () => {
+  it('no dice nada de programas', async () => {
+    await preparar();
+    expect((await correr(['estado'])).salida).not.toContain('Credenciales de programa');
+  });
+});
+
 describe('santo agregar programa', () => {
   it('muestra el aviso y pide confirmarlo antes de pedir el valor; con «s» guarda', async () => {
     await preparar();
@@ -240,7 +247,12 @@ describe('santo rotar, pausar y reanudar', () => {
   });
 
   it('estado avisa si la caja de programas no se pudo abrir', async () => {
-    expect((await correr(['estado'])).salida).not.toContain('caja de programas');
+    const e = await correr(['estado']);
+    expect(e.salida).not.toContain('caja de programas');
+    // el aviso de nivel dice que las claves nunca llegan a este usuario: con credenciales de programa hay que decir la excepcion
+    expect(e.salida).toContain('Credenciales de programa: 1. Su valor SÍ se entrega a cualquier programa que corra como este usuario (santo lista las muestra).');
+    expect((await correr(['pausar', 'tienda-db'])).codigo).toBe(0);
+    expect((await correr(['estado'])).salida).toContain('Credenciales de programa: 1.');
     await agente!.cerrar();
     const caja = join(dir, 'programas.syp');
     const b = readFileSync(caja);
