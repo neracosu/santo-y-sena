@@ -169,7 +169,7 @@ describe.skipIf(PHP === undefined)('libreria PHP: Secreto', () => {
       '',
     ];
     let n = 0;
-    const ruta = await agenteFalso((s) => s.end(casos[n++]));
+    const ruta = await agenteFalso((s) => s.end(casos[n++] ?? ''));
     for (let i = 0; i < casos.length; i++) {
       const r = (await php(['get:tienda-db'], { SANTO_SOCKET: ruta }))[0]!;
       expect(r.clave, `caso ${i}`).toBe('protocolo');
