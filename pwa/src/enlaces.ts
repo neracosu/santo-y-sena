@@ -1,0 +1,661 @@
+// Quien envia (E) en los enlaces persona a persona: identidad IK_E, creacion, estado y aprobacion contra S
+// (protocolo/ESPECIFICACION.md secciones 4, 5, 7 y 14). Sin DOM. Todo lo normativo de E (una sola solicitud
+// activa, n_E despues de C, contador de 5 fallos, borrar k_aprob) lo hace el nucleo: aqui solo se le dan los
+// datos, se guarda su estado y se habla con S. Lo que dice S nunca se toma como un hecho: solo avisa de que hay
+// algo que atender.
+import { b64u, deB64u, firmaNueva, firmar, type Bytes } from '@santo-y-sena/nucleo/primitivas';
+import {
+  aprobar as aprobarNucleo, codificarAprobacion, codificarRechazo, codificarRegistro, codificarReto, crearInvitacion, ErrorAprobacion, ErrorCodigo,
+  ErrorProtocolo, ErrorSecreto, ErrorServidor, formatearEnlace, leerRegistroServido, liberarSolicitud, MAX_INTENTOS, olvidarAprobacion,
+  rechazar as rechazarNucleo, recibirSolicitud, verificarRevelacion,
+  type CableAprobacion, type GuardadoEmisor, type IdentidadEmisor, type MotivoRechazo, type RegistroInvitacion,
+} from '@santo-y-sena/nucleo/enlaces';
+import type { Almacen } from './almacen.js';
+import { bytesFirmaRelevo, cabeceraFirma, neutralizar } from './logica.js';
+import { ErrorRelevo } from './relevo.js';
+
+/** Un fallo que se le explica a la persona tal cual (siempre texto propio, en espanol). */
+export class ErrorEnvio extends Error {
+  constructor(mensaje: string) {
+    super(mensaje);
+    this.name = 'ErrorEnvio';
+  }
+}
+
+export type Vigencia = '24h' | '72h' | '7d';
+const VIGENCIAS: Record<Vigencia, number> = { '24h': 86_400_000, '72h': 259_200_000, '7d': 604_800_000 };
+export const VIGENCIA_POR_OMISION: Vigencia = '72h';
+const MAX_NOTA = 80;
+const MAX_NAVEGADOR = 60;
+
+export type EstadoVisto = 'abierta' | 'pendiente' | 'filtrada' | 'aprobada' | 'usada' | 'destruida' | 'vencida' | 'cancelando' | 'ausente';
+
+export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
+  abierta: 'Nadie lo ha abierto',
+  pendiente: 'Alguien lo abrió: falta tu aprobación',
+  filtrada: 'Alguien lo abrió: revisa el aviso antes de aprobar',
+  aprobada: 'Aprobado: falta que termine de abrirse',
+  usada: 'Abierto y borrado del servidor',
+  destruida: 'Destruido por intentos fallidos',
+  vencida: 'Venció',
+  cancelando: 'Cancelado: falta avisarle al servidor',
+  ausente: 'El servidor ya no lo tiene',
+};
+
+export const AVISO_ENLACE_ABIERTO = 'Alguien abrió tu enlace';
+
+/** Lo que la pantalla necesita de cada enlace. `creada` y `vence` en segundos Unix; `desde` en milisegundos. */
+export interface EnlaceVisto {
+  id: string;
+  nota: string;
+  creada: number;
+  vence: number;
+  estado: EstadoVisto;
+  texto: string;
+  fallos: number;
+  /** todavia se puede abrir (o se esta abriendo): tiene sentido cancelarlo */
+  viva: boolean;
+  solicitud?: {
+    /** lo dice S a partir de lo que dijo el navegador de quien pide: no es un hecho */
+    navegador: string;
+    desde: number;
+    /** la revelacion llego y corresponde al compromiso: ya se puede teclear el codigo */
+    lista: boolean;
+    filtrada: boolean;
+  };
+}
+
+type Fin = 'usada' | 'destruida' | 'vencida';
+
+/** Lo que queda en el almacen por cada enlace. Nunca el secreto ni k_enlace (el enlace solo se muestra al crearlo). */
+interface Guardada {
+  guardado: GuardadoEmisor;
+  nota: string;
+  creada: number;
+  fin: Fin | null;
+  /** S confirmo que recibio el reto de la solicitud activa */
+  retoEntregado: boolean;
+  // Lo que ya se decidio aqui y S todavia no confirmo: se repite hasta que conteste (S es por estado: repetir no duplica).
+  aprobacion: CableAprobacion | null;
+  rechazo: { motivo: MotivoRechazo; compromiso: string } | null;
+  liberar: boolean;
+  cancelar: boolean;
+}
+
+/** Lo que S dice de una invitacion, ya con la forma comprobada. */
+interface ItemS {
+  estado: string;
+  solicitud: { compromiso: Bytes; compromisoTexto: string; navegador: string; pkR: Bytes | null; pkRTexto: string | null; nR: Bytes | null } | null;
+}
+
+export interface OpcionesEmisor {
+  almacen: Almacen;
+  /** '' en el navegador (mismo origen); http://127.0.0.1:<puerto> en las pruebas. */
+  base?: string;
+  /** El origen que va en el enlace (`https://<host>`), sin barra final. */
+  origen: string;
+  reloj?: () => number;
+  fetch?: typeof fetch;
+}
+
+const CLAVE_IDENTIDAD = 'enlaces:identidad';
+const CLAVE_LISTA = 'enlaces:lista';
+const enc = new TextEncoder();
+const VACIO = new Uint8Array(0);
+
+const iguales = (a: Bytes, b: Bytes): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+
+function bytes32(x: unknown): Bytes | null {
+  if (typeof x !== 'string' || x.length !== 43) return null;
+  try {
+    const b = deB64u(x);
+    return b.length === 32 ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+/** El estado que manda S, leido sin fiarse de su forma: lo que no se entiende se ignora. null si no es un estado. */
+function leerEstado(j: unknown): { v: number; items: Map<string, ItemS> } | null {
+  if (typeof j !== 'object' || j === null || Array.isArray(j)) return null;
+  const o = j as { v?: unknown; invitaciones?: unknown };
+  if (typeof o.v !== 'number' || !Number.isSafeInteger(o.v) || o.v < 0 || !Array.isArray(o.invitaciones)) return null;
+  const items = new Map<string, ItemS>();
+  for (const x of o.invitaciones as unknown[]) {
+    if (typeof x !== 'object' || x === null) continue;
+    const i = x as { id?: unknown; estado?: unknown; solicitud?: unknown };
+    if (typeof i.id !== 'string' || typeof i.estado !== 'string') continue;
+    let solicitud: ItemS['solicitud'] = null;
+    if (i.solicitud !== undefined) {
+      if (typeof i.solicitud !== 'object' || i.solicitud === null) continue;
+      const s = i.solicitud as { compromiso?: unknown; navegador?: unknown; pk_r?: unknown; n_r?: unknown };
+      const compromiso = bytes32(s.compromiso);
+      if (!compromiso) continue;
+      const pkR = bytes32(s.pk_r);
+      const nR = bytes32(s.n_r);
+      const revelada = pkR !== null && nR !== null;
+      solicitud = {
+        compromiso,
+        compromisoTexto: s.compromiso as string,
+        navegador: typeof s.navegador === 'string' && s.navegador !== '' ? neutralizar(s.navegador).slice(0, MAX_NAVEGADOR) : 'Navegador desconocido',
+        pkR: revelada ? pkR : null,
+        pkRTexto: revelada ? (s.pk_r as string) : null,
+        nR: revelada ? nR : null,
+      };
+    }
+    items.set(i.id, { estado: i.estado, solicitud });
+  }
+  return { v: o.v, items };
+}
+
+export class Emisor {
+  private readonly base: string;
+  private readonly reloj: () => number;
+  private readonly f: typeof fetch;
+  private ultimoTs = 0;
+  private cola: Promise<unknown> = Promise.resolve();
+  /** Lo ultimo que dijo S (solo en memoria): de aqui salen el navegador y la revelacion, nunca C ni n_E. */
+  private items = new Map<string, ItemS>();
+  private conocido = false;
+  private v = 0;
+
+  constructor(private readonly o: OpcionesEmisor) {
+    this.base = o.base ?? '';
+    this.reloj = o.reloj ?? (() => Date.now());
+    this.f = o.fetch ?? ((...a) => fetch(...a));
+  }
+
+  // ---------- almacen ----------
+
+  /** Una operacion a la vez sobre la lista: el sondeo y los botones no se pisan. */
+  private enSerie<T>(f: () => Promise<T>): Promise<T> {
+    const p = this.cola.then(f, f);
+    this.cola = p.catch(() => undefined);
+    return p;
+  }
+
+  private async leerLista(): Promise<Guardada[]> {
+    return (await this.o.almacen.leer<Guardada[]>(CLAVE_LISTA)) ?? [];
+  }
+
+  private async guardarLista(lista: Guardada[]): Promise<void> {
+    await this.o.almacen.guardar(CLAVE_LISTA, lista);
+  }
+
+  /** IK_E: se crea la primera vez y queda en el almacen de este navegador. Quien borra los datos la pierde. */
+  async identidad(): Promise<IdentidadEmisor> {
+    const ya = await this.o.almacen.leer<IdentidadEmisor>(CLAVE_IDENTIDAD);
+    if (ya && ya.publica instanceof Uint8Array && ya.publica.length === 32 && ya.privada instanceof Uint8Array) return ya;
+    const nueva = firmaNueva();
+    await this.o.almacen.guardar(CLAVE_IDENTIDAD, nueva);
+    return nueva;
+  }
+
+  /** true si hay algo que sondear: algun enlace sin terminar o algo pendiente de avisarle a S. */
+  async hayVivos(): Promise<boolean> {
+    return (await this.leerLista()).some((g) => g.fin === null || g.cancelar);
+  }
+
+  // ---------- red ----------
+
+  /** ts estrictamente creciente: S acepta cada firma una sola vez. */
+  private ts(): number {
+    this.ultimoTs = Math.max(this.reloj(), this.ultimoTs + 1);
+    return this.ultimoTs;
+  }
+
+  private async pedir(metodo: string, ruta: string, cuerpo?: object, o: { firmada?: boolean; consulta?: string; senal?: AbortSignal } = {}): Promise<Response> {
+    const datos = cuerpo === undefined ? VACIO : enc.encode(JSON.stringify(cuerpo));
+    const cab: Record<string, string> = {};
+    if (cuerpo !== undefined) cab['content-type'] = 'application/json';
+    if (o.firmada !== false) {
+      const ik = await this.identidad();
+      const ts = this.ts();
+      cab['x-santo-firma'] = cabeceraFirma(ts, firmar(ik.privada, bytesFirmaRelevo(metodo, ruta, ts, datos)));
+    }
+    try {
+      return await this.f(this.base + ruta + (o.consulta ?? ''), {
+        method: metodo,
+        headers: cab,
+        cache: 'no-store',
+        ...(cuerpo === undefined ? {} : { body: datos.slice().buffer as ArrayBuffer }),
+        ...(o.senal ? { signal: o.senal } : {}),
+      });
+    } catch (e) {
+      if ((e as { name?: string } | null)?.name === 'AbortError') throw e;
+      throw new ErrorRelevo(0);
+    }
+  }
+
+  private static async codigoDe(r: Response): Promise<string> {
+    try {
+      const j = (await r.json()) as { codigo?: unknown };
+      return typeof j.codigo === 'string' ? j.codigo : '';
+    } catch {
+      return '';
+    }
+  }
+
+  // ---------- crear ----------
+
+  /**
+   * Crea la invitacion, sube el registro firmado y guarda lo de E. El enlace (que lleva k_enlace) solo se devuelve:
+   * no se guarda en ningun sitio. `vence` en segundos Unix.
+   */
+  async crear(secreto: string, o: { nota?: string; vigencia?: Vigencia }): Promise<{ id: string; enlace: string; vence: number }> {
+    const vigencia = VIGENCIAS[o.vigencia ?? VIGENCIA_POR_OMISION];
+    if (vigencia === undefined) throw new ErrorEnvio('Elige cuánto dura el enlace.');
+    const emisor = await this.identidad();
+    let inv: ReturnType<typeof crearInvitacion>;
+    try {
+      inv = crearInvitacion(secreto, emisor, this.reloj(), vigencia);
+    } catch (e) {
+      if (e instanceof ErrorSecreto) throw new ErrorEnvio(e.message);
+      throw e;
+    }
+    const r = await this.pedir('POST', '/api/enlaces', codificarRegistro(inv.registro));
+    if (r.status !== 201) {
+      const codigo = await Emisor.codigoDe(r);
+      if (codigo === 'limite') throw new ErrorEnvio('Llegaste al tope de enlaces por ahora. Cancela alguno o espera un rato.');
+      throw new ErrorRelevo(r.status);
+    }
+    const nueva: Guardada = {
+      guardado: inv.guardado,
+      nota: (o.nota ?? '').trim().slice(0, MAX_NOTA),
+      creada: inv.registro.creada,
+      fin: null,
+      retoEntregado: false,
+      aprobacion: null,
+      rechazo: null,
+      liberar: false,
+      cancelar: false,
+    };
+    await this.enSerie(async () => {
+      const lista = await this.leerLista();
+      lista.push(nueva);
+      await this.guardarLista(lista);
+      this.items.set(inv.registro.id, { estado: 'abierta', solicitud: null });
+    });
+    return { id: inv.registro.id, enlace: formatearEnlace(this.o.origen, inv.registro.id, inv.fragmento), vence: inv.registro.vence };
+  }
+
+  // ---------- lo que se muestra ----------
+
+  /** Pasado `vence` E borra k_aprob (spec 7), con red o sin ella. Devuelve true si cambio algo. */
+  private vencer(lista: Guardada[]): boolean {
+    let cambio = false;
+    for (const g of lista) {
+      if (g.fin === null && this.reloj() / 1000 >= g.guardado.vence) {
+        olvidarAprobacion(g.guardado);
+        g.fin = 'vencida';
+        g.aprobacion = null;
+        g.rechazo = null;
+        g.liberar = false;
+        cambio = true;
+      }
+    }
+    return cambio;
+  }
+
+  private ver(g: Guardada): EnlaceVisto {
+    const gd = g.guardado;
+    const item = this.items.get(gd.id);
+    const act = gd.solicitudActiva;
+    const filtrada = act !== null && (gd.posiblementeFiltrada || item?.estado === 'posiblemente-filtrada');
+    let estado: EstadoVisto;
+    if (g.cancelar) estado = 'cancelando';
+    else if (g.fin !== null) estado = g.fin;
+    else if (gd.aprobadaPara !== null) estado = 'aprobada';
+    else if (act !== null) estado = filtrada ? 'filtrada' : 'pendiente';
+    else estado = this.conocido && !item ? 'ausente' : 'abierta';
+    const v: EnlaceVisto = {
+      id: gd.id, nota: g.nota, creada: g.creada, vence: gd.vence, estado, texto: TEXTO_ESTADO[estado], fallos: gd.fallos,
+      viva: g.fin === null && !g.cancelar,
+    };
+    if ((estado === 'pendiente' || estado === 'filtrada') && act !== null) {
+      const s = item?.solicitud;
+      const esLaMisma = s !== undefined && s !== null && iguales(s.compromiso, act.compromiso);
+      v.solicitud = {
+        navegador: esLaMisma ? s.navegador : 'Navegador desconocido',
+        desde: act.desde,
+        lista: esLaMisma && s.pkR !== null && s.nR !== null && verificarRevelacion(act.compromiso, s.pkR, s.nR),
+        filtrada,
+      };
+    }
+    return v;
+  }
+
+  /** Los enlaces de este navegador, del mas nuevo al mas viejo. */
+  async lista(): Promise<EnlaceVisto[]> {
+    return this.enSerie(async () => {
+      const lista = await this.leerLista();
+      if (this.vencer(lista)) await this.guardarLista(lista);
+      return lista.map((g) => this.ver(g)).reverse();
+    });
+  }
+
+  async enlace(id: string): Promise<EnlaceVisto | undefined> {
+    return (await this.lista()).find((x) => x.id === id);
+  }
+
+  /** Quita de la lista un enlace que ya termino. */
+  async quitar(id: string): Promise<void> {
+    await this.enSerie(async () => {
+      const lista = await this.leerLista();
+      await this.guardarLista(lista.filter((g) => !(g.guardado.id === id && g.fin !== null && !g.cancelar)));
+    });
+  }
+
+  // ---------- sincronizar con S ----------
+
+  /**
+   * Pide el estado a S (con espera larga si `espera` > 0) y actua: manda el reto de una solicitud nueva, comprueba
+   * la revelacion, repite lo que S no llego a confirmar y borra k_aprob cuando toca. `nuevas` son los enlaces que
+   * alguien acaba de abrir.
+   */
+  async sincronizar(espera = 0, senal?: AbortSignal): Promise<{ cambio: boolean; nuevas: string[] }> {
+    const nuevas: string[] = [];
+    let cambio = false;
+    for (let vuelta = 0; vuelta < 4; vuelta++) {
+      const ik = b64u((await this.identidad()).publica);
+      const consulta = vuelta === 0 && espera > 0 && this.conocido ? `?v=${this.v}&espera=${Math.min(Math.floor(espera), 25)}` : '';
+      const r = await this.pedir('GET', `/api/enlaces/emisor/${ik}`, undefined, { consulta, ...(senal ? { senal } : {}) });
+      if (r.status !== 200) throw new ErrorRelevo(r.status);
+      let estado: ReturnType<typeof leerEstado> = null;
+      try {
+        estado = leerEstado(await r.json());
+      } catch {
+        estado = null;
+      }
+      if (!estado) return { cambio, nuevas };
+      const visto = estado;
+      const otraVez = await this.enSerie(async () => {
+        const lista = await this.leerLista();
+        const antes = JSON.stringify(lista.map((g) => this.ver(g)));
+        this.items = visto.items;
+        this.v = visto.v;
+        this.conocido = true;
+        try {
+          return await this.aplicar(lista, nuevas);
+        } finally {
+          await this.guardarLista(lista);
+          if (JSON.stringify(lista.map((g) => this.ver(g))) !== antes) cambio = true;
+        }
+      });
+      if (!otraVez) break;
+    }
+    return { cambio, nuevas };
+  }
+
+  /** Devuelve true si se le mando algo a S que cambia su estado: hay que volver a pedirlo antes de seguir. */
+  private async aplicar(lista: Guardada[], nuevas: string[]): Promise<boolean> {
+    let otraVez = false;
+    this.vencer(lista);
+    for (const g of [...lista]) {
+      const gd = g.guardado;
+      const id = gd.id;
+      const item = this.items.get(id);
+
+      // 1. lo que quedo por avisarle a S
+      if (g.cancelar) {
+        if (await this.borrarEnS(id)) lista.splice(lista.indexOf(g), 1);
+        continue;
+      }
+      if (g.fin !== null) continue;
+      if (g.liberar) {
+        const r = await this.pedir('POST', `/api/enlaces/${id}/liberar`, { version: 1, id });
+        if (r.status >= 500) throw new ErrorRelevo(r.status);
+        g.liberar = false;
+        otraVez = true;
+        continue;
+      }
+      if (g.rechazo) {
+        // solo si S sigue con esa misma solicitud: nunca se rechaza una que llego despues
+        const laMisma = item?.solicitud?.compromisoTexto === g.rechazo.compromiso && item.estado !== 'aprobada';
+        if (laMisma) {
+          const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, g.rechazo.motivo));
+          if (r.status >= 500) throw new ErrorRelevo(r.status);
+          otraVez = true;
+        }
+        g.rechazo = null;
+        if (laMisma) continue;
+      }
+      if (g.aprobacion) {
+        const entregada = item?.estado === 'aprobada' || item?.estado === 'usada';
+        const laMisma = !entregada && gd.aprobadaPara !== null && item?.solicitud?.pkRTexto === b64u(gd.aprobadaPara);
+        if (laMisma) {
+          const r = await this.pedir('POST', `/api/enlaces/${id}/aprobacion`, g.aprobacion);
+          if (r.status >= 500) throw new ErrorRelevo(r.status);
+          otraVez = true;
+        }
+        g.aprobacion = null;
+        if (laMisma) continue;
+      }
+
+      // 2. lo que dice S, que solo avisa: las decisiones salen del estado propio
+      if (!item) continue;
+      if (item.estado === 'usada' || item.estado === 'destruida') {
+        // el acuse (o el tope de fallos de S): k_aprob se borra y el enlace queda cerrado
+        olvidarAprobacion(gd);
+        g.fin = item.estado;
+        continue;
+      }
+      const s = item.solicitud;
+      if (!s || item.estado === 'aprobada' || gd.aprobadaPara !== null) continue;
+      const act = gd.solicitudActiva;
+      if (act === null || !iguales(act.compromiso, s.compromiso)) {
+        let nE: Bytes;
+        try {
+          // con otra activa de menos de 24 h el nucleo no genera nada y marca «posiblemente filtrada»
+          nE = recibirSolicitud(gd, s.compromiso, this.reloj());
+        } catch (e) {
+          if (e instanceof ErrorServidor && e.motivo === 'vencida') g.fin = 'vencida';
+          else if (!(e instanceof ErrorProtocolo)) throw e;
+          continue;
+        }
+        g.retoEntregado = false;
+        nuevas.push(id);
+        // n_E queda guardado antes de salir: si hay que repetir el reto, es el mismo
+        await this.guardarLista(lista);
+        await this.mandarReto(g, nE, s.compromisoTexto);
+        continue;
+      }
+      if (!g.retoEntregado) await this.mandarReto(g, act.nE, s.compromisoTexto);
+      if (s.pkR !== null && s.nR !== null && !verificarRevelacion(act.compromiso, s.pkR, s.nR)) {
+        // paso 3: la revelacion no corresponde al compromiso. Cuenta un fallo y cierra la solicitud (spec 5 y 7).
+        rechazarNucleo(gd);
+        this.trasFallo(g);
+        g.rechazo = { motivo: 'codigo', compromiso: s.compromisoTexto };
+        await this.guardarLista(lista);
+        const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
+        if (r.status >= 500) throw new ErrorRelevo(r.status);
+        g.rechazo = null;
+        otraVez = true;
+      }
+    }
+    return otraVez;
+  }
+
+  private async mandarReto(g: Guardada, nE: Bytes, compromiso: string): Promise<void> {
+    const id = g.guardado.id;
+    const r = await this.pedir('POST', `/api/enlaces/${id}/reto`, { ...codificarReto(id, nE), compromiso });
+    if (r.status >= 500) throw new ErrorRelevo(r.status);
+    // 409: S ya tiene otra solicitud; el proximo estado lo dira
+    if (r.status === 204) g.retoEntregado = true;
+  }
+
+  /** true si S ya no tiene el enlace (lo borro ahora o no lo tenia). */
+  private async borrarEnS(id: string): Promise<boolean> {
+    const r = await this.pedir('DELETE', `/api/enlaces/${id}`);
+    if (r.status === 204 || r.status === 404) return true;
+    throw new ErrorRelevo(r.status);
+  }
+
+  private trasFallo(g: Guardada): void {
+    g.retoEntregado = false;
+    if (g.guardado.destruida) g.fin = 'destruida';
+  }
+
+  // ---------- lo que decide la persona ----------
+
+  private buscar(lista: Guardada[], id: string): Guardada {
+    const g = lista.find((x) => x.guardado.id === id);
+    if (!g || g.cancelar) throw new ErrorEnvio('Ese enlace ya no está en este teléfono.');
+    return g;
+  }
+
+  /**
+   * Aprueba la solicitud activa con el codigo que dicto la otra persona. Un codigo que no coincide cuenta un fallo
+   * y cierra la solicitud; al quinto el enlace queda destruido. Un codigo mal escrito (no son 4 digitos) no cuenta.
+   */
+  async aprobar(id: string, codigoEscrito: string): Promise<void> {
+    await this.sincronizar();
+    await this.enSerie(async () => {
+      const lista = await this.leerLista();
+      const g = this.buscar(lista, id);
+      const gd = g.guardado;
+      if (this.vencer(lista)) await this.guardarLista(lista);
+      if (g.fin !== null) throw new ErrorEnvio(g.fin === 'vencida' ? 'Este enlace ya venció.' : 'Este enlace ya no se puede aprobar.');
+      const act = gd.solicitudActiva;
+      const s = this.items.get(id)?.solicitud;
+      if (gd.aprobadaPara !== null) throw new ErrorEnvio('Este enlace ya fue aprobado.');
+      if (act === null || !s || !iguales(s.compromiso, act.compromiso)) {
+        throw new ErrorEnvio('No hay una solicitud abierta. Pídele a la otra persona que abra el enlace de nuevo.');
+      }
+      if (s.pkR === null || s.nR === null) throw new ErrorEnvio('Todavía no llega la respuesta del navegador de la otra persona. Espera unos segundos.');
+      const compromiso = s.compromisoTexto;
+
+      // el registro lo sirve S y no se le cree: el nucleo lo compara con lo que E guardo al crear
+      const rr = await this.pedir('GET', `/api/enlaces/${id}`, undefined, { firmada: false });
+      if (rr.status === 404) throw new ErrorEnvio('El servidor ya no tiene este enlace.');
+      if (rr.status !== 200) throw new ErrorRelevo(rr.status);
+      let registro: RegistroInvitacion;
+      try {
+        registro = leerRegistroServido(await rr.json());
+      } catch {
+        throw new ErrorEnvio('El servidor devolvió datos que no corresponden a este enlace.');
+      }
+
+      let cable: CableAprobacion;
+      try {
+        const entrega = await aprobarNucleo({
+          emisor: await this.identidad(), guardado: gd, registro, publicaR: s.pkR, nR: s.nR, codigoEscrito, ahora: this.reloj(),
+        });
+        cable = codificarAprobacion(id, entrega);
+      } catch (e) {
+        if (e instanceof ErrorCodigo && (e.motivo === 'no-coincide' || e.motivo === 'compromiso')) {
+          this.trasFallo(g);
+          g.rechazo = { motivo: 'codigo', compromiso };
+          await this.guardarLista(lista);
+          // si no llega ahora, sincronizar lo repite; el fallo ya esta contado aqui, que es lo que vale
+          try {
+            const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'codigo'));
+            if (r.status < 500) g.rechazo = null;
+          } catch {
+            // queda pendiente
+          }
+          await this.guardarLista(lista);
+          const quedan = MAX_INTENTOS - gd.fallos;
+          throw new ErrorEnvio(
+            quedan <= 0
+              ? 'El código no coincide. Se agotaron los intentos: el enlace quedó destruido y ya nadie puede abrirlo.'
+              : `El código no coincide. ${quedan === 1 ? 'Queda 1 intento' : `Quedan ${quedan} intentos`}. La otra persona tiene que abrir el enlace de nuevo.`,
+          );
+        }
+        await this.guardarLista(lista);
+        if (e instanceof ErrorServidor && e.motivo === 'vencida') {
+          g.fin = 'vencida';
+          await this.guardarLista(lista);
+          throw new ErrorEnvio('Este enlace ya venció.');
+        }
+        if (e instanceof ErrorAprobacion) throw new ErrorEnvio('El servidor devolvió datos que no corresponden a este enlace. No se aprobó nada.');
+        if (e instanceof ErrorProtocolo) throw new ErrorEnvio(e.message);
+        throw e;
+      }
+      // la entrega queda guardada antes de salir: si no llega, se repite la misma (S acepta la misma dos veces)
+      g.aprobacion = cable;
+      await this.guardarLista(lista);
+      const r = await this.pedir('POST', `/api/enlaces/${id}/aprobacion`, cable);
+      if (r.status >= 500) throw new ErrorRelevo(r.status);
+      g.aprobacion = null;
+      await this.guardarLista(lista);
+      if (r.status !== 204) throw new ErrorEnvio('El servidor no aceptó la aprobación: la solicitud ya no estaba abierta.');
+    });
+  }
+
+  /** Rechazo manual: cuenta un fallo y cierra la solicitud. */
+  async rechazar(id: string): Promise<void> {
+    await this.enSerie(async () => {
+      const lista = await this.leerLista();
+      const g = this.buscar(lista, id);
+      const act = g.guardado.solicitudActiva;
+      if (g.fin !== null || act === null) throw new ErrorEnvio('No hay una solicitud abierta que rechazar.');
+      const compromiso = b64u(act.compromiso);
+      rechazarNucleo(g.guardado);
+      this.trasFallo(g);
+      g.rechazo = { motivo: 'rechazado-por-emisor', compromiso };
+      await this.guardarLista(lista);
+      const r = await this.pedir('POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, 'rechazado-por-emisor'));
+      if (r.status >= 500) throw new ErrorRelevo(r.status);
+      g.rechazo = null;
+      await this.guardarLista(lista);
+    });
+  }
+
+  /** Descarta la solicitud activa (la sospechosa de «posiblemente filtrada») sin contar fallo. */
+  async liberar(id: string): Promise<void> {
+    await this.enSerie(async () => {
+      const lista = await this.leerLista();
+      const g = this.buscar(lista, id);
+      if (g.fin !== null) return;
+      liberarSolicitud(g.guardado);
+      g.retoEntregado = false;
+      g.liberar = true;
+      await this.guardarLista(lista);
+      const r = await this.pedir('POST', `/api/enlaces/${id}/liberar`, { version: 1, id });
+      if (r.status >= 500) throw new ErrorRelevo(r.status);
+      g.liberar = false;
+      const item = this.items.get(id);
+      if (item) this.items.set(id, { estado: 'abierta', solicitud: null });
+      await this.guardarLista(lista);
+    });
+  }
+
+  /** Cancela el enlace: k_aprob se borra aqui primero (eso es lo que lo mata) y S borra todo lo suyo. */
+  async cancelar(id: string): Promise<void> {
+    await this.enSerie(async () => {
+      const lista = await this.leerLista();
+      const g = this.buscar(lista, id);
+      olvidarAprobacion(g.guardado);
+      g.cancelar = true;
+      g.aprobacion = null;
+      g.rechazo = null;
+      g.liberar = false;
+      await this.guardarLista(lista);
+      await this.borrarEnS(id);
+      await this.guardarLista(lista.filter((x) => x !== g));
+      this.items.delete(id);
+    });
+  }
+
+  // ---------- avisos ----------
+
+  /** Clave publica VAPID de S, o null si no tiene Web Push. */
+  async vapid(): Promise<string | null> {
+    const r = await this.pedir('GET', '/api/vapid', undefined, { firmada: false });
+    if (r.status !== 200) return null;
+    try {
+      const j = (await r.json()) as { publica?: unknown };
+      return typeof j.publica === 'string' ? j.publica : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Deja (o quita, con null) la suscripcion Web Push de este IK_E. S solo la guarda mientras haya enlaces. */
+  async activarAvisos(suscripcion: unknown): Promise<void> {
+    const ik = b64u((await this.identidad()).publica);
+    const r = await this.pedir('PUT', `/api/enlaces/emisor/${ik}/push`, { version: 1, suscripcion });
+    if (r.status !== 204 && r.status !== 404) throw new ErrorRelevo(r.status);
+  }
+}
