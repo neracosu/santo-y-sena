@@ -169,6 +169,23 @@ describe('santo agregar programa', () => {
     expect(existsSync(archivo)).toBe(false);
   });
 
+  it('--archivo con bytes que no son UTF-8 valido: no guarda nada, no borra el archivo y lo dice claro', async () => {
+    await preparar();
+    const archivo = join(dir, 'clave.bin');
+    writeFileSync(archivo, Buffer.from([0x63, 0x6c, 0xff, 0xfe, 0x80, 0x61]));
+    const r = await correr(['agregar', 'programa', 'tienda-db', '--archivo', archivo], { preguntas: ['s'] });
+    expect(r.codigo).toBe(1);
+    expect(r.error).toContain(`El archivo ${archivo} no es texto UTF-8 válido (¿es binario?). Una credencial de programa es texto; si necesitas guardar bytes, conviértelos antes (por ejemplo a base64). No se guardó nada.`);
+    expect(r.hechas.some((h) => h.startsWith('oculto:'))).toBe(false);
+    expect(await valor('tienda-db')).toBe('no-existe');
+    expect(existsSync(archivo)).toBe(true);
+    // un UTF-8 valido con caracteres de varios bytes si entra, tal cual
+    writeFileSync(archivo, 'cláve-ñ-€\n');
+    const b = await correr(['agregar', 'programa', 'tienda-db', '--archivo', archivo], { preguntas: ['s', 'n'], ocultos: [FRASE] });
+    expect(b.codigo).toBe(0);
+    expect(await valor('tienda-db')).toBe('cláve-ñ-€');
+  });
+
   it('el alias de programa: solo minusculas, numeros, guion y guion bajo', async () => {
     await preparar();
     for (const alias of ['Tienda', 'a.b', '-x']) {
@@ -210,6 +227,13 @@ describe('santo rotar, pausar y reanudar', () => {
     expect(r.codigo).toBe(0);
     expect(await valor('tienda-db')).toBe(VALOR_2);
     expect(existsSync(archivo)).toBe(true);
+    // un archivo binario no se guarda corrompido: se rechaza y el valor anterior sigue
+    writeFileSync(archivo, Buffer.from([0xc3, 0x28, 0xa0, 0xa1]));
+    const bin = await correr(['rotar', 'tienda-db', '--archivo', archivo]);
+    expect(bin.codigo).toBe(1);
+    expect(bin.error).toContain('no es texto UTF-8 válido');
+    expect(bin.hechas).toEqual([]);
+    expect(await valor('tienda-db')).toBe(VALOR_2);
     const m = await correr(['rotar', 'no-esta'], { ocultos: ['x', FRASE] });
     expect(m.codigo).toBe(1);
     expect(m.error).toContain('No hay ninguna credencial de programa con el alias «no-esta».');
@@ -241,6 +265,13 @@ describe('santo rotar, pausar y reanudar', () => {
     await valor('tienda-db');
     const reg = await correr(['registro']);
     expect(reg.salida).toMatch(/tienda-db {2}entregar {2}-/);
+    expect(reg.salida).not.toContain('entregas más');
+    // las entregas del mismo minuto salen en una linea de resumen, con su cuenta
+    for (let i = 0; i < 4; i++) await valor('tienda-db');
+    const reg2 = await correr(['registro']);
+    expect(reg2.salida).toMatch(/tienda-db {2}entregar {2}- {2}código - {2}socket {2}ok {2}\(4 entregas más hasta esa hora\)\n/);
+    await valor('tienda-db');
+    expect((await correr(['registro'])).salida).toContain('(1 entrega más hasta esa hora)');
     const q = await correr(['quitar', 'tienda-db'], { ocultos: [FRASE] });
     expect(q.codigo).toBe(0);
     expect(await valor('tienda-db')).toBe('no-existe');

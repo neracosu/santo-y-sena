@@ -132,7 +132,9 @@ export async function registro(args: string[], io: IoCompleta): Promise<number> 
   const filas = (await pedirOk({ op: 'registro', ultimos: n })) as FilaRegistro[];
   if (filas.length === 0) linea(io.salida, 'El registro está vacío.');
   for (const f of filas) {
-    linea(io.salida, `${hora(f.hora)}  ${f.alias}  ${f.uso}  ${f.destino || '-'}  código ${f.codigo ?? '-'}  ${f.origen}  ${f.resultado}`);
+    // una fila con `veces` resume las entregas del mismo alias que siguieron a la anterior, en el mismo minuto
+    const mas = typeof f.veces === 'number' ? `  (${f.veces} ${f.veces === 1 ? 'entrega' : 'entregas'} más hasta esa hora)` : '';
+    linea(io.salida, `${hora(f.hora)}  ${f.alias}  ${f.uso}  ${f.destino || '-'}  código ${f.codigo ?? '-'}  ${f.origen}  ${f.resultado}${mas}`);
   }
   return 0;
 }

@@ -45,10 +45,22 @@ function argumentos(args: string[], uso: string): { alias: string; archivo: stri
 async function leerValor(io: IoCompleta, archivo: string | undefined, pregunta: string): Promise<string> {
   let t: string;
   if (archivo !== undefined) {
+    let bytes: Buffer;
     try {
-      t = readFileSync(archivo, 'utf8').replace(/\r?\n$/, '');
+      bytes = readFileSync(archivo);
     } catch {
       throw new ErrorCli(`No se pudo leer el archivo ${archivo}.`);
+    }
+    try {
+      // fatal: un archivo binario se rechaza en vez de guardarse con sus bytes cambiados por U+FFFD (la marca BOM
+      // del principio, si la hay, no forma parte del valor)
+      t = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r?\n$/, '');
+    } catch {
+      throw new ErrorCli(
+        `El archivo ${archivo} no es texto UTF-8 válido (¿es binario?). Una credencial de programa es texto; si necesitas guardar bytes, conviértelos antes (por ejemplo a base64). No se guardó nada.`,
+      );
+    } finally {
+      bytes.fill(0);
     }
   } else t = await io.leerOculto(pregunta);
   if (t === '') throw new ErrorCli('El valor está vacío; no se guardó nada.');
