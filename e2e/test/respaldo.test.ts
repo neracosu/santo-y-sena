@@ -208,7 +208,8 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     const fila = pagB.locator('li.custodia', { hasText: 'Enlace de Ana' });
     await fila.getByRole('button', { name: 'Atender' }).click({ timeout: ESPERA });
     // la misma pantalla de aprobar de quien envia, diciendo por quien
-    await pagB.getByText('Vas a aprobar por Ana.').waitFor({ timeout: ESPERA });
+    // junto al nombre va la huella corta de la llave de quien envio
+    await pagB.getByText(/Vas a aprobar por Ana \(llave [0-9A-F]{4} [0-9A-F]{4}\)\./).waitFor({ timeout: ESPERA });
     await pagB.getByRole('heading', { name: 'Alguien abrió un enlace de Ana' }).waitFor();
     await pagB.getByText('Chrome en Android').waitFor();
 
