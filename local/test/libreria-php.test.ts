@@ -19,6 +19,9 @@ const PHP = ['php', '/usr/local/bin/php', '/opt/cpanel/ea-php82/root/usr/bin/php
   return r.status === 0 && Number(r.stdout) >= 8;
 });
 
+// sin esto, el php de algunos servidores deja un archivo error_log en la carpeta desde la que corre
+const SIN_REGISTRO = ['-d', 'log_errors=0'];
+
 const FRASE = 'frase de prueba larga';
 const VALOR = 'clave de programa inventada: ñ "comillas" \\ y más 123';
 const HTTP = 'tok-secreto-inventado-98765';
@@ -38,7 +41,7 @@ type Paso = { valor?: string | null; ok?: boolean; clave?: string; mensaje?: str
 // asincrono: el agente vive en este mismo proceso y tiene que poder responder mientras php corre
 function php(pasos: string[], entorno: Record<string, string> = {}): Promise<Paso[]> {
   return new Promise((res, rej) => {
-    execFile(PHP!, ['-d', 'display_errors=stderr', FIJO, LIBRERIA, ...pasos], { env: { PATH: process.env.PATH ?? '', SANTO_SOCKET: socket, ...entorno }, timeout: 20_000 }, (err, stdout, stderr) => {
+    execFile(PHP!, [...SIN_REGISTRO, '-d', 'display_errors=stderr', FIJO, LIBRERIA, ...pasos], { env: { PATH: process.env.PATH ?? '', SANTO_SOCKET: socket, ...entorno }, timeout: 20_000 }, (err, stdout, stderr) => {
       salidas.push(stdout, stderr);
       if (err) return rej(new Error(`php fallo: ${err.message}\n${stderr}`));
       if (stderr !== '') return rej(new Error(`php escribio en stderr: ${stderr}`));
@@ -85,7 +88,7 @@ afterEach(async () => {
 
 describe.skipIf(PHP === undefined)('libreria PHP: Secreto', () => {
   it('el archivo es PHP valido, estricto, con su espacio de nombres y sin dependencias', async () => {
-    const lint = spawnSync(PHP!, ['-l', LIBRERIA], { encoding: 'utf8' });
+    const lint = spawnSync(PHP!, [...SIN_REGISTRO, '-l', LIBRERIA], { encoding: 'utf8' });
     expect(lint.status).toBe(0);
     const fuente = readFileSync(LIBRERIA, 'utf8');
     expect(fuente.startsWith('<?php\n')).toBe(true);
@@ -96,7 +99,7 @@ describe.skipIf(PHP === undefined)('libreria PHP: Secreto', () => {
     // nada posterior a PHP 8.0
     expect(fuente).not.toMatch(/\breadonly\b|\benum\b|\): never\b|#\[\\?SensitiveParameter/);
     // cargarla no imprime nada
-    const sola = spawnSync(PHP!, ['-d', 'display_errors=1', '-r', 'require $argv[1]; echo class_exists("SantoYSena\\\\Secreto") && class_exists("SantoYSena\\\\ErrorSecreto") ? "ok" : "no";', LIBRERIA], { encoding: 'utf8' });
+    const sola = spawnSync(PHP!, [...SIN_REGISTRO, '-d', 'display_errors=1', '-r', 'require $argv[1]; echo class_exists("SantoYSena\\\\Secreto") && class_exists("SantoYSena\\\\ErrorSecreto") ? "ok" : "no";', LIBRERIA], { encoding: 'utf8' });
     expect(sola.stdout).toBe('ok');
     expect(sola.stderr).toBe('');
   });
@@ -200,7 +203,7 @@ describe.skipIf(PHP === undefined)('libreria PHP: Secreto', () => {
     const grande = 'x'.repeat(256 * 1024);
     expect((await op({ op: 'agregar', frase: FRASE, entrada: { alias: 'grande', tipo: 'programa', secreto: grande } })).ok).toBe(true);
     const r = await new Promise<string>((res, rej) => {
-      execFile(PHP!, ['-r', 'require $argv[1]; echo strlen(SantoYSena\\Secreto::get("grande")), ":", md5(SantoYSena\\Secreto::get("grande"));', LIBRERIA], { env: { PATH: process.env.PATH ?? '', SANTO_SOCKET: socket } }, (e, so) => (e ? rej(e) : res(so)));
+      execFile(PHP!, [...SIN_REGISTRO, '-r', 'require $argv[1]; echo strlen(SantoYSena\\Secreto::get("grande")), ":", md5(SantoYSena\\Secreto::get("grande"));', LIBRERIA], { env: { PATH: process.env.PATH ?? '', SANTO_SOCKET: socket } }, (e, so) => (e ? rej(e) : res(so)));
     });
     const { createHash } = await import('node:crypto');
     expect(r).toBe(`${grande.length}:${createHash('md5').update(grande).digest('hex')}`);
