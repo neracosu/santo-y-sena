@@ -43,6 +43,10 @@ export type Rutas = {
   firmaPuerta?: string;
   /** ids de personas cortadas (13.1, 600); por defecto junto a la boveda */
   cortadas?: string;
+  /** caja de programas (fase 4, 600); por defecto junto a la boveda */
+  programas?: string;
+  /** llave de la caja de programas (600); por defecto junto a la boveda */
+  llaveProgramas?: string;
 };
 
 /**
@@ -69,5 +73,7 @@ export function rutas(): Rutas {
     socketPuerta,
     firmaPuerta: join(estado, 'firma-puerta.json'),
     cortadas: join(estado, 'cortadas.json'),
+    programas: join(estado, 'programas.syp'),
+    llaveProgramas: join(estado, 'programas.llave'),
   };
 }
