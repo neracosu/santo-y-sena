@@ -112,6 +112,66 @@ describe('cadena de la bitacora', () => {
   });
 });
 
+describe('lo que S puede y no puede hacer con la cadena (revision de la fase 3)', () => {
+  // S calcula hash_n sin ningun secreto: recalcular la cadena le sale gratis. Lo que la sostiene es lo que quien lee
+  // ya vio (la cabeza) y que cada entrada la firmo una llave que fue del equipo.
+  const a = firmaNueva();
+  const b = firmaNueva();
+  const ajeno = firmaNueva();
+  const e1 = firmarEntrada({ equipo, tipo: 'alta', sujeto: b.publica, ts: T }, a);
+  const e2 = firmarEntrada({ equipo, tipo: 'aprobar', id, ts: T + 1000 }, b);
+  const e3 = firmarEntrada({ equipo, tipo: 'plan', sujeto: new Uint8Array(32).fill(1), ts: T + 2000 }, a);
+  const e4 = firmarEntrada({ equipo, tipo: 'cancelar', id, ts: T + 3000 }, a);
+  const sellar = (es: Uint8Array[]): RegistroBitacora[] => {
+    const rs: RegistroBitacora[] = [];
+    let h: Uint8Array = new Uint8Array(32);
+    es.forEach((e, i) => {
+      const r = sellarEntrada(i + 1, h, e, T + 5000 + i);
+      rs.push(r);
+      h = deB64u(r.hash);
+    });
+    return rs;
+  };
+  const esMiembro = (ik: Uint8Array): boolean => [a, b].some((p) => b64u(p.publica) === b64u(ik));
+  const cabezaDe = (rs: RegistroBitacora[]) => ({ n: rs.at(-1)!.n, hash: rs.at(-1)!.hash });
+
+  it('sin cabeza, S quita, repite o reordena y recalcula: la cadena sola no lo nota (por eso no basta)', () => {
+    expect(verificarBitacora(sellar([e1, e3]), equipo).map((x) => x.tipo)).toEqual(['alta', 'plan']);
+    expect(verificarBitacora(sellar([e3, e2, e2, e1]), equipo).length).toBe(4);
+  });
+
+  it('con la cabeza que ya vio quien lee: quitar, cambiar o reordenar lo ya visto y recalcular se detecta', () => {
+    const vista = sellar([e1, e2, e3]);
+    const cabeza = cabezaDe(vista);
+    // lo honesto: lo mismo, o lo mismo con mas al final
+    expect(verificarBitacora(vista, equipo, { cabeza }).length).toBe(3);
+    expect(verificarBitacora(sellar([e1, e2, e3, e4]), equipo, { cabeza }).length).toBe(4);
+    // un tramo que empieza justo despues de la cabeza tiene que colgar de ella
+    expect(verificarBitacora(sellar([e1, e2, e3, e4]).slice(3), equipo, { cabeza }).length).toBe(1);
+    // S quita la aprobacion (e2) y recalcula
+    expect(motivo(() => verificarBitacora(sellar([e1, e3, e4]), equipo, { cabeza }))).toBe('bitacora:cabeza');
+    // S reordena lo ya visto y recalcula
+    expect(motivo(() => verificarBitacora(sellar([e2, e1, e3, e4]), equipo, { cabeza }))).toBe('bitacora:cabeza');
+    // S retrocede: muestra menos de lo que ya se vio
+    expect(motivo(() => verificarBitacora(sellar([e1, e2]), equipo, { cabeza }))).toBe('bitacora:cabeza');
+    // S le cambia el sello a lo ya visto
+    const otroSello = sellar([e1, e2, e3]).map((r) => ({ ...r }));
+    otroSello[2] = sellarEntrada(3, deB64u(otroSello[1]!.hash), e3, T + 99_999);
+    expect(motivo(() => verificarBitacora(otroSello, equipo, { cabeza }))).toBe('bitacora:cabeza');
+    // un tramo posterior que no cuelga de la cabeza
+    const rama = sellar([e1, e3, e2, e4]).slice(3);
+    expect(motivo(() => verificarBitacora(rama, equipo, { cabeza }))).toBe('bitacora:cabeza');
+  });
+
+  it('una entrada firmada por una llave que nunca fue del equipo hace fallar la verificacion', () => {
+    const falsa = firmarEntrada({ equipo, tipo: 'baja', sujeto: a.publica, ts: T }, ajeno);
+    expect(verificarBitacora(sellar([e1, e2]), equipo, { esMiembro }).length).toBe(2);
+    expect(motivo(() => verificarBitacora(sellar([e1, falsa]), equipo, { esMiembro }))).toBe('bitacora:actor');
+    // sin la lista de quienes fueron del equipo no se puede saber: por eso quien lee tiene que darla
+    expect(verificarBitacora(sellar([e1, falsa]), equipo).length).toBe(2);
+  });
+});
+
 describe('exportacion CSV', () => {
   it('una fila por registro, en hexadecimal (ninguna celda empieza por = + - @), con quien, cuando y que tipo', () => {
     const rs = cadena(2);
@@ -128,5 +188,14 @@ describe('exportacion CSV', () => {
     expect(c[5]).toBe('');
     expect(c[9]).toBe(hex(deB64u(rs[0]!.entrada)));
     for (const fila of filas.slice(1)) for (const celda of fila.split(',')) expect(celda).toMatch(/^[0-9a-zA-Z:.\-]*$/), expect(celda).not.toMatch(/^[=+\-@]/);
+  });
+
+  it('un sello o una hora de aparato fuera del rango de una fecha no tumba la exportacion: la celda dice «fecha inválida»', () => {
+    const e = firmarEntrada({ equipo, tipo: 'cancelar', id, ts: Number.MAX_SAFE_INTEGER }, actor);
+    const r = sellarEntrada(1, new Uint8Array(32), e, 8_640_000_000_000_001);
+    const c = bitacoraACsv([r]).trimEnd().split('\r\n')[1]!.split(',');
+    expect(c[1]).toBe('fecha inválida');
+    expect(c[6]).toBe('fecha inválida');
+    expect(c[2]).toBe('cancelar');
   });
 });

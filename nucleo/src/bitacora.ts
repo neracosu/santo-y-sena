@@ -35,7 +35,7 @@ export const TIPOS_BITACORA = {
 } as const;
 export type TipoBitacora = keyof typeof TIPOS_BITACORA;
 
-const mal = (motivo: "forma" | "version" | "tipo" | "equipo" | "firma" | "cadena"): ErrorEquipo => new ErrorEquipo(`bitacora:${motivo}`);
+const mal = (motivo: "forma" | "version" | "tipo" | "equipo" | "firma" | "cadena" | "cabeza" | "actor"): ErrorEquipo => new ErrorEquipo(`bitacora:${motivo}`);
 
 export interface DatosEntrada { equipo: Bytes; tipo: TipoBitacora; id?: string | null; sujeto?: Bytes | null; ts: number }
 export interface EntradaBitacora { version: 1; equipo: Bytes; tipo: TipoBitacora; actor: Bytes; id: string | null; sujeto: Bytes | null; ts: number; firma: Bytes }
@@ -104,13 +104,31 @@ export function sellarEntrada(n: number, anterior: Bytes, entrada: Bytes, sello:
   return { n, anterior: b64u(anterior), entrada: b64u(entrada), sello, hash: b64u(eslabonBitacora(anterior, entrada, sello)) };
 }
 
+/** El ultimo registro que quien lee ya verifico: su numero y su hash. Lo guarda el aparato de quien lee, no S. */
+export interface CabezaBitacora { n: number; hash: string }
+export interface OpcionesBitacora {
+  /** La cabeza que quien lee ya habia visto: lo que S entregue ahora tiene que contenerla o colgar de ella. */
+  cabeza?: CabezaBitacora | null;
+  /** true si esa llave figuro en alguna nomina VERIFICADA del equipo. Sin esto no se sabe de quien es una firma. */
+  esMiembro?: (actor: Bytes) => boolean;
+}
+
 /**
  * Lo que comprueba quien lee (un administrador): numeros seguidos, cada `anterior` igual al hash del registro
  * previo, cada hash recalculado, y cada entrada del equipo y con la firma de su actor. Un tramo puede empezar en
  * cualquier numero (lo anterior esta oculto o borrado): su primer `anterior` se toma como viene.
+ *
+ * OJO: `hash_n` lo calcula S sin ningun secreto, asi que la cadena SOLA no impide que S quite, repita o reordene
+ * entradas y la recalcule. Lo que lo impide es lo que aporta quien lee:
+ *  - `cabeza`: el ultimo registro que ya habia verificado. Si el tramo trae ese numero, su hash tiene que ser el
+ *    mismo; si empieza justo despues, tiene que colgar de el; y no puede terminar antes. Lanza `bitacora:cabeza`.
+ *    Un tramo vacio, o que empieza mas alla de la cabeza dejando un hueco, pasa: decidir si ese hueco se explica
+ *    (por la retencion) le toca a quien llama, que sabe cuanto guarda el plan.
+ *  - `esMiembro`: una entrada con una firma valida de una llave que nunca fue del equipo lanza `bitacora:actor`.
  */
-export function verificarBitacora(registros: RegistroBitacora[], equipo: Bytes): EntradaBitacora[] {
+export function verificarBitacora(registros: RegistroBitacora[], equipo: Bytes, o: OpcionesBitacora = {}): EntradaBitacora[] {
   const entradas: EntradaBitacora[] = [];
+  const cabeza = o.cabeza ?? null;
   let previo: RegistroBitacora | undefined;
   for (const r of registros) {
     let entrada: Bytes;
@@ -124,24 +142,34 @@ export function verificarBitacora(registros: RegistroBitacora[], equipo: Bytes):
     if (!Number.isSafeInteger(r.n) || !Number.isSafeInteger(r.sello) || anterior.length !== 32) throw mal("forma");
     if (previo && (r.n !== previo.n + 1 || r.anterior !== previo.hash)) throw mal("cadena");
     if (r.hash !== b64u(eslabonBitacora(anterior, entrada, r.sello))) throw mal("cadena");
-    entradas.push(verificarEntrada(entrada, equipo));
+    if (cabeza && ((r.n === cabeza.n && r.hash !== cabeza.hash) || (r.n === cabeza.n + 1 && r.anterior !== cabeza.hash))) throw mal("cabeza");
+    const leida = verificarEntrada(entrada, equipo);
+    if (o.esMiembro && !o.esMiembro(leida.actor)) throw mal("actor");
+    entradas.push(leida);
     previo = r;
   }
+  // lo que ya se vio no puede desaparecer del final
+  if (cabeza && previo && previo.n < cabeza.n) throw mal("cabeza");
   return entradas;
 }
 
 /**
  * CSV para exportar. Los bytes van en hexadecimal: ninguna celda empieza por un caracter que una hoja de calculo
- * tome por formula. La columna `entrada` trae la entrada firmada completa, para verificar fuera.
+ * tome por formula (tampoco «fecha inválida», lo que va si una hora no cabe en una fecha). La columna `entrada` trae la entrada firmada completa, para verificar fuera.
  */
 export function bitacoraACsv(registros: RegistroBitacora[]): string {
+  // una hora que no cabe en una fecha (la pone S, o un aparato con el reloj roto) no tumba la exportacion
+  const fecha = (ms: number): string => {
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? "fecha inválida" : d.toISOString();
+  };
   const filas = ["n,sello,tipo,actor,enlace,sujeto,hora_aparato,anterior,hash,entrada"];
   for (const r of registros) {
     const bytes = deB64u(r.entrada);
     const e = leerEntrada(bytes);
     filas.push([
-      String(r.n), new Date(r.sello).toISOString(), e.tipo, hex(e.actor), e.id === null ? "" : hex(deB64u(e.id)),
-      e.sujeto === null ? "" : hex(e.sujeto), new Date(e.ts).toISOString(), hex(deB64u(r.anterior)), hex(deB64u(r.hash)), hex(bytes),
+      String(r.n), fecha(r.sello), e.tipo, hex(e.actor), e.id === null ? "" : hex(deB64u(e.id)),
+      e.sujeto === null ? "" : hex(e.sujeto), fecha(e.ts), hex(deB64u(r.anterior)), hex(deB64u(r.hash)), hex(bytes),
     ].join(","));
   }
   return `${filas.join("\r\n")}\r\n`;
