@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "notas": "Vectores deterministas de la fase 3 de Santo y Sena (nomina, pase de plan, aprobadores de respaldo, alta y bitacora). Todo es hex salvo donde se indica. El azar sale del generador de vectores-v1.json (bloque i = SHA-256(semilla_fase_3 || uint32_be(i)), flujo continuo) con semilla_fase_3 = SHA-256(\"SyS v1 nomina\" || semilla), en este orden: por cada persona (ana, beto, caro) sk (32, semilla Ed25519) e ikm_hpke (32); equipo (16); k_equipo (32); el nonce del nombre de ana, de beto y de caro (24 cada uno); sk_emision (32); de la invitacion de ana: id (16), k_enlace (32), k_aprob (32), nonce (24); ikm_R (32); n_R (32); n_B (32, el reto que genera el respaldo al recibir C); de dani, que pide el alta: sk (32), ikm_hpke (32) y el nonce de su nombre (24). La bitacora no usa azar. Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). enc y ct de HPKE NO se incluyen (la clave efimera de Seal no se puede fijar): van la llave publica, info, aad y plano de cada sellado. El nombre cifrado de cada persona es el mismo en todas las nominas. Datos de prueba: nada es real.",
+  "notas": "Vectores deterministas de la fase 3 de Santo y Sena (nomina, pase de plan, aprobadores de respaldo, alta y bitacora). Todo es hex salvo donde se indica. El azar sale del generador de vectores-v1.json (bloque i = SHA-256(semilla_fase_3 || uint32_be(i)), flujo continuo) con semilla_fase_3 = SHA-256(\"SyS v1 nomina\" || semilla), en este orden: por cada persona (ana, beto, caro) sk (32, semilla Ed25519) e ikm_hpke (32); equipo (16); k_equipo (32); el nonce del nombre de ana, de beto y de caro (24 cada uno); sk_emision (32); de la invitacion de ana: id (16), k_enlace (32), k_aprob (32), nonce (24); ikm_R (32); n_R (32); n_B (32, el reto que genera el respaldo al recibir C); de dani, que pide el alta: sk (32), ikm_hpke (32) y el nonce de su nombre (24). La bitacora y la baja no usan azar. Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). enc y ct de HPKE NO se incluyen (la clave efimera de Seal no se puede fijar): van la llave publica, info, aad y plano de cada sellado. El nombre cifrado de cada persona es el mismo en todas las nominas. Datos de prueba: nada es real.",
   "semilla": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "semilla_fase_3": "cb16b30a81fbb5cfbd7863ac4d200102fe128648d26a451ad86f54685c8c22cc",
   "ahora_ms": 1800000000000,
@@ -242,5 +242,15 @@
         "hash": "JUWFSo1DNr4CHhVO7GtVPvrfJEUI01n5wXn2UuYJ3UQ"
       }
     }
-  ]
+  ],
+  "baja": {
+    "quien": "caro",
+    "ik": "97df6f82544b07f830483ea7d17e4a2d5b3747c000019fbf806ca7f245d66668",
+    "serie": 4,
+    "eslabon": "8736109a542ee4a6cb7cbac67d84b58ff77df245edd6fb6baf029553b2346889",
+    "cuerpo": "01d9e66390c8a524026d9e9f5eda39a80197df6f82544b07f830483ea7d17e4a2d5b3747c000019fbf806ca7f245d666688736109a542ee4a6cb7cbac67d84b58ff77df245edd6fb6baf029553b2346889",
+    "mensaje_firmado": "5379532076312062616a612d65717569706f01d9e66390c8a524026d9e9f5eda39a80197df6f82544b07f830483ea7d17e4a2d5b3747c000019fbf806ca7f245d666688736109a542ee4a6cb7cbac67d84b58ff77df245edd6fb6baf029553b2346889",
+    "firma": "2b3ae1d6d73b2df97d9fc27a0fc99adfda33a3be61a1a09f251f5e8ce67933f8fd87aa44d0b251bf1a15ff91b5e01be0d158087013743a56d2b446e04e764c0f",
+    "baja": "01d9e66390c8a524026d9e9f5eda39a80197df6f82544b07f830483ea7d17e4a2d5b3747c000019fbf806ca7f245d666688736109a542ee4a6cb7cbac67d84b58ff77df245edd6fb6baf029553b23468892b3ae1d6d73b2df97d9fc27a0fc99adfda33a3be61a1a09f251f5e8ce67933f8fd87aa44d0b251bf1a15ff91b5e01be0d158087013743a56d2b446e04e764c0f"
+  }
 }

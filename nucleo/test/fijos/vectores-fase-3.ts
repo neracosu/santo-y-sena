@@ -10,7 +10,7 @@ import { crearInvitacion, formatearEnlace, idCrudo } from "../../src/invitacion.
 import {
   cifrarNombre, eslabonNomina, nominaInicial, nominaSiguiente, ETIQUETA_NOMBRES, ETIQUETA_NOMINA, type Miembro, type Rol,
 } from "../../src/nomina.js";
-import { codificarInvitacionEquipo, ETIQUETA_ALTA, firmarAlta } from "../../src/alta.js";
+import { codificarInvitacionEquipo, ETIQUETA_ALTA, ETIQUETA_BAJA, firmarAlta, firmarBaja } from "../../src/alta.js";
 import { ETIQUETA_BITACORA_CADENA, ETIQUETA_BITACORA_ENTRADA, firmarEntrada, sellarEntrada, TIPOS_BITACORA, type TipoBitacora } from "../../src/bitacora.js";
 import { emitirPase, ETIQUETA_PASE } from "../../src/pase.js";
 import { azar, b64u, concatenar, deB64u, hkdf, hpkeNuevoDesde, sha256, type Bytes } from "../../src/primitivas.js";
@@ -30,7 +30,7 @@ const NOTAS =
   "caro) sk (32, semilla Ed25519) e ikm_hpke (32); equipo (16); k_equipo (32); el nonce del nombre de ana, de beto y de caro " +
   "(24 cada uno); sk_emision (32); de la invitacion de ana: id (16), k_enlace (32), k_aprob (32), nonce (24); ikm_R (32); " +
   "n_R (32); n_B (32, el reto que genera el respaldo al recibir C); de dani, que pide el alta: sk (32), ikm_hpke (32) y el " +
-  "nonce de su nombre (24). La bitacora no usa azar. Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). " +
+  "nonce de su nombre (24). La bitacora y la baja no usan azar. Las llaves HPKE son DeriveKeyPair(ikm) (RFC 9180, 0x0020). " +
   "enc y ct de HPKE NO se incluyen (la clave efimera de Seal no se puede fijar): van la llave publica, info, aad y plano de " +
   "cada sellado. El nombre cifrado de cada persona es el mismo en todas las nominas. Datos de prueba: nada es real.";
 
@@ -112,6 +112,9 @@ export async function generarVectoresFase3(semilla: Bytes): Promise<Record<strin
     const nombreDani = cifrarNombre(kEquipo, equipo, dani.firma.publica, dani.nombre);
     cifrados.set(dani.nombre, nombreDani);
     const alta = firmarAlta({ equipo, hpke: dani.hpke.publica, nombreCifrado: nombreDani }, dani.firma);
+
+    // ---------- baja: caro deja el equipo; nombra la ultima nomina (la serie 4), donde figura ----------
+    const baja = firmarBaja({ equipo, eslabon: eslabonNomina(n4) }, caro.firma);
 
     // ---------- bitacora: tres entradas selladas por S, una cada segundo ----------
     const hechos: Array<{ tipo: TipoBitacora; actor: typeof ana; id?: string; sujeto?: Bytes }> = [
@@ -217,6 +220,10 @@ export async function generarVectoresFase3(semilla: Bytes): Promise<Record<strin
         alta: hex(alta),
       },
       bitacora,
+      baja: {
+        quien: "caro", ik: hex(caro.firma.publica), serie: 4, eslabon: hex(eslabonNomina(n4)), cuerpo: hex(baja.subarray(0, 81)),
+        mensaje_firmado: hex(concatenar(utf8(ETIQUETA_BAJA), baja.subarray(0, 81))), firma: hex(baja.subarray(81)), baja: hex(baja),
+      },
     };
   } finally {
     fijarAzar(null);

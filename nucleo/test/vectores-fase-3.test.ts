@@ -11,7 +11,7 @@ import { generarVectoresFase3 } from "./fijos/vectores-fase-3.js";
 import { generarVectores, SEMILLA_V1 } from "./fijos/vectores.js";
 import { abrirNombre, buscarMiembro, verificarCadena, verificarNominaSiguiente } from "../src/nomina.js";
 import { verificarPase } from "../src/pase.js";
-import { leerInvitacionEquipo, miembroDeAlta, verificarAlta } from "../src/alta.js";
+import { leerInvitacionEquipo, miembroDeAlta, verificarAlta, verificarBaja } from "../src/alta.js";
 import { bitacoraACsv, verificarBitacora } from "../src/bitacora.js";
 import { abrirConRespaldo, abrirCustodia, leerDelegacion } from "../src/respaldo.js";
 import { leerEnlace } from "../src/invitacion.js";
@@ -194,6 +194,23 @@ describe("vectores de la fase 3", () => {
     expect(A.alta).toBe(A.cuerpo + A.firma);
     const leida = verificarAlta(deHex(A.alta), equipo);
     expect(abrirNombre(deHex(N.k_equipo), equipo, miembroDeAlta(leida, "miembro"))).toBe(c.nombre_texto);
+  });
+
+  it("baja: el cuerpo y la firma de quien sale se recalculan sin src/, y el verificador la acepta", () => {
+    const J = guardados.baja;
+    const equipo = deHex(N.equipo);
+    expect(J.ik).toBe(personas[J.quien]!.ik);
+    expect(J.eslabon).toBe(N.cadena[J.serie - 1]!.eslabon);
+    const cuerpo = cat(Uint8Array.of(1), equipo, deHex(J.ik), deHex(J.eslabon));
+    expect(cuerpo.length).toBe(81);
+    expect(aHex(cuerpo)).toBe(J.cuerpo);
+    const firmado = cat(u8("SyS v1 baja-equipo"), cuerpo);
+    expect(aHex(firmado)).toBe(J.mensaje_firmado);
+    expect(aHex(ed25519.sign(firmado, deHex(personas[J.quien]!.sk)))).toBe(J.firma);
+    expect(J.baja).toBe(J.cuerpo + J.firma);
+    expect(J.baja.length).toBe(145 * 2);
+    const leida = verificarBaja(deHex(J.baja), equipo);
+    expect([aHex(leida.ik), aHex(leida.eslabon)]).toEqual([J.ik, J.eslabon]);
   });
 
   it("bitacora: cuerpo, firma y cadena de cada entrada se recalculan sin src/, y el verificador acepta la cadena", () => {

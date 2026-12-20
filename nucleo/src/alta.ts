@@ -56,6 +56,49 @@ export function miembroDeAlta(a: Alta, rol: Rol): Miembro {
   return { ik: a.ik.slice(), hpke: a.hpke.slice(), nombreCifrado: a.nombreCifrado.slice(), rol };
 }
 
+// ---------- la baja: quien sale lo firma ----------
+//
+// Sin esto, que alguien «pidio salir» seria solo la palabra de S, y un administrador firmaria una nomina sin esa
+// persona por lo que S dijo. La baja nombra la nomina que quien sale tenia verificada (su eslabon): vale para
+// quitarlo de ESA nomina y de ninguna otra, asi que S no puede repetirla si esa persona vuelve a entrar.
+//
+//   cuerpo = uint8(version) || equipo(16) || ik(32) || eslabon(32)        (81 bytes)
+//   firma  = Ed25519.Sign(ik, "SyS v1 baja-equipo" || cuerpo)
+//   baja   = cuerpo || firma                                              (145 bytes)
+export const ETIQUETA_BAJA = "SyS v1 baja-equipo";
+export const VERSION_BAJA = 1;
+const LARGO_CUERPO_BAJA = 1 + 16 + 32 + 32;
+export const LARGO_BAJA = LARGO_CUERPO_BAJA + 64;
+
+/** `eslabon` es el de la nomina vigente que quien sale tiene verificada. */
+export interface DatosBaja { equipo: Bytes; eslabon: Bytes }
+export interface Baja extends DatosBaja { version: 1; ik: Bytes; firma: Bytes }
+
+/** Quien sale firma su baja con su identidad del equipo. */
+export function firmarBaja(d: DatosBaja, quien: IdentidadFirma): Bytes {
+  if (!esBytes(d.equipo, 16) || !esBytes(d.eslabon, 32) || !esBytes(quien.publica, 32) || !esBytes(quien.privada, 32)) throw new ErrorEquipo("baja:forma");
+  const cuerpo = concatenar(Uint8Array.of(VERSION_BAJA), d.equipo, quien.publica, d.eslabon);
+  return concatenar(cuerpo, firmar(quien.privada, concatenar(utf8(ETIQUETA_BAJA), cuerpo)));
+}
+
+/** Lectura estricta. NO verifica la firma ni el equipo: eso es verificarBaja. */
+export function leerBaja(baja: Bytes): Baja {
+  if (!esBytes(baja, LARGO_BAJA)) throw new ErrorEquipo("baja:forma");
+  if (baja[0] !== VERSION_BAJA) throw new ErrorEquipo("baja:version");
+  return { version: 1, equipo: baja.slice(1, 17), ik: baja.slice(17, 49), eslabon: baja.slice(49, LARGO_CUERPO_BAJA), firma: baja.slice(LARGO_CUERPO_BAJA) };
+}
+
+/**
+ * Verifica una baja para `equipo`: forma, version, equipo y firma de su propio `ik`. Lanza ErrorEquipo('baja:...').
+ * Quien la usa DEBE comprobar ademas que `eslabon` es el de la nomina de la que va a quitar a ese `ik`.
+ */
+export function verificarBaja(baja: Bytes, equipo: Bytes): Baja {
+  const b = leerBaja(baja);
+  if (!esBytes(equipo, 16) || !b.equipo.every((x, i) => x === equipo[i])) throw new ErrorEquipo("baja:equipo");
+  if (!verificar(b.ik, concatenar(utf8(ETIQUETA_BAJA), baja.subarray(0, LARGO_CUERPO_BAJA)), b.firma)) throw new ErrorEquipo("baja:firma");
+  return b;
+}
+
 // ---------- la invitacion al equipo: lo que el administrador manda como secreto de un enlace ----------
 
 /** Lo que fija quien se une: el equipo, la llave de administracion (quien firmo la serie 1) y la llave de los nombres. */

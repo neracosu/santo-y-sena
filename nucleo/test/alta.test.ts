@@ -2,7 +2,8 @@
 import { describe, it, expect } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
-  codificarInvitacionEquipo, ETIQUETA_ALTA, LARGO_ALTA, firmarAlta, leerAlta, leerInvitacionEquipo, miembroDeAlta, verificarAlta,
+  codificarInvitacionEquipo, ETIQUETA_ALTA, ETIQUETA_BAJA, LARGO_ALTA, LARGO_BAJA, firmarAlta, firmarBaja, leerAlta, leerBaja, leerInvitacionEquipo,
+  miembroDeAlta, verificarAlta, verificarBaja,
 } from "../src/alta.js";
 import { ErrorEquipo } from "../src/errores-equipos.js";
 import { abrirNombre, cifrarNombre, nominaInicial, leerNomina } from "../src/nomina.js";
@@ -76,6 +77,47 @@ describe("alta de un miembro", () => {
     expect(motivo(() => firmarAlta({ equipo, hpke, nombreCifrado: azar(104) }, candidato))).toBe("alta:forma");
     const mala = alta.slice(); mala[249]! ^= 1;
     expect(leerAlta(mala).version).toBe(1);
+  });
+});
+
+describe("baja de un miembro (quien sale lo firma)", () => {
+  const equipo = azar(16);
+  const eslabon = azar(32);
+  const quien = firmaNueva();
+
+  it("mide 145 bytes: version, equipo, ik, el eslabon de la nomina que deja y la firma de quien sale, con etiqueta propia", () => {
+    const baja = firmarBaja({ equipo, eslabon }, quien);
+    expect(baja.length).toBe(145);
+    expect(LARGO_BAJA).toBe(145);
+    expect(ETIQUETA_BAJA).toBe("SyS v1 baja-equipo");
+    expect(baja[0]).toBe(1);
+    expect(baja.slice(1, 17)).toEqual(equipo);
+    expect(baja.slice(17, 49)).toEqual(quien.publica);
+    expect(baja.slice(49, 81)).toEqual(eslabon);
+    expect(ed25519.verify(baja.slice(81), concatenar(utf8("SyS v1 baja-equipo"), baja.slice(0, 81)), quien.publica, { zip215: false })).toBe(true);
+    const v = verificarBaja(baja, equipo);
+    expect(v.ik).toEqual(quien.publica);
+    expect(v.eslabon).toEqual(eslabon);
+  });
+
+  it("rechaza: largo, version, otro equipo, un byte cambiado, la firma de otro; y un alta o una baja no se confunden", () => {
+    const baja = firmarBaja({ equipo, eslabon }, quien);
+    expect(motivo(() => verificarBaja(baja.subarray(0, 144), equipo))).toBe("baja:forma");
+    expect(motivo(() => verificarBaja(concatenar(baja, Uint8Array.of(0)), equipo))).toBe("baja:forma");
+    const v2 = baja.slice(); v2[0] = 2;
+    expect(motivo(() => verificarBaja(v2, equipo))).toBe("baja:version");
+    expect(motivo(() => verificarBaja(baja, azar(16)))).toBe("baja:equipo");
+    for (const i of [1, 20, 48, 50, 80, 100]) {
+      const mala = baja.slice(); mala[i]! ^= 1;
+      expect(motivo(() => verificarBaja(mala, mala.slice(1, 17))), `byte ${i}`).toBe("baja:firma");
+    }
+    // S no puede fabricarla: la firma de otra llave no vale para ese ik
+    const ajena = firmarBaja({ equipo, eslabon }, firmaNueva());
+    expect(motivo(() => verificarBaja(concatenar(baja.subarray(0, 81), ajena.subarray(81)), equipo))).toBe("baja:firma");
+    expect(motivo(() => firmarBaja({ equipo: azar(15), eslabon }, quien))).toBe("baja:forma");
+    expect(motivo(() => firmarBaja({ equipo, eslabon: azar(31) }, quien))).toBe("baja:forma");
+    const mala = baja.slice(); mala[144]! ^= 1;
+    expect(leerBaja(mala).version).toBe(1);
   });
 });
 
