@@ -64,12 +64,17 @@ export async function quitar(args: string[], io: IoCompleta): Promise<number> {
   return 0;
 }
 
-export type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null };
+export type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null; pausada?: boolean };
 
 export function textoLista(filas: FilaLista[]): string {
   if (filas.length === 0) return 'No hay credenciales. Agrega una con: santo agregar <ssh|mysql|http|web> <alias>';
   return filas
-    .map((f) => `${f.alias}  ${f.tipo}  ${f.destino}  ${f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso'}`)
+    .map((f) =>
+      // una credencial de programa no lleva permiso: se entrega a los programas de este usuario salvo en pausa
+      f.tipo === 'programa'
+        ? `${f.alias}  programa  ${f.pausada ? 'pausada' : 'activa'}`
+        : `${f.alias}  ${f.tipo}  ${f.destino}  ${f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso'}`,
+    )
     .join('\n');
 }
 
@@ -87,6 +92,7 @@ type Estado = {
   secretosCortos: string[];
   creada?: string | null;
   pausaHasta?: string | null;
+  programasDisponible?: boolean;
   puerta?: { conectada: boolean; dominio: string | null; jornada: number };
 };
 
@@ -106,6 +112,7 @@ export async function estado(io: IoCompleta): Promise<number> {
   if (e.secretosCortos.length > 0) {
     linea(io.salida, `Aviso: estos secretos tienen menos de 8 caracteres y no se tachan de la salida: ${e.secretosCortos.join(', ')}.`);
   }
+  if (e.programasDisponible === false) linea(io.salida, 'Aviso: la caja de programas no se pudo abrir; ningún programa recibe su clave. Revisa el registro del servicio (journalctl -u santo-agente).');
   linea(io.salida, AVISO_NIVEL);
   return 0;
 }

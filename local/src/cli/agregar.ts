@@ -4,9 +4,10 @@ import { execFile } from 'node:child_process';
 import type { Entrada, PlantillaHttp, PlantillaMysql, PlantillaSsh, PlantillaWeb } from '../boveda.js';
 import { ErrorCli, esSi, hayTelefono, linea, pedirConTelefono, pedirOk, validarAlias, type IoCompleta } from './comun.js';
 import { lineasKeyscan, prepararLlave } from './llave.js';
+import { agregarPrograma } from './programa.js';
 import { detectarDesdeTexto, detectarDestino, expandirHome, leerMyCnf, leerSshConfig, puedeOfrecerBorrar, sugerirAlias } from './importar.js';
 
-const USO = 'santo agregar <ssh|mysql|http|web> <alias> [--archivo ruta]  |  santo agregar [<alias>] [--desde <ruta>[:<entrada>]]';
+const USO = 'santo agregar <ssh|mysql|http|web|programa> <alias> [--archivo ruta]  |  santo agregar [<alias>] [--desde <ruta>[:<entrada>]]';
 const HOST = /^[A-Za-z0-9._:%-]+$/;
 const FORMAS = ['bearer', 'cpanel', 'basic', 'cabecera', 'query'] as const;
 
@@ -186,6 +187,8 @@ async function guardar(entrada: Entrada, io: IoCompleta): Promise<void> {
 
 export async function agregar(args: string[], io: IoCompleta): Promise<number> {
   const tipo = args[0];
+  // la credencial de programa tiene su propio camino: aviso, confirmacion y la caja de programas
+  if (tipo === 'programa') return agregarPrograma(args.slice(1), io);
   if (tipo !== 'ssh' && tipo !== 'mysql' && tipo !== 'http' && tipo !== 'web') return agregarGuiado(args, io);
   let archivo: string | undefined;
   const resto: string[] = [];
