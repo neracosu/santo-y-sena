@@ -1404,7 +1404,8 @@ el secreto.
 
 ## Equipos: nómina y pase de plan (fase 3)
 
-Dos documentos firmados que S guarda y reparte pero no puede fabricar. No cambian nada de §1 a §14. Los formatos
+Tres documentos firmados (la nómina, el alta de un miembro y el pase de plan) que S guarda y reparte pero no puede
+fabricar. No cambian nada de §1 a §14. Los formatos
 son binarios, con **todos los campos de largo fijo** y las convenciones de §3 (`||`, enteros big-endian, Ed25519
 estricto). Etiquetas de dominio nuevas, distintas de las anteriores y sin que una sea prefijo de otra:
 
@@ -1414,6 +1415,7 @@ estricto). Etiquetas de dominio nuevas, distintas de las anteriores y sin que un
 | `SyS v1 eslabon` | hash que encadena una nómina con la anterior |
 | `SyS v1 nombres` | `info` del HKDF de la llave de los nombres |
 | `SyS v1 pase-plan` | prefijo de lo que firma la llave de emisión |
+| `SyS v1 alta-equipo` | prefijo de lo que firma quien pide unirse |
 
 ### Nómina
 
@@ -1463,6 +1465,25 @@ impide que S le muestre a un cliente una nómina vieja (no la más reciente), ni
 firmas válidas mostradas a clientes distintos: un administrador quitado puede, de acuerdo con S, firmar una rama
 propia para quien todavía no vio su salida. Quien deja el equipo conserva `k_equipo`: sigue pudiendo leer los
 nombres hasta que el equipo cambie de llave (fuera de esta entrega).
+
+### Alta de un miembro
+
+Quien recibió la invitación al equipo (el `equipo`, la llave de administración y `k_equipo`, que viajan como el
+secreto de un enlace de §4) genera en su aparato su identidad Ed25519 `ik` y su llave HPKE, y le manda a S:
+
+```
+cuerpo = uint8(version) || equipo(16) || ik(32) || hpke(32) || nombre_cifrado(105)     (186 bytes)
+firma  = Ed25519.Sign(ik, "SyS v1 alta-equipo" || cuerpo)
+alta   = cuerpo || firma                                                               (250 bytes)
+```
+
+`version = 1`. `nombre_cifrado` es el de la nómina, con `aad = equipo || ik`. Quien la lee DEBE rechazarla si no
+mide 250 bytes, si `version` no es 1, si `equipo` no es el suyo o si la firma no verifica con el `ik` del cuerpo.
+La firma prueba que el candidato tiene la privada de ese `ik`. **No prueba que haya sido invitado**: cualquiera
+que conozca el `equipo` puede mandar un alta. El administrador DEBE abrir `nombre_cifrado` con `k_equipo` antes
+de incorporarla (solo quien tiene `k_equipo` pudo cifrar un nombre para ese `ik`) y decidir con el nombre a la
+vista; el alta entra al equipo solo cuando un administrador firma la nómina siguiente con ese miembro. S no puede
+fabricar un alta que abra con `k_equipo`, pero sí callarse una o repetir una vieja.
 
 ### Pase de plan
 

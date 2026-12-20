@@ -1,0 +1,57 @@
+// Alta de un miembro (fase 3). Ver protocolo/ESPECIFICACION.md, «Equipos: nomina y pase de plan (fase 3)».
+// Quien recibio la invitacion al equipo genera sus llaves en su aparato y manda esto; un administrador lo
+// incorpora en la nomina siguiente. La firma prueba que el candidato tiene la privada de `ik`; el nombre cifrado
+// (con aad = equipo || ik) solo lo pudo armar quien tiene la llave del equipo, que viaja en la invitacion.
+//
+//   cuerpo = uint8(version) || equipo(16) || ik(32) || hpke(32) || nombre_cifrado(105)     (186 bytes)
+//   firma  = Ed25519.Sign(ik, "SyS v1 alta-equipo" || cuerpo)
+//   alta   = cuerpo || firma                                                               (250 bytes)
+import { ErrorEquipo } from "./errores-equipos.js";
+import { LARGO_NOMBRE_CIFRADO, type IdentidadFirma, type Miembro, type Rol } from "./nomina.js";
+import { concatenar, firmar, verificar, type Bytes } from "./primitivas.js";
+
+export const ETIQUETA_ALTA = "SyS v1 alta-equipo";
+export const VERSION_ALTA = 1;
+const LARGO_CUERPO = 1 + 16 + 32 + 32 + LARGO_NOMBRE_CIFRADO;
+export const LARGO_ALTA = LARGO_CUERPO + 64;
+
+export interface DatosAlta { equipo: Bytes; hpke: Bytes; nombreCifrado: Bytes }
+export interface Alta extends DatosAlta { version: 1; ik: Bytes; firma: Bytes }
+
+const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
+const esBytes = (b: unknown, largo: number): b is Bytes => b instanceof Uint8Array && b.length === largo;
+
+/** El candidato firma su alta con la identidad que va a usar en el equipo. */
+export function firmarAlta(d: DatosAlta, candidato: IdentidadFirma): Bytes {
+  if (
+    !esBytes(d.equipo, 16) || !esBytes(d.hpke, 32) || !esBytes(d.nombreCifrado, LARGO_NOMBRE_CIFRADO) ||
+    !esBytes(candidato.publica, 32) || !esBytes(candidato.privada, 32)
+  ) {
+    throw new ErrorEquipo("alta:forma");
+  }
+  const cuerpo = concatenar(Uint8Array.of(VERSION_ALTA), d.equipo, candidato.publica, d.hpke, d.nombreCifrado);
+  return concatenar(cuerpo, firmar(candidato.privada, concatenar(utf8(ETIQUETA_ALTA), cuerpo)));
+}
+
+/** Lectura estricta de los campos. NO verifica la firma ni el equipo: eso es verificarAlta. */
+export function leerAlta(alta: Bytes): Alta {
+  if (!esBytes(alta, LARGO_ALTA)) throw new ErrorEquipo("alta:forma");
+  if (alta[0] !== VERSION_ALTA) throw new ErrorEquipo("alta:version");
+  return {
+    version: 1, equipo: alta.slice(1, 17), ik: alta.slice(17, 49), hpke: alta.slice(49, 81),
+    nombreCifrado: alta.slice(81, LARGO_CUERPO), firma: alta.slice(LARGO_CUERPO),
+  };
+}
+
+/** Verifica un alta para `equipo`: forma, version, equipo y firma de su propio `ik`. Lanza ErrorEquipo('alta:...'). */
+export function verificarAlta(alta: Bytes, equipo: Bytes): Alta {
+  const a = leerAlta(alta);
+  if (!esBytes(equipo, 16) || !a.equipo.every((b, i) => b === equipo[i])) throw new ErrorEquipo("alta:equipo");
+  if (!verificar(a.ik, concatenar(utf8(ETIQUETA_ALTA), alta.subarray(0, LARGO_CUERPO)), a.firma)) throw new ErrorEquipo("alta:firma");
+  return a;
+}
+
+/** El miembro que el administrador pone en la nomina a partir de un alta ya verificada. */
+export function miembroDeAlta(a: Alta, rol: Rol): Miembro {
+  return { ik: a.ik.slice(), hpke: a.hpke.slice(), nombreCifrado: a.nombreCifrado.slice(), rol };
+}

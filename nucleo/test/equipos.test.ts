@@ -4,11 +4,12 @@ import * as equipos from "../src/equipos.js";
 import paquete from "../package.json";
 
 describe("entrada equipos", () => {
-  it("reexporta nomina, pase y respaldo", () => {
+  it("reexporta nomina, alta, pase y respaldo", () => {
     const nombres = [
       "ErrorEquipo",
       "nominaInicial", "nominaSiguiente", "firmarNomina", "leerNomina", "eslabonNomina", "buscarMiembro",
       "verificarNominaInicial", "verificarNominaSiguiente", "verificarCadena", "cifrarNombre", "abrirNombre",
+      "firmarAlta", "leerAlta", "verificarAlta", "miembroDeAlta",
       "emitirPase", "leerPase", "verificarPase",
       "crearCustodia", "abrirCustodia", "aprobarComoRespaldo", "abrirConRespaldo", "abrirAprobada",
       "codificarDelegacion", "leerDelegacion", "codificarCustodia", "leerCustodia",
@@ -22,7 +23,7 @@ describe("entrada equipos", () => {
 
   it("las etiquetas nuevas son distintas entre si y ninguna es prefijo de otra, ni de las de v1", () => {
     const nuevas = Object.entries(equipos).filter(([k]) => k.startsWith("ETIQUETA_")).map(([, v]) => v as string);
-    expect(nuevas.length).toBe(8);
+    expect(nuevas.length).toBe(9);
     const v1 = [
       "SyS v1 secreto", "SyS v1 compromiso", "SyS v1 codigo", "SyS v1 aprobacion", "SyS v1 entrega", "SyS v1 aprobar-local",
       "SyS v1 desbloqueo", "SyS v1 emparejar", "SyS v1 prf", "SyS v1 ktel", "SyS v1 ranura", "SyS v1 relevo", "SyS v1 entrar",
