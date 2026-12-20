@@ -486,7 +486,8 @@ export class Aprobaciones {
       // ya resuelta (o vencida): se descarta y se le avisa a ese telefono; desconocida: solo se registra
       if (this.resueltas.has(clave)) {
         this.anotarDescarte('respuesta-tardia');
-        await this.mandarResuelta(clave, tel);
+        // sin esperar: el envio puede reintentar mas de un minuto ante el tope del relevo y esto corre en el bucle del buzon
+        void this.mandarResuelta(clave, tel);
       } else this.anotarDescarte('respuesta-desconocida');
       return;
     }
@@ -564,7 +565,8 @@ export class Aprobaciones {
       const tel = r ? this.telefonoPorLectura(r.reto, firma) : undefined;
       if (tel) {
         this.anotarDescarte('respuesta-tardia');
-        await this.mandarResuelta(clave, tel);
+        // sin esperar: el envio puede reintentar mas de un minuto ante el tope del relevo y esto corre en el bucle del buzon
+        void this.mandarResuelta(clave, tel);
       } else this.anotarDescarte('respuesta-desconocida');
       return;
     }

@@ -1089,7 +1089,7 @@ export class Agente {
         const cuerpos = await cliente.recibir(ESPERA_BUZON_S, senal);
         pausa = 1000;
         // lo recibido ya se borro del relevo: se procesa aunque la escucha se haya soltado
-        for (const c of cuerpos) await this.procesarBuzon(c).catch(() => undefined);
+        for (const c of cuerpos) this.despacharBuzon(c);
       } catch (e) {
         if (senal.aborted) return;
         recrear = true;
@@ -1098,6 +1098,18 @@ export class Agente {
         pausa = Math.min(pausa * 2, PAUSA_BUZON_MAX_MS);
       }
     }
+  }
+
+  // Dos filas, cada una en orden y de a uno, fuera del bucle del buzon: el panel (13.3) no espera detras de una
+  // accion aprobada que sigue en marcha ni de un envio que reintenta ante el tope del relevo (un `cortar` no puede
+  // tardar por eso); lo demas (respuestas, bloquear, revocar, emparejar) conserva su orden de llegada entre si.
+  private filaPanel: Promise<void> = Promise.resolve();
+  private filaBuzon: Promise<void> = Promise.resolve();
+
+  private despacharBuzon(c: object): void {
+    const paso = () => this.procesarBuzon(c).catch(() => undefined);
+    if ((c as Record<string, unknown>).t === 'panel') this.filaPanel = this.filaPanel.then(paso);
+    else this.filaBuzon = this.filaBuzon.then(paso);
   }
 
   // Un mensaje del buzon del agente: emparejar (11.4), respuesta (11.6) o control (11.8).

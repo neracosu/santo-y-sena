@@ -17,6 +17,7 @@ import { enviar, lineas, pedir, pedirPuerta, type Pedido, type PedidoPuerta, typ
 import { leerRegistro } from '../src/registro.js';
 import { bytesPanel, CORTADAS_ILEGIBLE, TOPE_TEXTO_PANEL } from '../src/puerta/panel.js';
 import { ESPERA_REGISTRO_MS, PERIODO_SALUD_MS } from '../src/puerta/socket.js';
+import { ClienteRelevo } from '../src/relevo-cliente.js';
 import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 import { panelDe } from './fijos/panel.js';
 import { escuchar, type EventoRecibido } from './fijos/escucha.js';
@@ -64,8 +65,12 @@ const abiertas: Socket[] = [];
 const nada = async () => 0;
 const ejecutores: Ejecutores = { ssh: nada, 'ssh-envoltura': nada, mysql: nada, mysqldump: nada, http: nada };
 
+// cPanel de mentira (solo lo usa «generar»): cada prueba puede cambiarlo
+const cpanelBien: typeof fetch = async () => new Response(JSON.stringify({ status: 1, errors: null, data: null }), { status: 200, headers: { 'content-type': 'application/json' } });
+let fetchCpanel: typeof fetch = cpanelBien;
+
 async function crearAgente() {
-  agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores, esperaAprobacionMs: 8000, esperaRegistroMs: 400 });
+  agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores, esperaAprobacionMs: 8000, esperaRegistroMs: 400, fetch: (u, i) => fetchCpanel(u, i) });
   await agente.escuchar();
 }
 
@@ -434,6 +439,54 @@ describe('cortar', () => {
     expect((await panel.pedir({ op: 'cortar', idPersona: otra })).ok).toBe(true);
     expect(A().cortada(otra)).toBe(true);
     expect(await panel.pedir({ op: 'cortar', idPersona: 'corto' })).toMatchObject({ ok: false, mensaje: 'Pedido inválido' });
+  });
+});
+
+describe('cortar no espera envios atascados en el relevo (Ruling 55)', () => {
+  it('con las respuestas del panel retenidas por el tope del relevo y el panel lleno, cortar llega en menos de 2 s', async () => {
+    const { id } = await persona({ sistemas: ['uno'] });
+    // el relevo «rechaza por tope»: cada r-panel queda reintentando hasta que la prueba lo suelte
+    let soltar!: () => void;
+    const suelto = new Promise<void>((res) => (soltar = res));
+    const original = ClienteRelevo.prototype.mandar;
+    const espia = vi.spyOn(ClienteRelevo.prototype, 'mandar').mockImplementation(async function (this: ClienteRelevo, buzon, cuerpo, senal) {
+      if ((cuerpo as { t?: string }).t === 'r-panel') await suelto;
+      return original.call(this, buzon, cuerpo, senal);
+    });
+    try {
+      // ocho operaciones ocupan el panel (su respuesta no sale) y la novena recibe «demasiadas operaciones»
+      for (let i = 0; i < 9; i++) await panel.enviar({ op: 'resumen' });
+      await panel.enviar({ op: 'cortar', idPersona: id });
+      await hasta(() => eventosDe('cortar').length > 0, 2000);
+      expect(A().cortada(id)).toBe(true);
+    } finally {
+      soltar();
+      espia.mockRestore();
+    }
+  });
+
+  it('con una accion aprobada todavia en marcha (cPanel que no contesta), cortar llega en menos de 2 s', async () => {
+    const { id } = await persona({ sistemas: ['uno'] });
+    const cp: Entrada = { alias: 'cp', tipo: 'http', secreto: 'TOKENCPANELINVENTADO0123456789ABCDEF', plantilla: { base: 'https://cpanel.ejemplo.test:2083', auth: { forma: 'cpanel', usuario: 'micuenta' } } };
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: cp })).ok).toBe(true);
+    let soltar!: () => void;
+    const suelto = new Promise<void>((res) => (soltar = res));
+    let llego!: () => void;
+    const enCpanel = new Promise<void>((res) => (llego = res));
+    fetchCpanel = async (u, i) => (llego(), await suelto, cpanelBien(u, i));
+    try {
+      const d = await conexion({ op: 'generar', tipo: 'mysql', admin: 'cp', nuevo: 'tienda_rw', usuario: 'tienda', base: 'tienda', soloLectura: false, origen: 'cli' });
+      expect(await tel.aprobar((await solicitudNueva(tel)).id)).toBe('ok');
+      await enCpanel;
+      await panel.enviar({ op: 'cortar', idPersona: id });
+      await hasta(() => eventosDe('cortar').length > 0, 2000);
+      expect(A().cortada(id)).toBe(true);
+      soltar();
+      expect((await d.fin).at(-1)).toMatchObject({ t: 'respuesta', ok: true });
+    } finally {
+      soltar();
+      fetchCpanel = cpanelBien;
+    }
   });
 });
 

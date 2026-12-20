@@ -19,7 +19,7 @@ import { Aprobaciones, ENTRE_ALIAS_MS, MAX_PENDIENTES, PAUSA_MS, RECHAZOS_PARA_P
 import { hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
 import type { TelefonoGuardado } from '../src/telefonos.js';
 import { infoRelevo } from '../src/emparejamiento.js';
-import { ErrorRelevo } from '../src/relevo-cliente.js';
+import { ClienteRelevo, ErrorRelevo } from '../src/relevo-cliente.js';
 import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
 import { leerRegistro, type FilaRegistro } from '../src/registro.js';
@@ -724,6 +724,33 @@ async function sellarParaAgente(t: string, j: object): Promise<void> {
   const s = await hpkeSellar(pk, infoRelevo(t), vacio, utf8(JSON.stringify(j)));
   await dejar({ ruta: `/api/buzon/${buzon}/mensajes`, cuerpo: { t, enc: b64u(s.enc), ct: b64u(s.ct) } });
 }
+
+describe('el buzon no espera envios atascados en el relevo (Ruling 55)', () => {
+  it('con el aviso «resuelta» de una respuesta tardia retenido por el tope, un bloquear del telefono llega en menos de 2 s', async () => {
+    const a = await emparejar();
+    const b = await emparejar();
+    let soltar!: () => void;
+    const suelto = new Promise<void>((res) => (soltar = res));
+    const original = ClienteRelevo.prototype.mandar;
+    const espia = vi.spyOn(ClienteRelevo.prototype, 'mandar').mockImplementation(async function (this: ClienteRelevo, buzon, cuerpo, senal) {
+      if ((cuerpo as { t?: string }).t === 'resuelta') await suelto;
+      return original.call(this, buzon, cuerpo, senal);
+    });
+    try {
+      const u = await usar('api');
+      const pa = await solicitudNueva(a.tel);
+      const pb = await solicitudNueva(b.tel);
+      expect(await Promise.all([a.tel.aprobar(pa.id), b.tel.aprobar(pb.id)])).toEqual(['ok', 'ok']);
+      expect(final(await u.fin)).toEqual({ t: 'codigo', n: 0 });
+      await hasta(() => registro().some((x) => x.uso === 'respuesta-tardia'));
+      await a.tel.bloquear();
+      await hasta(async () => !(await estado()).desbloqueada, 2000);
+    } finally {
+      soltar();
+      espia.mockRestore();
+    }
+  });
+});
 
 describe('bloquear y revocar desde el telefono, y el estado', () => {
   it('firmados por un telefono emparejado bloquean o revocan; con otra llave o viejos se ignoran', async () => {

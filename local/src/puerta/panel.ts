@@ -187,7 +187,8 @@ export class Panel {
     // espera su turno
     const cuenta = p?.op !== 'cortar';
     if (cuenta && this.enCurso >= MAX_EN_CURSO) {
-      await this.responder(v.tel, v.ts, falla('Hay demasiadas operaciones en curso; intenta de nuevo en un momento.'));
+      // sin esperar: el envio puede reintentar mas de un minuto ante el tope del relevo y un cortar detras no espera
+      void this.responder(v.tel, v.ts, falla('Hay demasiadas operaciones en curso; intenta de nuevo en un momento.'));
       return;
     }
     if (cuenta) this.enCurso++;
