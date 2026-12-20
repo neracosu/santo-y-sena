@@ -192,7 +192,7 @@ describe('emparejar', () => {
     const m1 = await d.siguiente();
     expect(m1.t).toBe('enlace');
     const enlace = m1.enlace as string;
-    expect(enlace).toMatch(/^https:\/\/santoysena\.app\/app\/#p=[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/);
+    expect(enlace).toMatch(/^https:\/\/app\.santoysena\.app\/app\/#p=[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/);
     expect(Date.parse(m1.vence as string) - ahora).toBe(VIDA_EMPAREJAR_MS);
     expect(VIDA_EMPAREJAR_MS).toBe(600_000);
 
@@ -454,7 +454,7 @@ describe('santo emparejar (CLI)', () => {
       const salida = new (class extends Recolector {
         override _write(c: Buffer | string, e: BufferEncoding, cb: () => void) {
           super._write(c, e, cb);
-          const m = /https:\/\/santoysena\.app\/app\/#p=\S+/.exec(this.texto());
+          const m = /https:\/\/app\.santoysena\.app\/app\/#p=\S+/.exec(this.texto());
           if (m && !codigoTel) codigoTel = t.tel.emparejar(leerEnlace(m[0]), 'x').then((x) => x.codigo);
         }
       })();

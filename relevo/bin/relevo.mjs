@@ -1,5 +1,6 @@
 #!/usr/bin/node
 // Lanzador del relevo: carga el servidor compilado (npm run construir lo deja en dist/).
+import { readFileSync } from 'node:fs';
 import { crearRelevo, PUERTO_DEFECTO } from '../dist/servidor.js';
 import { leerVapid, pushWeb } from '../dist/push.js';
 
@@ -18,7 +19,10 @@ if (process.env.RELEVO_VAPID) {
 // https://<dominio de la puerta>, solo si la app del miembro habla con ella (CSP connect-src)
 const origenPuerta = process.env.RELEVO_PUERTA || undefined;
 
-const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta });
+// archivo con el secreto que Apache manda en X-Santo-Proxy (lo crea instalar.sh); sin el, se cree a todo par local
+const secretoProxy = process.env.RELEVO_PROXY ? readFileSync(process.env.RELEVO_PROXY, 'utf8').trim() : undefined;
+
+const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta, secretoProxy });
 await r.escuchar();
 for (const s of ['SIGTERM', 'SIGINT']) {
   process.on(s, () => r.cerrar().then(() => process.exit(0)));

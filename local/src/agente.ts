@@ -120,7 +120,7 @@ export const CODIGO_NO_COINCIDE = 'El código no coincide; no se emparejó nada.
 export const AVISO_MAC_MALA =
   'Llegó un mensaje de emparejar que no corresponde a este enlace y se descartó. Si no lo mandó tu teléfono, alguien más tiene el enlace: escribe solo el código que veas en tu teléfono.';
 const SIN_RELEVO =
-  'No se pudo hablar con el relevo de santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
+  'No se pudo hablar con el relevo de app.santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
 const telNoExiste = (id: string) => `No hay ningún teléfono con el identificador «${id}». Míralos con: santo dispositivos`;
 export { ESPERANDO_TELEFONO };
 const BLOQUEADA_A_MITAD = 'La bóveda se bloqueó mientras se abría; vuelve a intentar.';

@@ -63,9 +63,9 @@
     "codigo": "385910",
     "asercion": {
       "credId": "468e53a404d1d91aa6777d8a9374fac0",
-      "authenticatorData": "f6d3455fe199c52232341ccaa4c775faccce3c54b88ed3c9467e60c751783b250500000000",
-      "clientDataJSON": "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a227355626b78675a4f4c68537761366c4372616575347a34673642353453436d5968715843414767674e566f222c226f726967696e223a2268747470733a2f2f73616e746f7973656e612e617070222c2263726f73734f726967696e223a66616c73657d",
-      "firma": "30440220139467d6f575e70fa02ef5c299bcc72b07416bea7eef2fb641bca11c274b379e02201c282f1a30f5edccb73c085113a2fbc83168d6bd3750457c4800def4f4b329f8"
+      "authenticatorData": "657fd0f7e2a53328b277531e71bdafa0b5b93060cd808c91fb63d8683effe33d0500000000",
+      "clientDataJSON": "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a227355626b78675a4f4c68537761366c4372616575347a34673642353453436d5968715843414767674e566f222c226f726967696e223a2268747470733a2f2f6170702e73616e746f7973656e612e617070222c2263726f73734f726967696e223a66616c73657d",
+      "firma": "30450221008a01e4c7afafd2aa224d695a81e3576322f17f69c8c64ea5f44f3b40c17597d4022062027c09e0e202317053ece00d7ca601087b2f071c1987c9e426b61261235c28"
     },
     "boveda_v2": {
       "notas": "Boveda v2 (spec 11.9) con ranuras frase y tel:<idTel>. Mismo flujo de azar que los vectores locales, despues de ikm_entrega: dk (32), sal (16), k_tel (32), nonce de la ranura frase (24), nonce de la ranura tel (24), nonce del contenido (24). llave_frase = Argon2id(frase, sal, m, t, p, 32). Cada sello es nonce || XChaCha20-Poly1305(llave, nonce, DK, aad = 'SyS v1 ranura' || desc); el contenido usa aad = cabecera. archivo = cabecera || sello_frase || sello_tel || nonce_contenido || contenido_cifrado. Datos de prueba: ninguna clave es real.",
@@ -124,7 +124,7 @@
     "dominio": "puerta.ejemplo.com",
     "mac_alta": "e4695fb1e993c3ba5e63ccf25dbec396b8564923515639d7816ed7fc491b5563",
     "codigo_alta": "996462",
-    "enlace_miembro": "https://santoysena.app/app/#m=IZfBkisXGrqryy2H7ka0ow.JKjDI3R_mSJS174S1MVituxhQO_oWHRzT7msmbwGHdI.eFwiPzZs-Ma9TOwRMqaQv7bjFqYXbKD4DuXDiZUUr2c.puerta.ejemplo.com",
+    "enlace_miembro": "https://app.santoysena.app/app/#m=IZfBkisXGrqryy2H7ka0ow.JKjDI3R_mSJS174S1MVituxhQO_oWHRzT7msmbwGHdI.eFwiPzZs-Ma9TOwRMqaQv7bjFqYXbKD4DuXDiZUUr2c.puerta.ejemplo.com",
     "panel": {
       "ts": 1800000000000,
       "cuerpo": "{\"op\":\"resumen\"}"

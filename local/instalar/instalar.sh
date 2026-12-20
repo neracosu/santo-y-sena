@@ -45,6 +45,8 @@ HOGAR_RELEVO=/var/lib/santo-relevo
 UNIDAD_RELEVO=santo-relevo.service
 RUTA_UNIDAD_RELEVO=/etc/systemd/system/$UNIDAD_RELEVO
 VAPID=$HOGAR_RELEVO/vapid.json
+# secreto que Apache manda en X-Santo-Proxy: sin el, el relevo no le cree el X-Forwarded-For a un proceso local
+PROXY_SECRETO=$HOGAR_RELEVO/proxy.secreto
 URL_RELEVO=http://127.0.0.1:3050
 
 # la puerta (solo con --puerta <dominio>): usuario propio, estado propio y Chromium dentro de /opt/santo
@@ -233,7 +235,7 @@ unidad_relevo_base() {
 # Servicio del relevo de Santo y Sena: buzones cifrados y aviso push entre el agente y el telefono.
 # instalar.sh lleva este mismo texto fijo (heredoc UNIDAD_RELEVO) y lo escribe en /etc/systemd/system/;
 # este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
-# Escucha solo en 127.0.0.1:3050; Apache lo expone en santoysena.app/api/ y /app/.
+# Escucha solo en 127.0.0.1:3050; Apache lo expone en https://app.santoysena.app (un include de root, no un .htaccess).
 [Unit]
 Description=Santo y Sena: relevo de aprobaciones (buzones y Web Push)
 After=network-online.target
@@ -244,7 +246,7 @@ Type=simple
 User=santo-relevo
 Group=santo-relevo
 Environment=HOME=/var/lib/santo-relevo NODE_ENV=production
-Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist
+Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist RELEVO_PROXY=/var/lib/santo-relevo/proxy.secreto
 # /usr/bin/node existe en este servidor (enlace a nsolid)
 ExecStart=/usr/bin/node /opt/santo/relevo/bin/relevo.mjs
 Restart=on-failure
@@ -757,13 +759,32 @@ import { createRequire } from "node:module";
 import { writeFileSync } from "node:fs";
 const webpush = createRequire("/opt/santo/relevo/package.json")("web-push");
 const k = webpush.generateVAPIDKeys();
-const v = { subject: "https://santoysena.app", publicKey: k.publicKey, privateKey: k.privateKey };
+const v = { subject: "https://app.santoysena.app", publicKey: k.publicKey, privateKey: k.privateKey };
 writeFileSync(process.argv[1], JSON.stringify(v) + "\n", { flag: "wx", mode: 0o600 });
 ' "$VAPID") || falla "no se pudieron generar las llaves VAPID (¿falta web-push en $DESTINO/relevo/node_modules?)."
   [ -f "$VAPID" ] || falla "no quedó $VAPID."
   echo "Llaves VAPID generadas."
 fi
 echo "$(stat -c '%U:%G %a' -- "$VAPID")  $VAPID"
+
+paso "Secreto del proxy en $PROXY_SECRETO (600, dueño $USUARIO_RELEVO): se genera solo si no existe; va también en el include de Apache (relevo/instalar/LEEME-apache.md) y no se muestra"
+[ ! -L "$PROXY_SECRETO" ] || falla "$PROXY_SECRETO es un enlace; revísalo a mano."
+if [ -e "$PROXY_SECRETO" ]; then
+  [ -f "$PROXY_SECRETO" ] || falla "$PROXY_SECRETO existe y no es un archivo regular; revísalo a mano."
+  [ "$(stat -c '%U %a' -- "$PROXY_SECRETO")" = "$USUARIO_RELEVO 600" ] ||
+    falla "$PROXY_SECRETO debe ser de $USUARIO_RELEVO con modo 600 (es $(stat -c '%U %a' -- "$PROXY_SECRETO")). Revísalo a mano: root no lo corrige."
+  echo "Ya existe el secreto del proxy (se conserva: cambiarlo obliga a cambiar el include de Apache)."
+else
+  # se genera como santo-relevo; 'wx' no pisa nada y el secreto nunca va por argumentos
+  (cd / && runuser -u "$USUARIO_RELEVO" -- /usr/bin/node --input-type=module -e '
+import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
+writeFileSync(process.argv[1], randomBytes(32).toString("base64url") + "\n", { flag: "wx", mode: 0o600 });
+' "$PROXY_SECRETO") || falla "no se pudo generar el secreto del proxy."
+  [ -f "$PROXY_SECRETO" ] || falla "no quedó $PROXY_SECRETO."
+  echo "Secreto del proxy generado."
+fi
+echo "$(stat -c '%U:%G %a' -- "$PROXY_SECRETO")  $PROXY_SECRETO"
 
 echo
 CAMBIO_UNIDAD_RELEVO=0
@@ -824,7 +845,8 @@ else
   RELEVO_BIEN=1
   echo "El relevo responde (salud y llave VAPID pública)."
 fi
-echo "Falta que la sesión principal ponga el .htaccess de santoysena.app (relevo/instalar/htaccess-santoysena.app)."
+echo "Falta, con root: el include de Apache que publica el relevo en https://app.santoysena.app (relevo/instalar/LEEME-apache.md). Este script no toca Apache."
+echo "Mientras ese include no lleve el secreto de $PROXY_SECRETO, el relevo cuenta a todos los clientes como una sola IP."
 
 
 # ---------- la puerta, parte 2 (solo con --puerta): Chromium, unidad, relevo y comprobaciones ----------

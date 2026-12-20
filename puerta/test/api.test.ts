@@ -13,7 +13,7 @@ describe('API: origen y CORS', () => {
   it('sin Origin o con otro: 403 sin cabeceras de CORS', async () => {
     const m = await montar();
     const c = m.pc(IP_TEL);
-    for (const cab of [{ origin: '' }, { origin: 'https://otro.example' }, { origin: `${ORIGEN}/` }, { origin: 'http://santoysena.app' }]) {
+    for (const cab of [{ origin: '' }, { origin: 'https://otro.example' }, { origin: `${ORIGEN}/` }, { origin: 'http://app.santoysena.app' }]) {
       const hdr: Record<string, string> = { 'content-type': 'application/json' };
       if (cab.origin !== '') hdr.origin = cab.origin;
       const r = await c.pedir(`${RAIZ}/__puerta/api/entrada`, { metodo: 'POST', cuerpo: '{"modo":"telefono"}', cabeceras: hdr });

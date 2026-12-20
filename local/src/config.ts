@@ -4,7 +4,7 @@ const INSTALACION = '/opt/santo/';
 const ESTADO_DEFECTO = '/var/lib/santo';
 const SOCKET_DEFECTO = '/run/santo/agente.sock';
 const SOCKET_PUERTA_DEFECTO = '/run/santo/puerta.sock';
-// el relevo corre en este mismo servidor; Apache lo publica en https://santoysena.app/api/
+// el relevo corre en este mismo servidor; Apache lo publica en https://app.santoysena.app/api/
 const RELEVO_DEFECTO = 'http://127.0.0.1:3050';
 
 // URL del punto de entrada (bin/santo.mjs la fija al arrancar)

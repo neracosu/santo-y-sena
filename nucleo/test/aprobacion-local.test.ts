@@ -28,8 +28,8 @@ function solicitud(extra: Partial<Solicitud> = {}): Solicitud {
 
 describe("constantes", () => {
   it("rp, origen y vigencia", () => {
-    expect(RP_ID).toBe("santoysena.app");
-    expect(ORIGEN).toBe("https://santoysena.app");
+    expect(RP_ID).toBe("app.santoysena.app");
+    expect(ORIGEN).toBe("https://app.santoysena.app");
     expect(VIGENCIA_LOCAL_MS).toBe(300_000);
   });
 });
@@ -169,7 +169,7 @@ describe("verificarAsercion", () => {
   });
   it("otro origen: origen", () => {
     expect(verificarAsercion(aut.firmar({ reto, origen: "https://evil.example" }), op())).toEqual({ ok: false, motivo: "origen" });
-    expect(verificarAsercion(aut.firmar({ reto, origen: "https://santoysena.app:443" }), op())).toEqual({ ok: false, motivo: "origen" });
+    expect(verificarAsercion(aut.firmar({ reto, origen: "https://app.santoysena.app:443" }), op())).toEqual({ ok: false, motivo: "origen" });
   });
   it("crossOrigin true o topOrigin presente: origen", () => {
     expect(verificarAsercion(aut.firmar({ reto, extraCliente: { crossOrigin: true } }), op())).toEqual({ ok: false, motivo: "origen" });

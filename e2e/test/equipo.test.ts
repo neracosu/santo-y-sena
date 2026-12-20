@@ -28,7 +28,7 @@ import { CLAVE, panelClasico, USUARIO, type SistemaDeMentira } from '../../puert
 import { cerrarServidor, certificadoDe, levantarTerminador } from './comun.js';
 
 const DIST = fileURLToPath(new URL('../../pwa/dist', import.meta.url));
-const ORIGEN = 'https://santoysena.app';
+const ORIGEN = 'https://app.santoysena.app';
 const FRASE = 'frase de prueba larga';
 const ESPERA = 30_000;
 const LIMITE_MS = 180_000;
@@ -290,7 +290,7 @@ beforeAll(async () => {
   opcionesArgon.m = 1024;
   tmp = mkdtempSync(join(tmpdir(), 'santo-equipo-'));
 
-  // relevo y app en https://santoysena.app
+  // relevo y app en https://app.santoysena.app
   const puertoRelevo = await levantarRelevo(join(tmp, 'buzones.json'));
   const tApp = await levantarTerminador(llave, cert, puertoRelevo);
   terminadores.push(tApp);
@@ -347,7 +347,7 @@ beforeAll(async () => {
     executablePath: CHROME,
     headless: true,
     args: [
-      `--host-resolver-rules=MAP santoysena.app 127.0.0.1:${puertoDe(tApp)},MAP ${DOMINIO} 127.0.0.1:${puertoDe(tPuerta)},MAP *.${DOMINIO} 127.0.0.1:${puertoDe(tPuerta)}`,
+      `--host-resolver-rules=MAP app.santoysena.app 127.0.0.1:${puertoDe(tApp)},MAP ${DOMINIO} 127.0.0.1:${puertoDe(tPuerta)},MAP *.${DOMINIO} 127.0.0.1:${puertoDe(tPuerta)}`,
       `--ignore-certificate-errors-spki-list=${huella}`,
     ],
   });
@@ -417,7 +417,7 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     const salida = new (class extends Recolector {
       override _write(c: Buffer | string, e: BufferEncoding, cb: () => void) {
         super._write(c, e, cb);
-        const m = /https:\/\/santoysena\.app\/app\/#p=\S+/.exec(this.texto());
+        const m = /https:\/\/app\.santoysena\.app\/app\/#p=\S+/.exec(this.texto());
         if (m) alEnlace(m[0]);
       }
     })();
@@ -496,7 +496,7 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     expect(ana.url()).toBe(`${ORIGEN}/app/`);
     const creds = (await cdpAna.send('WebAuthn.getCredentials', { authenticatorId: autAna })).credentials;
     expect(creds).toHaveLength(1);
-    expect(creds[0]!.rpId).toBe('santoysena.app');
+    expect(creds[0]!.rpId).toBe('app.santoysena.app');
 
     await abrirSolicitud('Dar de alta a Ana');
     await dueno.locator('dd', { hasText: codigoAna }).waitFor({ timeout: ESPERA });

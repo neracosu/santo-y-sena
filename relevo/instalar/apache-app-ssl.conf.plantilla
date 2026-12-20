@@ -1,0 +1,28 @@
+# Include de Apache del origen de la app del telefono (https://app.santoysena.app), host con TLS (puerto 443).
+# NO lo instala ningun script: lo copia root (ver LEEME-apache.md de esta carpeta). Es el CONTENIDO del include que
+# cPanel mete DENTRO del VirtualHost que el mismo genera para el subdominio, por eso no lleva <VirtualHost>,
+# ServerName ni SSL*:
+#   /etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/app.santoysena.app/santo.conf   (dueno root, modo 600)
+#
+# Por que un include de root y no un .htaccess: la carpeta web de la cuenta la puede escribir cualquier sitio de
+# esa cuenta (o la IA). Si la app se sirviera desde ahi, quien escriba en esa carpeta podria cambiarla o poner otra
+# pagina en el mismo origen y usar las llaves guardadas en el telefono. Con este include TODO el origen lo
+# responde el relevo (codigo de /opt/santo, de root): la carpeta web del subdominio nunca se sirve por https.
+
+ProxyRequests Off
+
+# El relevo solo le cree el X-Forwarded-For a quien traiga este secreto (el de /var/lib/santo-relevo/proxy.secreto).
+# Asi otro proceso del servidor que hable directo con 127.0.0.1:3050 no elige su IP. Por eso este archivo va con
+# modo 600: las demas cuentas no deben leerlo.
+RequestHeader set X-Santo-Proxy "SECRETO_DEL_PROXY"
+
+# El relevo toma la ULTIMA direccion de X-Forwarded-For. Se borra lo que mande el cliente y se fija la que Apache
+# vio de verdad. Si hay otro proxy delante (CDN), ESA seria la IP vista: no usarlo sin revisar.
+RequestHeader unset X-Forwarded-For
+RequestHeader set X-Forwarded-For "expr=%{REMOTE_ADDR}"
+
+# Todo el origen, sin excepciones: ni /.well-known ni ninguna otra ruta sale de la carpeta web por https.
+ProxyPass / http://127.0.0.1:3050/
+
+# El telefono espera mensajes hasta 25 s por peticion.
+ProxyTimeout 40

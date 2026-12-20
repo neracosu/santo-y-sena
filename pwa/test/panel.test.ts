@@ -629,7 +629,7 @@ describe('pantallas del panel', () => {
   }));
 
   it('invitar: muestra el enlace y «Compartir» (navigator.share) o, si no hay, «Copiar»', conDom(async () => {
-    const enlace = 'https://santoysena.app/app/#m=abc';
+    const enlace = 'https://app.santoysena.app/app/#m=abc';
     const compartidos: unknown[] = [];
     vi.stubGlobal('navigator', { share: async (d: unknown) => void compartidos.push(d) });
     const a = ena(PP.pantallaInvitacion({ nombre: 'Ana', enlace, vence: new Date().toISOString(), alVolver: () => undefined }));

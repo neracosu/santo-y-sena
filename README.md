@@ -78,7 +78,7 @@ flowchart LR
         BOV[("🔐 Bóveda cifrada")]
     end
 
-    subgraph N["santoysena.app"]
+    subgraph N["app.santoysena.app"]
         REL["📮 El relevo<br/>(solo transporta<br/>mensajes cifrados)"]
     end
 
@@ -115,7 +115,7 @@ y a tu propia terminal solo les llega el resultado.
 | Abrir la bóveda y aprobar usos con la huella, sin escribir la frase | Teléfono emparejado | 1b |
 | Importar lo que ya existe (`~/.my.cnf`, `~/.ssh/config`, una llave privada) | `santo agregar --desde` | 1b |
 | Que la IA cree un usuario MySQL sin conocer su clave | `santo generar mysql` | 1b |
-| Revocar un permiso o bloquear la bóveda desde el teléfono | App en `santoysena.app/app/` | 1b |
+| Revocar un permiso o bloquear la bóveda desde el teléfono | App en `app.santoysena.app/app/` | 1b |
 
 ---
 
@@ -175,8 +175,8 @@ santo-y-sena/
 | [`nucleo/`](nucleo) | Primitivas (HPKE, X25519, ChaCha20-Poly1305, P-256), el protocolo de apertura aprobada y la verificación de WebAuthn | Dentro de las demás piezas | `@santo-y-sena/nucleo` |
 | [`protocolo/`](protocolo) | [`ESPECIFICACION.md`](protocolo/ESPECIFICACION.md), `vectores-v1.json` y los modelos de [ProVerif](protocolo/proverif/LEEME.md) | No corre: es la referencia | — |
 | [`local/`](local) | Agente (servicio `santo-agente`), bóveda, CLI `santo`, usos (SSH, MySQL, HTTP) y servidor MCP | En el servidor, con el usuario `santo` | `@santo-y-sena/local` |
-| [`relevo/`](relevo) | Buzones de mensajes opacos, Web Push y servidor de la PWA (servicio `santo-relevo`, `127.0.0.1:3050`) | Detrás de Apache, en `santoysena.app/api/` | `@santo-y-sena/relevo` |
-| [`pwa/`](pwa) | Emparejar, ver solicitudes, aprobar con la huella, revocar y bloquear | En el teléfono, desde `santoysena.app/app/` | `@santo-y-sena/pwa` |
+| [`relevo/`](relevo) | Buzones de mensajes opacos, Web Push y servidor de la PWA (servicio `santo-relevo`, `127.0.0.1:3050`) | Detrás de Apache, en `app.santoysena.app/api/` | `@santo-y-sena/relevo` |
+| [`pwa/`](pwa) | Emparejar, ver solicitudes, aprobar con la huella, revocar y bloquear | En el teléfono, desde `app.santoysena.app/app/` | `@santo-y-sena/pwa` |
 | [`puerta/`](puerta) | Proxy inverso con subdominios opacos, entrada con Chromium, reglas, portal con QR y la API de la app del miembro (servicio `santo-puerta`, `127.0.0.1:3060`; sin instalar) | Detrás de Apache, en el dominio de la puerta | `@santo-y-sena/puerta` |
 | [`e2e/`](e2e) | Agente, relevo, PWA y puerta reales, con un Chromium que hace de teléfonos y de computadora | Solo en desarrollo | `@santo-y-sena/e2e` |
 
@@ -274,7 +274,7 @@ esperabas una solicitud, recházala.
 | El **valor** de las claves: ni la IA ni un sitio comprometido de tu usuario pueden leer la bóveda ni la memoria del agente | El **uso** durante un permiso vigente: cualquier programa de tu usuario puede usar esa credencial mientras dure |
 | Que el relevo comprometido lea solicitudes, claves o fabrique aprobaciones | Que te roben la frase si tu usuario ya está comprometido (un `santo` falso en el `PATH`) |
 | Que una passkey restaurada en otro aparato abra la bóveda sin emparejar ese aparato | La cuenta de Google tomada **junto con** un teléfono emparejado |
-| Que una aprobación vieja se repita | Una app del teléfono alterada en el servidor que la sirve. **Hoy se sirve desde la carpeta web de tu propio usuario**, así que quien tome ese usuario puede cambiarla; la CSP y el HASH publicado **no lo impiden** (el HASH solo cubre `app.js` y `sw.js` y se compara a mano). Pendiente: servirla desde una configuración de Apache de root |
+| Que una aprobación vieja se repita | Una app del teléfono alterada por quien tome **root** o el servicio del relevo. La app vive en su propio origen (`app.santoysena.app`), que Apache publica con una configuración de root: tu usuario normal (un sitio comprometido, la IA) no puede cambiarla ni poner otra página en ese origen. El HASH publicado solo cubre `app.js` y `sw.js` y se compara a mano |
 
 La lista completa, sin rodeos, está en
 [Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan).
@@ -452,7 +452,7 @@ La guía completa, con cada paso y su porqué, está en [`local/instalar/LEEME.m
 flowchart LR
     A["preparar.sh<br/>como tu usuario<br/>compila y arma la carpeta"] --> B["Copiar los scripts<br/>a una carpeta de root<br/>y leerlos"]
     B --> C["instalar.sh<br/>como root<br/>usuarios, /opt/santo, servicios"]
-    C --> D[".htaccess<br/>/api y /app<br/>hacia el relevo"]
+    C --> D["Apache (root)<br/>app.santoysena.app<br/>entero hacia el relevo"]
     D --> E["santo iniciar<br/>santo emparejar"]
 ```
 
@@ -462,7 +462,7 @@ flowchart LR
 | El comando | `/usr/local/bin/santo` |
 | El agente | servicio `santo-agente`, usuario `santo` |
 | El relevo | servicio `santo-relevo`, usuario `santo-relevo`, `127.0.0.1:3050` |
-| La app del teléfono | `https://santoysena.app/app/` |
+| La app del teléfono | `https://app.santoysena.app/app/` (un `include` de Apache de root: [`relevo/instalar/LEEME-apache.md`](relevo/instalar/LEEME-apache.md)) |
 
 Los scripts de root se niegan a correr si no están en una carpeta de root: así un usuario comprometido no puede
 cambiarlos justo antes de que root los use.

@@ -217,7 +217,7 @@ describe("enlace de miembro", () => {
   const bueno = enlaceMiembro(idInv, secreto, pk, "puerta.ejemplo.com");
 
   it("ida y vuelta, con la URL o solo el fragmento", () => {
-    expect(bueno).toBe(`https://santoysena.app/app/#m=${b64u(idInv)}.${b64u(secreto)}.${b64u(pk)}.puerta.ejemplo.com`);
+    expect(bueno).toBe(`https://app.santoysena.app/app/#m=${b64u(idInv)}.${b64u(secreto)}.${b64u(pk)}.puerta.ejemplo.com`);
     const l = leerEnlaceMiembro(bueno)!;
     expect(l.dominio).toBe("puerta.ejemplo.com");
     expect(aHex(l.idInv)).toBe(aHex(idInv));
@@ -229,7 +229,7 @@ describe("enlace de miembro", () => {
     const frag = bueno.slice(bueno.indexOf("#") + 3);
     const [a, b, c, ...d] = frag.split(".") as [string, string, string, ...string[]];
     const dom = d.join(".");
-    expect(leerEnlaceMiembro(`https://santoysena.app/app/#p=${a}.${b}.${c}`)).toBeNull();
+    expect(leerEnlaceMiembro(`https://app.santoysena.app/app/#p=${a}.${b}.${c}`)).toBeNull();
     expect(leerEnlaceMiembro(`#p=${a}.${b}.${c}.${dom}`)).toBeNull();
     expect(leerEnlaceMiembro(`https://otro.example/app/#m=${frag}`)).toBeNull();
     expect(leerEnlaceMiembro(`${bueno}#`)).toBeNull();

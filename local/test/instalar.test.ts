@@ -35,7 +35,7 @@ describe('archivos fijos de instalar.sh', () => {
       'StateDirectoryMode=0700',
       'ReadWritePaths=/var/lib/santo-relevo',
       'ExecStart=/usr/bin/node /opt/santo/relevo/bin/relevo.mjs',
-      'Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist',
+      'Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist RELEVO_PROXY=/var/lib/santo-relevo/proxy.secreto',
       'NoNewPrivileges=yes',
       'ProtectSystem=strict',
       'ProtectHome=yes',
@@ -53,21 +53,54 @@ describe('archivos fijos de instalar.sh', () => {
     expect(lineas.join('\n')).not.toMatch(/^SupplementaryGroups/m);
   });
 
-  it('el .htaccess de santoysena.app: redireccion de hoy, proxy arriba del bloque de cPanel y sin condicion de archivo', () => {
+  it('el .htaccess de la pagina publica: redireccion de hoy, enlaces viejos de /app al subdominio y NINGUN proxy', () => {
     const h = leerRelevo('htaccess-santoysena.app');
-    const reglas = h.split('\n').filter((l) => /^(Rewrite|<IfModule)/.test(l));
+    const reglas = h.split('\n').filter((l) => /^(Rewrite|<IfModule|Proxy)/.test(l));
     expect(reglas).toEqual([
       'RewriteEngine On',
       'RewriteCond %{HTTPS} !=on [OR]',
       'RewriteCond %{HTTP_HOST} !^santoysena\\.app$ [NC]',
       'RewriteRule ^ https://santoysena.app%{REQUEST_URI} [R=301,L]',
-      'RewriteRule ^app$ https://santoysena.app/app/ [R=301,L]',
-      'RewriteRule ^api/(.*)$ http://127.0.0.1:3050/api/$1 [P,L]',
-      'RewriteRule ^app/(.*)$ http://127.0.0.1:3050/app/$1 [P,L]',
-      '<IfModule mime_module>',
+      'RewriteRule ^app(/.*)?$ https://app.santoysena.app/app/ [R=301,L]',
     ]);
-    expect(h).not.toContain('REQUEST_FILENAME');
-    expect(h.indexOf('[P,L]')).toBeLessThan(h.indexOf('BEGIN cPanel'));
+    // la carpeta web de la cuenta no publica el relevo ni la app: nada de [P] ni de 127.0.0.1
+    expect(h).not.toContain('[P');
+    expect(h).not.toContain('127.0.0.1');
+  });
+
+  it('el include de Apache de la app: todo el origen va al relevo, con el secreto y la IP que Apache vio', () => {
+    const a = leerRelevo('apache-app-ssl.conf.plantilla');
+    const directivas = a.split('\n').filter((l) => l !== '' && !l.startsWith('#'));
+    expect(directivas).toEqual([
+      'ProxyRequests Off',
+      'RequestHeader set X-Santo-Proxy "SECRETO_DEL_PROXY"',
+      'RequestHeader unset X-Forwarded-For',
+      'RequestHeader set X-Forwarded-For "expr=%{REMOTE_ADDR}"',
+      'ProxyPass / http://127.0.0.1:3050/',
+      'ProxyTimeout 40',
+    ]);
+    // sin excepciones: ninguna ruta del origen https sale de la carpeta web
+    expect(a).not.toMatch(/^ProxyPass .* !/m);
+    const std = leerRelevo('apache-app-std.conf').split('\n').filter((l) => l !== '' && !l.startsWith('#'));
+    expect(std).toEqual([
+      'RewriteEngine On',
+      'RewriteCond %{REQUEST_URI} !^/\\.well-known/(acme-challenge|pki-validation|cpanel-dcv)/',
+      'RewriteRule ^ https://app.santoysena.app%{REQUEST_URI} [R=301,L]',
+    ]);
+    const l = leerRelevo('LEEME-apache.md');
+    for (const x of ['rebuildhttpdconf', 'apachectl configtest', 'restartsrv_httpd --graceful', 'chmod 600', 'proxy.secreto', 'emparejarse de nuevo']) expect(l).toContain(x);
+  });
+
+  it('instalar.sh genera el secreto del proxy como santo-relevo, sin pisarlo ni mostrarlo, y no toca Apache', () => {
+    const i = leer('instalar.sh');
+    expect(i).toContain('PROXY_SECRETO=$HOGAR_RELEVO/proxy.secreto');
+    const k = i.indexOf('paso "Secreto del proxy');
+    const b = i.slice(k, i.indexOf('CAMBIO_UNIDAD_RELEVO=0', k));
+    expect(b).toContain('[ ! -L "$PROXY_SECRETO" ]');
+    expect(b).toContain('runuser -u "$USUARIO_RELEVO" -- /usr/bin/node');
+    expect(b).toContain('randomBytes(32).toString("base64url")');
+    expect(b).toContain('flag: "wx", mode: 0o600');
+    expect(b).not.toMatch(/cat\s+"?\$PROXY_SECRETO/);
   });
 
   it('root no hace chown ni chmod sobre el VAPID y el agente solo se reinicia por nucleo/local', () => {
@@ -244,7 +277,8 @@ describe('la puerta: instalar.sh', () => {
       expect(l).not.toMatch(/USUARIO_PUERTA|GRUPO_PUERTA|UNIDAD_PUERTA|unidad_puerta_fijada|CHROMIUM_DESTINO|HOGAR_PUERTA/);
     }
     // los pasos de siempre no cambiaron de cantidad ni de texto en lo que no es de la puerta
-    expect(fuera.filter((l) => /^paso "/.test(l)).length).toBe(10);
+    // (11 desde que el relevo tiene su secreto del proxy)
+    expect(fuera.filter((l) => /^paso "/.test(l)).length).toBe(11);
   });
 
   it('--puerta y --propias: opciones validadas; sin --puerta, --propias es un error', () => {

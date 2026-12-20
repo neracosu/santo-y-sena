@@ -5,7 +5,7 @@
 - el **agente** (`local/src`, en el mismo proceso, con su socket en un directorio temporal);
 - el **relevo** (`relevo/src`) en `127.0.0.1` con un puerto al azar, sirviendo la **PWA construida** (`pwa/dist`);
 - un **Chromium sin ventana** con un **autenticador WebAuthn virtual** (CDP) que hace de teléfono en
-  `https://santoysena.app/app/`.
+  `https://app.santoysena.app/app/`.
 
 Los ejecutores del agente (ssh, mysql, http) son de mentira: anotan el uso y responden `hecho-<alias>`.
 Los avisos push no se prueban; la PWA sondea su buzón mientras está a la vista.
@@ -25,7 +25,7 @@ Necesita `openssl` y el Chromium de Playwright en
 1. **Emparejar**: corre `santo emparejar` (la `principal()` de la CLI con una terminal de mentira),
    abre en Chromium el enlace que imprime, toca «Crear la llave», lee el código de 6 dígitos de la
    página y lo escribe en la CLI. Comprueba la ranura `tel:<id>`, que la passkey del agente es la del
-   autenticador virtual (residente, `rpId = santoysena.app`) y que el `#p=…` sale de la barra.
+   autenticador virtual (residente, `rpId = app.santoysena.app`) y que el `#p=…` sale de la barra.
 2. **Desbloquear**: con la bóveda bloqueada, `santo desbloquear` sin frase; la página aprueba con la huella.
 3. **Permiso**: la IA usa `api` por el servidor MCP del agente; la página muestra «Dice venir de la IA (…)» y el aviso de que el origen lo declara quien pide, y aprueba.
 4. **Rechazo**: la IA usa `web`; la página rechaza (sin tocar la passkey: el contador no sube).
@@ -40,12 +40,12 @@ entre pedidos del mismo alias.
 
 ## Origen y certificado
 
-WebAuthn exige `rp.id = santoysena.app` y un contexto seguro. La prueba:
+WebAuthn exige `rp.id = app.santoysena.app` y un contexto seguro. La prueba:
 
-- genera un certificado propio de un día para `santoysena.app` (`openssl req -x509 … -days 1`);
+- genera un certificado propio de un día para `app.santoysena.app` (`openssl req -x509 … -days 1`);
 - levanta un proxy https mínimo en `127.0.0.1:<puerto>` hacia el relevo http;
 - arranca Chromium con
-  - `--host-resolver-rules=MAP santoysena.app 127.0.0.1:<puerto>`
+  - `--host-resolver-rules=MAP app.santoysena.app 127.0.0.1:<puerto>`
   - `--ignore-certificate-errors-spki-list=<sha256 base64 de la llave pública del certificado>`
 
 Con la huella de la llave, Chromium da el certificado por bueno (no queda «sitio con error de
@@ -139,10 +139,10 @@ Tarda de 60 a 150 s según la carga del servidor (el límite que la prueba se po
 ## Lo que la prueba arma a propósito
 
 - **Nombres y certificado:** `test/tls-global.ts` (la preparación global de vitest) genera un certificado propio de un
-  día para `santoysena.app`, `puerta.test`, `*.puerta.test` y `panel.sistema.test`, y lo deja como raíz de confianza
+  día para `app.santoysena.app`, `puerta.test`, `*.puerta.test` y `panel.sistema.test`, y lo deja como raíz de confianza
   de los procesos de prueba (`NODE_EXTRA_CA_CERTS`, que Node solo lee al arrancar). Chromium arranca con
   `--host-resolver-rules` hacia tres terminadores TLS (`test/comun.ts`) y `--ignore-certificate-errors-spki-list`.
-  La app corre en su origen de verdad (`https://santoysena.app`), así que el CORS de la puerta y el enlace del QR
+  La app corre en su origen de verdad (`https://app.santoysena.app`), así que el CORS de la puerta y el enlace del QR
   quedan como en producción.
 - **El sistema real tiene un nombre, no una IP:** el agente (y la app) solo admiten sistemas `https://` que no
   apunten a este servidor, así que el panel de mentira va detrás de un terminador TLS en

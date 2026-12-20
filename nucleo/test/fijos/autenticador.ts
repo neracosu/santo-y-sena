@@ -45,14 +45,14 @@ export function autenticadorNuevo(privada: Bytes = p256.utils.randomSecretKey())
       const cont = new Uint8Array(4);
       new DataView(cont.buffer).setUint32(0, o.contador ?? 0, false);
       const authenticatorData = concatenar(
-        sha256(utf8(o.rpId ?? "santoysena.app")),
+        sha256(utf8(o.rpId ?? "app.santoysena.app")),
         Uint8Array.of(o.marcas ?? 0x05),
         cont,
       );
       const cliente: Record<string, unknown> = {
         type: o.tipo ?? "webauthn.get",
         challenge: b64u(o.reto),
-        origin: o.origen ?? "https://santoysena.app",
+        origin: o.origen ?? "https://app.santoysena.app",
         crossOrigin: false,
         ...o.extraCliente,
       };

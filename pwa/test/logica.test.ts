@@ -30,7 +30,7 @@ const frag = `p=${b64u(idS)}.${b64u(pkA)}.${b64u(sec)}`;
 
 describe('leerEnlace', () => {
   it('lee el enlace completo y solo el fragmento', () => {
-    for (const e of [`https://santoysena.app/app/#${frag}`, `#${frag}`]) {
+    for (const e of [`https://app.santoysena.app/app/#${frag}`, `#${frag}`]) {
       const r = leerEnlace(e);
       expect(r.idSesion).toEqual(idS);
       expect(r.pkAgente).toEqual(pkA);

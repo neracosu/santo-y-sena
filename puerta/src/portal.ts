@@ -15,7 +15,7 @@ import { COOKIE_PASE, type Pases } from './pases.js';
 export const COOKIE_ESPERA = '__Host-sys-espera';
 const ESPERA_S = 120;
 /** Lo que abre la app del miembro desde el QR (13.5). */
-export const ENLACE_APP = 'https://santoysena.app/app/#e=';
+export const ENLACE_APP = 'https://app.santoysena.app/app/#e=';
 const FORMA_ID = /^[A-Za-z0-9_-]{22}$/;
 /** Entradas nuevas por minuto y por IP (el portal y la API del telefono). */
 export const CREACIONES_POR_MINUTO = 20;

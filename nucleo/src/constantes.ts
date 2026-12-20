@@ -22,8 +22,8 @@ export const ETIQUETA_KTEL = "SyS v1 ktel";
 export const ETIQUETA_RANURA = "SyS v1 ranura";
 export const ETIQUETA_RELEVO = "SyS v1 relevo";
 
-export const RP_ID = "santoysena.app";
-export const ORIGEN = "https://santoysena.app";
+export const RP_ID = "app.santoysena.app";
+export const ORIGEN = "https://app.santoysena.app";
 export const VIGENCIA_LOCAL_MS = 300_000;
 
 // ---------- La puerta, entrega 2 (spec seccion 13) ----------

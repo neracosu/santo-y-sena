@@ -17,7 +17,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function levantar(extra: { origenPuerta?: string; reloj?: { t: number }; datos?: string; pushes?: unknown[]; fallo?: number; topes?: Partial<TopesRelevo> } = {}) {
+async function levantar(extra: { secretoProxy?: string; origenPuerta?: string; reloj?: { t: number }; datos?: string; pushes?: unknown[]; fallo?: number; topes?: Partial<TopesRelevo> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rl-'));
   const dirPwa = join(dir, 'dist');
   mkdirSync(dirPwa);
@@ -38,6 +38,7 @@ async function levantar(extra: { origenPuerta?: string; reloj?: { t: number }; d
       reloj: () => reloj.t,
       ...(extra.topes ? { topes: extra.topes } : {}),
       ...(extra.origenPuerta !== undefined ? { origenPuerta: extra.origenPuerta } : {}),
+      ...(extra.secretoProxy !== undefined ? { secretoProxy: extra.secretoProxy } : {}),
       push: async (sub, carga) => {
         pushes.push({ sub, carga });
         if (extra.fallo) throw Object.assign(new Error('x'), { statusCode: extra.fallo });
@@ -280,6 +281,45 @@ describe('relevo', () => {
     const l = await dejar(s.base, 'n0', { t: 'x' });
     expect(l.status).toBe(429);
     expect(await l.json()).toEqual({ error: 'El buzón está lleno.' });
+  });
+
+  it('con secreto de proxy, X-Forwarded-For solo cuenta si llega con X-Santo-Proxy correcto (otro proceso local no elige su IP)', async () => {
+    const SECRETO = 'S'.repeat(43);
+    const s = await levantar({ secretoProxy: SECRETO, topes: { depositosPorIpMin: 2, mensajes: 1000 } });
+    const d = duenoEd();
+    await crear(s.base, 'p1', d);
+    // sin la cabecera (o con una mala), cambiar el X-Forwarded-For no da otra cuenta: todo cuenta como el par local
+    const falsos: Record<string, string>[] = [
+      { 'x-forwarded-for': '203.0.113.1' },
+      { 'x-forwarded-for': '203.0.113.2' },
+      { 'x-forwarded-for': '203.0.113.3', 'x-santo-proxy': 'S'.repeat(42) + 'T' },
+      { 'x-forwarded-for': '203.0.113.4', 'x-santo-proxy': 'corto' },
+    ];
+    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[0]!)).status).toBe(202);
+    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[1]!)).status).toBe(202);
+    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[2]!)).status).toBe(429);
+    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[3]!)).status).toBe(429);
+    // Apache (que si conoce el secreto) sigue dando a cada cliente su cuenta
+    const apache = (ip: string) => ({ 'x-forwarded-for': ip, 'x-santo-proxy': SECRETO });
+    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.1'))).status).toBe(202);
+    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.1'))).status).toBe(202);
+    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.1'))).status).toBe(429);
+    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.2'))).status).toBe(202);
+  });
+
+  it('un secreto de proxy corto o con caracteres raros no deja arrancar', () => {
+    for (const mal of ['', 'corto', 'a'.repeat(31), `${'a'.repeat(40)} b`, `${'a'.repeat(40)}"`, 'a'.repeat(129)]) {
+      expect(() => crearRelevo({ datos: '/tmp/no-se-usa.json', puerto: 0, dirPwa: '/tmp', secretoProxy: mal }), mal).toThrow();
+    }
+  });
+
+  it('la raiz lleva a /app/ y la app sale con HSTS', async () => {
+    const s = await levantar();
+    const r = await fetch(`${s.base}/`, { redirect: 'manual' });
+    expect(r.status).toBe(302);
+    expect(r.headers.get('location')).toBe('/app/');
+    expect((await fetch(`${s.base}/`, { method: 'POST', redirect: 'manual' })).status).toBe(404);
+    expect((await fetch(`${s.base}/app/`)).headers.get('strict-transport-security')).toBe('max-age=31536000');
   });
 
   it('limite por IP de depositos: X-Forwarded-For solo si el par es 127.0.0.1 (Apache)', async () => {

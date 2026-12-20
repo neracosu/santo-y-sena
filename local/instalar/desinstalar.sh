@@ -228,7 +228,7 @@ if id "$USUARIO_RELEVO" > /dev/null 2>&1; then
 fi
 
 echo "Si se instaló la puerta: el host virtual de Apache, el DNS comodín y el certificado de su dominio los quita Neri con root (puerta/instalar/LEEME.md); este script no los toca."
-echo "Recuerda quitar a mano las reglas /api y /app del .htaccess de santoysena.app (relevo/instalar/htaccess-santoysena.app)."
+echo "Recuerda quitar a mano, con root, los include de Apache de app.santoysena.app (relevo/instalar/LEEME-apache.md)."
 
 if [ -f /etc/cagefs/cagefs.mp ] && grep -qx '/run/santo' /etc/cagefs/cagefs.mp; then
   echo

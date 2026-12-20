@@ -1,5 +1,6 @@
 // Relevo: transportista de mensajes opacos entre el agente y el telefono. Nunca registra cuerpos.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
 import { Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
@@ -36,18 +37,41 @@ export interface OpcionesRelevo {
   topes?: Partial<TopesRelevo>;
   /** https://<dominio de la puerta>: la app del miembro habla con ella directo; solo agrega ese origen a connect-src. */
   origenPuerta?: string;
+  /**
+   * Secreto que solo conocen Apache (en su include, de root) y el relevo. Con el, X-Forwarded-For solo se cree
+   * si la peticion trae X-Santo-Proxy con ese valor: otro proceso del servidor que hable directo con el puerto
+   * local no elige su IP. Sin el, se cree a cualquier par local (instalaciones viejas y pruebas).
+   */
+  secretoProxy?: string;
+}
+
+export const CABECERA_PROXY = 'x-santo-proxy';
+
+/** 32 a 128 caracteres de base64url: va tal cual en una cabecera y en el include de Apache. */
+export function secretoProxyValido(s: string): string {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(s)) throw new Error('secretoProxy no es valido (32 a 128 caracteres base64url)');
+  return s;
+}
+
+function vieneDelProxy(req: IncomingMessage, secreto: string | undefined): boolean {
+  if (secreto === undefined) return true;
+  const c = req.headers[CABECERA_PROXY];
+  if (typeof c !== 'string') return false;
+  const a = Buffer.from(c, 'utf8');
+  const b = Buffer.from(secreto, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**
  * IP de quien pide. Detras de Apache el par del socket es 127.0.0.1 y la IP real es la ultima de
  * X-Forwarded-For (la que agrego Apache; las anteriores las pudo poner el cliente). Si el par no es
- * 127.0.0.1, la cabecera no se cree.
+ * 127.0.0.1, la cabecera no se cree; con `secretoProxy`, tampoco si no viene de Apache (X-Santo-Proxy).
  */
-export function ipDe(req: IncomingMessage): string {
+export function ipDe(req: IncomingMessage, secretoProxy?: string): string {
   const par = req.socket.remoteAddress ?? '';
   const local = par === '127.0.0.1' || par === '::ffff:127.0.0.1';
   const xff = req.headers['x-forwarded-for'];
-  if (local && typeof xff === 'string' && xff.trim() !== '') {
+  if (local && typeof xff === 'string' && xff.trim() !== '' && vieneDelProxy(req, secretoProxy)) {
     const ultima = xff.split(',').at(-1)!.trim();
     if (ultima !== '' && ultima.length <= 64) return ultima;
   }
@@ -156,6 +180,7 @@ function tamano(cuerpo: unknown): number {
 
 export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cerrar(): Promise<void> } {
   const csp = cspDe(o.origenPuerta === undefined ? undefined : origenPuertaValido(o.origenPuerta));
+  const secretoProxy = o.secretoProxy === undefined ? undefined : secretoProxyValido(o.secretoProxy);
   const reloj = o.reloj ?? (() => Date.now());
   const topes: TopesRelevo = { ...TOPES_RELEVO, ...o.topes };
   const buzones = new Buzones(o.datos, reloj, topes);
@@ -227,6 +252,13 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     const ruta = q < 0 ? cruda : cruda.slice(0, q);
     const query = q < 0 ? '' : cruda.slice(q + 1);
 
+    // la app vive en su propio origen: la raiz no tiene nada mas que mandar a ella
+    if (ruta === '/' && (metodo === 'GET' || metodo === 'HEAD')) {
+      res.writeHead(302, { location: '/app/', 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+
     if (ruta === '/app' || ruta.startsWith('/app/')) {
       if (metodo !== 'GET' && metodo !== 'HEAD') return json(res, 405, { error: 'Método no permitido.' });
       return servirEstatico(o.dirPwa, ruta, res, metodo === 'HEAD', csp);
@@ -262,7 +294,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       const existe = previo !== undefined;
       // de otro dueño: se rechaza antes de recordar la firma (nadie llena la memoria de un buzon ajeno)
       if (previo && (previo.tipo !== j.tipo || previo.publica !== j.publica)) return json(res, 409, { error: 'El buzón ya existe con otra llave.' });
-      const ip = claveDeIp(ipDe(req));
+      const ip = claveDeIp(ipDe(req, secretoProxy));
       // los topes van antes de recordar la firma: un alta rechazada no deja nada en memoria
       if (!existe && !creacionesPorIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.' });
       if (!existe && !buzones.hayLugar()) return json(res, 429, { error: 'Hay demasiados buzones.' });
@@ -296,7 +328,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (typeof c !== 'string' && (typeof c !== 'object' || c === null)) return json(res, 400, { error: 'Cuerpo no válido.' });
       if (tamano(c) > TOPE_MENSAJE) return json(res, 413, { error: 'El mensaje es demasiado grande.' });
       const ahora = reloj();
-      const ip = claveDeIp(ipDe(req));
+      const ip = claveDeIp(ipDe(req, secretoProxy));
       if (!porIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados mensajes desde tu conexión; espera un minuto.' });
       if (!ritmo.puede(id, ahora)) return json(res, 429, { error: 'Demasiados mensajes por minuto.' });
       const r = buzones.dejar(id, c);

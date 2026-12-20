@@ -1,6 +1,6 @@
 // Telefono simulado de punta a punta: agente real (local/src), relevo real (relevo/src) que sirve la PWA
 // construida (pwa/dist) y un Chromium sin ventana con un autenticador WebAuthn virtual (CDP) que hace de
-// telefono en el origen https://santoysena.app. Ver LEEME.md.
+// telefono en el origen https://app.santoysena.app. Ver LEEME.md.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createPublicKey, createHash } from 'node:crypto';
@@ -26,7 +26,7 @@ import { principal, type Io } from '../../local/src/cli.js';
 
 const CHROMIUM = join(process.env.HOME ?? '', '.cache/ms-playwright/chromium-1243/chrome-linux64/chrome');
 const DIST = fileURLToPath(new URL('../../pwa/dist', import.meta.url));
-const ORIGEN = 'https://santoysena.app';
+const ORIGEN = 'https://app.santoysena.app';
 const FRASE = 'frase de prueba larga';
 const ESPERA = 30_000;
 
@@ -120,7 +120,7 @@ async function levantarRelevo(datos: string): Promise<number> {
   }
 }
 
-/** Proxy https minimo (certificado propio de santoysena.app) hacia el relevo http. */
+/** Proxy https minimo (certificado propio de app.santoysena.app) hacia el relevo http. */
 async function levantarProxy(llave: Buffer, cert: Buffer, puertoRelevo: number): Promise<number> {
   proxy = crearHttps({ key: llave, cert }, (req, res) => {
     const p = pedirHttp(
@@ -166,14 +166,14 @@ beforeAll(async () => {
   opcionesArgon.m = 1024;
   tmp = mkdtempSync(join(tmpdir(), 'santo-e2e-'));
 
-  // certificado de un dia para santoysena.app; Chromium confia en esa llave publica por su huella
+  // certificado de un dia para app.santoysena.app; Chromium confia en esa llave publica por su huella
   const llaveArch = join(tmp, 'llave.pem');
   const certArch = join(tmp, 'cert.pem');
   execFileSync(
     'openssl',
     [
-      'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=santoysena.app',
-      '-addext', 'subjectAltName=DNS:santoysena.app', '-days', '1', '-keyout', llaveArch, '-out', certArch,
+      'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=app.santoysena.app',
+      '-addext', 'subjectAltName=DNS:app.santoysena.app', '-days', '1', '-keyout', llaveArch, '-out', certArch,
     ],
     { stdio: 'ignore' },
   );
@@ -216,7 +216,7 @@ beforeAll(async () => {
     executablePath: CHROMIUM,
     headless: true,
     args: [
-      `--host-resolver-rules=MAP santoysena.app 127.0.0.1:${puertoHttps}`,
+      `--host-resolver-rules=MAP app.santoysena.app 127.0.0.1:${puertoHttps}`,
       `--ignore-certificate-errors-spki-list=${huella}`,
     ],
   });
@@ -270,7 +270,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     const salida = new (class extends Recolector {
       override _write(c: Buffer | string, e: BufferEncoding, cb: () => void) {
         super._write(c, e, cb);
-        const m = /https:\/\/santoysena\.app\/app\/#p=\S+/.exec(this.texto());
+        const m = /https:\/\/app\.santoysena\.app\/app\/#p=\S+/.exec(this.texto());
         if (m) alEnlace(m[0]);
       }
     })();
@@ -308,10 +308,10 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(tels).toHaveLength(1);
     idTel = tels[0]!.id;
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: idTel }]);
-    // la passkey que guardo el agente es la del autenticador virtual, residente y del rp santoysena.app
+    // la passkey que guardo el agente es la del autenticador virtual, residente y del rp app.santoysena.app
     const creds = await credencialesVirtuales();
     expect(creds).toHaveLength(1);
-    expect(creds[0]!.rpId).toBe('santoysena.app');
+    expect(creds[0]!.rpId).toBe('app.santoysena.app');
     expect(creds[0]!.isResidentCredential).toBe(true);
     expect(Buffer.from(creds[0]!.credentialId, 'base64').toString('base64url')).toBe(tels[0]!.credId);
   });

@@ -145,7 +145,7 @@ async function emparejados(o: OpcionesFalsas = {}) {
   const agente = await agenteNuevo();
   const idSesion = azar(16);
   const secreto = azar(32);
-  const enlace = `https://santoysena.app/app/#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(secreto)}`;
+  const enlace = `https://app.santoysena.app/app/#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(secreto)}`;
   const cred = credencialesFalsas(o);
   const almacen = new AlmacenMemoria();
   const tel = new Telefono({ almacen, credenciales: cred.c, base });
@@ -207,7 +207,7 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     const t = (await almacen.leer<Record<string, unknown>>('tel'))!;
     expect(JSON.stringify(t, (_k, v) => (v instanceof Uint8Array ? b64u(v) : v))).not.toContain(b64u(ktel));
     const op = cred.registro.creates[0]!.publicKey!;
-    expect(op.rp.id).toBe('santoysena.app');
+    expect(op.rp.id).toBe('app.santoysena.app');
     expect(op.pubKeyCredParams).toEqual([{ type: 'public-key', alg: -7 }]);
     expect(op.authenticatorSelection).toEqual({ residentKey: 'required', userVerification: 'required' });
     expect((op as unknown as { hints: string[] }).hints).toEqual(['client-device']);

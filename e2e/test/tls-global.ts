@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { certificado } from './comun.js';
 
 /** El dominio de la puerta y el nombre del panel de mentira en equipo.test.ts. */
-export const NOMBRES_TLS = ['santoysena.app', 'puerta.test', '*.puerta.test', 'panel.sistema.test'];
+export const NOMBRES_TLS = ['app.santoysena.app', 'puerta.test', '*.puerta.test', 'panel.sistema.test'];
 
 export default function preparar(): () => void {
   const dir = mkdtempSync(join(tmpdir(), 'santo-e2e-tls-'));

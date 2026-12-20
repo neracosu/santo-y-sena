@@ -223,13 +223,13 @@ export function codigoAlta(secreto: Bytes, idInv: Bytes, spki: Bytes, credId: By
   return String(n % 1_000_000).padStart(6, "0");
 }
 
-/** https://santoysena.app/app/#m=<idInv>.<secreto>.<pkAgente>.<dominio> */
+/** https://app.santoysena.app/app/#m=<idInv>.<secreto>.<pkAgente>.<dominio> */
 export function enlaceMiembro(idInv: Bytes, secreto: Bytes, pkAgente: Bytes, dominio: string): string {
   exigirLargo(idInv, 16, "idInv");
   exigirLargo(secreto, 32, "secreto");
   exigirLargo(pkAgente, 32, "pkAgente");
   if (!RE_DOMINIO.test(dominio)) throw mala("dominio");
-  return `https://santoysena.app/app/#m=${b64u(idInv)}.${b64u(secreto)}.${b64u(pkAgente)}.${dominio}`;
+  return `https://app.santoysena.app/app/#m=${b64u(idInv)}.${b64u(secreto)}.${b64u(pkAgente)}.${dominio}`;
 }
 
 /**
@@ -244,7 +244,7 @@ export function leerEnlaceMiembro(
     const partes = hash.split("#");
     if (partes.length !== 2) return null;
     const antes = partes[0]!;
-    if (antes !== "" && antes !== "https://santoysena.app/app/") return null;
+    if (antes !== "" && antes !== "https://app.santoysena.app/app/") return null;
     const frag = partes[1]!;
     if (!frag.startsWith("m=")) return null;
     const m = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})\.([a-z0-9.-]{1,253})$/.exec(frag.slice(2));

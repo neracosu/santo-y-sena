@@ -1,4 +1,4 @@
-// La API HTTPS que llama la app del miembro (PWA en https://santoysena.app) en `https://<dominio>/__puerta/api/...`
+// La API HTTPS que llama la app del miembro (PWA en https://app.santoysena.app) en `https://<dominio>/__puerta/api/...`
 // (13.4, 13.5). Sin cookies: la app habla con `fetch` sin credenciales. Los errores son `{ok:false, motivo}` con un motivo
 // fijo; nunca un texto del agente. El cuerpo de un pedido no se registra ni se guarda: pasa al agente y se olvida.
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -11,7 +11,7 @@ export interface LimitesApi {
   sondeo: Limitador; // 40 por minuto y por IP solo para GET alta/<inv> (la app lo sondea cada 3 s)
 }
 
-export const ORIGEN_APP = 'https://santoysena.app';
+export const ORIGEN_APP = 'https://app.santoysena.app';
 export const TOPE_CUERPO = 8 * 1024;
 export const PEDIDOS_POR_MINUTO = 20;
 export const SONDEOS_POR_MINUTO = 40;

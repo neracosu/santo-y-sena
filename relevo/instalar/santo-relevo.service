@@ -1,7 +1,7 @@
 # Servicio del relevo de Santo y Sena: buzones cifrados y aviso push entre el agente y el telefono.
 # instalar.sh lleva este mismo texto fijo (heredoc UNIDAD_RELEVO) y lo escribe en /etc/systemd/system/;
 # este archivo es la copia de referencia (una prueba exige que sean identicos). No es PM2.
-# Escucha solo en 127.0.0.1:3050; Apache lo expone en santoysena.app/api/ y /app/.
+# Escucha solo en 127.0.0.1:3050; Apache lo expone en https://app.santoysena.app (un include de root, no un .htaccess).
 [Unit]
 Description=Santo y Sena: relevo de aprobaciones (buzones y Web Push)
 After=network-online.target
@@ -12,7 +12,7 @@ Type=simple
 User=santo-relevo
 Group=santo-relevo
 Environment=HOME=/var/lib/santo-relevo NODE_ENV=production
-Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist
+Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist RELEVO_PROXY=/var/lib/santo-relevo/proxy.secreto
 # /usr/bin/node existe en este servidor (enlace a nsolid)
 ExecStart=/usr/bin/node /opt/santo/relevo/bin/relevo.mjs
 Restart=on-failure

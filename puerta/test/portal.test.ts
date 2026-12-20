@@ -45,7 +45,7 @@ describe('portal: entrada qr', () => {
     expect(svg).toBe(await QRCode.toString(`${ENLACE_APP}${id}`, opciones));
     // otro id u otro enlace dan otro dibujo
     expect(svg).not.toBe(await QRCode.toString(`${ENLACE_APP}${id.slice(0, -1)}${id.endsWith('A') ? 'B' : 'A'}`, opciones));
-    expect(ENLACE_APP).toBe('https://santoysena.app/app/#e=');
+    expect(ENLACE_APP).toBe('https://app.santoysena.app/app/#e=');
     // y es la entrada que el agente creo: el telefono la abre con ese id
     const ab = await m.api(m.pc(IP_TEL), 'POST', `entrada/${id}/abrir`, { credId: b64u(m.miembro.credId) });
     expect(ab.json.ok).toBe(true);

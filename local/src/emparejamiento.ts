@@ -10,7 +10,7 @@ import {
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const vacio = new Uint8Array(0);
 
-export const ORIGEN_ENLACE = 'https://santoysena.app/app/';
+export const ORIGEN_ENLACE = 'https://app.santoysena.app/app/';
 
 export function enlaceEmparejar(idSesion: Bytes, pkAgente: Bytes, secreto: Bytes): string {
   return `${ORIGEN_ENLACE}#p=${b64u(idSesion)}.${b64u(pkAgente)}.${b64u(secreto)}`;

@@ -26,7 +26,8 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
 | `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo`, crea el usuario y el grupo, instala el servicio y lo arranca. Se puede repetir sin daño. |
 | `santo-agente.service` | (referencia) | La unidad de systemd del agente, endurecida. `instalar.sh` lleva una copia fija dentro y nunca lee este archivo; una prueba exige que las dos sean idénticas. |
 | `../../relevo/instalar/santo-relevo.service` | (referencia) | La unidad del relevo (teléfono aprobador), con el mismo endurecimiento y usuario propio `santo-relevo`. Igual que la otra: va fija dentro de `instalar.sh` y una prueba exige que sean idénticas. |
-| `../../relevo/instalar/htaccess-santoysena.app` | `micuenta` (sin root) | El `.htaccess` de `~/public_html/santoysena.app/`: la redirección a https sin `www` de hoy más `/api/` y `/app/` hacia el relevo (`127.0.0.1:3050`), arriba del bloque de cPanel. `instalar.sh` no lo toca: se copia a mano. |
+| `../../relevo/instalar/apache-app-ssl.conf.plantilla` y `apache-app-std.conf` | root | Los `include` de Apache que publican el relevo y la app del teléfono en `https://app.santoysena.app`. `instalar.sh` no los toca: los pone root a mano ([`LEEME-apache.md`](../../relevo/instalar/LEEME-apache.md)). |
+| `../../relevo/instalar/htaccess-santoysena.app` | `micuenta` (sin root) | El `.htaccess` de la página pública (`~/public_html/santoysena.app/`): la redirección a https sin `www` y los enlaces viejos de `/app/` hacia el subdominio. **No lleva proxy.** |
 | `lanzador-santo.sh` | (referencia) | El lanzador `/usr/local/bin/santo`. Igual que la unidad: va fijo dentro de `instalar.sh` y una prueba exige que sean idénticos. |
 | `desinstalar.sh` | root | Quita el servicio (y la puerta, si está) y el programa. Pregunta aparte antes de borrar la bóveda y el usuario. |
 
@@ -90,7 +91,7 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
       `local/` o su unidad; una actualización solo del relevo o de la PWA reinicia el relevo y no
       toca la bóveda. Si el relevo no responde, el instalador igual comprueba el agente y termina con
       error mostrando los dos resultados. Si ya existe `vapid.json`, root solo verifica que sea de
-      `santo-relevo` con modo `600` y se detiene si no (nunca lo corrige él). Para verlo desde internet falta el `.htaccess` (ver abajo).
+      `santo-relevo` con modo `600` y se detiene si no (nunca lo corrige él). Además crea, igual, el secreto del proxy (`/var/lib/santo-relevo/proxy.secreto`). Para verlo desde internet faltan los `include` de Apache (ver abajo).
    8. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
       `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`.
 
@@ -139,24 +140,32 @@ Todo lo de Apache, el DNS y el certificado de la puerta es aparte, lo hace Neri 
 puerta todavía no está decidido. `desinstalar.sh` (que quita todo, no solo la puerta) quita la puerta primero, y pregunta aparte antes de borrar
 `/var/lib/santo-puerta` (ahí vive el secreto que fija los subdominios).
 
-## El `.htaccess` de santoysena.app (relevo)
+## Apache: la app en su propio origen (relevo)
 
-Lo aplica `micuenta`, sin root: copiar `relevo/instalar/htaccess-santoysena.app` a
-`~/public_html/santoysena.app/.htaccess` (guardando antes una copia del actual). Las reglas del
-relevo van arriba del bloque de cPanel y la redirección a https sin `www` queda igual. Nunca se
-agrega `RewriteCond %{REQUEST_FILENAME} !-f`. Se comprueba con `https://santoysena.app/api/salud` (200),
-`https://santoysena.app/app/` (200) y que la landing siga en 200.
+El relevo y la app del teléfono se publican en `https://app.santoysena.app`, un subdominio que responde **entero**
+el relevo por un `include` de Apache de root. No van en un `.htaccess` ni comparten origen con la página pública:
+la carpeta web de `micuenta` la puede escribir cualquier sitio de esa cuenta (o la IA), y una página puesta ahí en
+el mismo origen podría usar las llaves que la app guarda en el teléfono. Los pasos, todos de root salvo crear el
+subdominio, están en [`relevo/instalar/LEEME-apache.md`](../../relevo/instalar/LEEME-apache.md).
+
+El `include` lleva además un secreto (`X-Santo-Proxy`) que el relevo exige para creerle a Apache la IP del
+cliente: otro proceso del servidor que hable directo con `127.0.0.1:3050` no puede elegir su IP para saltarse los
+límites.
+
+Se comprueba con `https://app.santoysena.app/api/salud` (200), `https://app.santoysena.app/app/` (200) y que la
+página pública siga en 200. El `.htaccess` de la página pública (`relevo/instalar/htaccess-santoysena.app`, lo
+aplica `micuenta`) ya no lleva proxy: solo manda los enlaces viejos de `/app/` al subdominio.
 
 ### Comprobar que la PWA servida es la publicada
 
 `pwa/HASH` (en el repositorio) tiene el SHA-256 de `app.js` y `sw.js` tal como los construye el commit.
 `preparar.sh` se detiene si al construir la PWA ese archivo cambia: lo que se instala es lo publicado. Para
-comparar con lo que sirve santoysena.app (desde cualquier máquina, por ejemplo después de instalar o si algo
+comparar con lo que sirve app.santoysena.app (desde cualquier máquina, por ejemplo después de instalar o si algo
 te parece raro):
 
 ```bash
-curl -fsS https://santoysena.app/app/app.js | sha256sum
-curl -fsS https://santoysena.app/app/sw.js | sha256sum
+curl -fsS https://app.santoysena.app/app/app.js | sha256sum
+curl -fsS https://app.santoysena.app/app/sw.js | sha256sum
 cat pwa/HASH                     # en el commit que instalaste: los dos números deben coincidir
 ```
 
@@ -176,7 +185,7 @@ unidades. Luego pregunta **aparte** si borra `/var/lib/santo` (la bóveda: se pi
 si borra `/var/lib/santo-relevo` (buzones y llaves VAPID: los teléfonos emparejados dejan de servir) y
 si borra el usuario `santo` y el grupo `santo-uso` (el usuario solo se borra si es el que creó `instalar.sh`:
 de sistema, sin shell y con hogar `/var/lib/santo`). El usuario `santo-relevo` se pregunta aparte. Si agregaste `/run/santo` a CageFS, quítalo a mano, y
-quita las reglas `/api` y `/app` del `.htaccess` de santoysena.app.
+quita, con root, los `include` de Apache de `app.santoysena.app` (`relevo/instalar/LEEME-apache.md`).
 
 ## Uso diario
 
@@ -312,11 +321,13 @@ Lo que santo **no** cubre en este nivel, dicho sin rodeos:
 
 Con el teléfono aprobador (fase 1b):
 
-- **Una PWA alterada.** La app del teléfono la sirve el relevo desde santoysena.app. Si alguien cambiara
-  lo que se sirve (el relevo o el sitio comprometidos), al aprobar algo legítimo podría quedarse con la
-  llave del teléfono y abrir la bóveda. Lo acotan la CSP, la passkey obligatoria y el HASH publicado:
-  compáralo con lo servido (ver [Comprobar que la PWA servida es la publicada](#comprobar-que-la-pwa-servida-es-la-publicada)).
-  Lo cierra una app instalada (fase 2).
+- **Una PWA alterada.** La app del teléfono la sirve el relevo en su propio origen
+  (`https://app.santoysena.app`), que Apache publica con un `include` de root: `micuenta` (un sitio comprometido,
+  la IA) no puede cambiarla ni poner otra página en ese origen. Quien sí puede es quien tome root o el servicio del
+  relevo: al aprobar algo legítimo podría quedarse con la llave del teléfono y abrir la bóveda. El HASH publicado
+  permite compararla con lo servido, a mano (ver
+  [Comprobar que la PWA servida es la publicada](#comprobar-que-la-pwa-servida-es-la-publicada)); hoy cubre
+  `app.js` y `sw.js`, no el HTML ni el CSS. Lo cierra una app instalada (fase 2).
 - **La passkey se sincroniza con tu cuenta de Google.** Proteger esa cuenta es parte de proteger la bóveda:
   usa la verificación en dos pasos. La passkey sola, en otro aparato, no abre la bóveda (las llaves del
   teléfono no salen de él), pero la cuenta de Google tomada junto con un teléfono emparejado sí.

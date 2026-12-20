@@ -124,7 +124,7 @@ export async function emparejados(base: string, o: { fetch?: typeof fetch; esper
   const agente = await agenteNuevo(base);
   const idSesion = azar(16);
   const secreto = azar(32);
-  const enlace = `https://santoysena.app/app/#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(secreto)}`;
+  const enlace = `https://app.santoysena.app/app/#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(secreto)}`;
   const cred = credencialesFalsas();
   const almacen = o.almacen ?? new AlmacenMemoria();
   const tel = new Telefono({ almacen, credenciales: cred.c, base, ...(o.fetch ? { fetch: o.fetch } : {}), ...(o.esperaPanelMs ? { esperaPanelMs: o.esperaPanelMs } : {}) });

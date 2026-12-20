@@ -74,6 +74,8 @@ export function servirEstatico(dirPwa: string, rutaCruda: string, res: ServerRes
     'cache-control': 'no-cache',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
+    // la app solo existe por https; lo dice ella misma, no solo quien la publica
+    'strict-transport-security': 'max-age=31536000',
   });
   res.end(soloCabeza ? undefined : datos);
 }

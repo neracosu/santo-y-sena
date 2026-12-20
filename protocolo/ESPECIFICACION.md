@@ -326,9 +326,12 @@ permiso, guardar o generar una credencial). Modelo formal: `protocolo/proverif/a
 - **Agente**: proceso del usuario de sistema `santo`. Guarda la bóveda (§11.9) y, mientras está abierta, la
   llave de datos `DK` en memoria. Tiene una **clave de dispositivo** en su estado (archivo `600`, nunca en la
   bóveda): un par X25519 (`skAgente`, `pkAgente`) para HPKE y un par Ed25519 para presentarse ante el relevo.
-- **Teléfono**: la PWA servida en `https://santoysena.app/app/`, con una passkey ES256 y la extensión PRF.
+- **Teléfono**: la PWA servida en `https://app.santoysena.app/app/`, con una passkey ES256 y la extensión PRF. Ese
+  origen lo responde entero el relevo (ninguna ruta sale de una carpeta que escriba la cuenta normal del servidor) y
+  es el `rp.id` de la passkey: una página de `santoysena.app` o de otro subdominio no puede pedir esa passkey ni
+  leer lo que guarda la app.
 - **Persona**: conoce la frase de la bóveda, tiene el teléfono en la mano y su terminal delante.
-- **Relevo**: servidor de buzones bajo `https://santoysena.app/api/`. No confiable.
+- **Relevo**: servidor de buzones bajo `https://app.santoysena.app/api/`. No confiable.
 - **IA**: maneja una terminal de `micuenta` y el MCP; abre sus propias conexiones al socket del agente.
 
 El atacante:
@@ -345,7 +348,7 @@ Valen las de §3, con estos agregados:
 
 | Uso | Algoritmo |
 |---|---|
-| Aprobación | Aserción WebAuthn ES256 (ECDSA P-256 con SHA-256, firma DER tal cual la da `response.signature`). `rp.id = "santoysena.app"`, `origin = "https://santoysena.app"` |
+| Aprobación | Aserción WebAuthn ES256 (ECDSA P-256 con SHA-256, firma DER tal cual la da `response.signature`). `rp.id = "app.santoysena.app"`, `origin = "https://app.santoysena.app"` |
 | Clave pública de la passkey | SPKI DER de P-256 sin comprimir, 91 bytes (`response.getPublicKey()`); el agente rechaza cualquier otro algoritmo o formato |
 | HPKE | la suite de §3, en modo base (`0x00`) y en modo auth (`0x02`, `SealAuth`/`OpenAuth` de RFC 9180 §5.1.3) |
 | MAC | HMAC-SHA256 (RFC 2104) |
@@ -381,7 +384,7 @@ que la sigue distingue el uso (§11.8).
 
 ### 11.3 Claves del teléfono y PRF
 
-- **Passkey**: `navigator.credentials.create` con `rp.id = "santoysena.app"`,
+- **Passkey**: `navigator.credentials.create` con `rp.id = "app.santoysena.app"`,
   `pubKeyCredParams = [{type: "public-key", alg: -7}]`, `authenticatorSelection = {residentKey: "required",
   userVerification: "required"}`, `hints = ["client-device"]` y `extensions.prf.eval.first = SHA-256("SyS v1 prf")`
   (32 bytes). Si el teléfono no da PRF, el emparejamiento se detiene con un mensaje claro.
@@ -408,7 +411,7 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
    La sesión vence a los **10 minutos**. La CLI muestra un código QR y el enlace:
 
    ```
-   https://santoysena.app/app/#p=<idSesion>.<pkAgente>.<secreto>
+   https://app.santoysena.app/app/#p=<idSesion>.<pkAgente>.<secreto>
    ```
 
    Los tres en base64url sin relleno (22, 43 y 43 caracteres). Lectura estricta: exactamente un `#`, el fragmento
@@ -524,7 +527,7 @@ falla, la descarta sin mostrarla. Sin esto, un relevo que conozca `pkLecturaX255
 **Aprobar.** Tras mostrar el detalle, el teléfono pide la passkey:
 
 ```
-navigator.credentials.get({publicKey: {rpId: "santoysena.app", challenge, allowCredentials: [{type: "public-key", id: credId}],
+navigator.credentials.get({publicKey: {rpId: "app.santoysena.app", challenge, allowCredentials: [{type: "public-key", id: credId}],
                                        userVerification: "required", extensions: {prf: {eval: {first: SHA-256("SyS v1 prf")}}}}})
 ```
 
@@ -554,9 +557,9 @@ El agente acepta una aprobación solo si se cumple **todo** esto:
    solicitudes viven solo en memoria: tras un reinicio no queda ninguna y toda aprobación anterior se rechaza.
 2. `credId` es de un teléfono emparejado, y `firma` (DER) verifica con su `spki` sobre
    `authenticatorData ‖ SHA-256(clientDataJSON)`.
-3. `authenticatorData` mide al menos 37 bytes; `rpIdHash` (bytes 0 a 31) es `SHA-256("santoysena.app")`; las marcas
+3. `authenticatorData` mide al menos 37 bytes; `rpIdHash` (bytes 0 a 31) es `SHA-256("app.santoysena.app")`; las marcas
    (byte 32) tienen **UP** (`0x01`) y **UV** (`0x04`) encendidas.
-4. `clientDataJSON` es JSON UTF-8 con `type = "webauthn.get"`, `origin = "https://santoysena.app"` exacto,
+4. `clientDataJSON` es JSON UTF-8 con `type = "webauthn.get"`, `origin = "https://app.santoysena.app"` exacto,
    `crossOrigin` ausente o `false`, sin `topOrigin`, y `challenge` (base64url sin relleno) igual al `challenge` de
    esa solicitud, comparado en tiempo constante.
 5. Contador (`uint32_be` de los bytes 33 a 36): si es 0, se acepta sin cambiar nada (las passkeys sincronizadas dan
@@ -979,7 +982,7 @@ la puerta»; `r-panel` no avisa. El agente manda como máximo un aviso por (clas
    vive **72 h**, solo en memoria; puede haber hasta **8** a la vez. El enlace es:
 
    ```
-   https://santoysena.app/app/#m=<idInv>.<secreto>.<pkAgente>.<dominio de la puerta>
+   https://app.santoysena.app/app/#m=<idInv>.<secreto>.<pkAgente>.<dominio de la puerta>
    ```
 
    `idInv`, `secreto` y `pkAgente` van en base64url (22, 43 y 43 caracteres); `pkAgente` es la X25519 del agente,
@@ -1040,7 +1043,7 @@ reto            = SHA-256("SyS v1 entrar" ‖ entradaCanonica)
   `allowCredentials` igual a su `credId`.
 - **Modo `qr`** (desde una computadora):
   1. La puerta pide `puerta.entrada.crear {modo:"qr", idSistema|null, ip, navegador}` y muestra el QR de
-     `https://santoysena.app/app/#e=<idEntrada>`.
+     `https://app.santoysena.app/app/#e=<idEntrada>`.
   2. El teléfono manda `POST /__puerta/api/entrada/<id>/abrir {credId}`. El agente fija ese `credId` (una sola vez;
      un segundo `abrir` se rechaza), elige `numero` al azar entre 10 y 99 y otros dos números distintos de él, y le
      responde a la puerta `{paraTelefono: {persona, sistema|null, idSistema|null, desde, creada, vence,

@@ -17,7 +17,7 @@ import { asegurarCalce, Cliente, DIR_CALCE, DOMINIO, type Respuesta } from '../a
 export const IP_PC = '203.0.113.7';
 export const IP_TEL = '198.51.100.20';
 export const IP_OTRA = '192.0.2.99';
-export const ORIGEN = 'https://santoysena.app';
+export const ORIGEN = 'https://app.santoysena.app';
 export const RAIZ = `https://${DOMINIO}`;
 export const ESPERA = '__Host-sys-espera';
 export const PASE = '__Host-sys-pase';
