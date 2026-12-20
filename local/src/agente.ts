@@ -101,6 +101,8 @@ const TOPE_DESTINO = 512;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
 const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MAX_MS = 30_000;
+/** lo que el agente espera a que un cliente reciba su respuesta final antes de cortarle la conexion */
+export const PLAZO_RESPUESTA_MS = 5000;
 // rechazos de `entregar` que se anotan por minuto: quien insiste no llena el registro
 const MAX_RECHAZOS_ENTREGA_MIN = 60;
 
@@ -113,6 +115,8 @@ const noExistePrograma = (alias: string) => `No hay ninguna credencial de progra
 const yaExiste = (alias: string) => `Ya existe una credencial con el alias «${alias}». Quítala primero con: santo quitar ${alias}`;
 const CAJA_NO_ABRE = 'La caja de programas no se pudo abrir.';
 const CAJA_NO_ABRE_PERSONA = `${CAJA_NO_ABRE} No se cambió nada; revisa los archivos programas.syp y programas.llave en la carpeta de estado del agente.`;
+const CAJA_NO_COMPRUEBA =
+  'La caja de programas no está disponible; no se puede comprobar el alias. No se guardó nada; revisa los archivos programas.syp y programas.llave en la carpeta de estado del agente.';
 const CAJA_NO_GUARDA = 'No se pudo guardar la caja de programas.';
 /** lo que `lista` y el telefono muestran como destino de una credencial de programa */
 export const DESTINO_PROGRAMA = 'programas de este usuario';
@@ -1001,7 +1005,8 @@ export class Agente {
   // Agrega la entrada al contenido leido, guarda con DK y, si esta desbloqueada, la suma a memoria. Con `reemplazarWeb`
   // (lo aprobado lo decia) una credencial web del mismo alias que ningun sistema usa se reemplaza; se vuelve a mirar aqui.
   private async guardarNueva(dk: Uint8Array, c: Contenido, entrada: Entrada, reemplazarWeb = false): Promise<Respuesta> {
-    // un alias no se repite entre la boveda y la caja de programas
+    // un alias no se repite entre la boveda y la caja de programas; sin la caja a la vista no se puede saber
+    if (!this.caja.disponible) return falla(CAJA_NO_COMPRUEBA);
     if (this.caja.obtener(entrada.alias)) return falla(yaExiste(entrada.alias));
     const i = c.entradas.findIndex((e) => e.alias === entrada.alias);
     if (i >= 0) {
@@ -1894,6 +1899,8 @@ export class Agente {
     if (!this.entradas || !this.dk) return falla('La bóveda está bloqueada; para guardar sin frase tiene que estar abierta.', 'bloqueada');
     if (this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
     let reemplaza = false;
+    // antes de molestar al telefono: sin la caja no se puede comprobar el alias (guardarNueva lo vuelve a mirar)
+    if (!this.caja.disponible) return falla(CAJA_NO_COMPRUEBA);
     if (this.caja.obtener(entrada.alias)) return falla(yaExiste(entrada.alias));
     const previa = this.entradas.find((e) => e.alias === entrada.alias);
     if (previa) {
@@ -1943,6 +1950,7 @@ export class Agente {
     }
     const nuevo = p.nuevo ?? p.usuario;
     if (!zAlias.safeParse(nuevo).success) return falla(`«${nuevo}» no sirve como alias de la credencial nueva; indica otro con el segundo argumento.`);
+    if (!this.caja.disponible) return falla(CAJA_NO_COMPRUEBA);
     if (this.entradas.some((e) => e.alias === nuevo) || this.caja.obtener(nuevo)) {
       return falla(`Ya existe una credencial con el alias «${nuevo}». Quítala primero con: santo quitar ${nuevo}`);
     }
@@ -1971,7 +1979,9 @@ export class Agente {
     const mem = this.entradas?.find((e) => e.alias === d.admin);
     if (!this.entradas || !this.dk || generacion !== this.generacion || !mem) return 'La bóveda se bloqueó antes de la aprobación.';
     // el alias pudo ocuparse mientras esperaba la aprobacion: se mira de nuevo antes de crear nada en cPanel
-    const ocupado = await this.enSerie(async () => this.entradas?.some((e) => e.alias === d.nuevo) ?? false);
+    // (en la boveda o en la caja de programas; sin la caja a la vista no se crea nada, porque no se podria guardar)
+    const ocupado = await this.enSerie(async () => (this.caja.disponible ? ((this.entradas?.some((e) => e.alias === d.nuevo) ?? false) || this.caja.obtener(d.nuevo) !== undefined) : null));
+    if (ocupado === null) return CAJA_NO_COMPRUEBA;
     if (ocupado) return `Ya existe una credencial con el alias «${d.nuevo}»; no se creó nada.`;
     const admin = this.deMemoria(mem);
     if (admin.tipo !== 'http') return 'La credencial de administración no es http.';
@@ -2192,12 +2202,18 @@ export class Agente {
   }
 }
 
-// Escribe el ultimo mensaje y cierra la escritura; espera a que salga.
+// Escribe el ultimo mensaje y cierra la escritura; espera a que salga. Con plazo: a un cliente que pide y no lee
+// (la respuesta de `entregar` puede pasar de 700 KiB) se le corta la conexion en vez de guardarle la respuesta.
 function responder(s: Socket, msg: Mensaje | RespuestaEntrega): Promise<void> {
   return new Promise<void>((res) => {
     if (s.destroyed || !s.writable) return res();
-    s.once('close', () => res());
-    s.end(JSON.stringify(msg) + '\n', () => res());
+    const plazo = setTimeout(() => s.destroy(), PLAZO_RESPUESTA_MS);
+    const listo = () => {
+      clearTimeout(plazo);
+      res();
+    };
+    s.once('close', listo);
+    s.end(JSON.stringify(msg) + '\n', listo);
   });
 }
 

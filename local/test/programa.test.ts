@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, existsSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:net';
-import { Agente, type Ejecutores } from '../src/agente.js';
+import { Agente, PLAZO_RESPUESTA_MS, type Ejecutores } from '../src/agente.js';
 import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
 import { leerRegistro } from '../src/registro.js';
@@ -216,6 +216,53 @@ describe('entregar', () => {
     expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
     expect((await op({ op: 'lista' })).ok).toBe(true);
   });
+
+  it('con la caja no disponible no se agrega nada a la boveda: no se puede comprobar que el alias no sea de programa', async () => {
+    await preparar();
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('tienda-db') })).ok).toBe(true);
+    const caja = join(dir, 'programas.syp');
+    const b = readFileSync(caja);
+    b[b.length - 1] = b[b.length - 1]! ^ 1;
+    writeFileSync(caja, b);
+    await reiniciar();
+    const mensaje = 'La caja de programas no está disponible; no se puede comprobar el alias. No se guardó nada; revisa los archivos programas.syp y programas.llave en la carpeta de estado del agente.';
+    // el mismo alias que ya es de programa (antes entraba a la boveda) y uno cualquiera
+    expect(await op({ op: 'agregar', frase: FRASE, entrada: { ...ENT_HTTP, alias: 'tienda-db' } })).toEqual({ t: 'respuesta', ok: false, mensaje });
+    expect(await op({ op: 'agregar', frase: FRASE, entrada: ENT_SQL })).toEqual({ t: 'respuesta', ok: false, mensaje });
+    const { contenido } = await abrirConFrase(r.boveda, FRASE);
+    expect(contenido.entradas.map((x) => x.alias)).toEqual(['api']);
+    // con la caja arreglada, vuelve a dejar
+    b[b.length - 1] = b[b.length - 1]! ^ 1;
+    writeFileSync(caja, b);
+    await reiniciar();
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: ENT_SQL })).ok).toBe(true);
+    expect(await op({ op: 'agregar', frase: FRASE, entrada: { ...ENT_HTTP, alias: 'tienda-db' } })).toMatchObject({ ok: false, mensaje: 'Ya existe una credencial con el alias «tienda-db». Quítala primero con: santo quitar tienda-db' });
+  });
+
+  it('un cliente que pide y no lee no retiene la respuesta: a los 5 s el agente corta la conexion', async () => {
+    expect(PLAZO_RESPUESTA_MS).toBe(5000);
+    await preparar();
+    const grande = 'x'.repeat(512 * 1024);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: programa('grande', grande) })).ok).toBe(true);
+    const completa = JSON.stringify({ ok: true, valor: Buffer.from(grande).toString('base64') }) + '\n';
+    const s = connect(r.socket);
+    s.on('error', () => {});
+    s.pause();
+    await new Promise<void>((res) => s.once('connect', () => res()));
+    s.write(JSON.stringify({ op: 'entregar', alias: 'grande' }) + '\n');
+    // no lee nada durante mas que el plazo
+    await new Promise((res) => setTimeout(res, PLAZO_RESPUESTA_MS + 1500));
+    let recibido = 0;
+    const cerrado = new Promise<void>((res) => s.once('close', () => res()));
+    s.on('data', (d: Buffer) => (recibido += d.length));
+    s.resume();
+    await cerrado;
+    // solo llego lo que cabia en el bufer del sistema: la respuesta quedo cortada
+    expect(recibido).toBeLessThan(completa.length);
+    // y un cliente que si lee recibe el valor entero
+    const e = await entregar('grande');
+    expect(e.ok && Buffer.from(e.valor, 'base64').length).toBe(512 * 1024);
+  }, 30_000);
 
   it('no hay tope de entregas: un sitio PHP pide en cada peticion web y no se queda sin clave', async () => {
     await preparar();
