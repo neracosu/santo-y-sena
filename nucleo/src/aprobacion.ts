@@ -124,11 +124,32 @@ export async function aprobar(p: {
   emisor: IdentidadEmisor; guardado: GuardadoEmisor; registro: RegistroInvitacion;
   publicaR: Bytes; nR: Bytes; codigoEscrito: string; ahora: number;
 }): Promise<Entrega> {
+  const { A, firma, enc, ct } = await aprobarCon(
+    { ...p, emisorPublica: p.emisor.publica },
+    (a) => firmar(p.emisor.privada, concatenar(utf8(ETIQUETA_APROBACION), a)),
+    (a, kAprob) => hpkeSellar(p.publicaR, concatenar(utf8(ETIQUETA_ENTREGA), idCrudo(p.registro.id)), a, kAprob),
+  );
+  return { version: 1, aprobado: A, firma, enc, ct };
+}
+
+/**
+ * @internal Los pasos 3 a 5 tal cual, con la firma y el sellado puestos por quien llama: `aprobar` (E) y la
+ * aprobacion de un respaldo (respaldo.ts) comparten asi las mismas comprobaciones, el mismo contador y la misma
+ * reserva. `emisorPublica` es el IK_E de la invitacion (para un respaldo, el de la delegacion).
+ */
+export async function aprobarCon(
+  p: {
+    emisorPublica: Bytes; guardado: GuardadoEmisor; registro: RegistroInvitacion;
+    publicaR: Bytes; nR: Bytes; codigoEscrito: string; ahora: number;
+  },
+  firmarA: (A: Bytes) => Bytes,
+  sellar: (A: Bytes, kAprob: Bytes) => Promise<{ enc: Bytes; ct: Bytes }>,
+): Promise<{ A: Bytes; firma: Bytes; enc: Bytes; ct: Bytes }> {
   const { guardado, registro } = p;
   if (guardado.destruida || guardado.kAprob.length !== 32) throw new ErrorCodigo(guardado.agotada ? "agotada" : "cerrada");
   // El registro viene de S (no confiable): debe coincidir con lo guardado por E.
   if (
-    guardado.id !== registro.id || !igualesBytes(registro.emisorPublica, p.emisor.publica) ||
+    guardado.id !== registro.id || !igualesBytes(registro.emisorPublica, p.emisorPublica) ||
     registro.vence !== guardado.vence || !igualesBytes(sha256(registro.nonce, registro.cifrado), guardado.hashCifrado)
   ) {
     throw new ErrorAprobacion("registro-ajeno");
@@ -149,29 +170,51 @@ export async function aprobar(p: {
     throw new ErrorCodigo("no-coincide");
   }
   const A = construirA(registro, p.publicaR);
-  const firma = firmar(p.emisor.privada, concatenar(utf8(ETIQUETA_APROBACION), A));
+  const firma = firmarA(A);
   // Reserva sincrona (sin await entre las comprobaciones y esta linea): dos llamadas concurrentes no pasan ambas.
   guardado.aprobadaPara = p.publicaR.slice();
   let enc: Bytes, ct: Bytes;
   try {
-    ({ enc, ct } = await hpkeSellar(p.publicaR, concatenar(utf8(ETIQUETA_ENTREGA), idCrudo(registro.id)), A, guardado.kAprob));
+    ({ enc, ct } = await sellar(A, guardado.kAprob));
   } catch (e) {
     guardado.aprobadaPara = null;
     throw e;
   }
   // Aprobada: la solicitud queda atendida. Si no sigue siendo la misma (p. ej. se olvido durante el await), no se toca.
   if (guardado.solicitudActiva === solicitud) cerrarSolicitud(guardado);
-  return { version: 1, aprobado: A, firma, enc, ct };
+  return { A, firma, enc, ct };
 }
 
 /** Paso 6 de R. `ahora` en ms. Solo lanza ErrorAprobacion, ErrorCifrado o ErrorServidor('vencida'); nunca contenido parcial. */
 export async function abrir(p: {
   registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: Entrega; ahora: number;
 }): Promise<string> {
+  const { registro, entrega } = p;
+  return abrirCon(p, {
+    firmaValida: (A) => verificar(registro.emisorPublica, concatenar(utf8(ETIQUETA_APROBACION), A), entrega.firma),
+    info: () => concatenar(utf8(ETIQUETA_ENTREGA), idCrudo(registro.id)),
+    aad: (A) => A,
+  });
+}
+
+/** @internal Que cambia entre la aprobacion de E y la de un respaldo: quien firma A y con que se sello k_aprob. */
+export interface ModoApertura {
+  /** Con la huella ya comprobada y A reconstruido e igual a `aprobado`. Puede lanzar ErrorAprobacion. */
+  firmaValida: (A: Bytes) => boolean;
+  info: () => Bytes;
+  aad: (A: Bytes) => Bytes;
+}
+type EntregaSellada = { version: number; aprobado: Bytes; enc: Bytes; ct: Bytes };
+type DatosApertura = {
+  registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: EntregaSellada; ahora: number;
+};
+
+/** @internal El paso 6 tal cual, con la firma y el sellado segun `modo`: lo comparten `abrir` y respaldo.ts. */
+export async function abrirCon(p: DatosApertura, modo: ModoApertura): Promise<string> {
   let kAprob: Bytes | null = null;
   let K: Bytes | null = null;
   try {
-    return await abrirInterno(p, (k) => { kAprob = k; }, (k) => { K = k; });
+    return await abrirInterno(p, modo, (k) => { kAprob = k; }, (k) => { K = k; });
   } catch (e) {
     if (e instanceof ErrorProtocolo) throw e;
     const err = new ErrorAprobacion("registro");
@@ -184,7 +227,8 @@ export async function abrir(p: {
 }
 
 async function abrirInterno(
-  p: { registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: Entrega; ahora: number },
+  p: DatosApertura,
+  modo: ModoApertura,
   verK: (k: Bytes) => void,
   verKK: (k: Bytes) => void,
 ): Promise<string> {
@@ -193,8 +237,7 @@ async function abrirInterno(
   if (!igualesBytes(h, fragmento.huellaEmisor)) throw new ErrorAprobacion("huella");
   const A = construirA(registro, estado.publica);
   if (
-    entrega.version !== 1 || !igualesBytes(A, entrega.aprobado) ||
-    !verificar(registro.emisorPublica, concatenar(utf8(ETIQUETA_APROBACION), A), entrega.firma)
+    entrega.version !== 1 || !igualesBytes(A, entrega.aprobado) || !modo.firmaValida(A)
   ) {
     throw new ErrorAprobacion("firma");
   }
@@ -202,7 +245,7 @@ async function abrirInterno(
   if (entrega.enc.length !== 32 || entrega.ct.length !== 48) throw new ErrorAprobacion("otro-dispositivo");
   let kAprob: Bytes;
   try {
-    kAprob = await hpkeAbrir(estado.par, entrega.enc, concatenar(utf8(ETIQUETA_ENTREGA), idCrudo(registro.id)), A, entrega.ct);
+    kAprob = await hpkeAbrir(estado.par, entrega.enc, modo.info(), modo.aad(A), entrega.ct);
   } catch {
     throw new ErrorAprobacion("otro-dispositivo");
   }
