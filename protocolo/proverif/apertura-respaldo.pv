@@ -1,0 +1,244 @@
+(* Santo y Sena: modelo formal de la "apertura aprobada" con APROBADORES DE
+   RESPALDO (fase 3, opcion B).
+   Fuente de verdad: protocolo/ESPECIFICACION.md, "Aprobadores de respaldo
+   (fase 3)", sobre las secciones 4 a 8.
+
+   Es apertura-aprobada.pv mas lo nuevo: al crear la invitacion E firma una
+   delegacion D = (version, id, IK_E, IK_B, H(nonce || c), vence) y deja en S
+   la custodia (k_aprob en HPKE para la llave del respaldo, con D y su firma
+   como aad). El respaldo B abre la custodia, verifica la delegacion y aprueba
+   con el mismo flujo (compromiso, reto, revelacion, codigo por la voz),
+   firmando con SU llave sobre (A, D). R acepta la aprobacion de E como
+   siempre, o la de un respaldo si la delegacion verifica contra el IK_E de
+   la huella del enlace y nombra ese id, ese IK_B y ese registro.
+
+   Atacante: como en apertura-aprobada.pv (la red y S; tiene el enlace
+   completo de TODAS las invitaciones). Ademas:
+     - ve todas las custodias y delegaciones (estan en S);
+     - es un companero de equipo deshonesto: E crea tambien invitaciones de
+       OTRO contenido (m_otro, publico) y las delega en la llave que el
+       atacante diga, o sea que el atacante es respaldo legitimo de esas y
+       conoce su k_aprob. No debe poder usar eso contra las invitaciones que
+       llevan m_secreto, delegadas solo en el respaldo honesto B;
+     - le hace llegar al respaldo honesto B custodias de cualquier emisor que
+       el atacante nombre (B es respaldo de quien sea).
+   La voz es el mismo canal privado: R dicta el codigo a quien lo atienda (E
+   o un respaldo honesto). El codigo es el hash completo (canal perfecto); la
+   version de 4 digitos con fuerza bruta es apertura-respaldo-codigo-corto.pv.
+
+   Lo que NO modela: el tope de 5 intentos (que con respaldos pasa a contarlo
+   S entre aprobadores: ver la especificacion), "una sola aprobacion", los
+   vencimientos y el borrado de k_aprob. E y B atienden solicitudes sin
+   limite, lo que le da mas al atacante.
+
+   Consultas (todas deben dar true):
+     Q1  secreto: el atacante no obtiene m_secreto.
+     Q2  la via de siempre no cambia: R acepta por E  ==>  E aprobo ese pk_R.
+     Q3  R acepta por un respaldo  ==>  E delego esa invitacion en ESE IK_B.
+         (Un respaldo no delegado no produce una aprobacion que R acepte.)
+     Q4  R acepta por el respaldo honesto  ==>  ese respaldo aprobo ese pk_R
+         (y su version inyectiva).
+     Q5  R abre (por cualquier via)  ==>  un aprobador autorizado aprobo para
+         ese pk_R: E, o el respaldo honesto B delegado por IK_E; o bien E
+         delego esa invitacion en una llave que no es la de B (un respaldo
+         deshonesto: lo que el protocolo no cubre).
+     Q6  lo mismo que Q3 y Q4 a nivel de firma (antes de abrir HPKE).
+   Declaraciones comunes en comun.pvl (correr con -lib comun.pvl). *)
+
+(* ---------- Declaraciones nuevas (no estan en comun.pvl) ---------- *)
+
+(* etiquetas de dominio nuevas *)
+const et_delegacion: bitstring.        (* "SyS v1 delegacion" *)
+const et_custodia: bitstring.          (* "SyS v1 custodia" *)
+const et_resp_aprobacion: bitstring.   (* "SyS v1 respaldo-aprobacion" *)
+const et_resp_entrega: bitstring.      (* "SyS v1 respaldo-entrega" *)
+
+(* mensajes nuevos *)
+const t_custodia: bitstring.
+const t_aprob_respaldo: bitstring.
+
+(* contenido de las invitaciones que E delega en el companero deshonesto *)
+free m_otro: bitstring.
+
+(* el respaldo honesto B: su llave de firma (IK_B) y su llave HPKE *)
+free ssk_b: sskey [private].
+free skh_b: skey [private].
+
+event EmisorDelega(bitstring, spkey, spkey, bitstring).            (* id, IK_E, IK_B, H(nonce||c) *)
+event EmisorDelegaClase(bitstring, spkey, spkey, bitstring, bool).   (* lo mismo, mas: true si la llave la eligio el atacante *)
+event RespaldoAprueba(bitstring, spkey, spkey, pkey, bitstring).   (* id, IK_E, IK_B, pk_R, H(nonce||c) *)
+event ReceptorAceptaRespaldo(bitstring, spkey, spkey, pkey, bitstring).
+event ReceptorFirmaRespaldoValida(bitstring, spkey, spkey, pkey, bitstring).
+event ReceptorAbre(bitstring, spkey, pkey, bitstring).             (* por cualquiera de las dos vias *)
+
+(* ---------- Consultas ---------- *)
+
+(* Q1 *)
+query attacker(m_secreto).
+
+(* Q2 *)
+query i: bitstring, k: spkey, x: pkey, hc: bitstring;
+  event(ReceptorAceptaCompleto(i, k, x, hc)) ==> event(EmisorApruebaCompleto(i, k, x, hc)).
+
+(* Q3 *)
+query i: bitstring, k: spkey, kb: spkey, x: pkey, hc: bitstring;
+  event(ReceptorAceptaRespaldo(i, k, kb, x, hc)) ==> event(EmisorDelega(i, k, kb, hc)).
+
+(* Q4 y su inyectiva *)
+query i: bitstring, k: spkey, x: pkey, hc: bitstring;
+  event(ReceptorAceptaRespaldo(i, k, spk(ssk_b), x, hc)) ==> event(RespaldoAprueba(i, k, spk(ssk_b), x, hc)).
+query i: bitstring, k: spkey, x: pkey, hc: bitstring;
+  inj-event(ReceptorAceptaRespaldo(i, k, spk(ssk_b), x, hc)) ==> inj-event(RespaldoAprueba(i, k, spk(ssk_b), x, hc)).
+
+(* Q5 *)
+query i: bitstring, k: spkey, kb: spkey, x: pkey, hc: bitstring;
+  event(ReceptorAbre(i, k, x, hc)) ==>
+    event(EmisorApruebaCompleto(i, k, x, hc))
+    || (event(EmisorDelega(i, k, kb, hc)) && event(RespaldoAprueba(i, k, kb, x, hc)))
+    || event(EmisorDelegaClase(i, k, kb, hc, true)).
+
+(* Q6 *)
+query i: bitstring, k: spkey, kb: spkey, x: pkey, hc: bitstring;
+  event(ReceptorFirmaRespaldoValida(i, k, kb, x, hc)) ==> event(EmisorDelega(i, k, kb, hc)).
+query i: bitstring, k: spkey, x: pkey, hc: bitstring;
+  event(ReceptorFirmaRespaldoValida(i, k, spk(ssk_b), x, hc)) ==> event(RespaldoAprueba(i, k, spk(ssk_b), x, hc)).
+
+(* ---------- Emisor E ---------- *)
+
+(* Una invitacion con contenido m, delegada en el respaldo (ikb, pkb).
+   deshonesto = true cuando la llave la eligio el atacante. *)
+let Invitacion(ssk: sskey, m: bitstring, ikb: spkey, pkb: pkey, deshonesto: bool) =
+  let ik = spk(ssk) in
+  (* E no se delega en si mismo *)
+  if ikb <> ik then
+  (* seccion 4: creacion *)
+  new id: bitstring;
+  new k_enlace: key;
+  new k_aprob: key;
+  new nonce: bitstring;
+  new vence: bitstring;
+  let cab = cabecera(v1, id, ik) in
+  let kk = hkdf_secreto(k_enlace, k_aprob, id) in
+  let cif = aead_cifrar(kk, nonce, m, cab) in
+  let hc = h_cifrado(nonce, cif) in
+  (* registro a S (al atacante) *)
+  out(c, (t_registro, v1, id, cif, nonce, ik, vence));
+  (* delegacion y custodia, tambien a S *)
+  let d = (v1, id, ik, ikb, hc, vence) in
+  let fd = firmar(ssk, (et_delegacion, d)) in
+  event EmisorDelega(id, ik, ikb, hc);
+  event EmisorDelegaClase(id, ik, ikb, hc, deshonesto);
+  out(c, (t_custodia, v1, id, d, fd, hpke_sellar(pkb, (et_custodia, id), (d, fd), k_aprob)));
+  (* el enlace completo se filtra: el atacante lo tiene *)
+  out(c, (id, k_enlace, huella(ik)));
+  (
+    (* entrega autentica del mismo enlace al R honesto *)
+    (! out(enlace_r, (id, k_enlace, huella(ik))))
+  |
+    (* seccion 5: E sigue pudiendo aprobar el mismo, como siempre *)
+    ! (
+      in(c, (=t_solicitud, =v1, =id, compromiso: bitstring));
+      new nE: bitstring;
+      out(c, (t_reto, v1, id, nE));
+      in(c, (=t_revelacion, =v1, =id, pkR: pkey, nR: bitstring));
+      if compromiso = h_compromiso(pkR, nR) then
+      in(voz, codigo: bitstring);
+      if codigo = h_codigo(id, ik, pkR, nE, nR) then
+      let a = (cab, id, pkR, hc, vence) in
+      event EmisorAprueba(pkR);
+      event EmisorApruebaCompleto(id, ik, pkR, hc);
+      out(c, (t_aprobacion, v1, id,
+              firmar(ssk, (et_aprobacion, a)),
+              hpke_sellar(pkR, (et_entrega, id), a, k_aprob)))
+    )
+  ).
+
+(* ---------- Respaldo honesto B ---------- *)
+
+(* ik_e es el emisor que B espera (lo saca de la nomina, no de S) *)
+let Respaldo(ik_e: spkey) =
+  let ikb = spk(ssk_b) in
+  (* la custodia la sirve S (el atacante) *)
+  in(c, (=t_custodia, =v1, id: bitstring, d: bitstring, fd: bitstring, cu: bitstring));
+  (* la delegacion nombra ese id, a ese emisor y a B, y la firma IK_E *)
+  let (=v1, =id, =ik_e, =ikb, hc: bitstring, vence: bitstring) = d in
+  if verificar(ik_e, (et_delegacion, d), fd) then
+  let k_aprob = hpke_abrir(skh_b, (et_custodia, id), (d, fd), cu) in
+  (* el mismo flujo de E, con el reto de B *)
+  ! (
+    in(c, (=t_solicitud, =v1, =id, compromiso: bitstring));
+    new nB: bitstring;
+    out(c, (t_reto, v1, id, nB));
+    in(c, (=t_revelacion, =v1, =id, pkR: pkey, nR: bitstring));
+    if compromiso = h_compromiso(pkR, nR) then
+    in(voz, codigo: bitstring);
+    if codigo = h_codigo(id, ik_e, pkR, nB, nR) then
+    let a = (cabecera(v1, id, ik_e), id, pkR, hc, vence) in
+    event RespaldoAprueba(id, ik_e, ikb, pkR, hc);
+    out(c, (t_aprob_respaldo, v1, id, d, fd,
+            firmar(ssk_b, (et_resp_aprobacion, a, d)),
+            hpke_sellar(pkR, (et_resp_entrega, id), (a, d), k_aprob)))
+  ).
+
+(* ---------- Receptor R ---------- *)
+
+let Receptor =
+  in(enlace_r, (id: bitstring, k_enlace: key, hu: bitstring));
+  in(c, (=t_registro, =v1, =id, cif: bitstring, nonce: bitstring, ik: spkey, vence: bitstring));
+  if huella(ik) = hu then
+  new skR: skey;
+  new nR: bitstring;
+  let pkR = pk(skR) in
+  out(c, (t_solicitud, v1, id, h_compromiso(pkR, nR)));
+  in(c, (=t_reto, =v1, =id, nE: bitstring));
+  out(c, (t_revelacion, v1, id, pkR, nR));
+  let hc = h_cifrado(nonce, cif) in
+  let a = (cabecera(v1, id, ik), id, pkR, hc, vence) in
+  (* la voz no bloquea a R: dictar el codigo corre en paralelo *)
+  ( out(voz, h_codigo(id, ik, pkR, nE, nR)) | (
+    (* paso 6 de siempre: aprobo E *)
+    in(c, (=t_aprobacion, =v1, =id, fir: bitstring, ct: bitstring));
+    if verificar(ik, (et_aprobacion, a), fir) then
+    event ReceptorFirmaValida(pkR);
+    let k_aprob = hpke_abrir(skR, (et_entrega, id), a, ct) in
+    let kk = hkdf_secreto(k_enlace, k_aprob, id) in
+    let m = aead_abrir(kk, nonce, cif, cabecera(v1, id, ik)) in
+    event ReceptorAcepta(pkR);
+    event ReceptorAceptaCompleto(id, ik, pkR, hc);
+    event ReceptorAbre(id, ik, pkR, hc);
+    out(c, (t_acuse, v1, id))
+  ) | (
+    (* paso 6 con respaldo: aprobo un IK_B delegado por IK_E *)
+    in(c, (=t_aprob_respaldo, =v1, =id, d: bitstring, fd: bitstring, fir: bitstring, ct: bitstring));
+    let (=v1, =id, =ik, ikb: spkey, =hc, =vence) = d in
+    if verificar(ik, (et_delegacion, d), fd) then
+    if verificar(ikb, (et_resp_aprobacion, a, d), fir) then
+    event ReceptorFirmaRespaldoValida(id, ik, ikb, pkR, hc);
+    let k_aprob = hpke_abrir(skR, (et_resp_entrega, id), (a, d), ct) in
+    let kk = hkdf_secreto(k_enlace, k_aprob, id) in
+    let m = aead_abrir(kk, nonce, cif, cabecera(v1, id, ik)) in
+    event ReceptorAceptaRespaldo(id, ik, ikb, pkR, hc);
+    event ReceptorAbre(id, ik, pkR, hc);
+    out(c, (t_acuse, v1, id))
+  ) ).
+
+(* ---------- Sistema ---------- *)
+
+process
+  new ssk_e: sskey;
+  out(c, spk(ssk_e));
+  out(c, (spk(ssk_b), pk(skh_b)));
+  (
+    (* invitaciones con el secreto: delegadas solo en el respaldo honesto *)
+    (! Invitacion(ssk_e, m_secreto, spk(ssk_b), pk(skh_b), false))
+  |
+    (* invitaciones de otro contenido, delegadas en quien diga el atacante *)
+    (! in(c, (ikx: spkey, pkx: pkey)); Invitacion(ssk_e, m_otro, ikx, pkx, true))
+  |
+    (* B es respaldo de E y de cualquier otro emisor que nombre el atacante *)
+    (! Respaldo(spk(ssk_e)))
+  |
+    (! in(c, iky: spkey); Respaldo(iky))
+  |
+    (! Receptor)
+  )

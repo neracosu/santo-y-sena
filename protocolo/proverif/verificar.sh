@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Corre todos los modelos ProVerif (apertura aprobada, aprobacion local y la
-# puerta) y
+# Corre todos los modelos ProVerif (apertura aprobada, aprobacion local, la
+# puerta y los aprobadores de respaldo) y
 # compara cada linea RESULT con la esperada. Sale con 1 si algo difiere.
 # Uso: protocolo/proverif/verificar.sh   (PROVERIF=/ruta/proverif opcional)
 set -u
@@ -140,6 +140,41 @@ verificar alcance-puerta.pv "$(printf '%s\n' \
   'RESULT not event(MiembroMira(nom,ip_1,num)) is false.' \
   'RESULT not event(NavegadorEntra(ip_1)) is false.' \
   'RESULT not event(TelefonoEntra(ip_1)) is false.')"
+
+# ---------- Aprobadores de respaldo (ESPECIFICACION.md, "Aprobadores de respaldo (fase 3)") ----------
+
+r1='RESULT not attacker(m_secreto[]) is'
+r2='RESULT event(ReceptorAceptaCompleto(i,k,x,hc_5)) ==> event(EmisorApruebaCompleto(i,k,x,hc_5)) is'
+r3='RESULT event(ReceptorAceptaRespaldo(i,k,kb,x,hc_5)) ==> event(EmisorDelega(i,k,kb,hc_5)) is'
+r4='RESULT event(ReceptorAceptaRespaldo(i,k,spk(ssk_b[]),x,hc_5)) ==> event(RespaldoAprueba(i,k,spk(ssk_b[]),x,hc_5)) is'
+r4i='RESULT inj-event(ReceptorAceptaRespaldo(i,k,spk(ssk_b[]),x,hc_5)) ==> inj-event(RespaldoAprueba(i,k,spk(ssk_b[]),x,hc_5)) is'
+r5='RESULT event(ReceptorAbre(i,k,x,hc_5)) ==> event(EmisorApruebaCompleto(i,k,x,hc_5)) || (event(EmisorDelega(i,k,kb,hc_5)) && event(RespaldoAprueba(i,k,kb,x,hc_5))) || event(EmisorDelegaClase(i,k,kb,hc_5,true)) is'
+r6='RESULT event(ReceptorFirmaRespaldoValida(i,k,kb,x,hc_5)) ==> event(EmisorDelega(i,k,kb,hc_5)) is'
+r6b='RESULT event(ReceptorFirmaRespaldoValida(i,k,spk(ssk_b[]),x,hc_5)) ==> event(RespaldoAprueba(i,k,spk(ssk_b[]),x,hc_5)) is'
+
+# esperado_respaldo <Q1> <Q2> <Q3> <Q4> <Q4 inyectiva> <Q5> <Q6 delegacion> <Q6 respaldo>
+# (en ningun mutante cae la inyectiva, asi que no hay linea "(even ...)")
+esperado_respaldo() {
+  printf '%s %s.\n%s %s.\n%s %s.\n%s %s.\n%s %s.\n%s %s.\n%s %s.\n%s %s.\n' \
+    "$r1" "$1" "$r2" "$2" "$r3" "$3" "$r4" "$4" "$r4i" "$5" "$r5" "$6" "$r6" "$7" "$r6b" "$8"
+}
+
+verificar apertura-respaldo.pv                     "$(esperado_respaldo true true true true true true true true)"
+verificar apertura-respaldo-codigo-corto.pv        "$(esperado_respaldo true true true true true true true true)"
+# control: sin la llamada, el atacante con el enlace gana
+verificar mutantes/respaldo-sin-codigo.pv          "$(esperado_respaldo false true true true true true true true)"
+verificar mutantes/respaldo-sin-delegacion.pv      "$(esperado_respaldo true true false true true false false true)"
+verificar mutantes/respaldo-delegacion-general.pv  "$(esperado_respaldo true true false true true false false true)"
+# defensa en profundidad: no cae ninguna consulta (ver LEEME.md)
+verificar mutantes/respaldo-firma-sin-d.pv         "$(esperado_respaldo true true true true true true true true)"
+
+verificar alcance-respaldo.pv "$(printf '%s\n' \
+  'RESULT not event(EmisorDelega(i,k,kb,hc_3)) is false.' \
+  'RESULT not event(RespaldoAprueba(i,k,kb,x,hc_3)) is false.' \
+  'RESULT not event(ReceptorFirmaRespaldoValida(i,k,kb,x,hc_3)) is false.' \
+  'RESULT not event(ReceptorAceptaRespaldo(i,k,kb,x,hc_3)) is false.' \
+  'RESULT not event(ReceptorAceptaCompleto(i,k,x,hc_3)) is false.' \
+  'RESULT not event(ReceptorAbre(i,k,x,hc_3)) is false.')"
 
 if [ "$fallos" -ne 0 ]; then
   echo "Hay resultados distintos de los esperados."

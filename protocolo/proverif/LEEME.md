@@ -1,9 +1,11 @@
-# Modelo formal en ProVerif: «apertura aprobada» v1, «aprobación local» v1 y la puerta
+# Modelo formal en ProVerif: «apertura aprobada» v1, «aprobación local» v1, la puerta y los respaldos
 
 Modelos de los protocolos de `protocolo/ESPECIFICACION.md` (§4–§8, apertura aprobada; §11, aprobación local de la
-fase 1b; §13, la puerta, entrega 2) para el verificador [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/)
-2.05. La aprobación local y la puerta tienen su propia sección: [Aprobación local v1](#aprobación-local-v1-fase-1b) y
-[La puerta, entrega 2](#la-puerta-entrega-2-miembros).
+fase 1b; §13, la puerta, entrega 2; «Aprobadores de respaldo (fase 3)») para el verificador
+[ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) 2.05. La aprobación local, la puerta y los respaldos
+tienen su propia sección: [Aprobación local v1](#aprobación-local-v1-fase-1b),
+[La puerta, entrega 2](#la-puerta-entrega-2-miembros) y
+[Aprobadores de respaldo](#aprobadores-de-respaldo-fase-3).
 
 | Archivo | Qué es | Secreto | P2 |
 |---|---|---|---|
@@ -19,6 +21,7 @@ fase 1b; §13, la puerta, entrega 2) para el verificador [ProVerif](https://bbla
 | `alcance.pv` | Control de alcance: la corrida honesta llega al final. | | |
 | `aprobacion-local.pv` y `mutantes/local-*.pv`, `alcance-local.pv` | Aprobación local v1 (§11): ver su sección. | | |
 | `puerta-miembros.pv` y `mutantes/puerta-*.pv`, `alcance-puerta.pv` | La puerta, entrega 2 (§13): ver su sección. | | |
+| `apertura-respaldo.pv`, `apertura-respaldo-codigo-corto.pv`, `mutantes/respaldo-*.pv`, `alcance-respaldo.pv` | Aprobadores de respaldo (fase 3): ver su sección. | | |
 | `verificar.sh` | Corre todo y compara cada `RESULT` con lo esperado. | | |
 
 ## Cómo correrlo
@@ -28,7 +31,7 @@ protocolo/proverif/verificar.sh
 ```
 
 Imprime `OK` o `FALLA` por archivo (con el `diff` de las líneas `RESULT`) y sale con `1` si algo difiere.
-Todo junto tarda unos dos minutos y medio; casi todo ese tiempo es de los modelos de la puerta (ningún archivo pasa
+Todo junto tarda unos tres minutos; casi todo ese tiempo es de los modelos de la puerta (ningún archivo pasa
 de un minuto). Un archivo suelto:
 
 ```sh
@@ -409,6 +412,132 @@ RESULT not event(TelefonoEntra(ip_1)) is false.
 Este control no tiene a Eva: si la tuviera, el atacante podría llevar una computadora honesta al pase con la passkey
 de Eva. Sin ella, cada pase es de un miembro honesto, y `MiembroMira` se alcanza solo en modo `qr`. La corrida honesta
 completa existe en los dos modos.
+
+## Aprobadores de respaldo (fase 3)
+
+Modelo de la sección «Aprobadores de respaldo (fase 3)» de la especificación: la apertura aprobada cuando quien
+envía dejó que un compañero (el respaldo B) apruebe por él. Es `apertura-aprobada.pv` más la delegación, la
+custodia y la aprobación del respaldo; la vía de siempre (aprueba E) sigue en el modelo, sin cambios. Los modelos
+anteriores no se tocaron: lo nuevo (etiquetas, mensajes, eventos, las llaves de B) se declara en cada archivo.
+
+| Archivo | Qué es | Q1 | Q2 | Q3 | Q4 | Q5 | Q6 |
+|---|---|---|---|---|---|---|---|
+| `apertura-respaldo.pv` | El protocolo, con el código como canal perfecto. | `true` | `true` | `true` | `true` | `true` | `true` |
+| `apertura-respaldo-codigo-corto.pv` | Con código de 4 dígitos y fuerza bruta del atacante. | `true` | `true` | `true` | `true` | `true` | `true` |
+| `mutantes/respaldo-sin-codigo.pv` | Control: B aprueba **sin** la llamada de voz. | `false` | `true` | `true` | `true` | `true` | `true` |
+| `mutantes/respaldo-sin-delegacion.pv` | R no verifica la firma de `IK_E` sobre la delegación. | `true` | `true` | `false` | `true` | `false` | `false` la de la delegación |
+| `mutantes/respaldo-delegacion-general.pv` | La delegación no nombra la invitación: `D = (version, IK_E, IK_B)`. | `true` | `true` | `false` | `true` | `false` | `false` la de la delegación |
+| `mutantes/respaldo-firma-sin-d.pv` | La firma de B y el `aad` de su entrega no llevan `D`. | `true` | `true` | `true` | `true` | `true` | `true` |
+| `alcance-respaldo.pv` | Control de alcance: la corrida honesta llega al final por las dos vías. | | | | | | |
+
+Las consultas:
+
+- **Q1** `not attacker(m_secreto)`: el atacante que controla S y la red y tiene el enlace no obtiene el secreto
+  sin que apruebe un aprobador autorizado.
+- **Q2** `ReceptorAceptaCompleto(id, IK_E, pk_R, hc) ⇒ EmisorApruebaCompleto(id, IK_E, pk_R, hc)`: la vía de siempre
+  no cambia (la P2 de `apertura-aprobada.pv`, con todos los valores).
+- **Q3** `ReceptorAceptaRespaldo(id, IK_E, IK_B, pk_R, hc) ⇒ EmisorDelega(id, IK_E, IK_B, hc)`: R solo acepta la
+  aprobación de un `IK_B` en el que E delegó **esa** invitación. Un B no delegado no produce una aprobación que R
+  acepte.
+- **Q4** `ReceptorAceptaRespaldo(id, IK_E, IK_B honesto, pk_R, hc) ⇒ RespaldoAprueba(id, IK_E, IK_B, pk_R, hc)`, y su
+  versión inyectiva: si quien aprobó es el respaldo honesto, aprobó ese `pk_R` (tras recibir su código por la voz),
+  y cada aceptación sale de una aprobación distinta.
+- **Q5** `ReceptorAbre(id, IK_E, pk_R, hc) ⇒ EmisorApruebaCompleto(...) ∨ (EmisorDelega(id, IK_E, IK_B, hc) ∧
+  RespaldoAprueba(id, IK_E, IK_B, pk_R, hc)) ∨ EmisorDelegaClase(id, IK_E, IK_B, hc, true)`: R abre (por cualquier vía)
+  solo si un aprobador autorizado aprobó para ese `pk_R`. El tercer caso es el que el protocolo no cubre: E delegó
+  esa invitación en una llave que eligió el atacante (un respaldo deshonesto).
+- **Q6**, a nivel de firma (antes de abrir HPKE), en dos consultas: `ReceptorFirmaRespaldoValida(...) ⇒
+  EmisorDelega(...)` y, para el respaldo honesto, `⇒ RespaldoAprueba(...)`.
+
+Resultado de `apertura-respaldo.pv` (unos 3 segundos):
+
+```
+RESULT not attacker(m_secreto[]) is true.
+RESULT event(ReceptorAceptaCompleto(i,k,x,hc_5)) ==> event(EmisorApruebaCompleto(i,k,x,hc_5)) is true.
+RESULT event(ReceptorAceptaRespaldo(i,k,kb,x,hc_5)) ==> event(EmisorDelega(i,k,kb,hc_5)) is true.
+RESULT event(ReceptorAceptaRespaldo(i,k,spk(ssk_b[]),x,hc_5)) ==> event(RespaldoAprueba(i,k,spk(ssk_b[]),x,hc_5)) is true.
+RESULT inj-event(ReceptorAceptaRespaldo(i,k,spk(ssk_b[]),x,hc_5)) ==> inj-event(RespaldoAprueba(i,k,spk(ssk_b[]),x,hc_5)) is true.
+RESULT event(ReceptorAbre(i,k,x,hc_5)) ==> event(EmisorApruebaCompleto(i,k,x,hc_5)) || (event(EmisorDelega(i,k,kb,hc_5)) && event(RespaldoAprueba(i,k,kb,x,hc_5))) || event(EmisorDelegaClase(i,k,kb,hc_5,true)) is true.
+RESULT event(ReceptorFirmaRespaldoValida(i,k,kb,x,hc_5)) ==> event(EmisorDelega(i,k,kb,hc_5)) is true.
+RESULT event(ReceptorFirmaRespaldoValida(i,k,spk(ssk_b[]),x,hc_5)) ==> event(RespaldoAprueba(i,k,spk(ssk_b[]),x,hc_5)) is true.
+```
+
+`apertura-respaldo-codigo-corto.pv` da las mismas ocho líneas en unos 15 segundos; los demás archivos, menos de 5.
+
+### Qué modela
+
+- **Atacante**: el de `apertura-aprobada.pv` (la red y S; tiene el enlace completo de todas las invitaciones). Además:
+  - Ve todas las delegaciones y custodias: están en S.
+  - Es un **compañero de equipo deshonesto**. E crea, además de las invitaciones con `m_secreto` (delegadas solo
+    en el respaldo honesto B), invitaciones con otro contenido (`m_otro`, público) delegadas en la llave que el
+    atacante diga. El atacante es respaldo legítimo de esas y conoce su `k_aprob`; el modelo comprueba que eso no
+    le sirve contra las otras.
+  - Le hace llegar a B custodias de cualquier emisor que él nombre: B es respaldo de quien sea.
+- **E**: lo de siempre, y por cada invitación firma `D = (version, id, IK_E, IK_B, H(nonce || c), vence)` y manda la
+  custodia (`k_aprob` en HPKE para la llave de B, con `D` y su firma como `aad`). No se delega en sí mismo. Sigue
+  pudiendo aprobar él.
+- **B** (llaves `ssk_b`, `skh_b`, nombres libres privados para poder nombrarlas en las consultas): recibe la
+  custodia de S, exige que `D` nombre ese `id`, a él y al emisor que espera, verifica la firma de ese emisor, abre
+  `k_aprob` y atiende solicitudes sin límite con el mismo flujo de E: recibe `C`, recién entonces elige su reto,
+  verifica `C`, recibe el código por la voz, lo compara, firma `(A, D)` con su llave y sella `k_aprob` para `pk_R`
+  con `(A, D)` como `aad`.
+- **R**: una sesión acepta la aprobación de E (como siempre) o la de un respaldo: `D` debe nombrar su `id`, el
+  `IK_E` de la huella, el `H(nonce || c)` y el `vence` del registro que recibió; verifica la firma de `IK_E` sobre
+  `D` y la de `IK_B` sobre `(A, D)`, abre HPKE y descifra.
+- **La voz**: el mismo canal privado. R dicta el código a quien lo atienda, E o B; compartir el canal le da más
+  al atacante que una llamada con una persona concreta.
+
+### Qué abstrae
+
+- **El tope de intentos entre varios aprobadores no se modela, y además el protocolo no lo garantiza frente a un S
+  malicioso**: con respaldos lo cuenta S (la especificación lo declara como límite). Cada aprobador cumple su tope
+  de 5, pero un S malicioso consigue hasta `5 × (1 + número de respaldos)` intentos. En el modelo E y B atienden
+  sin límite. Tampoco se modelan «una sola aprobación», los vencimientos ni el borrado de `k_aprob`.
+- **El azar del código** (1 entre 10 000 por intento) sigue siendo un argumento en papel, como en la apertura
+  aprobada. `apertura-respaldo-codigo-corto.pv` sí comprueba el papel del compromiso `C` cuando el reto lo genera
+  un respaldo (`forjar_nR`, `forjar_nE`), con `set preciseActions = true.` por la misma razón que
+  `apertura-aprobada-codigo-corto.pv`.
+- **La nómina** no se modela: que E tome `IK_B` y la llave HPKE de B de una nómina verificada, y que B tome de ella
+  el `IK_E` que espera, son supuestos. Si E toma del atacante la llave de un «respaldo», cae en el caso del
+  respaldo deshonesto.
+- **B no compara el registro**: toma `H(nonce || c)` y `vence` de `D` (en la especificación exige además que el
+  registro que le sirve S coincida, que es lo mismo).
+- **Respaldo deshonesto**, dispositivos tomados y llamada comprometida: fuera, como en §9. Lo demás (primitivas
+  ideales, codificación) como en la apertura aprobada.
+
+### Mutantes: qué consulta cae
+
+| Mutante | Cae | Por qué |
+|---|---|---|
+| `respaldo-sin-codigo` | Q1 (`false`). | El atacante tiene el enlace: pide su propia aprobación con un `pk_R` suyo y B, que no espera el código, le sella `k_aprob`. La llamada es lo que ata la aprobación al R que está en ella, con E o con un respaldo. |
+| `respaldo-sin-delegacion` | Q3, Q5 y la de la delegación de Q6. | El atacante tiene el enlace (`id`, `k_enlace`) y es S: le sirve a R un registro propio (otro cifrado, hecho con un `k_aprob` suyo, y el `IK_E` verdadero para que pase la huella), arma una «delegación» para una llave suya sin la firma de `IK_E`, firma la aprobación con esa llave y le sella su `k_aprob`. R abre un contenido que E nunca envió, «aprobado» por alguien en quien E no delegó. El secreto sigue `true`: el `k_aprob` de las invitaciones con `m_secreto` solo lo tienen E y B. |
+| `respaldo-delegacion-general` | Q3, Q5 y la de la delegación de Q6. | Lo mismo, con una delegación verdadera: el compañero deshonesto es respaldo de **una** invitación, y como esa delegación no nombra la invitación ni su cifrado, la usa en **otra** de E cuyo enlace tiene, sirviéndole a R un registro propio. Por eso `D` lleva `id`, el hash del registro y `vence`. |
+| `respaldo-firma-sin-d` | Ninguna. | `A` ya lleva `id`, `IK_E`, `pk_R`, el hash y `vence`, y R verifica la delegación aparte. Meter `D` en lo que firma B y en el `aad` es defensa en profundidad (ata la aprobación a la delegación exacta), como el `id` en el `info`. |
+
+En los tres primeros, Q2 y Q4 siguen `true`: la vía de E no depende de nada de esto, y lo que firma el respaldo
+honesto no lo puede fabricar nadie más.
+
+### Control de alcance
+
+`alcance-respaldo.pv` es el modelo sin el compañero deshonesto (solo invitaciones con el secreto, delegadas en B) y
+con consultas de alcanzabilidad. Cada una da «A trace has been found»:
+
+```
+RESULT not event(EmisorDelega(i,k,kb,hc_3)) is false.
+RESULT not event(RespaldoAprueba(i,k,kb,x,hc_3)) is false.
+RESULT not event(ReceptorFirmaRespaldoValida(i,k,kb,x,hc_3)) is false.
+RESULT not event(ReceptorAceptaRespaldo(i,k,kb,x,hc_3)) is false.
+RESULT not event(ReceptorAceptaCompleto(i,k,x,hc_3)) is false.
+RESULT not event(ReceptorAbre(i,k,x,hc_3)) is false.
+```
+
+R llega a abrir cuando aprueba B y cuando aprueba E: las correspondencias no son ciertas en el vacío.
+
+### Una nota del modelado
+
+La primera versión de Q5 dio `false`. No era el protocolo: el evento que marca «E delegó en una llave del
+atacante» estaba en una rama en paralelo con el resto de E, y ProVerif encontró la traza en la que esa rama no
+había corrido todavía. Se cambió por un evento en secuencia con un argumento (`EmisorDelegaClase(..., true)`).
 
 ## Instalación (sin root)
 
