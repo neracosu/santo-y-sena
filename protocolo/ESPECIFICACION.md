@@ -1220,3 +1220,131 @@ Los dos mutantes del alta no llevan (b) ni (c): caen como consecuencia de (a), p
 `protocolo/proverif/alcance-puerta.pv` comprueba, sin Eva, que la corrida honesta llega al alta, a la aprobación
 tocando el número y al pase de la computadora y del teléfono. Todos se corren con `protocolo/proverif/verificar.sh`, y el detalle de cada uno está en
 `protocolo/proverif/LEEME.md`.
+
+## 14. Enlaces: el servicio (fase 2)
+
+Esta sección fija el **transporte** de la apertura aprobada entre E, S y R. La criptografía, los mensajes y las
+reglas de E son los de §1 a §10 y no cambian; aquí S sigue siendo el atacante del modelo (§2): nada de lo que
+hace S en esta sección es una defensa de la que dependan P1, P2 o P3.
+
+### 14.1 Convenciones
+
+- S responde en el mismo origen que sirve la página de R. Todo cuerpo es JSON UTF-8 con `"version": 1`; los bytes
+  van en base64url sin relleno, canónico, con los largos de §3.1. Los mensajes `registro`, `solicitud`, `reto`,
+  `revelacion`, `aprobacion`, `acuse` y `rechazo` son los de §6 y se leen de forma estricta; el `id` del cuerpo
+  DEBE ser el de la ruta.
+- Un error es `{ "error": "<texto>", "codigo": "<clave>" }`:
+
+  | `codigo` | Estado | Cuándo |
+  |---|---|---|
+  | `vencida` | 404 | la invitación venció, no existe, ya no tiene `c`, o el testigo no sirve |
+  | `ocupada` | 409 | ya hay una solicitud abierta («posiblemente filtrada») |
+  | `orden` | 409 | mensaje fuera de orden (§6): se descarta sin cambiar nada |
+  | `existe` | 409 | `registro` de un `id` que ya está |
+  | `invalido` | 400 | cuerpo o parámetro mal formado |
+  | `firma` | 401 | falta la firma de E o no vale |
+  | `limite` | 429 | un tope de S (14.6) |
+  | `grande` | 413 | cuerpo demasiado grande |
+
+- Un `id` que no existe (o que no tiene la forma de un `id`) recibe **la misma respuesta, byte a byte,** que uno
+  vencido (§7), también en las rutas de E: en ellas `vencida` se decide antes de mirar la firma.
+
+### 14.2 Autenticación de E y testigo de R
+
+- **E** no tiene cuenta: su identidad ante S es `IK_E`. Firma cada petición con el esquema `x-santo-firma` de
+  §11.8, con Ed25519: `Sign(IK_E, "SyS v1 relevo" || método || ruta || uint64_be(ms) || SHA-256(cuerpo))`, donde
+  `ruta` no incluye la consulta. S acepta una hora a ±120 s de la suya y cada firma una sola vez dentro de esa
+  ventana. La firma del `registro` se verifica con el `ik_e` del cuerpo; las de las demás rutas, con el `ik_e`
+  guardado de esa invitación o con el de la ruta.
+- **R** no se autentica. Al aceptar su `solicitud`, S le da un **testigo** de 16 bytes al azar (22 caracteres) que
+  va en la ruta de sus peticiones siguientes. El testigo solo identifica esa solicitud ante S; no entra en
+  ningún cálculo de §5. Cuando la solicitud se cierra (rechazo, descarte de E o caducidad) el testigo deja de
+  servir: solo puede consultar su estado, que ya es `paso: 9`.
+
+### 14.3 Rutas de E (todas firmadas)
+
+| Método y ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `POST /api/enlaces` | `registro` | `201 {}` |
+| `GET /api/enlaces/emisor/<ik_e>?v=<n>&espera=<s>` | — | `200 {version, v, invitaciones}` |
+| `POST /api/enlaces/<id>/reto` | `reto` | `204` |
+| `POST /api/enlaces/<id>/aprobacion` | `aprobacion` | `204` |
+| `POST /api/enlaces/<id>/rechazo` | `rechazo` | `200 {version, id, fallos}` |
+| `POST /api/enlaces/<id>/liberar` | `{version, id}` | `204` |
+| `DELETE /api/enlaces/<id>` | — | `204`; S borra todo lo de esa invitación |
+| `PUT /api/enlaces/emisor/<ik_e>/push` | `{version, suscripcion}` | `204` |
+
+**Estado, no cola.** S no le entrega a E mensajes sueltos que puedan perderse: E pide el estado de todas sus
+invitaciones y actúa sobre él. Cada elemento de `invitaciones` es
+
+```
+{ id, creada, vence, estado, fallos,
+  solicitud?: { compromiso, desde, navegador, pk_r?, n_r? } }
+```
+
+con `estado` uno de `abierta`, `pendiente`, `posiblemente-filtrada`, `aprobada` (falta el acuse), `usada` (acuse
+recibido; `c` borrado) o `destruida` (5 fallos; `c` borrado). `solicitud` aparece mientras hay una abierta o
+aprobada; `pk_r` y `n_r`, desde la revelación. `desde` son segundos Unix del reloj de S. `navegador` es un texto
+corto que S saca del `User-Agent` de R («Chrome en Android»): lo dice S y E NO DEBE tratarlo como un hecho. Las
+invitaciones vencidas no aparecen.
+
+`v` es un contador por `IK_E` que S cambia con cada cambio de cualquiera de sus invitaciones; para un `IK_E` sin
+invitaciones vale `0`. Con `v` igual al actual y `espera` (0 a 25 s), S retiene la respuesta hasta que `v` cambie
+o pase el plazo, y responde siempre el estado completo. E DEBE tomar los valores de §7 (`C`, `n_E`, contador de
+fallos, una sola solicitud activa) de su propio estado; lo que dice S solo le indica que hay algo que atender.
+
+Repetir una petición no rompe nada: el mismo `reto` o la misma `aprobacion` otra vez dan `204`; uno distinto, o un
+`rechazo` sin solicitud abierta, dan `orden` y no cuentan. `liberar` descarta la solicitud abierta y el aviso de
+«posiblemente filtrada» sin contar fallo. Con ese aviso puesto la solicitud abierta puede seguir hasta la
+aprobación: quien la detiene es E (§7), no S.
+
+`suscripcion` es una suscripción Web Push o `null` (quitarla). Si la hay, S envía un aviso con la carga fija
+`{"t":"enlace"}` cada vez que acepta una solicitud nueva, y nada más. S la guarda solo mientras ese `IK_E` tenga
+invitaciones.
+
+### 14.4 Rutas de R (sin firma)
+
+| Método y ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `GET /api/enlaces/<id>` | — | `200 {version, id, c, nonce, ik_e, vence}`, mientras S tenga `c` |
+| `POST /api/enlaces/<id>/solicitud` | `solicitud` | `201 {version, id, solicitud}` (`solicitud` es el testigo) |
+| `GET /api/enlaces/<id>/solicitud/<testigo>?paso=<n>&espera=<s>` | — | `200 {version, id, paso, …}` |
+| `POST /api/enlaces/<id>/solicitud/<testigo>/revelacion` | `revelacion` | `204`; antes del reto, `orden` |
+| `POST /api/enlaces/<id>/solicitud/<testigo>/acuse` | `acuse` | `204`; antes de la aprobación, `orden` |
+
+El registro que recibe R no trae `creada` (§5, paso 6). El estado de la solicitud es: `paso: 0`, esperando el
+reto; `paso: 1` con `n_e` (el `reto` de §6); `paso: 2`, revelada; `paso: 3` con `aprobado, firma, enc, ct` (la
+`aprobacion` de §6); `paso: 9` con `motivo`, cerrada. `motivo` es el del `rechazo` de E (`codigo` o
+`rechazado-por-emisor`) o `cerrada` si E la descartó, caducó o ya se acusó. Con `paso` y `espera` (0 a 25 s), S
+retiene la respuesta hasta que el paso supere al pedido. R trata todo lo que llega de S como no confiable:
+verifica la huella, el `reto` y la `aprobacion` como manda §5.
+
+Con el `acuse`, S borra `c`, `nonce` y la entrega (`enc`, `ct`); repetirlo con el mismo testigo da `204`.
+
+### 14.5 La página
+
+`GET /i/<id>`, con `id` de 22 caracteres base64url (cualquier otra cosa: 404), devuelve siempre la misma página
+estática, exista o no la invitación, con la política de contenido de la aplicación, `Referrer-Policy:
+no-referrer` y `Cache-Control: no-store`. El fragmento del enlace (§4, paso 7) no llega a S, y la página NO DEBE
+enviarlo a ningún sitio.
+
+### 14.6 Reglas y topes de S
+
+Las de §7 («Defensa adicional en S»), más:
+
+- `registro`: además de §7, S rechaza `vence` ya pasado, `vence <= creada` y `creada` más de 5 minutos adelante
+  de su reloj.
+- Una solicitud abierta que no fue aprobada ni marcada «posiblemente filtrada» caduca a las 24 h sin contar
+  fallo; la siguiente la reemplaza.
+- Con una aprobación entregada no se aceptan más solicitudes; `c` sigue disponible hasta el acuse o hasta `vence`.
+- Topes por omisión (defensa contra abuso, no seguridad): 20 registros por hora y 10 solicitudes por minuto por
+  IP (una IPv6 cuenta por su /64); 50 invitaciones con `c` por `IK_E`; 20 000 invitaciones y 32 MiB de cifrados
+  en total. Lo vencido se borra del disco cada minuto.
+
+### 14.7 Lo que S ve
+
+Lo que declara §7, y nada más: `c`, `nonce`, `IK_E`, `creada`, `vence`, el número de fallos, y de cada solicitud
+`C`, `n_E`, `pk_R`, `n_R`, la aprobación (`A`, `firma`, `enc`, `ct`), su hora y el navegador que dijo R; las IP
+solo en memoria, para los topes. Con eso S no obtiene `m`, `k_enlace` ni `k_aprob`. Lo que este transporte no
+cubre, además de §9: la página de R la sirve S, así que un S malicioso puede servir otra que robe el fragmento o
+el secreto.
