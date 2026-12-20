@@ -385,9 +385,14 @@ export class Enlaces {
     return i.solicitud;
   }
 
-  /** Paso 2 de E. Repetir el mismo n_E no cambia nada; otro distinto es `orden`. */
-  reto(id: string, nE: string): void {
+  /**
+   * Paso 2 de E. `compromiso` es el C de la solicitud que E vio: si la abierta ahora es otra, `orden` y no se
+   * guarda nada (el n_E de una solicitud no se le entrega a otra). Repetir el mismo n_E no cambia nada; otro
+   * distinto es `orden`.
+   */
+  reto(id: string, nE: string, compromiso: string): void {
     const s = this.abiertaDe(this.viva(id));
+    if (s.compromiso !== compromiso) throw new ErrorEnlaces('orden');
     if (s.nE !== undefined) {
       if (s.nE === nE) return;
       throw new ErrorEnlaces('orden');

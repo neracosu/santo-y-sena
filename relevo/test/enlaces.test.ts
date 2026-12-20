@@ -122,7 +122,11 @@ async function paso(s: S, id: string, testigo: string, query = ''): Promise<{ st
 }
 
 const nE = () => new Uint8Array(32).fill(5);
-const reto = (s: S, e: Emisor, id: string, n: Uint8Array = nE()) => E(s, e, 'POST', `/api/enlaces/${id}/reto`, codificarReto(id, n));
+/** El reto nombra la solicitud que contesta: sin `compromiso`, toma el que E ve en el estado (o uno de relleno). */
+async function reto(s: S, e: Emisor, id: string, n: Uint8Array = nE(), compromiso?: string): Promise<Response> {
+  const c = compromiso ?? (await estado(s, e)).invitaciones.find((i) => i.id === id)?.solicitud?.compromiso ?? b64u(new Uint8Array(32));
+  return E(s, e, 'POST', `/api/enlaces/${id}/reto`, { ...codificarReto(id, n), compromiso: c });
+}
 const rechazo = (s: S, e: Emisor, id: string, m: 'codigo' | 'rechazado-por-emisor' = 'codigo') =>
   E(s, e, 'POST', `/api/enlaces/${id}/rechazo`, codificarRechazo(id, m));
 const ENTREGA = { version: 1 as const, aprobado: new Uint8Array(137).fill(1), firma: new Uint8Array(64).fill(2), enc: new Uint8Array(32).fill(3), ct: new Uint8Array(48).fill(4) };
@@ -372,6 +376,29 @@ describe('enlaces: orden de los pasos', () => {
     const p = await paso(s, id, testigo);
     expect(p.j).toEqual({ ...codificarAprobacion(id, ENTREGA), paso: 3 });
     expect((await estado(s, a.e)).invitaciones[0]).toMatchObject({ estado: 'aprobada', fallos: 0 });
+  });
+
+  it('el reto nombra la solicitud que contesta: con otro compromiso da orden y no guarda n_e', async () => {
+    const s = await levantar();
+    const a = await registrar(s);
+    const uno = await solicitar(s, a.id);
+    const cuerpo = (c?: unknown) => ({ ...codificarReto(a.id, nE()), ...(c === undefined ? {} : { compromiso: c }) });
+    const mandar = (c?: unknown) => E(s, a.e, 'POST', `/api/enlaces/${a.id}/reto`, cuerpo(c));
+    // sin el campo, o mal formado: invalido
+    expect(await codigoDe(await mandar())).toBe('400 invalido');
+    expect(await codigoDe(await mandar('AA'))).toBe('400 invalido');
+    expect(await codigoDe(await mandar(7))).toBe('400 invalido');
+    // E vio la solicitud `uno`, pero S ya tiene otra: el reto de la vieja no entra
+    expect((await E(s, a.e, 'POST', `/api/enlaces/${a.id}/liberar`, { version: 1, id: a.id })).status).toBe(204);
+    const dos = await solicitar(s, a.id);
+    expect(await codigoDe(await mandar(b64u(uno.ap.compromiso)))).toBe('409 orden');
+    expect((await paso(s, a.id, dos.testigo)).j).toEqual({ version: 1, id: a.id, paso: 0 });
+    expect(readFileSync(s.archivo, 'utf8')).not.toContain(b64u(nE()));
+    // con el compromiso de la solicitud abierta, entra
+    expect((await mandar(b64u(dos.ap.compromiso))).status).toBe(204);
+    expect((await paso(s, a.id, dos.testigo)).j).toEqual({ version: 1, id: a.id, paso: 1, n_e: b64u(nE()) });
+    // repetirlo igual no rompe nada
+    expect((await mandar(b64u(dos.ap.compromiso))).status).toBe(204);
   });
 
   it('el id del cuerpo debe ser el de la ruta, y el testigo el de la solicitud', async () => {

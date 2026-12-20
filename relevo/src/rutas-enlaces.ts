@@ -226,7 +226,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     responder(res, 201, {});
   };
 
-  const ikValido = (ik: string): boolean => {
+  const esB64De32 = (ik: string): boolean => {
     try {
       return ik.length === 43 && deB64u(ik).length === 32;
     } catch {
@@ -276,7 +276,10 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     }
     if (accion === 'reto') {
       const m = mensaje(cuerpo, leerReto, id);
-      almacen.reto(id, b64u(m.nE));
+      // el reto nombra la solicitud que contesta (14.3): el C que E vio en el estado
+      const c = objetoJson(cuerpo).compromiso;
+      if (typeof c !== 'string' || !esB64De32(c)) return fallo(res, 'invalido');
+      almacen.reto(id, b64u(m.nE), c);
       return responder(res, 204);
     }
     if (accion === 'aprobacion') {
@@ -328,7 +331,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     if (em) {
       const ikE = em[1]!;
       if (em[2] === undefined ? metodo !== 'GET' : metodo !== 'PUT') return noPermitido();
-      if (!ikValido(ikE)) return fallo(res, 'invalido');
+      if (!esB64De32(ikE)) return fallo(res, 'invalido');
       return em[2] === undefined ? estadoEmisor(req, res, ruta, query, ikE) : fijarPush(req, res, ruta, ikE);
     }
 

@@ -259,7 +259,9 @@ Si S miente o no cumple estas reglas, la seguridad no cambia: P1 y P2 dependen s
 ### Lo que el servidor ve (se declara)
 
 IP y navegador de E y de R, las horas de cada paso, el número de intentos y fallos, y quién fue aprobado
-(la identidad `IK_E` y el `pk_R` aprobado). No ve `m`, ni `k_enlace`, ni `k_aprob`, ni el código.
+(la identidad `IK_E` y el `pk_R` aprobado). No ve `m`, ni `k_enlace`, ni `k_aprob`. El código sí puede
+calcularlo, porque sale de valores que S ve (`id`, `IK_E`, `pk_R`, `n_E`, `n_R`): la seguridad no depende de que
+el código sea secreto, sino de que E lo reciba por la llamada (§8).
 Ver DISENO §9.
 
 ## 8. Propiedades buscadas
@@ -1267,7 +1269,7 @@ hace S en esta sección es una defensa de la que dependan P1, P2 o P3.
 |---|---|---|
 | `POST /api/enlaces` | `registro` | `201 {}` |
 | `GET /api/enlaces/emisor/<ik_e>?v=<n>&espera=<s>` | — | `200 {version, v, invitaciones}` |
-| `POST /api/enlaces/<id>/reto` | `reto` | `204` |
+| `POST /api/enlaces/<id>/reto` | `reto` más `compromiso` | `204` |
 | `POST /api/enlaces/<id>/aprobacion` | `aprobacion` | `204` |
 | `POST /api/enlaces/<id>/rechazo` | `rechazo` | `200 {version, id, fallos}` |
 | `POST /api/enlaces/<id>/liberar` | `{version, id}` | `204` |
@@ -1292,6 +1294,10 @@ invitaciones vencidas no aparecen.
 invitaciones vale `0`. Con `v` igual al actual y `espera` (0 a 25 s), S retiene la respuesta hasta que `v` cambie
 o pase el plazo, y responde siempre el estado completo. E DEBE tomar los valores de §7 (`C`, `n_E`, contador de
 fallos, una sola solicitud activa) de su propio estado; lo que dice S solo le indica que hay algo que atender.
+
+El `reto` nombra la solicitud que contesta: además de los campos de §6, su cuerpo lleva `compromiso`, el `C` de
+la solicitud que E vio en el estado. Si falta o está mal formado, `invalido`; si la solicitud abierta en S es
+otra (otro `C`), `orden`, y S no guarda ese `n_e`: el reto de una solicitud nunca se le entrega a otra.
 
 Repetir una petición no rompe nada: el mismo `reto` o la misma `aprobacion` otra vez dan `204`; uno distinto, o un
 `rechazo` sin solicitud abierta, dan `orden` y no cuentan. `liberar` descarta la solicitud abierta y el aviso de
