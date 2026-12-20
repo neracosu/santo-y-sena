@@ -26,7 +26,7 @@ describe("entrada equipos", () => {
 
   it("las etiquetas nuevas son distintas entre si y ninguna es prefijo de otra, ni de las de v1", () => {
     const nuevas = Object.entries(equipos).filter(([k]) => k.startsWith("ETIQUETA_")).map(([, v]) => v as string);
-    expect(nuevas.length).toBe(11);
+    expect(nuevas.length).toBe(12);
     const v1 = [
       "SyS v1 secreto", "SyS v1 compromiso", "SyS v1 codigo", "SyS v1 aprobacion", "SyS v1 entrega", "SyS v1 aprobar-local",
       "SyS v1 desbloqueo", "SyS v1 emparejar", "SyS v1 prf", "SyS v1 ktel", "SyS v1 ranura", "SyS v1 relevo", "SyS v1 entrar",
