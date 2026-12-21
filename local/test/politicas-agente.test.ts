@@ -555,22 +555,131 @@ describe('tope de usos por hora', () => {
     expect(corridos).toBe(3);
   });
 
-  it('tope: dos usos a la vez con el tope alcanzado dejan una sola solicitud viva', async () => {
-    const t = await emparejar();
-    await tope(3);
-    await permitir();
-    for (let i = 0; i < 3; i++) await corre();
+  // dos usos a la vez con el tope alcanzado: el segundo se une a la solicitud del primero. Si no se uniera, el freno
+  // de 20 s por alias le responderia al instante con motivo 'freno' (y no 'rechazada' ni una corrida)
+  const dosALaVez = async () => {
     const a = await conexion(usarPedido);
     const b = await conexion(usarPedido);
     await hasta(() => a.mensajes.length > 0 && b.mensajes.length > 0);
     expect(pendientes()).toBe(1);
+    return { a, b };
+  };
+
+  it('tope: dos usos a la vez con el tope alcanzado se unen en una solicitud; rechazada, los dos lo saben', async () => {
+    const t = await emparejar();
+    await tope(3);
+    await permitir();
+    for (let i = 0; i < 3; i++) await corre();
+    const { a, b } = await dosALaVez();
     const p = await solicitudNueva(t.tel);
     expect(p.solicitud.tipo).toBe('tope');
     expect(await t.tel.rechazar(p.id)).toBe('ok');
-    expect(final(await a.fin)).toMatchObject({ ok: false });
-    expect(final(await b.fin)).toMatchObject({ ok: false });
+    expect(final(await a.fin)).toMatchObject({ ok: false, motivo: 'rechazada' });
+    expect(final(await b.fin)).toMatchObject({ ok: false, motivo: 'rechazada' });
     await sinSolicitud(t.tel);
     expect(corridos).toBe(3);
+  });
+
+  it('tope: dos usos a la vez con el tope alcanzado se unen en una solicitud; aprobada, corren los dos', async () => {
+    const t = await emparejar();
+    await tope(3);
+    await permitir();
+    for (let i = 0; i < 3; i++) await corre();
+    const { a, b } = await dosALaVez();
+    const p = await solicitudNueva(t.tel);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await a.fin)).toEqual({ t: 'codigo', n: 0 });
+    expect(final(await b.fin)).toEqual({ t: 'codigo', n: 0 });
+    expect(corridos).toBe(5);
+    expect(cuenta()).toBe(2);
+    await sinSolicitud(t.tel);
+  });
+
+  it('tope: si esperaban mas usos que la tanda nueva, los que sobran fallan diciendo que se volvio a llegar', async () => {
+    const t = await emparejar();
+    await tope(1);
+    await permitir();
+    await corre();
+    const { a, b } = await dosALaVez();
+    const p = await solicitudNueva(t.tel);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const fins = [final(await a.fin), final(await b.fin)];
+    expect(fins).toContainEqual({ t: 'codigo', n: 0 });
+    const fallo = fins.find((x) => x.t === 'respuesta')!;
+    expect(fallo).toMatchObject({ ok: false });
+    expect(fallo.mensaje).toContain('volvió a llegar a su tope de 1 uso por hora');
+    expect(corridos).toBe(2);
+    expect(filas().filter((f) => f.uso === 'http').map((f) => f.resultado).sort()).toEqual(['ok', 'ok', 'tope']);
+  });
+
+  it('tope: un bloqueo con la solicitud pendiente no deja nada: aprobarla despues no reinicia ni corre, tampoco al abrir', async () => {
+    const t = await emparejar();
+    await tope(3);
+    await permitir();
+    for (let i = 0; i < 3; i++) await corre();
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('tope');
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect(final(await d.fin)).toMatchObject({ ok: false, motivo: 'cancelada' });
+    await t.tel.aprobar(p.id).catch(() => undefined);
+    await dormir(300);
+    expect(cuenta()).toBe(3);
+    expect(corridos).toBe(3);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    await permitir();
+    expect(cuenta()).toBe(3);
+    ahora += ENTRE_ALIAS_MS;
+    const d2 = await conexion(usarPedido);
+    const p2 = await solicitudNueva(t.tel);
+    expect(p2.solicitud.tipo).toBe('tope');
+    expect(await t.tel.rechazar(p2.id)).toBe('ok');
+    expect(final(await d2.fin)).toMatchObject({ ok: false });
+    expect(corridos).toBe(3);
+  });
+
+  it('tope: si el permiso vence mientras se espera, aprobar no da otra tanda', async () => {
+    const t = await emparejar();
+    await tope(3);
+    await permitir(1);
+    for (let i = 0; i < 3; i++) await corre();
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('tope');
+    ahora += 61_000; // vence el permiso de 1 minuto; la solicitud (5 min) sigue viva
+    await t.tel.aprobar(p.id);
+    const m = final(await d.fin);
+    expect(m).toMatchObject({ ok: false, motivo: 'fallo' });
+    expect(m.mensaje).toContain('venció antes de la aprobación');
+    expect(cuenta()).toBe(3);
+    expect(corridos).toBe(3);
+    expect(await permisos()).toEqual([]);
+  });
+
+  it('tope: abrir la boveda en el telefono para un uso con el tope alcanzado da tambien la tanda nueva', async () => {
+    const t = await emparejar();
+    await tope(3);
+    await permitir();
+    for (let i = 0; i < 3; i++) await corre();
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toEqual({ t: 'codigo', n: 0 });
+    expect(corridos).toBe(4);
+    expect(cuenta()).toBe(1);
+    await sinSolicitud(t.tel);
+  });
+
+  it('tope: si el telefono desaparece entre el chequeo y el pedido, el texto es el de sin telefono', () => {
+    const m = (agente as unknown as { mensajeTopeNoDado(r: { ok: false; motivo: string }, a: string, t: number): string }).mensajeTopeNoDado(
+      { ok: false, motivo: 'sin-telefono' },
+      'api',
+      3,
+    );
+    expect(m).toContain('3 usos por hora');
+    expect(m).toContain('santo politica api --tope N');
   });
 
   it('tope: sin permiso y con el tope alcanzado se pide solo el permiso; aprobado corre y la cuenta queda en 1', async () => {

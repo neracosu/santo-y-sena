@@ -2358,6 +2358,13 @@ export class Agente {
     return this.usos.usos(mem.alias) >= t ? t : null;
   }
 
+  // El texto cuando el telefono no dio otra tanda. Si el telefono desaparecio entre el chequeo y el pedido, el mismo
+  // texto que sin telefono (dice el tope y como subirlo).
+  private mensajeTopeNoDado(r: Extract<ResultadoPedir, { ok: false }>, alias: string, tope: number): string {
+    if (r.motivo === 'sin-telefono') return mensajeTopeSinTelefono(alias, tope);
+    return this.mensajeTelefono(r, mensajeTopeRechazado(alias), respaldoTope(alias), alias);
+  }
+
   // Un permiso aprobado en el telefono para una credencial que ya llego a su tope empieza tambien una tanda nueva:
   // el uso que lo pidio no pregunta dos veces. Si el tope no se alcanzo, la cuenta sigue como iba.
   private tandaConPermiso(alias: string): void {
@@ -2437,8 +2444,8 @@ export class Agente {
         const c2 = this.chequearUso(p, true);
         let m: string;
         if (!r.ok) {
-          m = porTope
-            ? this.mensajeTelefono(r, mensajeTopeRechazado(p.alias), respaldoTope(p.alias), p.alias)
+          m = c.pedir === 'tope'
+            ? this.mensajeTopeNoDado(r, p.alias, c.tope)
             : this.mensajeTelefono(r, mensajeRechazada(p.alias), respaldoUso(p.alias, bloqueada), p.alias);
         } else if ('listo' in c2) {
           this.correrUso(s, p, c2.listo, c2.vence, cola);

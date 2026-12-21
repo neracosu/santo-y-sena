@@ -435,6 +435,27 @@ describe('generar con la aprobacion del telefono', () => {
     expect(registro().filter((f) => f.resultado === 'aprobada')).toMatchObject([{ uso: 'generar', alias: 'tienda_rw' }]);
   });
 
+  it('tope: un generar aprobado cuenta como uso de la credencial de cPanel', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'politica', alias: 'cp', cambio: { tope: 2 }, frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'cp', minutos: 60 })).ok).toBe(true);
+    const usarCp = { op: 'usar', alias: 'cp', uso: 'http', args: ['GET', '/x'], origen: 'cli' };
+    expect(final(await (await conexion(usarCp)).fin)).toEqual({ t: 'codigo', n: 0 });
+    const d = await conexion(generarPedido());
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('generar');
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: true });
+    // 1 uso + el generar = 2: el siguiente uso de cp pide otra tanda
+    const u = await conexion(usarCp);
+    const p2 = await solicitudNueva(t.tel);
+    expect(p2.solicitud.tipo).toBe('tope');
+    expect(JSON.parse(p2.solicitud.detalle)).toMatchObject({ alias: 'cp', tope: 2, usos: 2 });
+    expect(await t.tel.rechazar(p2.id)).toBe('ok');
+    expect(final(await u.fin)).toMatchObject({ ok: false });
+    expect(usos.filter((x) => x.alias === 'cp')).toHaveLength(1);
+  });
+
   it('si cPanel falla tras aprobar, quien pidio ve el error (sin la clave) y no se guarda nada', async () => {
     cpanel.guion = { priv: uapiFallo('La base no existe') };
     const t = await emparejar();
