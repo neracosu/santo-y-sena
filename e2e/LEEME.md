@@ -18,7 +18,7 @@ cd ../e2e && npm install && npx vitest run
 ```
 
 Necesita `openssl` y el Chromium de Playwright en
-`~/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome` (Chrome for Testing 153). Tarda unos 20 s.
+`~/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome` (Chrome for Testing 153). Tarda alrededor de un minuto.
 
 ## Qué recorre
 
@@ -36,7 +36,22 @@ Necesita `openssl` y el Chromium de Playwright en
 
 El reloj del agente se adelanta 21 s antes de esos dos usos para no esperar los 20 s de la antifatiga
 entre pedidos del mismo alias.
-7. La página no tuvo errores de consola ni violaciones de la CSP.
+7. **Cambiar una política** (sección 18 de la especificación): el reloj del agente salta los 10 minutos de
+   pausa que dejaron los tres rechazos de arriba, se abre la bóveda con la frase y `santo politica web --tope 2`
+   sin frase hace aparecer «Cambiar la política de «web»» con lo que queda y lo que había; aprobada, la bóveda
+   pasa a la magia `SYSB3` y `santo politica web` la muestra.
+8. **Tope**: con permiso, dos usos de `web` corren; el tercero hace aparecer ««web» pasó de su tope», no corre
+   mientras espera y, aprobado, corre; el cuarto corre sin preguntar (tanda nueva).
+9. **Pedir siempre**: `api` con `--siempre-telefono` (aprobado en la página); `santo permitir` se niega; un uso
+   hace aparecer «solo este uso», se aprueba y corre, y `santo estado` no lista permiso de `api`; el siguiente,
+   antes de 20 s, choca con el freno y no corre; el otro, rechazado, tampoco.
+10. **Horario**: una franja que deja fuera hoy y mañana (así vale a cualquier hora, también cerca de medianoche);
+    el uso se rechaza sin solicitud en la página, también con la bóveda bloqueada (decide `horarios.json`).
+11. La página no tuvo errores de consola ni violaciones de la CSP.
+
+El proxy presenta al teléfono ante el relevo con la IP `192.0.2.7` en `X-Forwarded-For`, como haría Apache:
+si no, el agente y el teléfono comparten el tope del relevo de 30 mensajes por minuto por IP y, con tantas
+solicitudes seguidas, el agente se queda esperando a que se libere.
 
 ## Origen y certificado
 

@@ -332,6 +332,7 @@ flowchart LR
 | **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Primera entrega (texto) construida y probada de punta a punta: servidor, app de quien envía y página de quien recibe. Sin instalar. Faltan los archivos adjuntos y lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
 | **3 · Equipos y respaldos** | Varias personas en un equipo y aprobadores de respaldo para los enlaces | 🟡 Construida y probada de punta a punta: protocolo (especificación, vectores y modelo formal), la app y un servidor de equipos de código cerrado. Sin instalar. El cobro, los precios y el alojamiento no están decididos. Ver [Equipos y aprobadores de respaldo (fase 3)](#equipos-y-aprobadores-de-respaldo-fase-3) |
 | **4 · Librería** | Usar Santo y Seña desde el código de una aplicación: `Secreto::get('alias')` | 🟡 Construida y probada (agente, línea de comandos, librerías PHP y Node, instalador). Sin instalar. No depende de la fase 3. Ver [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4) |
+| **Políticas para la IA** | Por credencial: horario permitido, tope de usos por hora y pedir siempre al teléfono (`santo politica`) | 🟡 Construida y probada de punta a punta con el teléfono simulado, en una rama aparte. Sin instalar ni publicar. Ver la sección 18 de la [especificación](protocolo/ESPECIFICACION.md) |
 
 Regla del proyecto: **nada nuevo se construye sin un diseño aprobado.**
 

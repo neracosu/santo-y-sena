@@ -488,7 +488,7 @@ Hay un solo formato para todo lo que se aprueba. Campos, en este orden:
 | # | Campo | Bytes | Contenido |
 |---|---|---|---|
 | 1 | `id` | 16 | al azar |
-| 2 | `tipo` | 7 a 11 | ASCII: `desbloquear`, `permiso`, `agregar` o `generar` |
+| 2 | `tipo` | 3 a 11 | ASCII: `desbloquear`, `permiso`, `agregar` o `generar` (y los de §13.2 y §18.8) |
 | 3 | `detalle` | 2 a 4096 | objeto JSON en UTF-8, según el tipo (abajo) |
 | 4 | `quien` | 1 a 255 | UTF-8: `cli@<máquina>` o `mcp@<máquina>` (`mcp` es la IA) |
 | 5 | `pk_efimera` | 32 o 0 | X25519 del agente, nueva para esta solicitud; 32 bytes en `desbloquear`, 0 en los demás |
@@ -513,6 +513,9 @@ UTF-8 válido. El `challenge` se calcula sobre los bytes recibidos, sin volver a
 - `agregar`: `{"alias", "tipo", "destino"}`. Nunca el valor de la credencial.
 - `generar`: `{"admin", "usuario", "base", "permisos"}`, con `admin` el alias de la credencial de cPanel y
   `permisos` igual a `"SELECT"` o `"SELECT, INSERT, UPDATE, DELETE"`.
+- Las políticas por credencial agregan tres tipos con este mismo formato: `politica` (cambiar la política de una
+  credencial), `tope` (otra tanda de usos al pasar el tope) y `uso` (una huella para un solo uso). Su `detalle` y lo
+  que hace el agente al aceptarlos están en §18.8.
 
 **Envío.** Para cada teléfono emparejado, el agente deja en su `buzonTel`:
 
@@ -684,6 +687,7 @@ llave_tel        = K_tel                                       (32 bytes, direct
   tipo desconocido; los topes de Argon2id de la 1a; ni bytes de más ni de menos. Cualquier desviación: «archivo de
   bóveda inválido».
 - Cada escritura usa nonces nuevos para lo que vuelve a cifrar; las ranuras que no cambian se copian tal cual.
+- La magia es `SYSB3` en lugar de `SYSB2` cuando alguna entrada lleva política (§18.1); el resto es idéntico.
 - **Migración**: una bóveda v1 (`SYSB1`) se convierte a v2 la primera vez que se abre con la frase: `DK` nueva, una
   ranura `frase` con sal nueva, y el v1 se conserva como `.bak`.
 
@@ -1932,3 +1936,225 @@ firmada de la bitácora (§16) que el servidor de equipos exige con esa acción:
 
 Modelo formal: `protocolo/proverif/apertura-respaldo.pv` y los archivos `respaldo` de esa carpeta (ver su
 `LEEME.md`). Vectores: `protocolo/vectores-fase-3.json`.
+
+## 18. Políticas por credencial
+
+Una credencial de tipo `ssh`, `mysql` o `http` puede llevar hasta tres reglas, que el agente aplica antes de
+cada uso: un **horario** (fuera de él no se usa y el teléfono no suena), un **tope de usos por hora** (pasado el
+tope, se pregunta al teléfono) y **pedir siempre al teléfono** (cada uso lleva su propia huella). Una credencial
+sin política se comporta exactamente como en §11. Todo vive en el agente: el relevo, el formato de los mensajes
+de §11.5 a §11.8 y el modelo formal no cambian; solo se agregan valores al `tipo` de la solicitud y a su
+`detalle`, que viajan cifrados como siempre.
+
+### 18.1 La política y dónde vive
+
+```
+politica = { horario?: { dias: [0..6, …], desde: "HH:MM", hasta: "HH:MM" },   (el Horario de §13.1)
+             tope?: entero de 1 a 1000,                                         (usos por hora)
+             siempre?: true }                                                   (pedir siempre al teléfono)
+```
+
+- Va dentro del contenido cifrado de la bóveda (§11.9), como campo `politica` de la entrada: el usuario de la
+  cuenta no la puede leer ni escribir. Las entradas `web` no la llevan, y las credenciales `programa` (§15) viven
+  fuera de la bóveda y tampoco.
+- `dias` va de 0 (domingo) a 6 (sábado), al menos uno; se guarda ordenado y sin repetir. `desde` y `hasta` van de
+  `00:00` a `23:59` y `desde < hasta`: una sola franja dentro del mismo día, que no cruza la medianoche.
+- Ningún otro campo. Una política vacía (`{}`) no se guarda: la entrada queda sin el campo. Al leer, una
+  política que no cumple esta forma, o una en una entrada `web`, hace la bóveda entera inválida («archivo de
+  bóveda inválido»): una regla dañada no se lee como «sin regla».
+- **La magia `SYSB3`.** Una bóveda en la que **alguna** entrada lleva política se escribe con la magia `SYSB3`
+  en lugar de `SYSB2`; el resto del formato de §11.9 es idéntico (la magia es parte de la cabecera y, por lo
+  tanto, del `aad` del contenido). Si ninguna entrada lleva política, se escribe `SYSB2`, como siempre. El
+  motivo: un agente anterior a esta sección abre una `SYSB2` sin mirar los campos que no conoce, así que usaría
+  las credenciales sin sus reglas y sin avisar. Con `SYSB3` ese agente se niega a abrirla («archivo de bóveda
+  inválido») en vez de ignorar las políticas; una bóveda sin políticas sigue abriendo en él. Este agente abre las
+  dos magias; agregar o quitar la ranura de un teléfono conserva la magia que tenía el archivo.
+
+### 18.2 Qué cuenta como un uso
+
+Cada pedido `usar` que el agente acepta y pone a correr: una sesión `ssh`, una invocación de `mysql` o de
+`mysqldump`, una petición `http`. Los rechazados no cuentan. `santo generar` (§11.7) cuenta como un uso de la
+credencial de cPanel que hace de administración, en el momento en que el agente va a hablar con cPanel.
+
+El agente cuenta los usos de **todas** las credenciales, también las que no tienen tope (el tope se puede poner
+después).
+
+### 18.3 Orden de las comprobaciones
+
+Antes de cada uso, con la bóveda abierta:
+
+1. La credencial existe y es del tipo pedido (como en §11).
+2. **Horario.** Fuera de la franja: se rechaza (§18.4). No se pide nada al teléfono, aunque haya permiso.
+3. **Pedir siempre.** Si la tiene: se pide una solicitud `uso` (§18.6), haya o no permiso. El tope no se mira.
+4. **Permiso**, como en §11.7: sin permiso y con teléfono, se pide `permiso` (aunque el tope esté alcanzado:
+   ver §18.5).
+5. **Tope.** Con permiso, si los usos contados en los últimos 60 minutos ya llegan al tope: se pide `tope`
+   (§18.5).
+
+Con la bóveda bloqueada, el único paso posible es el 2, con la copia de los horarios (§18.4); si no rechaza, se
+pide `desbloquear` como en §11.7. Cuando llega la aprobación de cualquiera de estas solicitudes, el agente
+vuelve a hacer **todas** las comprobaciones antes de correr nada: si la hora salió de la franja mientras se
+esperaba, o la bóveda que se acaba de abrir trae un horario que deja fuera la hora actual, el uso se rechaza
+igual.
+
+### 18.4 Horario
+
+- La hora es la **del servidor**: la hora local del proceso del agente. `desde` cuenta, `hasta` no, y se compara
+  por minuto entero: con `08:00-18:00`, 07:59:59 está fuera y 17:59:59 dentro. Como `hasta` no pasa de `23:59`,
+  el último minuto del día queda siempre fuera de cualquier franja.
+- **Es un muro.** Fuera de la franja el uso se rechaza con un texto que dice la franja, que es hora del servidor
+  y que no se pidió aprobación al teléfono (si el rechazo llega después de una aprobación, no dice esto último).
+  Queda en el registro con `resultado: "horario"`. El permiso no se borra: al volver la franja sigue valiendo si
+  no venció.
+- **Los usos en curso se cortan** al terminar la franja: el límite de un uso es lo primero que llegue entre el fin
+  de su permiso, el bloqueo de las 8 h y el fin de la franja en la que empezó. Un cambio de política que deja
+  fuera la hora actual corta en el momento los usos en curso de esa credencial. Un cambio que adelanta el fin de
+  la franja, o un salto del reloj, los corta como tarde en la revisión periódica del agente (cada 30 s).
+- **La copia de los horarios.** Para que con la bóveda bloqueada tampoco suene el teléfono fuera de la franja, el
+  agente guarda aparte `horarios.json` en su carpeta de estado (modo `0600`, del usuario del agente, escrito de
+  forma atómica): un objeto `{"<alias>": {"dias", "desde", "hasta"}}` con solo las credenciales que tienen
+  horario. Ningún secreto ni el resto de la política. La que manda es la de la bóveda: la copia se reescribe
+  desde ella en cada desbloqueo (con la frase o con el teléfono) y en cada cambio de entradas o de políticas.
+  El agente la lee al arrancar.
+  - Con la bóveda bloqueada, un uso de un alias que está en la copia y cae fuera de su franja se rechaza sin
+    pedir nada al teléfono (`resultado: "horario"`).
+  - Si la copia falta, no se puede leer, pasa de 1 048 576 caracteres, no es un objeto JSON, o **cualquier**
+    entrada no cumple la forma (un horario inválido o un campo de más), se descarta **entera**: el agente se comporta como
+    si no hubiera copia, es decir, pide `desbloquear` como en §11.7, y ya abierta la bóveda aplica el horario
+    de la bóveda antes de correr nada. Un alias que no está en la copia, igual. Una copia ausente o dañada nunca
+    da más acceso: como mucho, hace sonar el teléfono para pedir abrir la bóveda.
+  - Si escribir la copia falla, el agente lo anota en su registro de servicio y sigue: en memoria vale la nueva;
+    tras un reinicio quedaría la anterior (o ninguna), y al abrir la bóveda manda la de la bóveda.
+- **`generar`** respeta el horario de la credencial de cPanel: fuera de la franja se rechaza sin pedir nada al
+  teléfono (`uso: "generar"`, `resultado: "horario"`), y se vuelve a mirar al llegar la aprobación, antes de
+  crear nada en cPanel. Como `generar` ya se aprueba con la huella, no pide nada más por tope ni por «pedir
+  siempre». La credencial que crea nace sin política.
+
+### 18.5 Tope de usos por hora
+
+- **Ventana móvil de 60 minutos**, por credencial, solo en memoria del agente. La cuenta **no** se reinicia al
+  bloquear y desbloquear ni al cambiar la política; la reinician solo una tanda nueva aprobada (abajo) y quitar
+  la credencial. Se pierde si el servicio se reinicia (y entonces la bóveda queda bloqueada).
+- Con permiso y la cuenta en el tope, el siguiente uso pide `tope`; el teléfono muestra la credencial, el tope y
+  cuántos usos lleva en la última hora.
+  - **Aprobado**: la cuenta vuelve a cero (una **tanda nueva**, igual al tope) y corre el uso que esperaba, que es
+    el primero de la tanda. Exige que la bóveda siga abierta en la misma generación (sin un bloqueo en el medio),
+    que la credencial exista y que el permiso siga vigente; si el permiso venció, no se da la tanda.
+  - **Rechazado**: el uso no corre (`resultado: "tope"`); el rechazo cuenta para la pausa de §11.7. El permiso
+    se conserva: para cortarlo está `santo revocar`.
+  - **Sin teléfono emparejado** (o si desapareció entre la comprobación y el pedido): se rechaza
+    (`resultado: "tope"`) con un texto que dice cómo subir el tope (`santo politica <alias> --tope N`).
+- **Un solo aviso.** Un uso sin permiso con el tope ya alcanzado pide solo `permiso`: aprobarlo da el permiso
+  **y** una tanda nueva, para no preguntar dos veces. Lo mismo vale para `desbloquear` con `alias` (§11.5): abrir
+  la bóveda por el teléfono para una credencial que está en su tope reinicia la cuenta, y el teléfono **no** dice
+  que el tope estaba alcanzado. Si el tope no se había alcanzado, la cuenta sigue como iba. Un permiso dado con
+  la frase (`santo permitir`) no reinicia la cuenta.
+- **Unión.** Las solicitudes `tope` de la misma credencial se unen en una, como las de `permiso`, solo si su
+  `detalle` es **idéntico** (`alias`, `tipo`, `destino`, `tope` y `usos`). Si la cuenta está por encima del tope
+  (se bajó el tope con usos ya contados) y una marca vence entre dos usos, `usos` cambia: la segunda solicitud no
+  se une y choca con el freno de 20 s de §11.7. Es un rechazo de más, nunca un uso de más.
+- Si varios usos esperaban la misma solicitud unida, al aprobarse cada uno vuelve a comprobar: corren mientras
+  quepan en la tanda nueva y el resto se rechaza («volvió a llegar a su tope antes de este uso»,
+  `resultado: "tope"`).
+- **Aprobación tardía.** Si quien pidió ya se fue pero la solicitud sigue viva (5 minutos, §11.5), aprobarla
+  igual da la tanda nueva, que aprovecha el siguiente uso de esa credencial; como con un `permiso` tardío, exige
+  el permiso vigente y la bóveda abierta en la misma generación.
+
+### 18.6 Pedir siempre al teléfono
+
+- Cada uso espera su **propia** huella: una solicitud `uso` por uso, que no se une con ninguna otra. Su
+  aprobación vale para **ese** uso y no escribe nada: ni permiso, ni cuenta de tope, ni crédito para un uso
+  futuro (lo podría gastar cualquier cosa que corra con el usuario de la cuenta).
+- **Vive 60 s en el agente.** Quien pide espera como mucho 60 s; la solicitud se cancela si se va, y a los 60 s
+  el agente la da por vencida y manda `{"t": "resuelta", "id"}` a los teléfonos. En el cable la solicitud dice
+  igual `vence = creada + 300000`, porque el formato de §11.5 lo exige: la vida corta se cumple en el agente. Si
+  el relevo no está disponible, el aviso `resuelta` no llega y el teléfono puede seguir mostrándola hasta 5
+  minutos; aprobarla entonces no hace nada y no deja ningún crédito, porque el agente ya no la tiene (§11.7,
+  regla 1).
+- El uso aprobado corre hasta que termine, hasta que la bóveda se bloquee o hasta que acabe la franja del
+  horario, lo que pase primero.
+- **Los límites de §11.7 no cambian**: como mucho 3 solicitudes pendientes y una por credencial cada 20 s. En la
+  práctica, una credencial con «pedir siempre» admite **un uso cada 20 segundos**; el que llega antes se rechaza
+  con el texto de freno de siempre («Se acaba de pedir «alias» al teléfono; espera 20 s…»). Los 20 s son por
+  alias y los comparten las solicitudes `uso`, `permiso`, `tope` y `politica` de esa credencial.
+- `permitir` se niega para esa credencial y dice por qué. Si ya tenía un permiso de antes (o queda uno por la
+  aprobación tardía de una solicitud `permiso` anterior a la regla), sigue en la lista de permisos hasta que venza
+  o se revoque, pero no da ningún uso mientras la regla esté puesta; si se quita la regla, vuelve a valer.
+- **Con la bóveda bloqueada**, el uso pide `desbloquear` con `alias`, como siempre. Aprobado, abre la bóveda pero
+  **no** da permiso a esa credencial: deja correr exactamente **un** uso de los que esperaban esa aprobación (si
+  varios se unieron a la misma, el primero); a los demás se les dice que vuelvan a intentar, y cada uno pedirá su
+  propia `uso`.
+- Sin teléfono emparejado el uso se rechaza. No se puede **activar** sin un teléfono emparejado. Si después se
+  quita el último teléfono, `santo olvidar` avisa antes qué credenciales con «pedir siempre» quedarán sin poder
+  usarse y pide confirmación; con la bóveda bloqueada no puede comprobarlo, lo dice y pregunta igual (no se
+  niega: un teléfono perdido se tiene que poder quitar sin abrir antes la bóveda). El aviso y la pregunta los hace
+  la línea de comandos; el agente no se niega a olvidar, pero al quitar el último teléfono devuelve la lista de
+  esas credenciales (`sinUso`), que la línea de comandos vuelve a mostrar.
+
+### 18.7 Quién cambia una política
+
+Solo la persona, y vale igual para apretar que para aflojar. Pedido por el socket del agente:
+
+```
+{"op": "politica", "alias", "cambio": {"horario"?: Horario | null, "tope"?: número | null, "siempre"?: bool} | {"quitar": true}, "frase"?}
+```
+
+- En `cambio`, un campo ausente deja esa regla como estaba, `null` (o `siempre: false`) la quita, y
+  `{"quitar": true}` va solo y las quita todas. La política que resulta se valida como en §18.1.
+- La bóveda debe estar **abierta**, también con la frase. Se rechaza si la credencial no existe, si es `web` o
+  `programa`, si la política no cambiaría, o si el cambio activa «pedir siempre» sin un teléfono emparejado.
+- **Con `frase`**: se comprueba la frase y se guarda (registro: `uso: "politica"`, `resultado: "ok"`).
+- **Sin `frase`**: exige un teléfono emparejado y manda una solicitud `politica` con el antes y el después
+  (§18.8); quien pide espera hasta 5 minutos, y la solicitud se cancela si se va o si la bóveda se bloquea. Al aprobarse, el agente vuelve a leer
+  la bóveda del disco y aplica el cambio solo si la política guardada sigue siendo la de «antes»: si otro cambio
+  llegó mientras tanto, no la pisa («cambió mientras tanto; vuelve a intentar»). Lo que se aprueba es pasar de
+  esa política a esa otra.
+- Tras cada cambio se reescribe la copia de los horarios y se cortan los usos en curso que queden fuera de la
+  franja nueva.
+- Las herramientas para la IA (MCP) no tienen ninguna operación para cambiar políticas. Sus mensajes de error
+  dicen qué regla frenó el uso, y la descripción del servidor MCP le pide a la IA que avise a la persona en vez
+  de reintentar.
+- `lista` agrega a cada credencial `politica` (el objeto, o `null`), y `estado` la agrega a cada permiso. El
+  mensaje `estado` que va al teléfono (§11.8) no cambia: no lleva la política.
+
+### 18.8 Valores nuevos del tipo de solicitud y del registro
+
+El campo `tipo` de §11.5 admite además:
+
+| `tipo` | `detalle` (exactamente estas llaves) | Al aceptar |
+|---|---|---|
+| `politica` | `{"alias", "antes": <política>, "despues": <política>}` | guarda `despues` si la de la bóveda sigue siendo `antes` (§18.7) |
+| `tope` | `{"alias", "tipo", "destino", "tope", "usos"}` | tanda nueva, si el permiso sigue vigente (§18.5) |
+| `uso` | `{"alias", "tipo", "destino"}` | nada se guarda; corre el uso que la pidió, si sigue esperando (§18.6) |
+
+`antes` y `despues` son políticas de §18.1 (`{}` es «sin política»); `tipo` y `destino` son los de `permiso`
+(el agente recorta `destino` a 512 caracteres); `tope` es el de la credencial y `usos` los contados en la última
+hora (como mucho 1000). Un teléfono que reciba otras llaves, o
+valores fuera de rango, la muestra como solicitud que no entiende y no deja aprobarla. La app de referencia
+acepta en `tope` y `uso` un `destino` de hasta 256 caracteres (en `permiso` no lo mira): con un destino más largo
+esas dos solicitudes llegan al teléfono, pero no se pueden aprobar; solo se pueden rechazar. Las tres usan
+`pk_efimera` vacía y la misma vigencia de 5 minutos en el cable.
+
+Registro (§11.7, §15.5):
+
+- `resultado: "horario"`: un uso (o un `generar`) rechazado por estar fuera de la franja.
+- `resultado: "tope"`: un uso frenado por el tope que no llegó a correr (rechazado en el teléfono, sin teléfono,
+  quien pidió se fue o la tanda se llenó antes).
+- La respuesta del teléfono queda como en las demás solicitudes, con `uso` igual al `tipo` (`politica`, `tope` o
+  `uso`) y `resultado` `aprobada`, `rechazada`, `vencida` o `pausa`. Un cambio con la frase deja
+  `uso: "politica"`, `resultado: "ok"`.
+
+### 18.9 Lo que no cubre
+
+- **Dentro del horario y por debajo del tope**, cualquier cosa que corra con el usuario de la cuenta (la IA, un
+  sitio comprometido, otro programa) sigue pudiendo usar la credencial mientras haya permiso, como en §11. Las
+  reglas valen para todo uso de la credencial: el agente no puede saber de verdad quién pide (el origen lo
+  declara quien llama).
+- **El tope avisa, no impide**: si la persona aprueba la tanda nueva, se usa otra vez hasta el tope. Sirve para
+  enterarse de un uso anormal, no para frenarlo sin la persona.
+- **La hora la da el reloj del servidor**, y root puede cambiarlo; root (y el usuario del agente) también puede
+  escribir la copia de los horarios o reiniciar el servicio, que borra la cuenta del tope.
+- «Pedir siempre» muestra en el teléfono la credencial, el tipo y el destino, no el comando ni la consulta que
+  va a correr: la persona aprueba **un** uso de esa credencial, no su contenido.
+- La copia de los horarios no es secreta para el usuario del agente ni para root: dice qué alias tienen horario
+  y cuál.

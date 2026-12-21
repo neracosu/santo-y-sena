@@ -17,7 +17,7 @@ import { Client } from '../../local/node_modules/@modelcontextprotocol/sdk/dist/
 import { InMemoryTransport } from '../../local/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
 import { Agente, ESPERANDO_TELEFONO, type Ejecutores } from '../../local/src/agente.js';
-import { ENTRE_ALIAS_MS } from '../../local/src/aprobaciones.js';
+import { ENTRE_ALIAS_MS, PAUSA_MS } from '../../local/src/aprobaciones.js';
 import { opcionesArgon, ranuras, type Entrada } from '../../local/src/boveda.js';
 import { pedir, type Pedido, type Respuesta } from '../../local/src/protocolo.js';
 import { leerRegistro } from '../../local/src/registro.js';
@@ -29,6 +29,8 @@ const DIST = fileURLToPath(new URL('../../pwa/dist', import.meta.url));
 const ORIGEN = 'https://app.santoysena.app';
 const FRASE = 'frase de prueba larga';
 const ESPERA = 30_000;
+// la IP con que el proxy presenta al telefono ante el relevo (TEST-NET-1, RFC 5737)
+const IP_TELEFONO = '192.0.2.7';
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -123,8 +125,11 @@ async function levantarRelevo(datos: string): Promise<number> {
 /** Proxy https minimo (certificado propio de app.santoysena.app) hacia el relevo http. */
 async function levantarProxy(llave: Buffer, cert: Buffer, puertoRelevo: number): Promise<number> {
   proxy = crearHttps({ key: llave, cert }, (req, res) => {
+    // como Apache: el telefono llega al relevo con su propia IP (una de documentacion), no con la del agente. Si no,
+    // los dos comparten el tope de 30 mensajes por minuto por IP (11.8) y el agente espera a que se libere
+    const headers = { ...req.headers, 'x-forwarded-for': IP_TELEFONO };
     const p = pedirHttp(
-      { host: '127.0.0.1', port: puertoRelevo, method: req.method, path: req.url, headers: req.headers },
+      { host: '127.0.0.1', port: puertoRelevo, method: req.method, path: req.url, headers },
       (rr) => {
         res.writeHead(rr.statusCode ?? 502, rr.headers);
         rr.pipe(res);
@@ -156,6 +161,28 @@ async function abrirSolicitud(titulo: string) {
   await tarjeta.waitFor({ timeout: ESPERA });
   await tarjeta.click();
   await pagina.getByRole('heading', { name: titulo }).waitFor({ timeout: ESPERA });
+}
+
+/** Las filas (etiqueta -> valor) del detalle de la solicitud abierta, tal como las muestra la pagina. */
+async function filasDetalle(): Promise<Record<string, string>> {
+  return pagina
+    .locator('section dl.filas')
+    .first()
+    .evaluate((dl) =>
+      Object.fromEntries([...dl.querySelectorAll('div')].map((d) => [d.querySelector('dt')?.textContent ?? '', d.querySelector('dd')?.textContent ?? ''])),
+    );
+}
+
+type ResultadoMcp = { content: { text: string }[]; isError?: boolean };
+/** La IA usa una credencial http por MCP. */
+const usarMcp = (alias: string, ruta: string) =>
+  mcp!.callTool({ name: 'http', arguments: { alias, metodo: 'GET', ruta } }) as Promise<ResultadoMcp>;
+
+/** La politica de un alias segun `lista` (boveda abierta); null si no tiene. */
+async function politicaDe(alias: string): Promise<unknown> {
+  const l = (await op({ op: 'lista' })) as { ok: boolean; datos: Array<{ alias: string; politica: unknown }> };
+  expect(l.ok).toBe(true);
+  return l.datos.find((f) => f.alias === alias)?.politica ?? null;
 }
 
 // ---------- arranque y limpieza ----------
@@ -424,6 +451,168 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(res.isError).toBe(true);
     expect(usos.length).toBe(antes);
     expect((await estado()).desbloqueada).toBe(false);
+  });
+
+  // ---- politicas por credencial (seccion 18) ----
+
+  it('politica: cambiarla sin frase la aprueba el telefono, y santo politica la muestra', async () => {
+    // los tres rechazos de arriba pusieron las aprobaciones en pausa (11.7): el reloj del agente salta la pausa
+    desfase += PAUSA_MS + 1000;
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect(readFileSync(r.boveda).subarray(0, 5).toString()).toBe('SYSB2');
+
+    const preguntas: string[] = [];
+    const x = io({ leerOculto: async (p) => (preguntas.push(p), FRASE) });
+    const corre = principal(['politica', 'web', '--tope', '2'], x);
+    await abrirSolicitud('Cambiar la política de «web»');
+    expect(await filasDetalle()).toMatchObject({ Queda: 'hasta 2 usos por hora', Antes: 'sin política' });
+    // mientras espera, la politica no cambio
+    expect(await politicaDe('web')).toBeNull();
+    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+
+    expect(await corre).toBe(0);
+    // con el telefono no se pidio la frase
+    expect(preguntas).toEqual([]);
+    expect(x.error.texto()).toContain(ESPERANDO_TELEFONO);
+    expect(x.salida.texto()).toContain('Política de «web»: hasta 2 usos por hora');
+    expect(registro().filter((f) => f.resultado === 'aprobada').at(-1)).toMatchObject({ alias: 'web', uso: 'politica', origen: 'cli' });
+    // la boveda con alguna politica se escribe con la magia v3 (18.1)
+    expect(readFileSync(r.boveda).subarray(0, 5).toString()).toBe('SYSB3');
+
+    const y = io();
+    expect(await principal(['politica', 'web'], y)).toBe(0);
+    expect(y.salida.texto()).toBe('Política de «web»: hasta 2 usos por hora\n');
+    expect(await politicaDe('web')).toEqual({ tope: 2 });
+    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+  });
+
+  it('politica: con tope 2, dos usos corren y el tercero pide otra tanda al telefono', async () => {
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'web', minutos: 60 })).ok).toBe(true);
+    const antes = usos.length;
+    for (const ruta of ['/v1/t1', '/v1/t2']) {
+      const res = await usarMcp('web', ruta);
+      expect(res.isError).toBeFalsy();
+      expect(res.content[0]!.text).toContain('hecho-web');
+    }
+    expect(usos.slice(antes)).toEqual([
+      { alias: 'web', args: ['GET', '/v1/t1'] },
+      { alias: 'web', args: ['GET', '/v1/t2'] },
+    ]);
+
+    // el tercero: el telefono muestra el aviso de tope y el uso no corre mientras tanto
+    saltarAntifatiga();
+    const llamada = usarMcp('web', '/v1/t3');
+    await abrirSolicitud('«web» pasó de su tope (http · https://web.ejemplo.test/v1)');
+    expect(await filasDetalle()).toMatchObject({ Tope: '2 usos por hora', Lleva: '2 en la última hora', 'Al aprobar': 'se permiten otros 2' });
+    await dormir(500);
+    expect(usos.length).toBe(antes + 2);
+    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+
+    const res = await llamada;
+    expect(res.isError).toBeFalsy();
+    expect(res.content[0]!.text).toContain('hecho-web');
+    expect(usos.at(-1)).toEqual({ alias: 'web', args: ['GET', '/v1/t3'] });
+    expect(registro().filter((f) => f.resultado === 'aprobada').at(-1)).toMatchObject({ alias: 'web', uso: 'tope', origen: 'mcp' });
+
+    // la aprobacion dio una tanda nueva de 2: el uso aprobado fue el primero y el siguiente corre sin preguntar
+    const otro = await usarMcp('web', '/v1/t4');
+    expect(otro.isError).toBeFalsy();
+    expect(usos.at(-1)).toEqual({ alias: 'web', args: ['GET', '/v1/t4'] });
+    expect(usos.length).toBe(antes + 4);
+    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+  });
+
+  it('politica: con «pedir siempre», cada uso pide «solo este uso» y no deja permiso', async () => {
+    saltarAntifatiga();
+    const x = io();
+    const corre = principal(['politica', 'api', '--siempre-telefono'], x);
+    await abrirSolicitud('Cambiar la política de «api»');
+    expect(await filasDetalle()).toMatchObject({ Queda: 'pide siempre al teléfono', Antes: 'sin política' });
+    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+    expect(await corre).toBe(0);
+    expect(x.salida.texto()).toContain('Política de «api»: pide siempre al teléfono');
+
+    // santo permitir se niega para esta credencial
+    const p = await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 60 });
+    expect(p.ok).toBe(false);
+    expect((p as { mensaje: string }).mensaje).toContain('pide siempre al teléfono');
+
+    saltarAntifatiga();
+    const antes = usos.length;
+    const llamada = usarMcp('api', '/v1/s1');
+    await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
+    expect(await filasDetalle()).toMatchObject({ 'Vale para': 'solo este uso' });
+    await dormir(500);
+    expect(usos.length).toBe(antes);
+    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+
+    const res = await llamada;
+    expect(res.isError).toBeFalsy();
+    expect(usos.slice(antes)).toEqual([{ alias: 'api', args: ['GET', '/v1/s1'] }]);
+    expect(registro().filter((f) => f.resultado === 'aprobada').at(-1)).toMatchObject({ alias: 'api', uso: 'uso', origen: 'mcp' });
+
+    // no quedo permiso de «api»: ni en el estado del agente ni en lo que imprime santo estado
+    expect((await estado()).permisos.map((q) => q.alias)).toEqual(['web']);
+    const e = io();
+    expect(await principal(['estado'], e)).toBe(0);
+    expect(e.salida.texto()).toContain('Permisos vigentes:');
+    expect(e.salida.texto()).toMatch(/^ {2}web\b/m);
+    expect(e.salida.texto()).not.toMatch(/^ {2}api\b/m);
+
+    // ni credito: el uso siguiente, antes de 20 s, choca con el freno de 11.7 y no corre
+    const pronto = await usarMcp('api', '/v1/s2');
+    expect(pronto.isError).toBe(true);
+    expect(pronto.content[0]!.text).toContain('Se acaba de pedir «api» al teléfono; espera 20 s');
+    expect(usos.length).toBe(antes + 1);
+
+    // pasados los 20 s vuelve a pedir la huella; rechazado, no corre
+    saltarAntifatiga();
+    const otra = usarMcp('api', '/v1/s3');
+    await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
+    expect(await filasDetalle()).toMatchObject({ 'Vale para': 'solo este uso' });
+    await pagina.getByRole('button', { name: 'Rechazar' }).click();
+    const rech = await otra;
+    expect(rech.isError).toBe(true);
+    expect(rech.content[0]!.text).toContain('Rechazaste el uso de «api» en el teléfono.');
+    expect(usos.length).toBe(antes + 1);
+    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+  });
+
+  it('politica: fuera del horario el uso se rechaza sin sonar el telefono, tambien con la boveda bloqueada', async () => {
+    // franja que deja fuera hoy y manana (dia del reloj del agente): vale a cualquier hora, tambien cerca de medianoche
+    const hoy = new Date(Date.now() + desfase).getDay();
+    const dias = [0, 1, 2, 3, 4, 5, 6].filter((d) => d !== hoy && d !== (hoy + 1) % 7);
+    const c = await op({ op: 'politica', alias: 'web', frase: FRASE, cambio: { horario: { dias, desde: '00:00', hasta: '23:59' } } });
+    expect(c.ok).toBe(true);
+    expect(await politicaDe('web')).toEqual({ horario: { dias, desde: '00:00', hasta: '23:59' }, tope: 2 });
+    // la copia de los horarios: solo alias y franja, ningun secreto
+    const copia = readFileSync(join(r.estado, 'horarios.json'), 'utf8');
+    expect(JSON.parse(copia)).toEqual({ web: { dias, desde: '00:00', hasta: '23:59' } });
+    expect(copia).not.toContain('secreto-');
+
+    const antes = usos.length;
+    const filasAntes = registro().length;
+    // con permiso vigente y la boveda abierta: muro
+    saltarAntifatiga();
+    const res = await usarMcp('web', '/v1/h1');
+    expect(res.isError).toBe(true);
+    expect(res.content[0]!.text).toContain('«web» solo se puede usar');
+    expect(res.content[0]!.text).toContain('hora del servidor');
+    expect(res.content[0]!.text).toContain('no se pidió aprobación al teléfono');
+    expect(registro().slice(filasAntes)).toMatchObject([{ alias: 'web', resultado: 'horario', origen: 'mcp' }]);
+
+    // con la boveda bloqueada la copia decide: no se pide abrirla
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    const bloq = await usarMcp('web', '/v1/h2');
+    expect(bloq.isError).toBe(true);
+    expect(bloq.content[0]!.text).toContain('no se pidió aprobación al teléfono');
+    expect(registro().slice(filasAntes).map((f) => f.resultado)).toEqual(['horario', 'horario']);
+    expect((await estado()).desbloqueada).toBe(false);
+    expect(usos.length).toBe(antes);
+    // el telefono no recibio nada que aprobar
+    await dormir(1500);
+    expect(await pagina.locator('button.tarjeta').count()).toBe(0);
+    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
   });
 
   it('la pagina no tuvo errores ni violaciones de CSP', () => {
