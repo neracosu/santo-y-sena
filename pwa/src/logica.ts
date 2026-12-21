@@ -463,6 +463,11 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
     case 'jornada':
     case 'ruta-web':
       return textoPuerta(s.tipo, d);
+    // provisional: la Task 8 les da su texto; mientras, no se entienden y no se aprueban
+    case 'politica':
+    case 'tope':
+    case 'uso':
+      return NO_ENTENDIDA;
   }
 }
 

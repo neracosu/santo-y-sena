@@ -1,0 +1,273 @@
+// Politica por credencial en el agente (Task 3): cambiarla con la frase o con el telefono y verla en lista y estado.
+// Agente real, relevo real en un puerto al azar y el telefono de la PWA en Node.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { connect, type Socket } from 'node:net';
+import { leerEnlace } from '../../pwa/src/logica.js';
+import type { Evento, Telefono } from '../../pwa/src/telefono.js';
+import { Agente, MENSAJE_BLOQUEADA, type Ejecutores } from '../src/agente.js';
+import { ENTRE_ALIAS_MS } from '../src/aprobaciones.js';
+import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
+import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
+import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
+
+// El telefono todavia no sabe mostrar una solicitud `politica` (Task 8): hasta entonces, para poder aprobarla aqui,
+// la prueba le hace entenderla.
+vi.mock('../../pwa/src/logica.js', async (original) => {
+  const o = await original<typeof import('../../pwa/src/logica.js')>();
+  return {
+    ...o,
+    textoSolicitud: (s: Parameters<typeof o.textoSolicitud>[0]) =>
+      s.tipo === 'politica' ? { titulo: 'Cambiar la política', lineas: [], entendida: true } : o.textoSolicitud(s),
+  };
+});
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const FRASE = 'frase de prueba larga';
+const HORARIO = { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '18:00' };
+const ENT_HTTP: Entrada = {
+  alias: 'api',
+  tipo: 'http',
+  secreto: 'tok-secreto-inventado-98765',
+  plantilla: { base: 'https://ejemplo.test/v1', auth: { forma: 'bearer' } },
+};
+const ENT_SQL: Entrada = {
+  alias: 'bd',
+  tipo: 'mysql',
+  secreto: 'clave-mysql-inventada-4321',
+  plantilla: { host: 'localhost', puerto: 3306, usuario: 'lector', bases: ['tienda'], permiteDump: true },
+};
+const ENT_WEB: Entrada = {
+  alias: 'panel',
+  tipo: 'web',
+  secreto: JSON.stringify({ clave: 'clave-web-inventada-123' }),
+  plantilla: { inicio: 'https://panel.ejemplo.test/entrar', usuario: 'ana' },
+};
+
+const dormir = (ms: number) => new Promise((res) => setTimeout(res, ms));
+const noUsado = async () => 99;
+const ejecutores: Ejecutores = { ssh: noUsado, 'ssh-envoltura': noUsado, mysql: noUsado, mysqldump: noUsado, http: noUsado };
+
+let base = '';
+let cerrarRelevo: () => Promise<void>;
+beforeAll(async () => {
+  const x = await relevoDePrueba();
+  base = x.base;
+  cerrarRelevo = x.cerrar;
+});
+afterAll(async () => {
+  await cerrarRelevo();
+});
+
+type Rutas = ConstructorParameters<typeof Agente>[0]['rutas'];
+let dir: string;
+let r: Rutas;
+let ahora: number;
+let agente: Agente | undefined;
+const abiertas: Socket[] = [];
+
+beforeEach(async () => {
+  opcionesArgon.m = 1024;
+  dir = mkdtempSync(join(tmpdir(), 'santo-politica-'));
+  r = {
+    estado: dir,
+    boveda: join(dir, 'boveda.syb'),
+    registro: join(dir, 'registro.jsonl'),
+    socket: join(dir, 'agente.sock'),
+    dispositivo: join(dir, 'dispositivo.json'),
+    telefonos: join(dir, 'telefonos.json'),
+    relevo: base,
+  };
+  ahora = Date.now();
+  agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores, esperaAprobacionMs: 8000 });
+  await agente.escuchar();
+  expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+  expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+  for (const entrada of [ENT_HTTP, ENT_SQL, ENT_WEB]) expect((await op({ op: 'agregar', frase: FRASE, entrada })).ok).toBe(true);
+});
+
+afterEach(async () => {
+  for (const s of abiertas.splice(0)) s.destroy();
+  await agente?.cerrar();
+  agente = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const op = (p: Pedido | Record<string, unknown>): Promise<Respuesta> => pedir(r.socket, p as Pedido);
+
+type Fila = { alias: string; politica: unknown };
+const lista = async (): Promise<Fila[]> => ((await op({ op: 'lista' })) as { datos: Fila[] }).datos;
+const politicaDe = async (alias: string) => (await lista()).find((x) => x.alias === alias)?.politica;
+const enDisco = async (alias: string) =>
+  ((await abrirConFrase(r.boveda, FRASE)).contenido.entradas.find((e) => e.alias === alias) as { politica?: unknown } | undefined)?.politica;
+
+type Msg = { t: string; [k: string]: unknown };
+
+async function conexion(p: Record<string, unknown>) {
+  const s = await new Promise<Socket>((res, rej) => {
+    const c = connect(r.socket);
+    c.once('connect', () => res(c));
+    c.once('error', rej);
+  });
+  abiertas.push(s);
+  s.on('error', () => {});
+  enviar(s, p);
+  const mensajes: Msg[] = [];
+  const fin = (async () => {
+    try {
+      for await (const m of lineas(s)) {
+        mensajes.push(m as Msg);
+        if ((m as Msg).t === 'respuesta') break;
+      }
+    } catch {
+      // cortada
+    }
+    return mensajes;
+  })();
+  return { s, mensajes, fin };
+}
+
+async function hasta(f: () => boolean | Promise<boolean>, ms = 8000): Promise<void> {
+  const fin = Date.now() + ms;
+  while (Date.now() < fin) {
+    if (await f()) return;
+    await dormir(25);
+  }
+  throw new Error('no se cumplio a tiempo');
+}
+
+async function esperarEvento(tel: Telefono, pred: (e: Evento) => boolean, vueltas = 20): Promise<Evento> {
+  for (let i = 0; i < vueltas; i++) {
+    const e = (await tel.recibir(1)).find(pred);
+    if (e) return e;
+  }
+  throw new Error('no llego el evento esperado');
+}
+
+const solicitudNueva = async (tel: Telefono) => {
+  const e = await esperarEvento(tel, (x) => x.t === 'solicitud');
+  return (await tel.solicitud((e as { id: string }).id))!;
+};
+
+async function emparejar() {
+  const t = telefonoNuevo(base);
+  const d = await conexion({ op: 'emparejar', frase: FRASE, nombre: 'Teléfono de prueba' });
+  await hasta(() => d.mensajes.some((m) => m.t === 'enlace'));
+  const enlace = d.mensajes.find((m) => m.t === 'enlace')!.enlace as string;
+  const { codigo } = await t.tel.emparejar(leerEnlace(enlace), 'x');
+  await hasta(() => d.mensajes.some((m) => m.t === 'codigo-pedido'));
+  enviar(d.s, { t: 'codigo', codigo });
+  expect(((await d.fin).at(-1) as unknown as Respuesta).ok).toBe(true);
+  await esperarEvento(t.tel, (e) => e.t === 'emparejado');
+  return t;
+}
+
+const final = (m: Msg[]) => m.at(-1) as Msg;
+
+describe('politica con la frase', () => {
+  it('pone el tope, lista la muestra y sigue ahi tras bloquear y desbloquear', async () => {
+    const res = await op({ op: 'politica', alias: 'api', cambio: { tope: 30 }, frase: FRASE });
+    expect(res).toEqual({ t: 'respuesta', ok: true, datos: { alias: 'api', politica: { tope: 30 } } });
+    expect(await lista()).toEqual([
+      { alias: 'api', tipo: 'http', destino: 'https://ejemplo.test/v1', vence: null, politica: { tope: 30 } },
+      { alias: 'bd', tipo: 'mysql', destino: 'localhost:3306/tienda', vence: null, politica: null },
+      { alias: 'panel', tipo: 'web', destino: 'https://panel.ejemplo.test/entrar', vence: null, politica: null },
+    ]);
+    expect(await enDisco('api')).toEqual({ tope: 30 });
+    // estado: la politica va en cada permiso
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'bd', minutos: 30 })).ok).toBe(true);
+    const e = (await op({ op: 'estado' })) as { datos: { permisos: Array<{ alias: string; politica: unknown }> } };
+    expect(e.datos.permisos.map((x) => [x.alias, x.politica])).toEqual([['api', { tope: 30 }], ['bd', null]]);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect(await politicaDe('api')).toEqual({ tope: 30 });
+  });
+
+  it('frase mala falla y no cambia; con la boveda bloqueada falla con el mensaje de bloqueada', async () => {
+    const mala = await op({ op: 'politica', alias: 'api', cambio: { tope: 30 }, frase: 'otra frase que no es' });
+    expect(mala.ok).toBe(false);
+    expect(await politicaDe('api')).toBeNull();
+    expect(await enDisco('api')).toBeUndefined();
+    ahora += 10 * 60_000; // pasa la demora tras la frase mala
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect(await op({ op: 'politica', alias: 'api', cambio: { tope: 30 }, frase: FRASE })).toMatchObject({ ok: false, mensaje: MENSAJE_BLOQUEADA });
+    expect(await op({ op: 'politica', alias: 'api', cambio: { tope: 30 } })).toMatchObject({ ok: false, mensaje: MENSAJE_BLOQUEADA });
+    expect(await enDisco('api')).toBeUndefined();
+  });
+
+  it('null quita esa regla y deja las demas; quitar las quita todas y lista da null', async () => {
+    expect((await op({ op: 'politica', alias: 'api', cambio: { horario: HORARIO, tope: 30 }, frase: FRASE })).ok).toBe(true);
+    expect(await politicaDe('api')).toEqual({ horario: HORARIO, tope: 30 });
+    expect(await op({ op: 'politica', alias: 'api', cambio: { horario: null }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: { tope: 30 } } });
+    expect(await politicaDe('api')).toEqual({ tope: 30 });
+    expect(await op({ op: 'politica', alias: 'api', cambio: { quitar: true }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: {} } });
+    expect(await politicaDe('api')).toBeNull();
+    expect(await enDisco('api')).toBeUndefined();
+  });
+
+  it('rechaza: siempre sin telefono, credencial web, alias que no existe, cambio sin efecto y una politica invalida', async () => {
+    expect((await op({ op: 'politica', alias: 'api', cambio: { siempre: true }, frase: FRASE })).ok).toBe(false);
+    expect((await op({ op: 'politica', alias: 'panel', cambio: { tope: 5 }, frase: FRASE })).ok).toBe(false);
+    expect((await op({ op: 'politica', alias: 'nada', cambio: { tope: 5 }, frase: FRASE })).ok).toBe(false);
+    expect((await op({ op: 'politica', alias: 'api', cambio: { tope: 5000 }, frase: FRASE })).ok).toBe(false);
+    expect((await op({ op: 'politica', alias: 'api', cambio: { tope: null }, frase: FRASE })).ok).toBe(false);
+    expect((await op({ op: 'politica', alias: 'api', cambio: { quitar: true, tope: 5 }, frase: FRASE })).ok).toBe(false);
+    expect((await op({ op: 'politica', alias: 'api', cambio: { tope: 30 }, frase: FRASE })).ok).toBe(true);
+    const igual = await op({ op: 'politica', alias: 'api', cambio: { tope: 30 }, frase: FRASE });
+    expect(igual).toMatchObject({ ok: false });
+    expect((igual as { mensaje: string }).mensaje).toContain('ya está así');
+    expect(await politicaDe('api')).toEqual({ tope: 30 });
+    expect(await politicaDe('panel')).toBeNull();
+  });
+
+  it('sin frase y sin telefono falla pidiendo la frase', async () => {
+    const res = await op({ op: 'politica', alias: 'api', cambio: { tope: 30 } });
+    expect(res).toMatchObject({ ok: false, motivo: 'sin-telefono' });
+    expect((res as { mensaje: string }).mensaje).toContain('frase');
+    expect(await politicaDe('api')).toBeNull();
+  });
+
+  it('quitar la credencial se lleva su politica: otra con el mismo alias nace sin politica', async () => {
+    expect((await op({ op: 'politica', alias: 'api', cambio: { tope: 30 }, frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'quitar', frase: FRASE, alias: 'api' })).ok).toBe(true);
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: ENT_HTTP })).ok).toBe(true);
+    expect(await politicaDe('api')).toBeNull();
+    expect(await enDisco('api')).toBeUndefined();
+  });
+});
+
+describe('politica con el telefono', () => {
+  it('sin frase pide al telefono con el antes y el despues; aprobada se guarda, rechazada no cambia y falla', async () => {
+    const t = await emparejar();
+    const d = await conexion({ op: 'politica', alias: 'api', cambio: { tope: 30 } });
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('politica');
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'api', antes: {}, despues: { tope: 30 } });
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const m = await d.fin;
+    expect(m[0]).toEqual({ t: 'esperando' });
+    expect(final(m)).toMatchObject({ ok: true, datos: { alias: 'api', politica: { tope: 30 } } });
+    expect(await politicaDe('api')).toEqual({ tope: 30 });
+    expect(await enDisco('api')).toEqual({ tope: 30 });
+
+    ahora += ENTRE_ALIAS_MS;
+    const d2 = await conexion({ op: 'politica', alias: 'api', cambio: { quitar: true } });
+    const p2 = await solicitudNueva(t.tel);
+    expect(JSON.parse(p2.solicitud.detalle)).toEqual({ alias: 'api', antes: { tope: 30 }, despues: {} });
+    expect(await t.tel.rechazar(p2.id)).toBe('ok');
+    expect(final(await d2.fin)).toMatchObject({ ok: false });
+    expect(await politicaDe('api')).toEqual({ tope: 30 });
+    expect(await enDisco('api')).toEqual({ tope: 30 });
+  });
+
+  it('con telefono emparejado, siempre se puede poner con la frase', async () => {
+    await emparejar();
+    expect(await op({ op: 'politica', alias: 'bd', cambio: { siempre: true }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: { siempre: true } } });
+    expect(await op({ op: 'politica', alias: 'bd', cambio: { siempre: false }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: {} } });
+    expect(await politicaDe('bd')).toBeNull();
+  });
+});

@@ -23,7 +23,7 @@ import {
   type Tipo,
   type SistemaGuardado,
 } from './boveda.js';
-import { ESPERANDO_TELEFONO, lineas, enviar, type Mensaje, type Respuesta, type RespuestaEntrega, type UsoTipo } from './protocolo.js';
+import { ESPERANDO_TELEFONO, lineas, enviar, type CambioPolitica, type Mensaje, type Respuesta, type RespuestaEntrega, type UsoTipo } from './protocolo.js';
 import { ALIAS_PROGRAMA, CajaProgramas } from './programas.js';
 import { anotar, leerRegistro, type FilaRegistro } from './registro.js';
 import type { Rutas } from './config.js';
@@ -31,6 +31,7 @@ import { ErrorUso } from './usos/error.js';
 import { borrarUsuarioMysql, generarMysql, prepararNombres } from './generar.js';
 import { azar, b64u, deB64u, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { tieneEnganosos, VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
+import { ErrorPolitica, politicaVacia, validarPolitica, type Politica } from '@santo-y-sena/nucleo/politica';
 import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
 import { guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
@@ -112,6 +113,7 @@ export const mensajeFaltaPermiso = (alias: string) =>
   `Falta permiso para «${alias}». Pídele a la persona que corra en su terminal: santo permitir ${alias} 2h`;
 const PEDIDO_INVALIDO = 'Pedido inválido';
 const noExistePrograma = (alias: string) => `No hay ninguna credencial de programa con el alias «${alias}».`;
+const SIN_POLITICA = (alias: string) => `La credencial «${alias}» no lleva política: solo las de ssh, mysql y http.`;
 const yaExiste = (alias: string) => `Ya existe una credencial con el alias «${alias}». Quítala primero con: santo quitar ${alias}`;
 const CAJA_NO_ABRE = 'La caja de programas no se pudo abrir.';
 const CAJA_NO_ABRE_PERSONA = `${CAJA_NO_ABRE} No se cambió nada; revisa los archivos programas.syp y programas.llave en la carpeta de estado del agente.`;
@@ -235,6 +237,20 @@ const zPedido = z.discriminatedUnion('op', [
   z.object({ op: z.literal('quitar'), frase: zFrase, alias: zAlias }),
   z.object({ op: z.literal('permitir'), frase: zFrase, alias: zAlias, minutos: z.number().optional() }),
   z.object({ op: z.literal('revocar'), alias: zAlias }),
+  // horario y tope los valida validarPolitica (con su mensaje); `quitar` va solo
+  z.object({
+    op: z.literal('politica'),
+    alias: zAlias,
+    frase: zFrase.optional(),
+    cambio: z
+      .strictObject({
+        horario: z.unknown().optional(),
+        tope: z.number().nullable().optional(),
+        siempre: z.boolean().optional(),
+        quitar: z.literal(true).optional(),
+      })
+      .refine((c) => c.quitar === undefined || Object.keys(c).length === 1),
+  }),
   z.object({ op: z.literal('emparejar'), frase: zFrase, nombre: zNombre }),
   z.object({ op: z.literal('dispositivos'), frase: zFrase }),
   z.object({ op: z.literal('olvidar'), frase: zFrase, id: z.string().regex(ID_TEL) }),
@@ -252,10 +268,11 @@ type PedidoUsar = Extract<PedidoValido, { op: 'usar' }>;
 type PedidoEmparejar = Extract<PedidoValido, { op: 'emparejar' }>;
 type PedidoGenerar = Extract<PedidoValido, { op: 'generar' }>;
 type PedidoEntregar = Extract<PedidoValido, { op: 'entregar' }>;
+type PedidoPolitica = { op: 'politica'; alias: string; cambio: CambioPolitica; frase?: string };
 type AccionPrograma = 'agregar' | 'rotar' | 'pausar' | 'reanudar';
 // lo que queda en memoria mientras el telefono aprueba un agregar o un rotar de programa
 type DatosPrograma = { programa: 'agregar' | 'rotar'; alias: string; secreto: string };
-type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada } | PedidoGenerar | ({ op: 'programa' } & DatosPrograma);
+type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada } | PedidoGenerar | ({ op: 'programa' } & DatosPrograma) | PedidoPolitica;
 // lo que se le pide al telefono para un uso
 type Chequeo = { listo: EntradaMem; vence: number } | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem } | { error: string; mem?: EntradaMem };
 
@@ -277,8 +294,31 @@ type SesionEmparejar = {
 
 // ---- utilidades ----
 
+// La politica que queda al aplicar el cambio a la de antes: null (o siempre: false) quita esa regla, ausente la deja.
+// Valida y normaliza (lanza ErrorPolitica).
+function conCambio(antes: Politica, c: CambioPolitica): Politica {
+  if (c.quitar) return {};
+  const n: Record<string, unknown> = { ...antes };
+  if (c.horario !== undefined) {
+    if (c.horario === null) delete n.horario;
+    else n.horario = c.horario;
+  }
+  if (c.tope !== undefined) {
+    if (c.tope === null) delete n.tope;
+    else n.tope = c.tope;
+  }
+  if (c.siempre !== undefined) {
+    if (c.siempre) n.siempre = true;
+    else delete n.siempre;
+  }
+  return validarPolitica(n);
+}
+
+// validarPolitica normaliza (dias ordenados, claves en orden fijo): dos iguales dan el mismo JSON
+const mismaPolitica = (a: Politica, b: Politica): boolean => JSON.stringify(validarPolitica(a)) === JSON.stringify(validarPolitica(b));
+
 // En memoria el secreto vive como bytes para poder ponerlo en cero al bloquear.
-type EntradaMem = { alias: string; tipo: Tipo; plantilla: Entrada['plantilla']; secreto: Uint8Array };
+type EntradaMem = { alias: string; tipo: Tipo; plantilla: Entrada['plantilla']; secreto: Uint8Array; politica?: Politica };
 
 const cod = new TextEncoder();
 const dec = new TextDecoder();
@@ -663,7 +703,9 @@ export class Agente {
   }
 
   private aMemoria(e: Entrada): EntradaMem {
-    return { alias: e.alias, tipo: e.tipo, plantilla: structuredClone(e.plantilla), secreto: cod.encode(e.secreto) };
+    const m: EntradaMem = { alias: e.alias, tipo: e.tipo, plantilla: structuredClone(e.plantilla), secreto: cod.encode(e.secreto) };
+    if (e.tipo !== 'web' && e.politica !== undefined) m.politica = structuredClone(e.politica);
+    return m;
   }
 
   // Ejecuta las operaciones con frase de una en una: evita escrituras cruzadas de la boveda.
@@ -786,6 +828,11 @@ export class Agente {
             conTelefono = true;
             continue;
           }
+          if (p.data.op === 'politica' && p.data.frase === undefined) {
+            this.pedirAlTelefono(s, p.data as PedidoPolitica);
+            conTelefono = true;
+            continue;
+          }
           if (p.data.op === 'generar') {
             this.pedirAlTelefono(s, p.data);
             conTelefono = true;
@@ -827,9 +874,10 @@ export class Agente {
             tipo: e.tipo,
             destino: destino(e),
             vence: this.venceIso(e.alias),
+            politica: e.politica ?? null,
           })),
-          // las de programa no llevan permiso: se entregan siempre, salvo en pausa
-          ...this.caja.lista().map((x) => ({ alias: x.alias, tipo: 'programa', destino: DESTINO_PROGRAMA, vence: null, pausada: x.pausada })),
+          // las de programa no llevan permiso ni politica: se entregan siempre, salvo en pausa
+          ...this.caja.lista().map((x) => ({ alias: x.alias, tipo: 'programa', destino: DESTINO_PROGRAMA, vence: null, pausada: x.pausada, politica: null })),
         ]);
       case 'registro':
         // lo contado y aun sin escribir (15.5) sale antes de leer
@@ -870,6 +918,9 @@ export class Agente {
         return this.enSerie(() => this.dispositivos(p.frase));
       case 'olvidar':
         return this.enSerie(() => this.olvidar(p.frase, p.id));
+      case 'politica':
+        // con frase (sin frase va al telefono desde atender)
+        return this.enSerie(() => this.politica(p as PedidoPolitica, new AbortController().signal, () => {}));
     }
   }
 
@@ -900,7 +951,11 @@ export class Agente {
       hayBoveda: existsSync(this.r.boveda),
       desbloqueada,
       bloqueaA: b === null ? null : new Date(b).toISOString(),
-      permisos: [...this.permisos.keys()].map((alias) => ({ alias, vence: this.venceIso(alias) })),
+      permisos: [...this.permisos.keys()].map((alias) => ({
+        alias,
+        vence: this.venceIso(alias),
+        politica: this.entradas?.find((e) => e.alias === alias)?.politica ?? null,
+      })),
       jornada: this.puerta.jornada(),
       secretosCortos: (this.entradas ?? []).filter((e) => secretosParaTachar(e).some((x) => x.length < 8)).map((e) => e.alias),
       creada: this.creada(),
@@ -1239,6 +1294,115 @@ export class Agente {
     this.ultimoUso = this.ahora();
     this.avisarEstado();
     return ok({ alias, vence: new Date(vence).toISOString() });
+  }
+
+  // ---- politica por credencial ----
+
+  // Cambiar la politica de una credencial: con la frase, o sin ella con la aprobacion del telefono (que ve el antes y
+  // el despues). Solo con la boveda abierta. Responde la politica que quedo.
+  private async politica(p: PedidoPolitica, senal: AbortSignal, avisar: () => void): Promise<Respuesta> {
+    this.revisar();
+    if (!this.entradas || !this.dk) return falla(MENSAJE_BLOQUEADA, 'bloqueada');
+    if (p.frase === undefined && this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
+    const plan = this.planPolitica(p.alias, p.cambio);
+    if (typeof plan === 'string') return falla(plan);
+    if (p.frase !== undefined) {
+      const a = await this.comprobarFrase(p.frase, 'politica');
+      if (typeof a === 'string') return falla(a);
+      try {
+        // la boveda pudo bloquearse mientras se comprobaba la frase
+        this.revisar();
+        if (!this.entradas) return falla(MENSAJE_BLOQUEADA, 'bloqueada');
+        const r = await this.guardarPolitica(a.dk, a.contenido, p.alias, plan.antes, plan.despues);
+        if (r.ok) this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), alias: p.alias, uso: 'politica', destino: '-', codigo: null, origen: '-', resultado: 'ok' });
+        return r;
+      } finally {
+        a.dk.fill(0);
+      }
+    }
+    avisar();
+    const detalle = { alias: p.alias, antes: plan.antes, despues: plan.despues };
+    const r = await this.aprob.pedir('politica', detalle, quienPide('cli'), VIGENCIA_LOCAL_MS, senal, { alias: p.alias, cancelarAlIrse: true });
+    if (r.ok) return ok({ alias: p.alias, politica: plan.despues });
+    return falla(this.mensajeTelefono(r, `Rechazaste cambiar la política de «${p.alias}» en el teléfono.`, 'Cámbiala con la frase.', p.alias), r.motivo);
+  }
+
+  // Lo de antes y lo de despues de un cambio, o por que no se puede. Mira la credencial en memoria.
+  private planPolitica(alias: string, cambio: CambioPolitica): { antes: Politica; despues: Politica } | string {
+    const mem = this.entradas?.find((e) => e.alias === alias);
+    if (!mem) return this.caja.disponible && this.caja.obtener(alias) ? SIN_POLITICA(alias) : noExiste(alias);
+    if (mem.tipo === 'web') return SIN_POLITICA(alias);
+    let antes: Politica;
+    let despues: Politica;
+    try {
+      antes = validarPolitica(mem.politica ?? {});
+      despues = conCambio(antes, cambio);
+    } catch (e) {
+      return e instanceof ErrorPolitica ? e.message : PEDIDO_INVALIDO;
+    }
+    if (mismaPolitica(antes, despues)) return `La política de «${alias}» ya está así.`;
+    if (cambio.siempre === true && this.telefonos().length === 0) {
+      return 'Pedir siempre al teléfono necesita un teléfono emparejado. Empareja uno con: santo emparejar';
+    }
+    return { antes, despues };
+  }
+
+  // Al aprobarse en el telefono: aplica lo que el dueño vio (el antes y el despues del detalle).
+  private politicaAprobada(v: Viva, generacion: number): Promise<true | string> {
+    return this.enSerie(async () => {
+      this.revisar();
+      if (!this.entradas || !this.dk || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
+      const alias = v.detalle.alias;
+      let antes: Politica;
+      let despues: Politica;
+      try {
+        antes = validarPolitica(v.detalle.antes);
+        despues = validarPolitica(v.detalle.despues);
+      } catch {
+        return PEDIDO_INVALIDO;
+      }
+      if (typeof alias !== 'string') return PEDIDO_INVALIDO;
+      const dk = this.dk.slice();
+      try {
+        // el disco manda: se lee con DK para no perder lo que no este en memoria
+        let c: Contenido;
+        try {
+          c = await abrirConDk(this.r.boveda, dk);
+        } catch {
+          return 'No se pudo leer la bóveda.';
+        }
+        if (generacion !== this.generacion) return BLOQUEADA_A_MITAD;
+        const r = await this.guardarPolitica(dk, c, alias, antes, despues);
+        return r.ok ? true : r.mensaje;
+      } finally {
+        dk.fill(0);
+      }
+    });
+  }
+
+  // Guarda la politica nueva en el contenido leido y en memoria. Si la del disco ya no es la de antes (otro cambio
+  // llego mientras tanto), no se pisa: lo aprobado era pasar de esa a esta.
+  private async guardarPolitica(dk: Uint8Array, c: Contenido, alias: string, antes: Politica, despues: Politica): Promise<Respuesta> {
+    const i = c.entradas.findIndex((e) => e.alias === alias);
+    const e = c.entradas[i];
+    if (!e) return falla(noExiste(alias));
+    if (e.tipo === 'web') return falla(SIN_POLITICA(alias));
+    if (!mismaPolitica(e.politica ?? {}, antes)) return falla(`La política de «${alias}» cambió mientras tanto; vuelve a intentar.`);
+    const { politica: _vieja, ...resto } = e;
+    c.entradas[i] = (politicaVacia(despues) ? resto : { ...resto, politica: despues }) as Entrada;
+    try {
+      await guardarConDk(this.r.boveda, dk, c);
+    } catch {
+      return falla('No se pudo guardar la bóveda.');
+    }
+    const mem = this.entradas?.find((x) => x.alias === alias);
+    if (mem) {
+      if (politicaVacia(despues)) delete mem.politica;
+      else mem.politica = structuredClone(despues);
+    }
+    this.ultimoUso = this.ahora();
+    this.avisarEstado();
+    return ok({ alias, politica: despues });
   }
 
   // ---- telefonos: emparejar, dispositivos y olvidar (11.4) ----
@@ -1690,6 +1854,12 @@ export class Agente {
       }
       case 'generar':
         return this.generarAprobado(v, tel, generacion);
+      case 'politica':
+        return this.politicaAprobada(v, generacion);
+      // provisional: las Tasks 5 y 6 las aplican; hasta entonces no se aprueban
+      case 'tope':
+      case 'uso':
+        return 'Esta solicitud todavía no se puede aprobar.';
       case 'persona':
       case 'sistema':
       case 'jornada':
@@ -1846,7 +2016,9 @@ export class Agente {
     const tels = this.telefonos();
     if (tels.length === 0) return;
     const e = this.estado();
-    const texto = cod.encode(JSON.stringify({ t: 'estado', desbloqueada: e.desbloqueada, permisos: e.permisos }));
+    // al telefono, el estado de siempre: alias y vencimiento (la politica no viaja aqui)
+    const permisos = e.permisos.map((x) => ({ alias: x.alias, vence: x.vence }));
+    const texto = cod.encode(JSON.stringify({ t: 'estado', desbloqueada: e.desbloqueada, permisos }));
     try {
       const { disp, cliente } = await this.relevo();
       await Promise.allSettled(
@@ -1873,7 +2045,9 @@ export class Agente {
           ? this.agregarConTelefono(p.entrada, ac.signal, avisar)
           : p.op === 'programa'
             ? this.programaConTelefono({ programa: p.programa, alias: p.alias, secreto: p.secreto }, ac.signal, avisar)
-            : this.generarConTelefono(p, ac.signal, avisar);
+            : p.op === 'politica'
+              ? this.politica(p, ac.signal, avisar)
+              : this.generarConTelefono(p, ac.signal, avisar);
     void trabajo
       .catch(() => falla('No se pudo pedir la aprobación al teléfono.'))
       .then((r) => responder(s, r));

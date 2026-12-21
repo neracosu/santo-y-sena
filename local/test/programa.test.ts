@@ -438,9 +438,9 @@ describe('lista y estado', () => {
       t: 'respuesta',
       ok: true,
       datos: [
-        { alias: 'api', tipo: 'http', destino: 'https://ejemplo.test/v1', vence: null },
-        { alias: 'tienda-db', tipo: 'programa', destino: 'programas de este usuario', vence: null, pausada: false },
-        { alias: 'otra', tipo: 'programa', destino: 'programas de este usuario', vence: null, pausada: true },
+        { alias: 'api', tipo: 'http', destino: 'https://ejemplo.test/v1', vence: null, politica: null },
+        { alias: 'tienda-db', tipo: 'programa', destino: 'programas de este usuario', vence: null, pausada: false, politica: null },
+        { alias: 'otra', tipo: 'programa', destino: 'programas de este usuario', vence: null, pausada: true, politica: null },
       ],
     });
     expect(JSON.stringify(l)).not.toContain(VALOR);

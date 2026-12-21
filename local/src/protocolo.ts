@@ -1,6 +1,7 @@
 import { connect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { Entrada } from './boveda.js';
+import type { Horario } from '@santo-y-sena/nucleo/puerta';
 
 export const TOPE_LINEA = 1024 * 1024;
 
@@ -31,6 +32,8 @@ export type Pedido =
   | { op: 'entregar'; alias: string }
   | { op: 'permitir'; frase: string; alias: string; minutos?: number }
   | { op: 'revocar'; alias: string }
+  // sin frase: lo aprueba el telefono; responde ok con { alias, politica } (la que quedo)
+  | { op: 'politica'; alias: string; cambio: CambioPolitica; frase?: string }
   // emparejar abre un dialogo en la misma conexion: ver MensajeEmparejar
   | { op: 'emparejar'; frase: string; nombre: string }
   | { op: 'dispositivos'; frase: string }
@@ -43,6 +46,12 @@ export type Pedido =
       origen: 'cli' | 'mcp';
       limiteMs?: number;
     };
+
+/**
+ * Cambio de la politica de una credencial: `null` (o `siempre: false`) quita esa regla, ausente la deja como estaba y
+ * `quitar` las quita todas (va sola).
+ */
+export type CambioPolitica = { horario?: Horario | null; tope?: number | null; siempre?: boolean; quitar?: true };
 
 /** Credencial que un programa pide con su valor (seccion 15). El valor es texto; no lleva plantilla. */
 export type EntradaPrograma = { alias: string; tipo: 'programa'; secreto: string };

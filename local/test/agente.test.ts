@@ -788,10 +788,10 @@ describe('lista, agregar, revocar y quitar', () => {
       t: 'respuesta',
       ok: true,
       datos: [
-        { alias: 'api', tipo: 'http', destino: 'https://ejemplo.test/v1', vence: null },
-        { alias: 'bd', tipo: 'mysql', destino: 'localhost:3306/tienda', vence: null },
-        { alias: 'bd2', tipo: 'mysql', destino: '/var/lib/mysql/mysql.sock', vence: null },
-        { alias: 'prod', tipo: 'ssh', destino: 'deploy@prod.ejemplo.test:2222', vence: new Date(ahora + 30 * MIN).toISOString() },
+        { alias: 'api', tipo: 'http', destino: 'https://ejemplo.test/v1', vence: null, politica: null },
+        { alias: 'bd', tipo: 'mysql', destino: 'localhost:3306/tienda', vence: null, politica: null },
+        { alias: 'bd2', tipo: 'mysql', destino: '/var/lib/mysql/mysql.sock', vence: null, politica: null },
+        { alias: 'prod', tipo: 'ssh', destino: 'deploy@prod.ejemplo.test:2222', vence: new Date(ahora + 30 * MIN).toISOString(), politica: null },
       ],
     });
     sinSecretos(l);
