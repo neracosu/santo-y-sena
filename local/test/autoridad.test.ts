@@ -382,6 +382,44 @@ describe('jornada y rutas', () => {
     expect(A().jornada()).toEqual(['uno']);
   });
 
+  it('un bloqueo mientras se aplica la jornada del desbloqueo no la deja dada, tampoco tras abrir de nuevo', async () => {
+    await A().aplicar('sistema', guardarSistema(sistema('uno')));
+    await op({ op: 'bloquear' });
+    // la lectura de la boveda dentro de aplicar('jornada') espera a que la prueba la suelte
+    const o = (A() as unknown as { o: { leer: () => Promise<unknown> } }).o;
+    const leerReal = o.leer;
+    let soltar!: () => void;
+    let llego!: () => void;
+    const enLectura = new Promise<void>((res) => (llego = res));
+    let detener = false;
+    o.leer = async () => {
+      const c = await leerReal();
+      if (detener) {
+        detener = false;
+        llego();
+        await new Promise<void>((res) => (soltar = res));
+      }
+      return c;
+    };
+    const pedida = agente!.solicitarPuerta({ tipo: 'desbloquear', detalle: { jornada: ['uno'] }, quien: 'puerta@prueba' });
+    const p = await solicitudNueva(tel.tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    detener = true;
+    const aprobado = tel.tel.aprobar(p.id);
+    await enLectura;
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    soltar();
+    await aprobado;
+    expect((await pedida).ok).toBe(false);
+    expect(A().jornada()).toEqual([]);
+    expect((await estado()).desbloqueada).toBe(false);
+    // abrir de nuevo (con la frase) no trae la jornada de vuelta
+    o.leer = leerReal;
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect(A().jornada()).toEqual([]);
+    expect(((await estado()) as unknown as { jornada: string[] }).jornada).toEqual([]);
+  });
+
   it('una ruta vale 10 minutos exactos con el reloj inyectado y se pierde al bloquear', async () => {
     await A().aplicar('sistema', guardarSistema(sistema('uno')));
     await A().aplicar('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '111111' }, ALTA(1));

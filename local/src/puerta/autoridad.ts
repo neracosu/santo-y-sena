@@ -35,6 +35,7 @@ const RE_METODO = /^[A-Z]{1,16}$/;
 
 const DETALLE_INVALIDO = 'La solicitud no es válida.';
 const SIN_BOVEDA = 'La bóveda no se pudo leer.';
+const BLOQUEADA_AL_APLICAR = 'La bóveda se bloqueó mientras se aplicaba; vuelve a intentar.';
 
 const esObjeto = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const esTexto = (x: unknown, min: number, max: number): x is string => typeof x === 'string' && x.length >= min && x.length <= max;
@@ -123,6 +124,8 @@ export class Autoridad {
   // cortadas.json ilegible: falla cerrada, todos cortados hasta que se reescriba con exito
   private ilegible = false;
   private readonly enJornada = new Set<string>();
+  // sube en cada alBloquear: la jornada y las rutas (solo en memoria) no se dan si hubo un bloqueo mientras se leia
+  private bloqueos = 0;
   private readonly rutas = new Map<string, RutaAprobada>();
 
   constructor(o: OpcionesAutoridad) {
@@ -239,6 +242,7 @@ export class Autoridad {
 
   /** Al bloquear la boveda se pierden la jornada y las rutas aprobadas. */
   alBloquear(): void {
+    this.bloqueos++;
     this.enJornada.clear();
     this.rutas.clear();
     this.emitir({ t: 'bloqueada' });
@@ -265,6 +269,7 @@ export class Autoridad {
   async aplicar(tipo: TipoPuerta, detalle: Record<string, unknown>, datos?: unknown): Promise<true | string> {
     const v = validarDetalle(tipo, detalle);
     if (v !== true) return v;
+    const bloqueos = this.bloqueos;
     let c: Contenido;
     try {
       c = await this.o.leer();
@@ -272,6 +277,9 @@ export class Autoridad {
       return SIN_BOVEDA;
     }
     if (!nombresCoinciden(c, tipo, detalle)) return DETALLE_INVALIDO;
+    // la jornada y las rutas viven en memoria y solo las borra alBloquear: dadas tras un bloqueo que llego durante la
+    // lectura, sobrevivirian al siguiente desbloqueo (persona y sistema ya no se guardan: guardar mira la generacion)
+    if ((tipo === 'jornada' || tipo === 'ruta-web') && bloqueos !== this.bloqueos) return BLOQUEADA_AL_APLICAR;
     try {
       switch (tipo) {
         case 'persona':

@@ -1875,9 +1875,8 @@ export class Agente {
           this.desbloqueadaEn = this.ultimoUso = this.ahora();
           // tras cada espera, un bloqueo en el medio (bloquear, el telefono, las 8 h) deja todo como bloqueada: ni
           // permiso ni aviso de abierta (un permiso puesto con la boveda bloqueada sobreviviria al siguiente desbloqueo)
-          const bloqueadaAntes = 'La bóveda se bloqueó antes de la aprobación.';
           await this.copiarHorarios(a.contenido.entradas);
-          if (generacion !== this.generacion) return bloqueadaAntes;
+          if (generacion !== this.generacion) return BLOQUEADA_A_MITAD;
           // la jornada que pidio el desbloqueo (13.2): sistemas que ya no existen se ignoran
           if (Array.isArray(v.detalle.jornada)) {
             const existentes = new Set((a.contenido.sistemas ?? []).map((x) => x.id));
@@ -1885,7 +1884,7 @@ export class Agente {
             if (ids.length > 0) {
               const rj = await this.puerta.aplicar('jornada', { sistemas: ids });
               if (rj !== true) console.error('agente: el desbloqueo no pudo dar la jornada:', rj);
-              if (generacion !== this.generacion) return bloqueadaAntes;
+              if (generacion !== this.generacion) return BLOQUEADA_A_MITAD;
             }
           }
           // con alias, el mismo aviso da tambien el permiso (11.5)
