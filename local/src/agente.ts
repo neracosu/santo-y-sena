@@ -115,6 +115,8 @@ export const ESPERA_APROBACION_MS = 60_000;
 export const ESPERA_USO_UNICO_MS = 60_000;
 // el destino que viaja en el detalle de una solicitud (que mide hasta 4096 bytes)
 const TOPE_DESTINO = 512;
+// en las solicitudes `tope` y `uso` la app del telefono exige un destino de hasta 256 (largo de JavaScript)
+const TOPE_DESTINO_TELEFONO = 256;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
 const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MAX_MS = 30_000;
@@ -363,6 +365,17 @@ function quienPide(origen: 'cli' | 'mcp' | 'puerta'): string {
 function recortar(t: string, n: number): string {
   const c = [...t];
   return c.length <= n ? t : c.slice(0, n - 1).join('') + '…';
+}
+
+// Como recortar, pero midiendo el largo como lo mide la app (unidades UTF-16) y sin partir un caracter.
+function recortarParaTelefono(t: string, n: number): string {
+  if (t.length <= n) return t;
+  let r = '';
+  for (const ch of t) {
+    if (r.length + ch.length > n - 1) break;
+    r += ch;
+  }
+  return r + '…';
 }
 
 const TIPO_DE_USO: Record<UsoTipo, Tipo> = {
@@ -2446,7 +2459,7 @@ export class Agente {
         ? // una huella para este uso: sin unir (cada uso la suya), vive 60 s y se cancela si quien pide se va
           this.aprob.pedir(
             'uso',
-            { alias: p.alias, tipo: c.mem.tipo, destino: recortar(destino(c.mem), TOPE_DESTINO) },
+            { alias: p.alias, tipo: c.mem.tipo, destino: recortarParaTelefono(destino(c.mem), TOPE_DESTINO_TELEFONO) },
             quien,
             Math.min(this.esperaMs, ESPERA_USO_UNICO_MS),
             ac.signal,
@@ -2458,7 +2471,7 @@ export class Agente {
           ? // el detalle exacto que entiende el telefono: sin claves de mas ni secretos
             this.aprob.pedir(
               'tope',
-              { alias: p.alias, tipo: c.mem.tipo, destino: recortar(destino(c.mem), TOPE_DESTINO), tope: c.tope, usos: c.usos },
+              { alias: p.alias, tipo: c.mem.tipo, destino: recortarParaTelefono(destino(c.mem), TOPE_DESTINO_TELEFONO), tope: c.tope, usos: c.usos },
               quien,
               this.esperaMs,
               ac.signal,

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, type Socket } from 'node:net';
-import { leerEnlace } from '../../pwa/src/logica.js';
+import { leerEnlace, textoSolicitud } from '../../pwa/src/logica.js';
 import type { Evento, Telefono } from '../../pwa/src/telefono.js';
 import { Agente, MENSAJE_BLOQUEADA, type Ejecutores } from '../src/agente.js';
 import { ENTRE_ALIAS_MS } from '../src/aprobaciones.js';
@@ -1004,6 +1004,40 @@ describe('pedir siempre al telefono', () => {
     ahora += ENTRE_ALIAS_MS;
     await rechazadoNoCorre(t.tel);
     expect(corridos).toBe(0);
+  });
+
+  it('un destino de 300 caracteres va recortado a 256 en las solicitudes uso y tope, y el telefono las entiende (I4)', async () => {
+    const t = await emparejar();
+    const base = 'https://ejemplo.test/' + 'a'.repeat(279);
+    expect(base).toHaveLength(300);
+    const larga: Entrada = { ...ENT_HTTP, alias: 'larga', plantilla: { base, auth: { forma: 'bearer' } } };
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: larga })).ok).toBe(true);
+    const pedido = { ...usarPedido, alias: 'larga' };
+    const revisarDetalle = (p: Awaited<ReturnType<typeof solicitudNueva>>) => {
+      const det = JSON.parse(p.solicitud.detalle) as { destino: string };
+      expect(det.destino.length).toBeLessThanOrEqual(256);
+      expect(base.startsWith(det.destino.slice(0, -1))).toBe(true);
+      expect(textoSolicitud(p.solicitud).entendida).toBe(true);
+    };
+    // siempre: la solicitud `uso`
+    expect((await op({ op: 'politica', alias: 'larga', cambio: { siempre: true }, frase: FRASE })).ok).toBe(true);
+    const d = await conexion(pedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('uso');
+    revisarDetalle(p);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toEqual({ t: 'codigo', n: 0 });
+    // tope: la solicitud `tope`
+    expect((await op({ op: 'politica', alias: 'larga', cambio: { siempre: false, tope: 1 }, frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'larga', minutos: 30 })).ok).toBe(true);
+    ahora += ENTRE_ALIAS_MS;
+    const d2 = await conexion(pedido);
+    const p2 = await solicitudNueva(t.tel);
+    expect(p2.solicitud.tipo).toBe('tope');
+    revisarDetalle(p2);
+    expect(await t.tel.aprobar(p2.id)).toBe('ok');
+    expect(final(await d2.fin)).toEqual({ t: 'codigo', n: 0 });
+    expect(corridos).toBe(2);
   });
 
   it('siempre: permitir falla nombrando la regla', async () => {
