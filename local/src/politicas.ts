@@ -53,6 +53,10 @@ export async function leerHorarios(ruta: string): Promise<Map<string, Horario> |
   return m;
 }
 
-/** El rechazo de un uso fuera de su franja: dice la franja, que es la hora del servidor y que no se pidio nada. */
-export const mensajeFueraDeHorario = (alias: string, h: Horario): string =>
-  `«${alias}» solo se puede usar ${politicaEnPalabras({ horario: h })}. Ahora está fuera de ese horario; no se pidió aprobación al teléfono.`;
+/**
+ * El rechazo de un uso fuera de su franja: dice la franja y que es la hora del servidor. Dice que no se pidio nada al
+ * telefono salvo con `preguntado` (el rechazo llega despues de una aprobacion: desbloquear, permiso o generar).
+ */
+export const mensajeFueraDeHorario = (alias: string, h: Horario, preguntado = false): string =>
+  `«${alias}» solo se puede usar ${politicaEnPalabras({ horario: h })}. Ahora está fuera de ese horario` +
+  (preguntado ? '.' : '; no se pidió aprobación al teléfono.');

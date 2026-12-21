@@ -707,10 +707,11 @@ export class Agente {
     return this.horariosCopia?.get(alias);
   }
 
-  // Si el alias tiene horario y la hora del agente cae fuera, el texto del rechazo; si no, null.
-  private fueraDeHorario(alias: string): string | null {
+  // Si el alias tiene horario y la hora del agente cae fuera, el texto del rechazo; si no, null. `preguntado`: el
+  // rechazo llega tras una aprobacion del telefono, y el texto no dice que no se le pidio nada.
+  private fueraDeHorario(alias: string, preguntado = false): string | null {
     const h = this.horarioDe(alias);
-    return h && !dentroDeHorario(h, new Date(this.ahora())) ? mensajeFueraDeHorario(alias, h) : null;
+    return h && !dentroDeHorario(h, new Date(this.ahora())) ? mensajeFueraDeHorario(alias, h, preguntado) : null;
   }
 
   // Corta los usos en curso cuya credencial tiene horario y la hora ya cae fuera (fin de franja, salto de reloj o
@@ -1057,7 +1058,10 @@ export class Agente {
     this.entradas = nuevas;
     this.dk = a.dk;
     this.desbloqueadaEn = this.ultimoUso = this.ahora();
+    const gen = this.generacion;
     await this.copiarHorarios(a.contenido.entradas);
+    // un bloqueo mientras se escribia la copia: la boveda ya no esta abierta y no se dice que si
+    if (gen !== this.generacion) return falla(BLOQUEADA_A_MITAD);
     this.refrescarTelefonos();
     return ok();
   }
@@ -1869,7 +1873,11 @@ export class Agente {
           this.entradas = nuevas;
           this.dk = a.dk;
           this.desbloqueadaEn = this.ultimoUso = this.ahora();
+          // tras cada espera, un bloqueo en el medio (bloquear, el telefono, las 8 h) deja todo como bloqueada: ni
+          // permiso ni aviso de abierta (un permiso puesto con la boveda bloqueada sobreviviria al siguiente desbloqueo)
+          const bloqueadaAntes = 'La bóveda se bloqueó antes de la aprobación.';
           await this.copiarHorarios(a.contenido.entradas);
+          if (generacion !== this.generacion) return bloqueadaAntes;
           // la jornada que pidio el desbloqueo (13.2): sistemas que ya no existen se ignoran
           if (Array.isArray(v.detalle.jornada)) {
             const existentes = new Set((a.contenido.sistemas ?? []).map((x) => x.id));
@@ -1877,6 +1885,7 @@ export class Agente {
             if (ids.length > 0) {
               const rj = await this.puerta.aplicar('jornada', { sistemas: ids });
               if (rj !== true) console.error('agente: el desbloqueo no pudo dar la jornada:', rj);
+              if (generacion !== this.generacion) return bloqueadaAntes;
             }
           }
           // con alias, el mismo aviso da tambien el permiso (11.5)
@@ -2197,7 +2206,7 @@ export class Agente {
     const detalle = { alias: nuevo, admin: p.admin, usuario: n.usuario, base: n.base, permisos };
     const r = await this.aprob.pedir('generar', detalle, quienPide(p.origen), VIGENCIA_LOCAL_MS, senal, {
       alias: nuevo,
-      datos: { admin: p.admin, nuevo, usuario: n.usuario, base: n.base, soloLectura: p.soloLectura },
+      datos: { admin: p.admin, nuevo, usuario: n.usuario, base: n.base, soloLectura: p.soloLectura, origen: p.origen },
       cancelarAlIrse: true,
     });
     if (r.ok) return ok({ alias: nuevo });
@@ -2211,13 +2220,16 @@ export class Agente {
 
   // Lo que se hace al aprobarse `generar` (11.7). Devuelve true o el texto del error.
   private async generarAprobado(v: Viva, tel: TelefonoGuardado, generacion: number): Promise<true | string> {
-    const d = v.datos as { admin: string; nuevo: string; usuario: string; base: string; soloLectura: boolean };
+    const d = v.datos as { admin: string; nuevo: string; usuario: string; base: string; soloLectura: boolean; origen?: string };
     this.revisar();
     const mem = this.entradas?.find((e) => e.alias === d.admin);
     if (!this.entradas || !this.dk || generacion !== this.generacion || !mem) return 'La bóveda se bloqueó antes de la aprobación.';
     // la franja pudo terminar mientras se esperaba la aprobacion: no se crea nada en cPanel
-    const fuera = this.fueraDeHorario(d.admin);
-    if (fuera !== null) return fuera;
+    const fuera = this.fueraDeHorario(d.admin, true);
+    if (fuera !== null) {
+      this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), alias: d.admin, uso: 'generar', destino: destino(mem), codigo: null, origen: d.origen ?? '-', resultado: 'horario' });
+      return fuera;
+    }
     // el alias pudo ocuparse mientras esperaba la aprobacion: se mira de nuevo antes de crear nada en cPanel
     // (en la boveda o en la caja de programas; sin la caja a la vista no se crea nada, porque no se podria guardar)
     const ocupado = await this.enSerie(async () => (this.caja.disponible ? ((this.entradas?.some((e) => e.alias === d.nuevo) ?? false) || this.caja.obtener(d.nuevo) !== undefined) : null));
@@ -2282,10 +2294,10 @@ export class Agente {
   }
 
   // Si el uso puede correr ya, lo que hace falta pedirle al telefono, o el error.
-  private chequearUso(p: PedidoUsar): Chequeo {
+  private chequearUso(p: PedidoUsar, preguntado = false): Chequeo {
     if (!this.entradas) {
       // bloqueada: la copia de los horarios decide antes de pedir desbloquear (sin copia o sin el alias, como siempre)
-      const fuera = this.fueraDeHorario(p.alias);
+      const fuera = this.fueraDeHorario(p.alias, preguntado);
       return fuera !== null ? { error: fuera, motivo: 'horario' } : { pedir: 'desbloquear' };
     }
     const mem = this.entradas.find((e) => e.alias === p.alias);
@@ -2294,7 +2306,7 @@ export class Agente {
       return { error: `La credencial «${p.alias}» es de tipo ${mem.tipo}; no sirve para ${p.uso}.`, mem };
     }
     // el horario es un muro: fuera de la franja no se pregunta al telefono, ni con permiso ni sin el
-    const fuera = this.fueraDeHorario(p.alias);
+    const fuera = this.fueraDeHorario(p.alias, preguntado);
     if (fuera !== null) return { error: fuera, mem, motivo: 'horario' };
     const vence = this.permisos.get(p.alias);
     if (vence === undefined) return { pedir: 'permiso', mem };
@@ -2351,7 +2363,7 @@ export class Agente {
           return;
         }
         this.revisar();
-        const c2 = this.chequearUso(p);
+        const c2 = this.chequearUso(p, true);
         let m: string;
         if (!r.ok) m = this.mensajeTelefono(r, mensajeRechazada(p.alias), respaldoUso(p.alias, bloqueada), p.alias);
         else if ('listo' in c2) {

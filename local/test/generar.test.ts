@@ -357,6 +357,25 @@ describe('generar con la aprobacion del telefono', () => {
     expect(filas.at(-1)).toMatchObject({ alias: 'cp', uso: 'generar', resultado: 'horario' });
   });
 
+  it('horario: si la franja de cPanel se cierra mientras espera la aprobacion, no se crea nada y se anota horario', async () => {
+    const t = await emparejar();
+    const d = await conexion(generarPedido());
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('generar');
+    // mientras espera, la politica deja fuera la hora actual (solo el dia de manana)
+    const fuera = { dias: [(new Date(ahora).getDay() + 1) % 7], desde: '00:00', hasta: '23:59' };
+    expect((await op({ op: 'politica', alias: 'cp', cambio: { horario: fuera }, frase: FRASE })).ok).toBe(true);
+    await t.tel.aprobar(p.id);
+    const m = (await d.fin).at(-1) as unknown as { ok: boolean; mensaje: string };
+    expect(m.ok).toBe(false);
+    expect(m.mensaje).toContain('hora del servidor');
+    // al telefono si se le pregunto: el mensaje no dice lo contrario
+    expect(m.mensaje).not.toContain('no se pidió aprobación');
+    expect(cpanel.llamadas).toEqual([]);
+    const filas = readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { alias: string; uso: string; resultado: string });
+    expect(filas).toContainEqual(expect.objectContaining({ alias: 'cp', uso: 'generar', resultado: 'horario' }));
+  });
+
   it('la boveda bloqueada, un alias repetido y una credencial que no es cpanel se rechazan sin pedir nada', async () => {
     const t = await emparejar();
     expect(await op(generarPedido({ admin: 'bearer' }))).toMatchObject({ ok: false });

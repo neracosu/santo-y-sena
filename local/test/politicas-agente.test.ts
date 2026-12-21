@@ -15,6 +15,25 @@ import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 
 vi.setConfig({ testTimeout: 30_000 });
 
+// La escritura de la copia de los horarios se puede detener en una promesa que controla la prueba (la carrera de un
+// bloqueo a mitad del desbloqueo). Sin `pausa`, es la real.
+const copia = vi.hoisted(() => ({ pausa: null as Promise<void> | null, llego: null as (() => void) | null }));
+vi.mock('../src/politicas.js', async (original) => {
+  const real = await original<typeof import('../src/politicas.js')>();
+  return {
+    ...real,
+    guardarHorarios: async (...a: Parameters<typeof real.guardarHorarios>) => {
+      const p = copia.pausa;
+      if (p) {
+        copia.pausa = null;
+        copia.llego?.();
+        await p;
+      }
+      return real.guardarHorarios(...a);
+    },
+  };
+});
+
 const FRASE = 'frase de prueba larga';
 const HORARIO = { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '18:00' };
 const ENT_HTTP: Entrada = {
@@ -74,6 +93,8 @@ beforeEach(async () => {
   };
   ahora = Date.now();
   httpEj = noUsado;
+  copia.pausa = null;
+  copia.llego = null;
   agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores, esperaAprobacionMs: 8000 });
   await agente.escuchar();
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
@@ -265,6 +286,13 @@ describe('politica con el telefono', () => {
 });
 
 describe('horario con el telefono', () => {
+  // El reloj del agente queda quieto en `ahora`. Una franja no puede incluir el minuto 23:59 (hasta es exclusivo):
+  // si la prueba arranca entre 23:50 y 23:59, el reloj se adelanta 20 minutos (al dia siguiente). Adelantarlo nunca
+  // atrasarlo: el telefono mira con su propio reloj que la solicitud no este vencida.
+  beforeEach(() => {
+    const d = new Date(ahora);
+    if (d.getHours() * 60 + d.getMinutes() >= 23 * 60 + 50) ahora += 20 * 60_000;
+  });
   // fuera: solo el dia de manana; dentro: todos los dias, todo el dia
   const fuera = () => ({ dias: [(new Date(ahora).getDay() + 1) % 7], desde: '00:00', hasta: '23:59' });
   const DENTRO = { dias: [0, 1, 2, 3, 4, 5, 6], desde: '00:00', hasta: '23:59' };
@@ -331,6 +359,8 @@ describe('horario con el telefono', () => {
     const m = await d.fin;
     expect(final(m)).toMatchObject({ ok: false });
     expect(final(m).mensaje).toContain('hora del servidor');
+    // al telefono si se le pregunto (el desbloqueo): el mensaje no dice lo contrario
+    expect(final(m).mensaje).not.toContain('no se pidió aprobación');
     expect(corrio).toBe(false);
     expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'horario' });
     // y la copia quedo reescrita al abrir
@@ -355,5 +385,62 @@ describe('horario con el telefono', () => {
     expect(await t.tel.aprobar(p.id)).toBe('ok');
     expect(final(await d.fin)).toMatchObject({ ok: true });
     expect((await u.fin).find((x) => x.t === 'codigo')).toEqual({ t: 'codigo', n: 143 });
+  });
+});
+
+describe('un bloqueo en medio del desbloqueo', () => {
+  const usarPedido = (alias: string) => ({ op: 'usar', alias, uso: 'http', args: ['GET', '/x'], origen: 'cli' });
+  const permisos = async () => ((await op({ op: 'estado' })) as { datos: { permisos: Array<{ alias: string }>; desbloqueada: boolean } }).datos;
+  const detener = () => {
+    let soltar!: () => void;
+    copia.pausa = new Promise<void>((res) => (soltar = res));
+    const llego = new Promise<void>((res) => (copia.llego = res));
+    return { soltar, llego };
+  };
+
+  it('aprobado en el telefono no deja permiso si la boveda se bloquea mientras se escribe la copia', async () => {
+    const t = await emparejar();
+    let corrio = false;
+    httpEj = async () => {
+      corrio = true;
+      return 0;
+    };
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    const d = await conexion(usarPedido('api'));
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    const pausa = detener();
+    const aprobado = t.tel.aprobar(p.id);
+    await pausa.llego;
+    // la boveda ya esta abierta en memoria y la copia se esta escribiendo: se bloquea en ese momento
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    pausa.soltar();
+    await aprobado;
+    expect(final(await d.fin)).toMatchObject({ ok: false });
+    expect(corrio).toBe(false);
+    expect(await permisos()).toMatchObject({ desbloqueada: false, permisos: [] });
+    // al abrirla otra vez, el alias vuelve a pedir permiso al telefono en vez de correr
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect((await permisos()).permisos).toEqual([]);
+    ahora += ENTRE_ALIAS_MS;
+    const d2 = await conexion(usarPedido('api'));
+    const p2 = await solicitudNueva(t.tel);
+    expect(p2.solicitud.tipo).toBe('permiso');
+    expect(await t.tel.rechazar(p2.id)).toBe('ok');
+    const m2 = await d2.fin;
+    expect(m2[0]).toEqual({ t: 'esperando' });
+    expect(final(m2)).toMatchObject({ ok: false });
+    expect(corrio).toBe(false);
+  });
+
+  it('con la frase, un bloqueo mientras se escribe la copia no responde ok', async () => {
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    const pausa = detener();
+    const res = op({ op: 'desbloquear', frase: FRASE });
+    await pausa.llego;
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    pausa.soltar();
+    expect(await res).toMatchObject({ ok: false });
+    expect((await permisos()).desbloqueada).toBe(false);
   });
 });
