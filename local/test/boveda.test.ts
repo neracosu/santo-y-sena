@@ -8,6 +8,7 @@ import {
   abrirConFrase,
   abrirConTelefono,
   guardarConDk,
+  abrirConDk,
   agregarRanuraTel,
   quitarRanuraTel,
   ranuras,
@@ -16,6 +17,8 @@ import {
   type Contenido,
 } from '../src/boveda.js';
 import { rutas } from '../src/config.js';
+import { cifrar, concatenar } from '@santo-y-sena/nucleo/primitivas';
+import type { Politica } from '@santo-y-sena/nucleo/politica';
 
 const FRASE = 'frase de prueba larga';
 const SECRETO = 'tok-secreto-inventado-98765';
@@ -344,5 +347,99 @@ describe('vectores de la boveda v2 (protocolo/vectores-v1.json)', () => {
     expect(Buffer.from(conTel.dk).toString('hex')).toBe(v.dk);
     expect(await ranuras(ruta)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: v.idTel }]);
     rmSync(d, { recursive: true, force: true });
+  });
+});
+
+describe('politica por credencial dentro de la boveda (SYSB3)', () => {
+  const magia = () => readFileSync(ruta).subarray(0, 5).toString('latin1');
+  const conPolitica = (politica?: Politica): Contenido => ({
+    entradas: [
+      { alias: 'db', tipo: 'mysql', secreto: SECRETO, plantilla: { socket: '/x', usuario: 'u', bases: ['b'], permiteDump: false }, ...(politica ? { politica } : {}) },
+    ],
+    personas: [],
+    sistemas: [],
+  });
+  // cifra a mano un contenido arbitrario con la DK, conservando la cabecera de una boveda de una sola ranura
+  function sellarAMano(dk: Uint8Array, plano: unknown): void {
+    const b = new Uint8Array(readFileSync(ruta));
+    const cab = b.slice(0, 6 + 26);
+    const sellos = b.slice(cab.length, cab.length + 72);
+    const { nonce, cifrado } = cifrar(dk, new TextEncoder().encode(JSON.stringify(plano)), cab);
+    writeFileSync(ruta, concatenar(cab, sellos, nonce, cifrado));
+  }
+
+  it('con politica escribe SYSB3 y la devuelve igual con la frase y con la DK', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    const c = conPolitica({ tope: 30 });
+    await guardarConDk(ruta, dk, c);
+    expect(magia()).toBe('SYSB3');
+    expect((await abrirConFrase(ruta, FRASE)).contenido).toEqual(c);
+    expect(await abrirConDk(ruta, dk)).toEqual(c);
+  });
+
+  it('quitar la politica vuelve a SYSB2', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    await guardarConDk(ruta, dk, conPolitica({ siempre: true }));
+    expect(magia()).toBe('SYSB3');
+    await guardarConDk(ruta, dk, conPolitica());
+    expect(magia()).toBe('SYSB2');
+  });
+
+  it('una politica vacia se guarda como ausente (SYSB2)', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    await guardarConDk(ruta, dk, conPolitica({}));
+    expect(magia()).toBe('SYSB2');
+    expect((await abrirConDk(ruta, dk)).entradas[0]).not.toHaveProperty('politica');
+  });
+
+  it('una boveda sin politicas se escribe y abre como siempre (SYSB2)', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    await guardarConDk(ruta, dk, contenido());
+    expect(magia()).toBe('SYSB2');
+    expect((await abrirConFrase(ruta, FRASE)).contenido).toEqual(contenido());
+  });
+
+  it('una politica invalida cifrada a mano hace invalida la boveda entera', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    await guardarConDk(ruta, dk, conPolitica({ tope: 30 }));
+    sellarAMano(dk, conPolitica({ tope: 0 }));
+    await expect(abrirConFrase(ruta, FRASE)).rejects.toThrow(/inv/i);
+    await expect(abrirConDk(ruta, dk)).rejects.toThrow(/inv/i);
+  });
+
+  it('una politica en una entrada web hace invalida la boveda', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    await guardarConDk(ruta, dk, conPolitica({ tope: 30 }));
+    sellarAMano(dk, {
+      entradas: [{ alias: 'w', tipo: 'web', secreto: '{}', plantilla: { inicio: 'https://x.test', usuario: 'u' }, politica: { tope: 5 } }],
+      personas: [],
+      sistemas: [],
+    });
+    await expect(abrirConFrase(ruta, FRASE)).rejects.toThrow(/inv/i);
+  });
+
+  it('el .bak y las ranuras de telefono se conservan al pasar de v2 a v3', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    await guardarConDk(ruta, dk, conPolitica());
+    const k = kTel();
+    await agregarRanuraTel(ruta, dk, 'tel1', k);
+    await guardarConDk(ruta, dk, conPolitica({ horario: { dias: [1, 2], desde: '08:00', hasta: '18:00' } }));
+    expect(magia()).toBe('SYSB3');
+    expect(existsSync(ruta + '.bak')).toBe(true);
+    expect(readFileSync(ruta + '.bak').subarray(0, 5).toString('latin1')).toBe('SYSB2');
+    expect(await ranuras(ruta)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: 'tel1' }]);
+    const t = await abrirConTelefono(ruta, 'tel1', k);
+    expect(t.contenido.entradas[0]).toHaveProperty('politica');
+    // agregar otra ranura sobre v3 conserva la magia
+    await agregarRanuraTel(ruta, dk, 'tel2', kTel());
+    expect(magia()).toBe('SYSB3');
+    await abrirConTelefono(ruta, 'tel1', k);
   });
 });

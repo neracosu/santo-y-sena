@@ -5,6 +5,7 @@ import { open, readFile, rename, copyFile, unlink, chmod } from 'node:fs/promise
 import { dirname, basename, join } from 'node:path';
 
 import type { Persona, SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
+import { validarPolitica, politicaVacia, type Politica } from '@santo-y-sena/nucleo/politica';
 
 // Los tipos de la puerta viven en nucleo (los usan tres paquetes); aqui se reexportan (spec 13.1).
 export type { Horario, Persona, Reglas, RecetaEnsenada, SistemaGuardado } from '@santo-y-sena/nucleo/puerta';
@@ -33,9 +34,9 @@ export type PlantillaHttp = {
 export type PlantillaWeb = { inicio: string; usuario: string };
 
 export type Entrada =
-  | { alias: string; tipo: 'ssh'; secreto: string; plantilla: PlantillaSsh }
-  | { alias: string; tipo: 'mysql'; secreto: string; plantilla: PlantillaMysql }
-  | { alias: string; tipo: 'http'; secreto: string; plantilla: PlantillaHttp }
+  | { alias: string; tipo: 'ssh'; secreto: string; plantilla: PlantillaSsh; politica?: Politica }
+  | { alias: string; tipo: 'mysql'; secreto: string; plantilla: PlantillaMysql; politica?: Politica }
+  | { alias: string; tipo: 'http'; secreto: string; plantilla: PlantillaHttp; politica?: Politica }
   // secreto = JSON.stringify({ clave, totp? }); solo lo lee la puerta (spec 13.1)
   | { alias: string; tipo: 'web'; secreto: string; plantilla: PlantillaWeb };
 
@@ -51,11 +52,13 @@ export class ErrorFrase extends Error {
 /** @internal parametros de Argon2id; las pruebas bajan m. El archivo guarda los usados. */
 export const opcionesArgon = { m: 65536, t: 3, p: 1 };
 
-// Formato v2 (protocolo/ESPECIFICACION.md, 11.9):
-//   cabecera = "SYSB2" | u8 n | desc_1 .. desc_n            (1 <= n <= 8)
+// Formato v2 y v3 (protocolo/ESPECIFICACION.md, 11.9):
+//   cabecera = "SYSB2" o "SYSB3" | u8 n | desc_1 .. desc_n            (1 <= n <= 8)
 //   desc frase = u8 1 | u32 m | u32 t | u8 p | sal 16
 //   desc tel   = u8 2 | u8 largo | idTel ASCII
 //   archivo = cabecera | (nonce 24 | DK cifrada 48) por ranura | nonce 24 | contenido cifrado con DK
+// v3 tiene la misma estructura que v2; solo cambia la magia, y se escribe unicamente si alguna entrada
+// trae politica (un agente anterior se niega a abrirla en vez de ignorar las politicas).
 // Cada ranura cifra DK con aad = "SyS v1 ranura" | su propio descriptor; el contenido usa aad = cabecera.
 
 export type Ranura = { tipo: 'frase'; m: number; t: number; p: number; sal: Bytes } | { tipo: 'tel'; id: string };
@@ -63,6 +66,8 @@ export type Ranura = { tipo: 'frase'; m: number; t: number; p: number; sal: Byte
 const cod = new TextEncoder();
 const MAGIA_V1 = cod.encode('SYSB1');
 const MAGIA_V2 = cod.encode('SYSB2');
+export const MAGIA_V3 = 'SYSB3';
+const MAGIA_V3_BYTES = cod.encode(MAGIA_V3);
 const ETIQUETA_RANURA = cod.encode('SyS v1 ranura');
 const LARGO_CABECERA_V1 = 5 + 4 + 4 + 1 + 16;
 const LARGO_DESC_FRASE = 1 + 4 + 4 + 1 + 16;
@@ -180,12 +185,12 @@ function abrirV1(b: Bytes, frase: string): Contenido {
 // ---- v2 ----
 
 type RanuraDisco = { ranura: Ranura; desc: Bytes; sello: Bytes };
-type ArchivoV2 = { ranuras: RanuraDisco[]; cabecera: Bytes; nonce: Bytes; cifrado: Bytes };
+type ArchivoV2 = { magia: Bytes; ranuras: RanuraDisco[]; cabecera: Bytes; nonce: Bytes; cifrado: Bytes };
 
 // Lee y valida la estructura; cualquier desviacion es «archivo de boveda invalido».
 function leerV2(b: Bytes): ArchivoV2 {
   try {
-    if (!empiezaCon(b, MAGIA_V2) || b.length < 6) throw new Error();
+    if (!(empiezaCon(b, MAGIA_V2) || empiezaCon(b, MAGIA_V3_BYTES)) || b.length < 6) throw new Error();
     const n = b[5]!;
     if (n < 1 || n > MAX_RANURAS) throw new Error();
     const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -222,7 +227,7 @@ function leerV2(b: Bytes): ArchivoV2 {
       sello: b.slice(off + i * LARGO_SELLO, off + (i + 1) * LARGO_SELLO),
     }));
     off += n * LARGO_SELLO;
-    return { ranuras, cabecera, nonce: b.slice(off, off + 24), cifrado: b.slice(off + 24) };
+    return { magia: b.slice(0, 5), ranuras, cabecera, nonce: b.slice(off, off + 24), cifrado: b.slice(off + 24) };
   } catch {
     throw new ErrorFrase(INVALIDO);
   }
@@ -244,16 +249,31 @@ function abrirRanura(llave: Bytes, r: RanuraDisco): Bytes {
 }
 
 // Arma el archivo: cabecera nueva desde las ranuras, sus sellos tal cual y el contenido con nonce nuevo.
-function armar(ranuras: RanuraDisco[], dk: Bytes, plano: Bytes): Bytes {
-  const cabecera = concatenar(MAGIA_V2, new Uint8Array([ranuras.length]), ...ranuras.map((r) => r.desc));
+function armar(magia: Bytes, ranuras: RanuraDisco[], dk: Bytes, plano: Bytes): Bytes {
+  const cabecera = concatenar(magia, new Uint8Array([ranuras.length]), ...ranuras.map((r) => r.desc));
   const { nonce, cifrado } = cifrar(dk, plano, cabecera);
   return concatenar(cabecera, ...ranuras.map((r) => r.sello), nonce, cifrado);
 }
 
+// Unico sitio donde se decide la magia: v3 si alguna entrada trae una politica no vacia, v2 si ninguna.
+// Valida y normaliza las politicas (una vacia queda ausente); no toca el objeto del llamador.
+function normalizarEntradas(c: Contenido): Contenido {
+  const entradas = c.entradas.map((e) => {
+    const { politica, ...resto } = e as Entrada & { politica?: unknown };
+    if (politica === undefined) return e;
+    if (e.tipo === 'web') throw new Error('Una credencial web no lleva politica.');
+    const p = validarPolitica(politica);
+    return politicaVacia(p) ? (resto as Entrada) : ({ ...resto, politica: p } as Entrada);
+  });
+  return { ...c, entradas };
+}
+
 function sellarJson(ranuras: RanuraDisco[], dk: Bytes, c: Contenido): Bytes {
-  const plano = cod.encode(JSON.stringify(c));
+  const norm = normalizarEntradas(c);
+  const hay = norm.entradas.some((e) => e.tipo !== 'web' && e.politica !== undefined);
+  const plano = cod.encode(JSON.stringify(norm));
   try {
-    return armar(ranuras, dk, plano);
+    return armar(hay ? MAGIA_V3_BYTES : MAGIA_V2, ranuras, dk, plano);
   } finally {
     plano.fill(0);
   }
@@ -275,9 +295,12 @@ function conListas(c: Contenido): Contenido {
   return c;
 }
 
+// Al leer, una politica que no valida (o en una entrada web) invalida la boveda entera.
 function aContenido(plano: Bytes): Contenido {
   try {
-    return conListas(JSON.parse(new TextDecoder().decode(plano)) as Contenido);
+    const c = JSON.parse(new TextDecoder().decode(plano)) as Contenido;
+    c.entradas = normalizarEntradas(c).entradas;
+    return conListas(c);
   } catch {
     throw new ErrorFrase(INVALIDO);
   } finally {
@@ -361,7 +384,7 @@ export async function abrirConTelefono(
   kTel: Bytes,
 ): Promise<{ dk: Bytes; contenido: Contenido }> {
   const b = await leer(ruta);
-  if (!empiezaCon(b, MAGIA_V2)) throw new ErrorFrase();
+  if (!empiezaCon(b, MAGIA_V2) && !empiezaCon(b, MAGIA_V3_BYTES)) throw new ErrorFrase();
   const a = leerV2(b);
   const r = a.ranuras.find((x) => x.ranura.tipo === 'tel' && x.ranura.id === idTel);
   if (!r || kTel.length !== 32) throw new ErrorFrase();
@@ -399,7 +422,7 @@ export async function agregarRanuraTel(ruta: string, dk: Bytes, idTel: string, k
     const ranura: Ranura = { tipo: 'tel', id: idTel };
     const desc = descriptor(ranura);
     const nueva = { ranura, desc, sello: sellarRanura(kTel, dk, desc) };
-    await reescribir(ruta, armar([...a.ranuras, nueva], dk, plano));
+    await reescribir(ruta, armar(a.magia, [...a.ranuras, nueva], dk, plano));
   } finally {
     plano.fill(0);
   }
@@ -414,7 +437,7 @@ export async function quitarRanuraTel(ruta: string, dk: Bytes, idTel: string): P
   try {
     const quedan = a.ranuras.filter((r) => !(r.ranura.tipo === 'tel' && r.ranura.id === idTel));
     if (quedan.length === a.ranuras.length) throw new Error(`No hay ningún teléfono con el identificador «${idTel}».`);
-    const nueva = armar(quedan, dk, plano);
+    const nueva = armar(a.magia, quedan, dk, plano);
     await reescribir(ruta, nueva);
     await escribirAtomico(ruta + '.bak', nueva);
   } finally {
