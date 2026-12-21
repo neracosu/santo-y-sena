@@ -53,6 +53,8 @@ export type Viva = {
   quien: string;
   creada: number;
   vence: number;
+  /** si vence antes aca que en el telefono (vence sigue siendo el de la solicitud canonica): el uso unico, 60 s */
+  venceAntes?: number;
   reto: Bytes;
   /** ikm de la X25519 efimera (solo en desbloquear); en cero al resolver */
   ikmEfimera: Bytes | null;
@@ -209,7 +211,7 @@ export class Aprobaciones {
     quien: string,
     esperaMs: number,
     senal: AbortSignal,
-    extra: { alias?: string; datos?: unknown; unir?: boolean; cancelarAlIrse?: boolean } = {},
+    extra: { alias?: string; datos?: unknown; unir?: boolean; cancelarAlIrse?: boolean; vigenciaMs?: number } = {},
   ): Promise<ResultadoPedir> {
     this.vencer();
     const tels = this.o.telefonos();
@@ -247,9 +249,12 @@ export class Aprobaciones {
       esperas: [],
       timer: undefined,
     };
+    // la solicitud canonica siempre dice creada + VIGENCIA_LOCAL_MS (el formato lo exige); una vida mas corta se
+    // cumple aca: al llegar se vence y los telefonos reciben `resuelta`
+    if (extra.vigenciaMs !== undefined && extra.vigenciaMs < VIGENCIA_LOCAL_MS) v.venceAntes = creada + Math.max(0, extra.vigenciaMs);
     this.vivas.set(v.clave, v);
     this.ultimaPorAlias.set(alias, creada);
-    v.timer = setTimeout(() => this.vencer(), Math.max(0, v.vence - this.ahora()) + 50);
+    v.timer = setTimeout(() => this.vencer(), Math.max(0, (v.venceAntes ?? v.vence) - this.ahora()) + 50);
     v.timer.unref();
     this.o.alCambiar();
     const espera = this.esperar(v, esperaMs, senal, extra.cancelarAlIrse === true);
@@ -368,12 +373,14 @@ export class Aprobaciones {
   vencer(): void {
     const t = this.ahora();
     for (const v of [...this.vivas.values()]) {
-      if (t > v.vence && this.resolver(v)) {
+      if (t > (v.venceAntes ?? v.vence) && this.resolver(v)) {
         v.ikmEfimera?.fill(0);
         v.ikmEfimera = null;
         v.datos = undefined;
         this.anotar(v, 'vencida');
         this.avisar(v, { ok: false, motivo: 'vencida' });
+        // vencida antes que en el telefono: que deje de mostrarla
+        if (v.venceAntes !== undefined) void this.mandarResuelta(v.clave, null);
       }
     }
     for (const [k, r] of this.resueltas) if (t > r.hasta) this.resueltas.delete(k);

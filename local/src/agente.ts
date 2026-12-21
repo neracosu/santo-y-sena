@@ -109,6 +109,8 @@ const MAX_TELEFONOS = 7;
 const ESPERA_BUZON_S = 25;
 /** un uso sin permiso espera la aprobacion del telefono hasta 60 s (11.7) */
 export const ESPERA_APROBACION_MS = 60_000;
+// lo que vive una solicitud `uso` (una huella para un solo uso) y lo que la espera quien la pidio
+export const ESPERA_USO_UNICO_MS = 60_000;
 // el destino que viaja en el detalle de una solicitud (que mide hasta 4096 bytes)
 const TOPE_DESTINO = 512;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
@@ -160,6 +162,9 @@ const PAUSA_TEXTO = 'Se rechazaron 3 solicitudes seguidas en el teléfono; no se
 const FRENO_PENDIENTES = 'Ya hay 3 solicitudes esperando respuesta en tu teléfono; respóndelas primero.';
 const frenoAlias = (alias: string) =>
   alias ? `Se acaba de pedir «${alias}» al teléfono; espera 20 s y vuelve a intentar.` : 'Se acaba de pedir abrir la bóveda al teléfono; espera 20 s y vuelve a intentar.';
+// con `siempre`: cada uso necesita su huella, no hay permiso que dar en la terminal
+const pideSiempre = (alias: string) => `«${alias}» pide siempre al teléfono: cada uso necesita su propia huella.`;
+const sinTelefonoSiempre = (alias: string) => `${pideSiempre(alias)} No hay teléfono emparejado; empareja uno con: santo emparejar`;
 const respaldoUso = (alias: string, bloqueada: boolean) =>
   bloqueada
     ? `Pídele a la persona que corra en su terminal: santo desbloquear --frase y luego santo permitir ${alias} 2h`
@@ -291,6 +296,7 @@ type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada 
 type Chequeo =
   | { listo: EntradaMem; vence: number }
   | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem }
+  | { pedir: 'uso'; mem: EntradaMem }
   | { pedir: 'tope'; mem: EntradaMem; tope: number; usos: number }
   | { error: string; mem?: EntradaMem; motivo?: 'horario' };
 
@@ -492,6 +498,8 @@ export class Agente {
   private estadoProgramado = false;
   // sube en cada bloqueo: lo que se abre o guarda tras un await comprueba que no hubo un bloqueo en el medio
   private generacion = 0;
+  // las aprobaciones de desbloqueo que ya corrieron un uso con `siempre` (una huella, un uso); debil: muere con ella
+  private readonly huellasUsadas = new WeakSet<object>();
   private readonly antesDeAbrirConTelefono: (() => Promise<void>) | undefined;
   // autoridad de la puerta (13.1, 13.2); sus eventos van a quien se suscriba con alEventoPuerta
   private readonly puerta: Autoridad;
@@ -1363,7 +1371,9 @@ export class Agente {
     // la boveda pudo bloquearse mientras se comprobaba la frase
     this.revisar();
     if (!this.entradas) return falla(MENSAJE_BLOQUEADA);
-    if (!this.entradas.some((e) => e.alias === alias)) return falla(noExiste(alias));
+    const mem = this.entradas.find((e) => e.alias === alias);
+    if (!mem) return falla(noExiste(alias));
+    if (mem.politica?.siempre) return falla(`${pideSiempre(alias)} No admite permisos.`);
     const vence = this.ahora() + min * MIN;
     this.permisos.set(alias, vence);
     this.ultimoUso = this.ahora();
@@ -1806,7 +1816,9 @@ export class Agente {
       this.telefonos();
       this.soltarEscucha();
       this.anotarEmparejar('olvidar', 'ok', `tel:${id}`);
-      return ok({ id, nombre: tel?.nombre ?? '' });
+      // sin telefonos, las credenciales con `siempre` quedan sin uso (la regla no se afloja sola): se dice cuales
+      const sinUso = this.telefonos().length === 0 ? a.contenido.entradas.filter((e) => e.tipo !== 'web' && e.politica?.siempre).map((e) => e.alias) : [];
+      return ok({ id, nombre: tel?.nombre ?? '', ...(sinUso.length > 0 ? { sinUso } : {}) });
     } catch {
       return falla('No se pudo olvidar el teléfono.');
     } finally {
@@ -1905,8 +1917,9 @@ export class Agente {
               if (generacion !== this.generacion) return BLOQUEADA_A_MITAD;
             }
           }
-          // con alias, el mismo aviso da tambien el permiso (11.5)
-          if (alias && nuevas.some((e) => e.alias === alias)) {
+          // con alias, el mismo aviso da tambien el permiso (11.5); con `siempre` no: solo corre el uso que esperaba
+          const delAlias = alias ? nuevas.find((e) => e.alias === alias) : undefined;
+          if (delAlias && !delAlias.politica?.siempre) {
             this.permisos.set(alias, Infinity);
             this.tandaConPermiso(alias);
           }
@@ -1955,9 +1968,14 @@ export class Agente {
         this.ultimoUso = this.ahora();
         return true;
       }
-      // provisional: la Task 6 la aplica; hasta entonces no se aprueba
-      case 'uso':
-        return 'Esta solicitud todavía no se puede aprobar.';
+      case 'uso': {
+        // un solo uso: no se escribe nada (ni permiso ni cuenta ni credito). El uso corre solo porque esta
+        // respuesta llega a quien lo pidio y sigue esperando (usar); si ya no esta, aprobarla no hace nada
+        this.revisar();
+        if (!this.entradas || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
+        if (!this.entradas.some((e) => e.alias === alias)) return noExiste(alias);
+        return true;
+      }
       case 'persona':
       case 'sistema':
       case 'jornada':
@@ -2342,6 +2360,8 @@ export class Agente {
     // el horario es un muro: fuera de la franja no se pregunta al telefono, ni con permiso ni sin el
     const fuera = this.fueraDeHorario(p.alias, preguntado);
     if (fuera !== null) return { error: fuera, mem, motivo: 'horario' };
+    // siempre: cada uso pregunta, haya o no permiso (y el tope no pregunta ademas)
+    if (mem.politica?.siempre) return { pedir: 'uso', mem };
     const vence = this.permisos.get(p.alias);
     // sin permiso se pide solo el permiso, aunque el tope este alcanzado: aprobarlo da tambien la tanda nueva
     if (vence === undefined) return { pedir: 'permiso', mem };
@@ -2395,7 +2415,9 @@ export class Agente {
             ? MENSAJE_BLOQUEADA
             : c.pedir === 'tope'
               ? mensajeTopeSinTelefono(p.alias, c.tope)
-              : mensajeFaltaPermiso(p.alias);
+              : c.pedir === 'uso'
+                ? sinTelefonoSiempre(p.alias)
+                : mensajeFaltaPermiso(p.alias);
       const resultado = 'error' in c ? (c.motivo === 'horario' ? 'horario' : 'rechazado') : c.pedir === 'tope' ? 'tope' : 'rechazado';
       this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado });
       await responder(s, falla(m));
@@ -2412,8 +2434,20 @@ export class Agente {
     const quien = quienPide(p.origen);
     const bloqueada = c.pedir === 'desbloquear';
     const porTope = c.pedir === 'tope';
+    // un bloqueo despues de este punto deja sin efecto la huella de un solo uso
+    const gen = this.generacion;
     const pedido =
-      c.pedir === 'desbloquear'
+      c.pedir === 'uso'
+        ? // una huella para este uso: sin unir (cada uso la suya), vive 60 s y se cancela si quien pide se va
+          this.aprob.pedir(
+            'uso',
+            { alias: p.alias, tipo: c.mem.tipo, destino: recortar(destino(c.mem), TOPE_DESTINO) },
+            quien,
+            Math.min(this.esperaMs, ESPERA_USO_UNICO_MS),
+            ac.signal,
+            { alias: p.alias, cancelarAlIrse: true, vigenciaMs: ESPERA_USO_UNICO_MS },
+          )
+        : c.pedir === 'desbloquear'
         ? this.aprob.pedir('desbloquear', { alias: p.alias }, quien, this.esperaMs, ac.signal, { alias: p.alias, unir: true })
         : c.pedir === 'tope'
           ? // el detalle exacto que entiende el telefono: sin claves de mas ni secretos
@@ -2441,12 +2475,19 @@ export class Agente {
           return;
         }
         this.revisar();
-        const c2 = this.chequearUso(p, true);
+        let c2 = this.chequearUso(p, true);
+        // con `siempre`, la huella que llego a este uso lo deja correr una vez, sin permiso: la de un `uso` (que nadie
+        // mas espera) o la de un desbloqueo (si varios usos esperaban el mismo, corre solo el primero). Corta al
+        // bloquearse la boveda o al terminar la franja del horario (correrUso).
+        if (r.ok && 'pedir' in c2 && c2.pedir === 'uso' && gen === this.generacion && (c.pedir === 'uso' || (bloqueada && !this.huellasUsadas.has(r)))) {
+          if (bloqueada) this.huellasUsadas.add(r);
+          c2 = { listo: c2.mem, vence: Infinity };
+        }
         let m: string;
         if (!r.ok) {
           m = c.pedir === 'tope'
             ? this.mensajeTopeNoDado(r, p.alias, c.tope)
-            : this.mensajeTelefono(r, mensajeRechazada(p.alias), respaldoUso(p.alias, bloqueada), p.alias);
+            : this.mensajeTelefono(r, mensajeRechazada(p.alias), c.pedir === 'uso' ? pideSiempre(p.alias) : respaldoUso(p.alias, bloqueada), p.alias);
         } else if ('listo' in c2) {
           this.correrUso(s, p, c2.listo, c2.vence, cola);
           return;
@@ -2454,6 +2495,8 @@ export class Agente {
         else if (c2.pedir === 'desbloquear') m = MENSAJE_BLOQUEADA;
         // aprobado, pero otros usos que esperaban la misma aprobacion llenaron la tanda antes que este
         else if (c2.pedir === 'tope') m = mensajeTopeOtraVez(p.alias, c2.tope);
+        // la huella ya se uso (otro uso que esperaba el mismo desbloqueo) o la boveda se bloqueo en medio
+        else if (c2.pedir === 'uso') m = `${pideSiempre(p.alias)} Vuelve a intentar.`;
         else m = mensajeFaltaPermiso(p.alias);
         // aprobado, pero abierta la boveda su horario lo deja fuera (o la hora salio de la franja mientras tanto)
         const porHorario = r.ok && 'error' in c2 && c2.motivo === 'horario';

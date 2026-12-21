@@ -730,3 +730,214 @@ describe('tope de usos por hora', () => {
     expect(cuenta()).toBe(1);
   });
 });
+
+describe('pedir siempre al telefono', () => {
+  const usarPedido = { op: 'usar', alias: 'api', uso: 'http', args: ['GET', '/x'], origen: 'cli' };
+  const DETALLE = { alias: 'api', tipo: 'http', destino: 'https://ejemplo.test/v1' };
+  const pendientes = () => (agente as unknown as { aprob: { pendientes(): number } }).aprob.pendientes();
+  const cuenta = (alias = 'api') => (agente as unknown as { usos: { usos(a: string): number } }).usos.usos(alias);
+  const sinSolicitud = async (tel: Telefono) => expect(await tel.recibir(0)).not.toContainEqual(expect.objectContaining({ t: 'solicitud' }));
+  const filas = () => readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { alias: string; uso: string; resultado: string });
+  const estado = async () =>
+    ((await op({ op: 'estado' })) as { datos: { permisos: Array<{ alias: string; vence: string | null }>; desbloqueada: boolean } }).datos;
+  // fuera: solo el dia de manana (no depende de la hora del dia)
+  const fuera = () => ({ dias: [(new Date(ahora).getDay() + 1) % 7], desde: '00:00', hasta: '23:59' });
+  let corridos = 0;
+  beforeEach(() => {
+    corridos = 0;
+    httpEj = async () => {
+      corridos++;
+      return 0;
+    };
+  });
+  const politica = async (cambio: Record<string, unknown>) => expect((await op({ op: 'politica', alias: 'api', cambio, frase: FRASE })).ok).toBe(true);
+  // un uso que pide `uso` al telefono con el detalle exacto
+  const pideUso = async (tel: Telefono) => {
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(tel);
+    expect(p.solicitud.tipo).toBe('uso');
+    expect(JSON.parse(p.solicitud.detalle)).toEqual(DETALLE);
+    return { d, p };
+  };
+  const aprobadoCorre = async (tel: Telefono) => {
+    const antes = corridos;
+    const { d, p } = await pideUso(tel);
+    expect(await tel.aprobar(p.id)).toBe('ok');
+    const m = await d.fin;
+    expect(m[0]).toEqual({ t: 'esperando' });
+    expect(final(m)).toEqual({ t: 'codigo', n: 0 });
+    expect(corridos).toBe(antes + 1);
+  };
+  const rechazadoNoCorre = async (tel: Telefono) => {
+    const antes = corridos;
+    const { d, p } = await pideUso(tel);
+    expect(await tel.rechazar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ t: 'respuesta', ok: false, motivo: 'rechazada' });
+    expect(corridos).toBe(antes);
+  };
+
+  it('siempre: con permiso vigente igual pide uso; aprobado corre, no cambia los permisos y el siguiente vuelve a pedir', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 120 })).ok).toBe(true);
+    await politica({ siempre: true });
+    const antes = (await estado()).permisos;
+    expect(antes.map((x) => x.alias)).toEqual(['api']);
+    await aprobadoCorre(t.tel);
+    expect((await estado()).permisos).toEqual(antes);
+    expect(pendientes()).toBe(0);
+    ahora += ENTRE_ALIAS_MS;
+    await aprobadoCorre(t.tel);
+    expect(corridos).toBe(2);
+  });
+
+  it('siempre: sin permiso, aprobado corre una vez sin dejar permiso; el siguiente vuelve a preguntar', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true });
+    await aprobadoCorre(t.tel);
+    expect((await estado()).permisos).toEqual([]);
+    ahora += ENTRE_ALIAS_MS;
+    await rechazadoNoCorre(t.tel);
+    expect(corridos).toBe(1);
+    expect(filas().filter((f) => f.uso === 'http').map((f) => f.resultado)).toEqual(['ok', 'rechazado']);
+  });
+
+  it('siempre: rechazado no corre y no deja nada', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true });
+    await rechazadoNoCorre(t.tel);
+    expect(corridos).toBe(0);
+    expect((await estado()).permisos).toEqual([]);
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', uso: 'http', resultado: 'rechazado' });
+  });
+
+  it('siempre: dos usos en menos de 20 s, el segundo falla con el freno de hoy', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true });
+    const { d, p } = await pideUso(t.tel);
+    const m2 = await (await conexion(usarPedido)).fin;
+    expect(final(m2)).toMatchObject({ t: 'respuesta', ok: false, motivo: 'freno' });
+    expect(final(m2).mensaje).toContain('espera 20 s');
+    expect(pendientes()).toBe(1);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toEqual({ t: 'codigo', n: 0 });
+    // una aprobacion, un uso: el frenado no corrio con ella
+    expect(corridos).toBe(1);
+  });
+
+  it('siempre: la solicitud vence a los 60 s; quien pidio recibe la falla y el telefono la ve resuelta', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true });
+    const { d, p } = await pideUso(t.tel);
+    ahora += 59_000;
+    await estado();
+    expect(pendientes()).toBe(1);
+    ahora += 2_000;
+    await estado();
+    expect(pendientes()).toBe(0);
+    expect(final(await d.fin)).toMatchObject({ t: 'respuesta', ok: false, motivo: 'vencida' });
+    await esperarEvento(t.tel, (e) => e.t === 'resuelta' && e.id === p.id);
+    expect(await t.tel.aprobar(p.id)).toBe('no-esta');
+    expect(corridos).toBe(0);
+    expect((await estado()).permisos).toEqual([]);
+  });
+
+  it('siempre: quien pidio cierra el socket antes de aprobar; aprobarla despues no corre ni deja permiso (Review Focus 5)', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true });
+    const { d, p } = await pideUso(t.tel);
+    d.s.destroy();
+    // la solicitud se cancela al irse quien la pidio
+    await hasta(() => pendientes() === 0);
+    // el telefono todavia la tiene (no leyo el aviso de resuelta): su aprobacion llega al agente y no hace nada
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    await dormir(300);
+    expect(corridos).toBe(0);
+    expect((await estado()).permisos).toEqual([]);
+    expect(cuenta()).toBe(0);
+    // el siguiente uso vuelve a preguntar: la aprobacion tardia no dejo credito
+    ahora += ENTRE_ALIAS_MS;
+    await rechazadoNoCorre(t.tel);
+    expect(corridos).toBe(0);
+  });
+
+  it('siempre: permitir falla nombrando la regla', async () => {
+    await emparejar();
+    await politica({ siempre: true });
+    const res = await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 });
+    expect(res).toMatchObject({ ok: false });
+    expect((res as { mensaje: string }).mensaje).toContain('pide siempre al teléfono');
+    expect((await estado()).permisos).toEqual([]);
+  });
+
+  it('siempre: con la boveda bloqueada pide desbloquear; aprobado corre una vez sin permiso y el siguiente pide uso', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true });
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'api' });
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toEqual({ t: 'codigo', n: 0 });
+    expect(corridos).toBe(1);
+    expect(await estado()).toMatchObject({ desbloqueada: true, permisos: [] });
+    ahora += ENTRE_ALIAS_MS;
+    await rechazadoNoCorre(t.tel);
+    expect(corridos).toBe(1);
+  });
+
+  it('siempre: con la boveda bloqueada, dos usos unidos al mismo desbloqueo corren uno solo', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true });
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    const a = await conexion(usarPedido);
+    const b = await conexion(usarPedido);
+    await hasta(() => a.mensajes.length > 0 && b.mensajes.length > 0);
+    expect(pendientes()).toBe(1);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const fins = [final(await a.fin), final(await b.fin)];
+    expect(fins).toContainEqual({ t: 'codigo', n: 0 });
+    const fallo = fins.find((x) => x.t === 'respuesta')!;
+    expect(fallo).toMatchObject({ ok: false });
+    expect(fallo.mensaje).toContain('pide siempre al teléfono');
+    expect(corridos).toBe(1);
+    expect((await estado()).permisos).toEqual([]);
+  });
+
+  it('siempre: con horario y fuera de la franja rechaza por horario sin pedir nada, abierta o bloqueada', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true, horario: fuera() });
+    for (const bloqueada of [false, true]) {
+      if (bloqueada) expect((await op({ op: 'bloquear' })).ok).toBe(true);
+      const m = await (await conexion(usarPedido)).fin;
+      expect(m).toHaveLength(1);
+      expect(final(m)).toMatchObject({ t: 'respuesta', ok: false });
+      expect(final(m).mensaje).toContain('hora del servidor');
+      expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'horario' });
+      expect(pendientes()).toBe(0);
+      await sinSolicitud(t.tel);
+    }
+    expect(corridos).toBe(0);
+  });
+
+  it('siempre: con tope 1 ademas, el segundo uso pide uso y no tope; los usos se siguen contando', async () => {
+    const t = await emparejar();
+    await politica({ siempre: true, tope: 1 });
+    await aprobadoCorre(t.tel);
+    expect(cuenta()).toBe(1);
+    ahora += ENTRE_ALIAS_MS;
+    await aprobadoCorre(t.tel);
+    expect(cuenta()).toBe(2);
+  });
+
+  it('siempre: olvidar el ultimo telefono avisa en sinUso las credenciales que quedan sin uso', async () => {
+    await emparejar();
+    await politica({ siempre: true });
+    const tels = (await op({ op: 'dispositivos', frase: FRASE })) as { datos: Array<{ id: string; nombre: string }> };
+    expect(tels.datos).toHaveLength(1);
+    const res = await op({ op: 'olvidar', frase: FRASE, id: tels.datos[0]!.id });
+    expect(res).toEqual({ t: 'respuesta', ok: true, datos: { id: tels.datos[0]!.id, nombre: 'Teléfono de prueba', sinUso: ['api'] } });
+  });
+});
