@@ -17,7 +17,7 @@ const SEC_HTTP = 'tok-secreto-mcp-inventado-111';
 const SEC_SQL = 'clave-sql-mcp-inventada-222';
 const SEC_SSH = 'clave-ssh-mcp-inventada-333';
 const DESCRIPCION =
-  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema. Mientras un permiso esté vigente, cualquier programa que corra como este usuario puede usarlo.';
+  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema. Mientras un permiso esté vigente, cualquier programa que corra como este usuario puede usarlo. Las credenciales pueden tener un horario y un tope de usos por hora; si un uso se rechaza por eso, avisa a la persona y no lo reintentes.';
 
 const ENTRADAS: Entrada[] = [
   { alias: 'api', tipo: 'http', secreto: SEC_HTTP, plantilla: { base: 'https://ejemplo.test/v1', auth: { forma: 'bearer' } } },
@@ -34,6 +34,8 @@ const dec = new TextDecoder();
 const enc = new TextEncoder();
 let dir: string;
 let agente: Agente | undefined;
+// reloj del agente: el de verdad, salvo que una prueba lo fije
+let relojFijo: number | undefined;
 let cliente: Client | undefined;
 let llamadas: { uso: string; args: string[]; entrada: string }[] = [];
 let ejecutorHttp: (e: Entrada, a: string[], f: FlujoUso) => Promise<number>;
@@ -89,6 +91,7 @@ beforeEach(async () => {
   opcionesArgon.m = 1024;
   dir = mkdtempSync(join(tmpdir(), 'santo-mcp-'));
   llamadas = [];
+  relojFijo = undefined;
   ejecutorHttp = async (_e, _a, f) => {
     f.salida(enc.encode('HTTP 200\ncuerpo-http'));
     return 0;
@@ -102,6 +105,7 @@ beforeEach(async () => {
   agente = new Agente({
     rutas: { estado: dir, boveda: join(dir, 'boveda.syb'), registro: join(dir, 'registro.jsonl'), socket: join(dir, 'a.sock'), dispositivo: join(dir, 'dispositivo.json'), telefonos: join(dir, 'telefonos.json'), relevo: 'http://127.0.0.1:9' },
     ejecutores: ejecutores(),
+    reloj: () => relojFijo ?? Date.now(),
   });
   await agente.escuchar();
   const s = join(dir, 'a.sock');
@@ -126,6 +130,31 @@ describe('servidor mcp', () => {
     const v = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
     expect(cliente!.getServerVersion()).toMatchObject({ name: 'santo', version: v });
     expect(cliente!.getInstructions()).toBe(DESCRIPCION);
+  });
+
+  it('politica: la descripcion avisa del horario y el tope, y ninguna herramienta cambia politicas', async () => {
+    const d = cliente!.getInstructions()!;
+    expect(d).toContain('Las credenciales pueden tener un horario y un tope de usos por hora');
+    expect(d).toContain('avisa a la persona y no lo reintentes');
+    for (const t of (await cliente!.listTools()).tools) expect(t.name).not.toMatch(/politica|horario|tope/);
+  });
+
+  it('politica: un uso fuera de horario le devuelve a la IA el texto del agente, con la hora del servidor, y no corre nada', async () => {
+    // domingo 20-dic-2026 a mediodia (hora local): fuera de lunes a viernes sea cual sea la zona
+    relojFijo = new Date(2026, 11, 20, 12, 0, 0).getTime();
+    const s = join(dir, 'a.sock');
+    const horario = { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '18:00' };
+    expect((await pedir(s, { op: 'politica', alias: 'api', cambio: { horario }, frase: FRASE })).ok).toBe(true);
+    await permitir('api');
+    let corrio = false;
+    ejecutorHttp = async () => {
+      corrio = true;
+      return 0;
+    };
+    const r = await llamar('http', { alias: 'api', metodo: 'GET', ruta: '/v1/x' });
+    expect(r.error).toBe(true);
+    expect(r.texto).toContain('hora del servidor');
+    expect(corrio).toBe(false);
   });
 
   it('ofrece las cuatro herramientas', async () => {

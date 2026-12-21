@@ -8,7 +8,7 @@ import { textoLista, type FilaLista } from './cli/operaciones.js';
 import { noConecta } from './cli/comun.js';
 
 const DESCRIPCION =
-  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema. Mientras un permiso esté vigente, cualquier programa que corra como este usuario puede usarlo.';
+  'Usa credenciales por alias sin ver su valor. Si falta permiso, pídeselo a la persona con el comando que indica la respuesta. Nivel Blindado: las claves viven en otro usuario del sistema. Mientras un permiso esté vigente, cualquier programa que corra como este usuario puede usarlo. Las credenciales pueden tener un horario y un tope de usos por hora; si un uso se rechaza por eso, avisa a la persona y no lo reintentes.';
 
 export const TOPE_SALIDA = 100 * 1024;
 const TIEMPO_DEFECTO_S = 120;

@@ -34,9 +34,16 @@ usuario, un «santo» falso en el PATH o un alias podría quedarse con ella.
   santo pausar <alias>                  deja de entregar una credencial de programa (sin frase)
   santo reanudar <alias>                vuelve a entregarla (pide la frase)
   santo permitir <alias> [duración]     da permiso de uso: 30m, 2h, 90m... (2 h si no dices; máximo 12 h)
+  santo politica <alias> [--horario "lun-vie 08:00-18:00"] [--tope N] [--siempre-telefono]
+                        [--sin-horario] [--sin-tope] [--sin-siempre] [--quitar]
+                                        reglas por credencial: un horario (hora del servidor), un tope de
+                                        usos por hora (1 a 1000) o «pedir siempre» (cada uso lo aprueba el
+                                        teléfono con su huella; admite un uso cada 20 segundos y no admite
+                                        permisos). Sin opciones muestra la política; cambiarla se aprueba en
+                                        el teléfono o con la frase; --quitar las quita todas
   santo revocar <alias>                 quita el permiso y corta los usos en curso de ese alias
   santo quitar <alias>                  borra la credencial (de la bóveda o de programa)
-  santo lista                           alias, tipo, destino y permiso vigente; las de programa, si están
+  santo lista                           alias, tipo, destino, permiso vigente y política; las de programa, si están
                                         activas o pausadas (nunca valores)
   santo estado                          estado de la bóveda y de los permisos
   santo registro [n]                    los últimos n usos y entregas a programas (20 si no dices)

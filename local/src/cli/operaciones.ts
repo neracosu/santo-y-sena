@@ -1,6 +1,7 @@
 import {
   AVISO_NIVEL, ErrorCli, duracionAMinutos, hayTelefono, hora, linea, pedirConTelefono, pedirOk, validarAlias, type IoCompleta,
 } from './comun.js';
+import { politicaCorta, type Politica } from '@santo-y-sena/nucleo/politica';
 import type { FilaRegistro } from '../registro.js';
 
 // Operaciones de la persona que no son usos ni agregar.
@@ -64,7 +65,10 @@ export async function quitar(args: string[], io: IoCompleta): Promise<number> {
   return 0;
 }
 
-export type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null; pausada?: boolean };
+// la columna de la politica solo aparece si hay algo que decir
+const aparte = (t: string): string => (t === '' ? '' : `  ${t}`);
+
+export type FilaLista = { alias: string; tipo: string; destino: string; vence: string | null; pausada?: boolean; politica?: Politica | null };
 
 export function textoLista(filas: FilaLista[]): string {
   if (filas.length === 0) return 'No hay credenciales. Agrega una con: santo agregar <ssh|mysql|http|web> <alias>';
@@ -73,7 +77,7 @@ export function textoLista(filas: FilaLista[]): string {
       // una credencial de programa no lleva permiso: se entrega a los programas de este usuario salvo en pausa
       f.tipo === 'programa'
         ? `${f.alias}  programa  ${f.pausada ? 'pausada' : 'activa'}`
-        : `${f.alias}  ${f.tipo}  ${f.destino}  ${f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso'}`,
+        : `${f.alias}  ${f.tipo}  ${f.destino}  ${f.vence ? `permiso hasta ${hora(f.vence)}` : 'sin permiso'}${f.politica ? aparte(politicaCorta(f.politica)) : ''}`,
     )
     .join('\n');
 }
@@ -88,7 +92,7 @@ type Estado = {
   hayBoveda: boolean;
   desbloqueada: boolean;
   bloqueaA: string | null;
-  permisos: { alias: string; vence: string | null }[];
+  permisos: { alias: string; vence: string | null; politica?: Politica | null }[];
   secretosCortos: string[];
   creada?: string | null;
   pausaHasta?: string | null;
@@ -107,7 +111,11 @@ export async function estado(io: IoCompleta): Promise<number> {
   if (e.permisos.length === 0) linea(io.salida, 'Permisos vigentes: ninguno.');
   else {
     linea(io.salida, 'Permisos vigentes:');
-    for (const p of e.permisos) linea(io.salida, `  ${p.alias}${p.vence ? ` hasta ${hora(p.vence)}` : ''}`);
+    for (const p of e.permisos) {
+      linea(io.salida, `  ${p.alias}${p.vence ? ` hasta ${hora(p.vence)}` : ''}`);
+      const corta = p.politica ? politicaCorta(p.politica) : '';
+      if (corta !== '') linea(io.salida, `    ${corta}`);
+    }
   }
   if (e.pausaHasta) linea(io.salida, `Aprobaciones del teléfono en pausa hasta ${hora(e.pausaHasta)} (se rechazaron 3 seguidas).`);
   if (e.secretosCortos.length > 0) {

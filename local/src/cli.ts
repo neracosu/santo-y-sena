@@ -10,6 +10,7 @@ import { correrMcp } from './cli/mcp.js';
 import * as ops from './cli/operaciones.js';
 import * as tels from './cli/emparejar.js';
 import * as prog from './cli/programa.js';
+import { politica } from './cli/politica.js';
 
 export { ErrorSinTerminal, ErrorCancelado, type Io } from './cli/comun.js';
 export { crearEjecutores } from './cli/agente.js';
@@ -71,6 +72,8 @@ export async function principal(argv: string[], io: Io): Promise<number> {
         return await generar(args, c);
       case 'permitir':
         return await ops.permitir(args, c);
+      case 'politica':
+        return await politica(args, c);
       case 'revocar':
         return await ops.revocar(args, c);
       case 'quitar':

@@ -1156,3 +1156,176 @@ describe('agregar guiado (--desde y deteccion)', () => {
     expect(r.error).toMatch(/No se pudo leer/);
   });
 });
+
+describe('politica', () => {
+  const HORARIO_PALABRAS = 'lunes a viernes, de 08:00 a 18:00, hora del servidor · hasta 30 usos por hora';
+  const FRASE_PEDIDA = 'oculto:Frase de la bóveda: ';
+  const politicaEnAgente = async (alias: string) =>
+    ((await pedir(join(dir, 'a.sock'), { op: 'lista' })) as { datos: { alias: string; politica: unknown }[] }).datos.find((f) => f.alias === alias)?.politica;
+
+  // la regla se pone directo en el agente: con un telefono presente la CLI lo intentaria por el relevo, que aqui no existe
+  const ponerSiempre = async (alias: string) =>
+    expect((await pedir(join(dir, 'a.sock'), { op: 'politica', alias, cambio: { siempre: true }, frase: FRASE })).ok).toBe(true);
+
+  // un telefono emparejado de mentira (solo el registro publico): basta para `siempre` y para `olvidar`
+  function telefonoFalso(id = 'telefonoFalso1'): string {
+    writeFileSync(
+      join(dir, 'telefonos.json'),
+      JSON.stringify([{ id, nombre: 'Teléfono de prueba', credId: 'AA', spki: 'AA', contador: 0, pkLecturaX25519: 'AA', pkLecturaP256: 'AA', pkEntregaX25519: 'AA', buzonTel: 'buzon1', creado: '2026-12-20T12:00:00.000Z' }]),
+      { mode: 0o600 },
+    );
+    return id;
+  }
+
+  it('horario y tope con la frase: sale la politica en palabras, se ve con y sin opciones, y lista la muestra corta', async () => {
+    await preparar();
+    await agregarHttp('x');
+    const r = await correr(['politica', 'x', '--horario', 'lun-vie 08:00-18:00', '--tope', '30'], { ocultos: [FRASE] });
+    expect(r.codigo).toBe(0);
+    expect(r.error).toBe('');
+    expect(r.salida).toContain(HORARIO_PALABRAS);
+    expect(r.hechas).toEqual([FRASE_PEDIDA]);
+    expect(await politicaEnAgente('x')).toEqual({ horario: { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '18:00' }, tope: 30 });
+    // verla no pide nada
+    const v = await correr(['politica', 'x']);
+    expect(v.codigo).toBe(0);
+    expect(v.salida).toContain(HORARIO_PALABRAS);
+    expect(v.hechas).toEqual([]);
+    expect((await correr(['lista'])).salida).toContain('lun-vie 08:00-18:00 · 30 usos/h');
+  });
+
+  it('--quitar deja «sin política»; --sin-tope quita solo el tope', async () => {
+    await preparar();
+    await agregarHttp('x');
+    await correr(['politica', 'x', '--horario', 'lun-vie 08:00-18:00', '--tope', '30'], { ocultos: [FRASE] });
+    const s = await correr(['politica', 'x', '--sin-tope'], { ocultos: [FRASE] });
+    expect(s.codigo).toBe(0);
+    expect(s.salida).toContain('lunes a viernes, de 08:00 a 18:00, hora del servidor');
+    expect(s.salida).not.toContain('usos por hora');
+    const q = await correr(['politica', 'x', '--quitar'], { ocultos: [FRASE] });
+    expect(q.codigo).toBe(0);
+    expect(q.salida).toContain('sin política');
+    expect(await politicaEnAgente('x')).toBeNull();
+    expect((await correr(['lista'])).salida).not.toContain('usos/h');
+  });
+
+  it('opciones mal escritas: codigo 2, mensaje claro, sin pedir la frase y sin tocar al agente', async () => {
+    await preparar();
+    await agregarHttp('x');
+    const casos: [string[], RegExp][] = [
+      [['--horario', 'lun-vie 18:00-08:00'], /horario/i],
+      [['--horario', 'cuando sea'], /horario|día|hora/i],
+      [['--tope', '0'], /tope/i],
+      [['--tope', '1001'], /tope/i],
+      [['--tope', '2.5'], /tope/i],
+      [['--tope', 'mucho'], /tope/i],
+      [['--tope', '5', '--sin-tope'], /--tope.*--sin-tope|--sin-tope.*--tope/],
+      [['--horario', 'lun-vie 08:00-18:00', '--sin-horario'], /--horario.*--sin-horario|--sin-horario.*--horario/],
+      [['--siempre-telefono', '--sin-siempre'], /--siempre-telefono.*--sin-siempre|--sin-siempre.*--siempre-telefono/],
+      [['--quitar', '--tope', '5'], /--quitar/],
+      [['--horario'], /--horario/],
+      [['--tope'], /--tope/],
+      [['--volar'], /--volar/],
+    ];
+    for (const [opciones, patron] of casos) {
+      const r = await correr(['politica', 'x', ...opciones]);
+      expect(r.codigo, opciones.join(' ')).toBe(2);
+      expect(r.error, opciones.join(' ')).toMatch(patron);
+      expect(r.hechas, opciones.join(' ')).toEqual([]);
+    }
+    expect(await politicaEnAgente('x')).toBeNull();
+    expect((await correr(['politica'])).codigo).toBe(2);
+    expect((await correr(['politica', 'x', 'y'])).codigo).toBe(2);
+  });
+
+  it('alias inexistente: codigo 1 con el mensaje del agente', async () => {
+    await preparar();
+    const r = await correr(['politica', 'nada', '--tope', '5'], { ocultos: [FRASE] });
+    expect(r.codigo).toBe(1);
+    expect(r.error).toContain('No hay ninguna credencial con el alias «nada»');
+    const v = await correr(['politica', 'nada']);
+    expect(v.codigo).toBe(1);
+    expect(v.error).toContain('«nada»');
+  });
+
+  it('siempre: sin telefono no se puede; con telefono, permitir falla nombrando la regla', async () => {
+    await preparar();
+    await agregarHttp('x');
+    const sin = await correr(['politica', 'x', '--siempre-telefono'], { ocultos: [FRASE] });
+    expect(sin.codigo).toBe(1);
+    expect(sin.error).toContain('teléfono emparejado');
+    telefonoFalso();
+    await ponerSiempre('x');
+    const v = await correr(['politica', 'x']);
+    expect(v.salida).toContain('pide siempre al teléfono');
+    const p = await correr(['permitir', 'x', '30m'], { ocultos: [FRASE] });
+    expect(p.codigo).toBe(1);
+    expect(p.error).toContain('pide siempre al teléfono');
+    expect(p.error).toContain('No admite permisos');
+  });
+
+  it('lista sin politicas no agrega nada al final de la fila; estado muestra la politica bajo el permiso', async () => {
+    await preparar();
+    await agregarHttp('x');
+    const antes = await correr(['lista']);
+    expect(antes.salida).toBe(`x  http  https://127.0.0.1:${puertoWeb}/api  sin permiso\n`);
+    await correr(['politica', 'x', '--tope', '7'], { ocultos: [FRASE] });
+    await permitir('x');
+    const l = await correr(['lista']);
+    expect(l.salida).toMatch(/^x {2}http {2}\S+ {2}permiso hasta .+ {2}7 usos\/h\n$/);
+    const e = await correr(['estado']);
+    expect(e.salida).toMatch(/Permisos vigentes:\n {2}x hasta .+\n {4}7 usos\/h\n/);
+  });
+
+  it('la ayuda describe santo politica y el uso cada 20 segundos', async () => {
+    const r = await correr(['ayuda']);
+    expect(r.salida).toContain('santo politica <alias>');
+    expect(r.salida).toContain('--siempre-telefono');
+    expect(r.salida).toMatch(/un uso cada 20 segundos/);
+  });
+
+  describe('olvidar el ultimo telefono', () => {
+    async function conSiempre(): Promise<string> {
+      await preparar();
+      await agregarHttp('x');
+      const id = telefonoFalso();
+      await ponerSiempre('x');
+      return id;
+    }
+    const telefonosEnDisco = () => (JSON.parse(readFileSync(join(dir, 'telefonos.json'), 'utf8')) as unknown[]).length;
+
+    it('responde n: avisa cuales quedan sin uso y no manda olvidar', async () => {
+      const id = await conSiempre();
+      const r = await correr(['olvidar', id], { ocultos: [FRASE], preguntas: ['n'] });
+      expect(r.codigo).toBe(1);
+      expect(r.hechas).toEqual([FRASE_PEDIDA, 'pregunta:¿Continuar? (s/N) ']);
+      expect(r.salida).toContain('«x»');
+      expect(r.salida + r.error).toMatch(/sin poder usarse|no se podrán usar/);
+      expect(telefonosEnDisco()).toBe(1);
+    });
+
+    it('enter vacio tambien cancela', async () => {
+      const id = await conSiempre();
+      const r = await correr(['olvidar', id], { ocultos: [FRASE], preguntas: [''] });
+      expect(r.codigo).toBe(1);
+      expect(telefonosEnDisco()).toBe(1);
+    });
+
+    it('responde s: olvida el telefono', async () => {
+      const id = await conSiempre();
+      const r = await correr(['olvidar', id], { ocultos: [FRASE], preguntas: ['s'] });
+      expect(r.codigo).toBe(0);
+      expect(r.salida).toContain('olvidado');
+      expect(telefonosEnDisco()).toBe(0);
+    });
+
+    it('sin credenciales con siempre no pregunta nada', async () => {
+      await preparar();
+      await agregarHttp('x');
+      const id = telefonoFalso();
+      const r = await correr(['olvidar', id], { ocultos: [FRASE] });
+      expect(r.codigo).toBe(0);
+      expect(r.hechas).toEqual([FRASE_PEDIDA]);
+    });
+  });
+});

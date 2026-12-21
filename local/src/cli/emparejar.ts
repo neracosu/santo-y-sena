@@ -1,7 +1,8 @@
 import QRCode from 'qrcode';
 import { tieneEnganosos } from '@santo-y-sena/nucleo/aprobacion-local';
 import { abrirDialogo, enviar, lineas, type Respuesta } from '../protocolo.js';
-import { ErrorCli, horaFinal, hora, linea, noConecta, rutaSocket, pedirOk, type IoCompleta } from './comun.js';
+import type { FilaLista } from './operaciones.js';
+import { ErrorCli, horaFinal, hora, linea, noConecta, pedirAgente, rutaSocket, pedirOk, type IoCompleta } from './comun.js';
 
 // santo emparejar, santo dispositivos y santo olvidar (11.4). Los tres piden la frase en la terminal
 // de la persona; emparejar ademas pide el codigo que muestra el telefono, por la misma conexion.
@@ -78,6 +79,24 @@ export async function dispositivos(io: IoCompleta): Promise<number> {
   return 0;
 }
 
+const textoSinUso = (alias: string[]): string =>
+  `Sin teléfonos, no se podrán usar las credenciales que piden siempre al teléfono: ${alias.map((a) => `«${a}»`).join(', ')}. Quítales la regla con: santo politica <alias> --sin-siempre`;
+
+// Si es el ultimo telefono y alguna credencial pide siempre al telefono, avisa y pide confirmar antes de olvidarlo.
+// Necesita la frase (dispositivos la pide); si algo de esta consulta falla, sigue: el agente decide y responde sinUso.
+async function avisarSinUso(id: string, frase: string, io: IoCompleta): Promise<void> {
+  const tels = await pedirAgente({ op: 'dispositivos', frase });
+  if (!tels.ok) return;
+  const filas = tels.datos as Array<{ id: string }>;
+  if (filas.length !== 1 || filas[0]!.id !== id) return;
+  const l = await pedirAgente({ op: 'lista' });
+  if (!l.ok) return;
+  const sinUso = (l.datos as FilaLista[]).filter((f) => f.politica?.siempre).map((f) => f.alias);
+  if (sinUso.length === 0) return;
+  linea(io.salida, `Es tu último teléfono. ${textoSinUso(sinUso)}`);
+  if (!/^s$/i.test((await io.preguntar('¿Continuar? (s/N) ')).trim())) throw new ErrorCli('No se olvidó ningún teléfono.');
+}
+
 export async function olvidar(args: string[], io: IoCompleta): Promise<number> {
   const uso = 'santo olvidar <id>';
   const id = args[0];
@@ -85,8 +104,10 @@ export async function olvidar(args: string[], io: IoCompleta): Promise<number> {
   if (args.length > 1) throw new ErrorCli(`Sobran argumentos. Uso: ${uso}`, 2);
   if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) throw new ErrorCli(`Identificador no válido: «${id}». Míralos con: santo dispositivos`, 2);
   const frase = await io.leerOculto('Frase de la bóveda: ');
-  const d = (await pedirOk({ op: 'olvidar', frase, id })) as { id: string; nombre: string };
+  await avisarSinUso(id, frase, io);
+  const d = (await pedirOk({ op: 'olvidar', frase, id })) as { id: string; nombre: string; sinUso?: string[] };
   linea(io.salida, `Teléfono ${d.nombre ? `«${d.nombre}» ` : ''}olvidado: ya no abre la bóveda.`);
+  if (d.sinUso && d.sinUso.length > 0) linea(io.salida, textoSinUso(d.sinUso));
   linea(
     io.salida,
     'Tus respaldos de la bóveda anteriores a hoy todavía tienen su ranura: si perdiste el teléfono, bórralos.',
