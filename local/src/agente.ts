@@ -40,6 +40,7 @@ import {
   leerHorarios,
   mensajeFueraDeHorario,
   mensajeTopeOtraVez,
+  mensajeTopeTrasAprobar,
   mensajeTopeRechazado,
   mensajeTopeSinTelefono,
   respaldoTope,
@@ -1917,12 +1918,10 @@ export class Agente {
               if (generacion !== this.generacion) return BLOQUEADA_A_MITAD;
             }
           }
-          // con alias, el mismo aviso da tambien el permiso (11.5); con `siempre` no: solo corre el uso que esperaba
+          // con alias, el mismo aviso da tambien el permiso (11.5); con `siempre` no: solo corre el uso que esperaba.
+          // No reinicia la cuenta del tope: solo el aviso de tope (que la muestra) da otra tanda
           const delAlias = alias ? nuevas.find((e) => e.alias === alias) : undefined;
-          if (delAlias && !delAlias.politica?.siempre) {
-            this.permisos.set(alias, Infinity);
-            this.tandaConPermiso(alias);
-          }
+          if (delAlias && !delAlias.politica?.siempre) this.permisos.set(alias, Infinity);
           this.refrescarTelefonos();
           return true;
         });
@@ -1930,9 +1929,8 @@ export class Agente {
         this.revisar();
         if (!this.entradas || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
         if (!this.entradas.some((e) => e.alias === alias)) return noExiste(alias);
-        // vale hasta que la boveda se bloquee
+        // vale hasta que la boveda se bloquee. No reinicia la cuenta del tope: solo el aviso de tope da otra tanda
         this.permisos.set(alias, Infinity);
-        this.tandaConPermiso(alias);
         this.ultimoUso = this.ahora();
         this.avisarEstado();
         return true;
@@ -2363,7 +2361,8 @@ export class Agente {
     // siempre: cada uso pregunta, haya o no permiso (y el tope no pregunta ademas)
     if (mem.politica?.siempre) return { pedir: 'uso', mem };
     const vence = this.permisos.get(p.alias);
-    // sin permiso se pide solo el permiso, aunque el tope este alcanzado: aprobarlo da tambien la tanda nueva
+    // sin permiso se pide solo el permiso, aunque el tope este alcanzado: aprobarlo no da otra tanda (el uso termina
+    // sin correr y el siguiente, pasado el freno de 20 s por alias, pide el tope)
     if (vence === undefined) return { pedir: 'permiso', mem };
     const tope = this.topeAlcanzado(mem);
     if (tope !== null) return { pedir: 'tope', mem, tope, usos: this.usos.usos(p.alias) };
@@ -2383,13 +2382,6 @@ export class Agente {
   private mensajeTopeNoDado(r: Extract<ResultadoPedir, { ok: false }>, alias: string, tope: number): string {
     if (r.motivo === 'sin-telefono') return mensajeTopeSinTelefono(alias, tope);
     return this.mensajeTelefono(r, mensajeTopeRechazado(alias), respaldoTope(alias), alias);
-  }
-
-  // Un permiso aprobado en el telefono para una credencial que ya llego a su tope empieza tambien una tanda nueva:
-  // el uso que lo pidio no pregunta dos veces. Si el tope no se alcanzo, la cuenta sigue como iba.
-  private tandaConPermiso(alias: string): void {
-    const mem = this.entradas?.find((e) => e.alias === alias);
-    if (mem && this.topeAlcanzado(mem) !== null) this.usos.reiniciar(alias);
   }
 
   // Devuelve el estado del uso si se acepto; si se rechazo, responde y devuelve undefined.
@@ -2493,8 +2485,11 @@ export class Agente {
           return;
         } else if ('error' in c2) m = c2.error;
         else if (c2.pedir === 'desbloquear') m = MENSAJE_BLOQUEADA;
-        // aprobado, pero otros usos que esperaban la misma aprobacion llenaron la tanda antes que este
-        else if (c2.pedir === 'tope') m = mensajeTopeOtraVez(p.alias, c2.tope);
+        // aprobada la tanda, otros usos que esperaban la misma aprobacion la llenaron antes que este
+        else if (c2.pedir === 'tope' && porTope) m = mensajeTopeOtraVez(p.alias, c2.tope);
+        // aprobado un permiso o un desbloqueo con el tope alcanzado: eso no da otra tanda, y el freno de 20 s por
+        // alias no deja pedir el tope ya; el siguiente intento lo pide
+        else if (c2.pedir === 'tope') m = mensajeTopeTrasAprobar(p.alias, c2.tope);
         // la huella ya se uso (otro uso que esperaba el mismo desbloqueo) o la boveda se bloqueo en medio
         else if (c2.pedir === 'uso') m = `${pideSiempre(p.alias)} Vuelve a intentar.`;
         else m = mensajeFaltaPermiso(p.alias);

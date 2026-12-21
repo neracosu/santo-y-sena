@@ -119,6 +119,11 @@ export const mensajeTopeSinTelefono = (alias: string, tope: number): string =>
 /** El rechazo en el telefono de otra tanda de usos. */
 export const mensajeTopeRechazado = (alias: string): string => `Rechazaste otra tanda de usos de «${alias}» en el teléfono.`;
 
-/** Aprobada otra tanda (o el permiso), otros usos la llenaron antes que este. */
+/** Aprobada otra tanda, otros usos la llenaron antes que este. */
 export const mensajeTopeOtraVez = (alias: string, tope: number): string =>
   `«${alias}» volvió a llegar a su tope de ${usosPorHora(tope)} antes de este uso; vuelve a intentar.`;
+
+/** Aprobado un permiso o un desbloqueo con el tope ya alcanzado: eso no da otra tanda; el siguiente intento pide el tope. */
+export const mensajeTopeTrasAprobar = (alias: string, tope: number): string =>
+  `«${alias}» llegó a su tope de ${usosPorHora(tope)} y este uso no corrió: lo aprobado no da otra tanda. ` +
+  'Vuelve a intentar en unos segundos para que se le pregunte al teléfono por el tope.';

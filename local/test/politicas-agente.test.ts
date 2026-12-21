@@ -656,7 +656,27 @@ describe('tope de usos por hora', () => {
     expect(await permisos()).toEqual([]);
   });
 
-  it('tope: abrir la boveda en el telefono para un uso con el tope alcanzado da tambien la tanda nueva', async () => {
+  // Solo el aviso de tope (que nombra el tope y la cuenta) da otra tanda: ni el permiso ni el desbloqueo con alias
+  // reinician la cuenta. El uso que esperaba termina sin correr (el freno de 20 s no deja pedir el tope enseguida) y el
+  // siguiente, pasados los 20 s, pide el tope.
+  const terminaPorTope = async (d: Awaited<ReturnType<typeof conexion>>) => {
+    const m = final(await d.fin);
+    expect(m).toMatchObject({ t: 'respuesta', ok: false });
+    expect(m.mensaje).toContain('llegó a su tope de 3 usos por hora');
+    expect(m.mensaje).toContain('intentar en unos segundos');
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', uso: 'http', resultado: 'tope' });
+  };
+  const luegoPideTope = async (tel: Telefono) => {
+    ahora += ENTRE_ALIAS_MS;
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(tel);
+    expect(p.solicitud.tipo).toBe('tope');
+    expect((JSON.parse(p.solicitud.detalle) as { usos: number }).usos).toBeGreaterThanOrEqual(3);
+    expect(await tel.rechazar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: false, motivo: 'rechazada' });
+  };
+
+  it('tope: abrir la boveda en el telefono para un uso con el tope alcanzado da el permiso pero no otra tanda', async () => {
     const t = await emparejar();
     await tope(3);
     await permitir();
@@ -666,10 +686,33 @@ describe('tope de usos por hora', () => {
     const p = await solicitudNueva(t.tel);
     expect(p.solicitud.tipo).toBe('desbloquear');
     expect(await t.tel.aprobar(p.id)).toBe('ok');
-    expect(final(await d.fin)).toEqual({ t: 'codigo', n: 0 });
-    expect(corridos).toBe(4);
-    expect(cuenta()).toBe(1);
-    await sinSolicitud(t.tel);
+    await terminaPorTope(d);
+    expect(corridos).toBe(3);
+    expect(cuenta()).toBe(3);
+    // el permiso que dio el desbloqueo queda
+    expect(await permisos()).toEqual(['api']);
+    await luegoPideTope(t.tel);
+    expect(corridos).toBe(3);
+  });
+
+  it('tope: con el tope alcanzado, revocar y usar pide permiso; aprobarlo no corre ni reinicia la cuenta (I1)', async () => {
+    const t = await emparejar();
+    await tope(3);
+    await permitir();
+    for (let i = 0; i < 3; i++) await corre();
+    expect((await op({ op: 'revocar', alias: 'api' })).ok).toBe(true);
+    expect(await permisos()).toEqual([]);
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('permiso');
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    await terminaPorTope(d);
+    expect(corridos).toBe(3);
+    expect(cuenta()).toBe(3);
+    expect(await permisos()).toEqual(['api']);
+    await luegoPideTope(t.tel);
+    expect(corridos).toBe(3);
+    expect(cuenta()).toBe(3);
   });
 
   it('tope: si el telefono desaparece entre el chequeo y el pedido, el texto es el de sin telefono', () => {
@@ -682,7 +725,7 @@ describe('tope de usos por hora', () => {
     expect(m).toContain('santo politica api --tope N');
   });
 
-  it('tope: sin permiso y con el tope alcanzado se pide solo el permiso; aprobado corre y la cuenta queda en 1', async () => {
+  it('tope: sin permiso y con el tope alcanzado se pide solo el permiso; aprobado no corre y la cuenta sigue', async () => {
     const t = await emparejar();
     await tope(3);
     await permitir(1);
@@ -693,11 +736,12 @@ describe('tope de usos por hora', () => {
     const p = await solicitudNueva(t.tel);
     expect(p.solicitud.tipo).toBe('permiso');
     expect(await t.tel.aprobar(p.id)).toBe('ok');
-    expect(final(await d.fin)).toEqual({ t: 'codigo', n: 0 });
-    expect(corridos).toBe(4);
-    expect(cuenta()).toBe(1);
-    await sinSolicitud(t.tel);
+    await terminaPorTope(d);
+    expect(corridos).toBe(3);
+    expect(cuenta()).toBe(3);
+    expect(await permisos()).toEqual(['api']);
     expect(pendientes()).toBe(0);
+    await luegoPideTope(t.tel);
   });
 
   it('tope: con 5 usos contados, poner tope 3 hace preguntar al siguiente; quitarlo lo deja correr (Review Focus 4)', async () => {
