@@ -1493,6 +1493,9 @@ export class Agente {
       if (politicaVacia(despues)) delete mem.politica;
       else mem.politica = structuredClone(despues);
     }
+    // con `siempre` no queda permiso: se borra como lo hace revocar (cortando los usos que corrian con el), para que
+    // no reviva al quitar la regla ni corte al vencer un uso de una sola huella
+    if (despues.siempre && this.permisos.delete(alias)) this.abortarUsos(alias);
     await this.copiarHorarios(c.entradas);
     // un horario nuevo que deja fuera la hora actual corta los usos en curso de esa credencial
     this.cortarFueraDeHorario();
@@ -1935,7 +1938,10 @@ export class Agente {
       case 'permiso': {
         this.revisar();
         if (!this.entradas || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
-        if (!this.entradas.some((e) => e.alias === alias)) return noExiste(alias);
+        const mem = this.entradas.find((e) => e.alias === alias);
+        if (!mem) return noExiste(alias);
+        // una solicitud vieja aprobada despues de poner `siempre` no deja un permiso guardado (reviviria al quitarla)
+        if (mem.politica?.siempre) return `${pideSiempre(alias)} No admite permisos; no se dio ninguno.`;
         // vale hasta que la boveda se bloquee. No reinicia la cuenta del tope: solo el aviso de tope da otra tanda
         this.permisos.set(alias, Infinity);
         this.ultimoUso = this.ahora();

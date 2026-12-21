@@ -855,18 +855,85 @@ describe('pedir siempre al telefono', () => {
     expect(corridos).toBe(antes);
   };
 
-  it('siempre: con permiso vigente igual pide uso; aprobado corre, no cambia los permisos y el siguiente vuelve a pedir', async () => {
+  it('siempre: poner la regla borra el permiso vigente; cada uso pide uso y el siguiente vuelve a pedir (I3)', async () => {
     const t = await emparejar();
     expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 120 })).ok).toBe(true);
+    expect((await estado()).permisos.map((x) => x.alias)).toEqual(['api']);
     await politica({ siempre: true });
-    const antes = (await estado()).permisos;
-    expect(antes.map((x) => x.alias)).toEqual(['api']);
+    expect((await estado()).permisos).toEqual([]);
     await aprobadoCorre(t.tel);
-    expect((await estado()).permisos).toEqual(antes);
+    expect((await estado()).permisos).toEqual([]);
     expect(pendientes()).toBe(0);
     ahora += ENTRE_ALIAS_MS;
     await aprobadoCorre(t.tel);
     expect(corridos).toBe(2);
+  });
+
+  it('siempre: quitar la regla no revive el permiso de antes; el uso vuelve a pedir permiso (I3)', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 120 })).ok).toBe(true);
+    await politica({ siempre: true });
+    await politica({ siempre: false });
+    expect((await estado()).permisos).toEqual([]);
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('permiso');
+    expect(await t.tel.rechazar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: false, motivo: 'rechazada' });
+    expect(corridos).toBe(0);
+  });
+
+  it('siempre: una solicitud de permiso vieja aprobada despues de poner la regla no guarda permiso (I3)', async () => {
+    const t = await emparejar();
+    const d = await conexion(usarPedido);
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('permiso');
+    await politica({ siempre: true });
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const m = final(await d.fin);
+    expect(m).toMatchObject({ t: 'respuesta', ok: false, motivo: 'fallo' });
+    expect(m.mensaje).toContain('pide siempre al teléfono');
+    expect(corridos).toBe(0);
+    expect((await estado()).permisos).toEqual([]);
+    // y al quitar la regla no aparece ningun permiso guardado: el uso vuelve a pedirlo
+    await politica({ siempre: false });
+    expect((await estado()).permisos).toEqual([]);
+    ahora += ENTRE_ALIAS_MS;
+    const d2 = await conexion(usarPedido);
+    const p2 = await solicitudNueva(t.tel);
+    expect(p2.solicitud.tipo).toBe('permiso');
+    expect(await t.tel.rechazar(p2.id)).toBe('ok');
+    expect(final(await d2.fin)).toMatchObject({ ok: false });
+    expect(corridos).toBe(0);
+  });
+
+  it('siempre: un permiso con plazo de antes de la regla no corta, al vencer, un uso aprobado en curso (I3)', async () => {
+    const t = await emparejar();
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    let soltar!: () => void;
+    const suelto = new Promise<void>((res) => (soltar = res));
+    let abortado = false;
+    httpEj = (_e, _a, f) =>
+      new Promise<number>((res) => {
+        corridos++;
+        empezo();
+        f.senal.addEventListener('abort', () => ((abortado = true), res(143)), { once: true });
+        void suelto.then(() => res(0));
+      });
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 1 })).ok).toBe(true);
+    await politica({ siempre: true });
+    const { d, p } = await pideUso(t.tel);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    await empezado;
+    ahora += 61_000; // pasa el plazo del permiso de 1 minuto
+    // estado llama a revisar antes de responder: si el permiso viejo siguiera, aqui se abortaria el uso
+    await estado();
+    expect(abortado).toBe(false);
+    soltar();
+    expect(final(await d.fin)).toEqual({ t: 'codigo', n: 0 });
+    expect(abortado).toBe(false);
+    expect(corridos).toBe(1);
   });
 
   it('siempre: sin permiso, aprobado corre una vez sin dejar permiso; el siguiente vuelve a preguntar', async () => {
