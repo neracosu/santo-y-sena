@@ -111,6 +111,10 @@ describe('textos de las solicitudes', () => {
       lineas: [['Vale para', 'solo este uso']],
       entendida: true,
     });
+    for (const m of [{ tope: 1001, usos: 1 }, { tope: 0, usos: 0 }, { tope: -3, usos: 1 }, { tope: 2.5, usos: 1 }, { tope: 5, usos: -1 }, { tope: 5, usos: 1.5 }, { tope: 5000000, usos: 1 }]) {
+      expect(textoSolicitud(sol('tope', { alias: 'a', tipo: 't', destino: 'd', ...m })).entendida).toBe(false);
+    }
+    expect(textoSolicitud(sol('tope', { alias: 'a', tipo: 't', destino: 'd', tope: 1000, usos: 0 })).entendida).toBe(true);
     expect(textoSolicitud(sol('uso', { alias: 'a', tipo: 'mysql' })).entendida).toBe(false);
     // caracteres de control en el alias: salen neutralizados
     const t = textoSolicitud(sol('uso', { alias: 'a\u202Eb', tipo: 'mysql', destino: 'd' }));

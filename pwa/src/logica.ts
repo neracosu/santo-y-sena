@@ -3,7 +3,7 @@
 import { b64u, concatenar, deB64u, sha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { CARACTERES_ENGANOSOS, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import { leerEnlaceMiembro } from '@santo-y-sena/nucleo/puerta';
-import { politicaEnPalabras, validarPolitica } from '@santo-y-sena/nucleo/politica';
+import { politicaEnPalabras, TOPE_MAX, TOPE_MIN, validarPolitica } from '@santo-y-sena/nucleo/politica';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const ETIQUETA_RELEVO = 'SyS v1 relevo';
@@ -483,7 +483,7 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
     }
     case 'tope': {
       if (!mismas(d, ['alias', 'tipo', 'destino', 'tope', 'usos']) || !esTxt(d.alias, 1, 64) || !esTxt(d.tipo, 1, 64) || !esTxt(d.destino, 1, 256)) return NO_ENTENDIDA;
-      if (!Number.isInteger(d.tope) || (d.tope as number) < 1 || !Number.isInteger(d.usos) || (d.usos as number) < 0) return NO_ENTENDIDA;
+      if (!Number.isInteger(d.tope) || (d.tope as number) < TOPE_MIN || (d.tope as number) > TOPE_MAX || !Number.isInteger(d.usos) || (d.usos as number) < 0) return NO_ENTENDIDA;
       return {
         titulo: `«${neutralizar(d.alias)}» pasó de su tope (${neutralizar(d.tipo)} · ${neutralizar(d.destino)})`,
         lineas: [
