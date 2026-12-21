@@ -3,7 +3,7 @@
 // Si falta o no valida entera, no se usa: el agente se porta como sin copia (pide desbloquear), nunca da mas.
 
 import { readFile } from 'node:fs/promises';
-import { politicaEnPalabras, validarPolitica } from '@santo-y-sena/nucleo/politica';
+import { politicaEnPalabras, TOPE_MAX, validarPolitica } from '@santo-y-sena/nucleo/politica';
 import type { Horario } from '@santo-y-sena/nucleo/puerta';
 import type { Entrada } from './boveda.js';
 import { escribirAtomico600 } from './telefonos.js';
@@ -60,3 +60,65 @@ export async function leerHorarios(ruta: string): Promise<Map<string, Horario> |
 export const mensajeFueraDeHorario = (alias: string, h: Horario, preguntado = false): string =>
   `«${alias}» solo se puede usar ${politicaEnPalabras({ horario: h })}. Ahora está fuera de ese horario` +
   (preguntado ? '.' : '; no se pidió aprobación al teléfono.');
+
+// ---- tope de usos por hora (Task 5) ----
+
+export const VENTANA_TOPE_MS = 60 * 60_000;
+
+/**
+ * Los usos aceptados de cada alias en los ultimos VENTANA_TOPE_MS (ventana que se desliza), solo en memoria. Cuenta
+ * tambien los de credenciales sin tope: el tope puede ponerse despues. Bloquear, desbloquear o cambiar la politica
+ * no lo tocan; lo reinicia una tanda nueva aprobada o quitar la credencial.
+ */
+export class ContadorUsos {
+  private readonly marcas = new Map<string, number[]>();
+
+  constructor(private readonly ahora: () => number) {}
+
+  // saca las marcas que ya salieron de la ventana; un alias sin marcas se olvida
+  private vigentes(alias: string): number[] {
+    const m = this.marcas.get(alias);
+    if (!m) return [];
+    const desde = this.ahora() - VENTANA_TOPE_MS;
+    let i = 0;
+    while (i < m.length && m[i]! <= desde) i++;
+    if (i > 0) m.splice(0, i);
+    if (m.length === 0) this.marcas.delete(alias);
+    return m;
+  }
+
+  /** Un uso aceptado. */
+  anotar(alias: string): void {
+    const m = this.vigentes(alias);
+    if (m.length === 0) this.marcas.set(alias, m);
+    m.push(this.ahora());
+    // ningun tope pasa de TOPE_MAX: mas marcas no cambian ninguna comparacion y solo ocuparian memoria
+    if (m.length > TOPE_MAX) m.splice(0, m.length - TOPE_MAX);
+  }
+
+  /** Los usos en los ultimos VENTANA_TOPE_MS (a lo sumo TOPE_MAX). */
+  usos(alias: string): number {
+    return this.vigentes(alias).length;
+  }
+
+  /** Tanda nueva o credencial quitada. */
+  reiniciar(alias: string): void {
+    this.marcas.delete(alias);
+  }
+}
+
+const usosPorHora = (n: number): string => `${n} ${n === 1 ? 'uso' : 'usos'} por hora`;
+
+/** Como subir el tope (respaldo cuando el telefono no puede dar otra tanda). */
+export const respaldoTope = (alias: string): string => `Para subirlo: santo politica ${alias} --tope N`;
+
+/** El rechazo de un uso que llego a su tope sin telefono emparejado: dice como subirlo. */
+export const mensajeTopeSinTelefono = (alias: string, tope: number): string =>
+  `«${alias}» llegó a su tope de ${usosPorHora(tope)} y no hay teléfono emparejado para pedir otra tanda. ${respaldoTope(alias)}`;
+
+/** El rechazo en el telefono de otra tanda de usos. */
+export const mensajeTopeRechazado = (alias: string): string => `Rechazaste otra tanda de usos de «${alias}» en el teléfono.`;
+
+/** Aprobada otra tanda (o el permiso), otros usos la llenaron antes que este. */
+export const mensajeTopeOtraVez = (alias: string, tope: number): string =>
+  `«${alias}» volvió a llegar a su tope de ${usosPorHora(tope)} antes de este uso; vuelve a intentar.`;

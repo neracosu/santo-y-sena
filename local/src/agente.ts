@@ -33,7 +33,17 @@ import { azar, b64u, deB64u, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nu
 import { tieneEnganosos, VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
 import { dentroDeHorario, ErrorPolitica, finDeFranja, politicaVacia, validarPolitica, type Politica } from '@santo-y-sena/nucleo/politica';
 import type { Horario } from '@santo-y-sena/nucleo/puerta';
-import { guardarHorarios, horariosDe, leerHorarios, mensajeFueraDeHorario } from './politicas.js';
+import {
+  ContadorUsos,
+  guardarHorarios,
+  horariosDe,
+  leerHorarios,
+  mensajeFueraDeHorario,
+  mensajeTopeOtraVez,
+  mensajeTopeRechazado,
+  mensajeTopeSinTelefono,
+  respaldoTope,
+} from './politicas.js';
 import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
 import { guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
@@ -277,9 +287,11 @@ type DatosPrograma = { programa: 'agregar' | 'rotar'; alias: string; secreto: st
 type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada } | PedidoGenerar | ({ op: 'programa' } & DatosPrograma) | PedidoPolitica;
 // lo que se le pide al telefono para un uso
 // motivo 'horario': la politica lo rechazo (se anota asi y nunca se pregunta al telefono)
+// pedir 'tope': con permiso, la credencial llego a su tope de usos por hora (usos: los contados en la ventana)
 type Chequeo =
   | { listo: EntradaMem; vence: number }
   | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem }
+  | { pedir: 'tope'; mem: EntradaMem; tope: number; usos: number }
   | { error: string; mem?: EntradaMem; motivo?: 'horario' };
 
 // Sesion de emparejar (11.4): vive en la conexion que presento la frase. DK queda en memoria hasta
@@ -500,6 +512,9 @@ export class Agente {
   // Copia de los horarios (alias -> franja) para la boveda bloqueada: se lee al arrancar y se reescribe en cada
   // desbloqueo y cambio de entradas. null (sin copia o ilegible): bloqueada se pide desbloquear, como sin horario.
   private horariosCopia: Map<string, Horario> | null = null;
+
+  // Usos aceptados por alias en la ultima hora, para el tope (solo en memoria; bloquear no lo toca).
+  private readonly usos = new ContadorUsos(() => this.ahora());
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -1164,6 +1179,7 @@ export class Agente {
       c.entradas.splice(i, 1);
       await guardarConDk(this.r.boveda, dk, c);
       await this.copiarHorarios(c.entradas);
+      this.usos.reiniciar(alias);
       if (this.permisos.delete(alias)) this.avisarEstado();
       this.olvidarDeMemoria(alias);
     } catch {
@@ -1193,6 +1209,8 @@ export class Agente {
     } finally {
       a.dk.fill(0);
     }
+    // otra credencial con el mismo alias no hereda los usos de esta
+    this.usos.reiniciar(alias);
     if (this.permisos.delete(alias)) this.avisarEstado();
     this.abortarUsos(alias);
     if (this.entradas) {
@@ -1888,7 +1906,10 @@ export class Agente {
             }
           }
           // con alias, el mismo aviso da tambien el permiso (11.5)
-          if (alias && nuevas.some((e) => e.alias === alias)) this.permisos.set(alias, Infinity);
+          if (alias && nuevas.some((e) => e.alias === alias)) {
+            this.permisos.set(alias, Infinity);
+            this.tandaConPermiso(alias);
+          }
           this.refrescarTelefonos();
           return true;
         });
@@ -1898,6 +1919,7 @@ export class Agente {
         if (!this.entradas.some((e) => e.alias === alias)) return noExiste(alias);
         // vale hasta que la boveda se bloquee
         this.permisos.set(alias, Infinity);
+        this.tandaConPermiso(alias);
         this.ultimoUso = this.ahora();
         this.avisarEstado();
         return true;
@@ -1921,8 +1943,19 @@ export class Agente {
         return this.generarAprobado(v, tel, generacion);
       case 'politica':
         return this.politicaAprobada(v, generacion);
-      // provisional: las Tasks 5 y 6 las aplican; hasta entonces no se aprueban
-      case 'tope':
+      case 'tope': {
+        // sin esperas: lo que se mira aca es lo que vale al dar la tanda
+        this.revisar();
+        if (!this.entradas || generacion !== this.generacion) return 'La bóveda se bloqueó antes de la aprobación.';
+        if (!this.entradas.some((e) => e.alias === alias)) return noExiste(alias);
+        // otra tanda solo sobre un permiso vigente: sin el no queda nada aprobado para despues
+        if (!this.permisos.has(alias)) return `El permiso de «${alias}» venció antes de la aprobación; no se dio otra tanda.`;
+        // la tanda nueva: el uso que espera corre y es el primero de ella
+        this.usos.reiniciar(alias);
+        this.ultimoUso = this.ahora();
+        return true;
+      }
+      // provisional: la Task 6 la aplica; hasta entonces no se aprueba
       case 'uso':
         return 'Esta solicitud todavía no se puede aprobar.';
       case 'persona':
@@ -2236,6 +2269,8 @@ export class Agente {
     if (ocupado) return `Ya existe una credencial con el alias «${d.nuevo}»; no se creó nada.`;
     const admin = this.deMemoria(mem);
     if (admin.tipo !== 'http') return 'La credencial de administración no es http.';
+    // hablar con cPanel es un uso de la credencial de administracion: cuenta para su tope
+    this.usos.anotar(d.admin);
     let g: Awaited<ReturnType<typeof generarMysql>>;
     try {
       g = await generarMysql({ admin, alias: d.nuevo, usuario: d.usuario, base: d.base, soloLectura: d.soloLectura, ...(this.fetchCpanel ? { fetch: this.fetchCpanel } : {}) });
@@ -2308,8 +2343,26 @@ export class Agente {
     const fuera = this.fueraDeHorario(p.alias, preguntado);
     if (fuera !== null) return { error: fuera, mem, motivo: 'horario' };
     const vence = this.permisos.get(p.alias);
+    // sin permiso se pide solo el permiso, aunque el tope este alcanzado: aprobarlo da tambien la tanda nueva
     if (vence === undefined) return { pedir: 'permiso', mem };
+    const tope = this.topeAlcanzado(mem);
+    if (tope !== null) return { pedir: 'tope', mem, tope, usos: this.usos.usos(p.alias) };
     return { listo: mem, vence };
+  }
+
+  // El tope de la credencial si ya se alcanzo en la ventana; null si no tiene o no se alcanzo. Con `siempre` cada
+  // uso pregunta al telefono (Task 6): el tope no pregunta ademas.
+  private topeAlcanzado(mem: EntradaMem): number | null {
+    const t = mem.politica?.tope;
+    if (t === undefined || mem.politica?.siempre) return null;
+    return this.usos.usos(mem.alias) >= t ? t : null;
+  }
+
+  // Un permiso aprobado en el telefono para una credencial que ya llego a su tope empieza tambien una tanda nueva:
+  // el uso que lo pidio no pregunta dos veces. Si el tope no se alcanzo, la cuenta sigue como iba.
+  private tandaConPermiso(alias: string): void {
+    const mem = this.entradas?.find((e) => e.alias === alias);
+    if (mem && this.topeAlcanzado(mem) !== null) this.usos.reiniciar(alias);
   }
 
   // Devuelve el estado del uso si se acepto; si se rechazo, responde y devuelve undefined.
@@ -2327,9 +2380,17 @@ export class Agente {
     const c = this.chequearUso(p);
     if ('listo' in c) return { cola: this.correrUso(s, p, c.listo, c.vence, new ColaBytes()) };
     if ('error' in c || this.telefonos().length === 0) {
-      // sin telefono, como la 1a; un rechazo del horario se anota como tal
-      const m = 'error' in c ? c.error : c.pedir === 'desbloquear' ? MENSAJE_BLOQUEADA : mensajeFaltaPermiso(p.alias);
-      this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado: 'error' in c && c.motivo === 'horario' ? 'horario' : 'rechazado' });
+      // sin telefono, como la 1a; un rechazo del horario o del tope se anota como tal
+      const m =
+        'error' in c
+          ? c.error
+          : c.pedir === 'desbloquear'
+            ? MENSAJE_BLOQUEADA
+            : c.pedir === 'tope'
+              ? mensajeTopeSinTelefono(p.alias, c.tope)
+              : mensajeFaltaPermiso(p.alias);
+      const resultado = 'error' in c ? (c.motivo === 'horario' ? 'horario' : 'rechazado') : c.pedir === 'tope' ? 'tope' : 'rechazado';
+      this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado });
       await responder(s, falla(m));
       return undefined;
     }
@@ -2343,35 +2404,55 @@ export class Agente {
     enviarSiAbierto(s, { t: 'esperando' });
     const quien = quienPide(p.origen);
     const bloqueada = c.pedir === 'desbloquear';
+    const porTope = c.pedir === 'tope';
     const pedido =
       c.pedir === 'desbloquear'
         ? this.aprob.pedir('desbloquear', { alias: p.alias }, quien, this.esperaMs, ac.signal, { alias: p.alias, unir: true })
-        : this.aprob.pedir(
-            'permiso',
-            { alias: p.alias, tipo: c.mem!.tipo, destino: recortar(destino(c.mem!), TOPE_DESTINO) },
-            quien,
-            this.esperaMs,
-            ac.signal,
-            { alias: p.alias, unir: true },
-          );
+        : c.pedir === 'tope'
+          ? // el detalle exacto que entiende el telefono: sin claves de mas ni secretos
+            this.aprob.pedir(
+              'tope',
+              { alias: p.alias, tipo: c.mem.tipo, destino: recortar(destino(c.mem), TOPE_DESTINO), tope: c.tope, usos: c.usos },
+              quien,
+              this.esperaMs,
+              ac.signal,
+              { alias: p.alias, unir: true },
+            )
+          : this.aprob.pedir(
+              'permiso',
+              { alias: p.alias, tipo: c.mem!.tipo, destino: recortar(destino(c.mem!), TOPE_DESTINO) },
+              quien,
+              this.esperaMs,
+              ac.signal,
+              { alias: p.alias, unir: true },
+            );
     void pedido
       .catch((): ResultadoPedir => ({ ok: false, motivo: 'fallo' }))
       .then((r) => {
         if (ac.signal.aborted) {
-          this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado: 'rechazado' });
+          this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado: porTope ? 'tope' : 'rechazado' });
           return;
         }
         this.revisar();
         const c2 = this.chequearUso(p, true);
         let m: string;
-        if (!r.ok) m = this.mensajeTelefono(r, mensajeRechazada(p.alias), respaldoUso(p.alias, bloqueada), p.alias);
-        else if ('listo' in c2) {
+        if (!r.ok) {
+          m = porTope
+            ? this.mensajeTelefono(r, mensajeTopeRechazado(p.alias), respaldoTope(p.alias), p.alias)
+            : this.mensajeTelefono(r, mensajeRechazada(p.alias), respaldoUso(p.alias, bloqueada), p.alias);
+        } else if ('listo' in c2) {
           this.correrUso(s, p, c2.listo, c2.vence, cola);
           return;
-        } else m = 'error' in c2 ? c2.error : c2.pedir === 'desbloquear' ? MENSAJE_BLOQUEADA : mensajeFaltaPermiso(p.alias);
+        } else if ('error' in c2) m = c2.error;
+        else if (c2.pedir === 'desbloquear') m = MENSAJE_BLOQUEADA;
+        // aprobado, pero otros usos que esperaban la misma aprobacion llenaron la tanda antes que este
+        else if (c2.pedir === 'tope') m = mensajeTopeOtraVez(p.alias, c2.tope);
+        else m = mensajeFaltaPermiso(p.alias);
         // aprobado, pero abierta la boveda su horario lo deja fuera (o la hora salio de la franja mientras tanto)
         const porHorario = r.ok && 'error' in c2 && c2.motivo === 'horario';
-        this.anotarSeguro({ ...fila(c.mem ?? ('mem' in c2 ? c2.mem : undefined)), codigo: null, resultado: porHorario ? 'horario' : 'rechazado' });
+        const topeOtraVez = r.ok && 'pedir' in c2 && c2.pedir === 'tope';
+        const resultado = porHorario ? 'horario' : porTope || topeOtraVez ? 'tope' : 'rechazado';
+        this.anotarSeguro({ ...fila(c.mem ?? ('mem' in c2 ? c2.mem : undefined)), codigo: null, resultado });
         void responder(s, falla(m, r.ok ? undefined : r.motivo));
       });
     return { cola };
@@ -2381,6 +2462,8 @@ export class Agente {
   private correrUso(s: Socket, p: PedidoUsar, mem: EntradaMem, vence: number, cola: ColaBytes): ColaBytes {
     const fila = { hora: new Date(this.ahora()).toISOString(), alias: p.alias, uso: p.uso, destino: destino(mem), origen: p.origen };
     this.ultimoUso = this.ahora();
+    // todo uso aceptado cuenta para el tope (tambien sin tope: puede ponerse despues)
+    this.usos.anotar(p.alias);
     // copias propias: si la boveda se bloquea a mitad, el tachado de este uso sigue sirviendo
     const secretos = (this.entradas ?? [mem]).flatMap((e) => secretosParaTachar(e));
     const entrada = {

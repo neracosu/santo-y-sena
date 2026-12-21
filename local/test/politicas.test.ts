@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { guardarHorarios, leerHorarios, mensajeFueraDeHorario } from '../src/politicas.js';
+import { ContadorUsos, guardarHorarios, leerHorarios, mensajeFueraDeHorario, mensajeTopeSinTelefono, VENTANA_TOPE_MS } from '../src/politicas.js';
+import { TOPE_MAX } from '@santo-y-sena/nucleo/politica';
 import type { Entrada } from '../src/boveda.js';
 
 const H = { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '18:00' };
@@ -66,5 +67,47 @@ describe('copia de horarios', () => {
     expect(m).toContain('lunes a viernes, de 08:00 a 18:00');
     expect(m).toContain('hora del servidor');
     expect(m).toContain('no se pidió aprobación');
+  });
+});
+
+describe('contador de usos', () => {
+  it('tope: cuenta en una ventana de 60 minutos que se desliza; reiniciar lo deja en cero', () => {
+    let t = 1_000_000;
+    const c = new ContadorUsos(() => t);
+    const t0 = t;
+    c.anotar('api');
+    t += 1000;
+    c.anotar('api');
+    t += 1000;
+    c.anotar('api');
+    c.anotar('bd');
+    expect(c.usos('api')).toBe(3);
+    expect(c.usos('bd')).toBe(1);
+    expect(c.usos('otra')).toBe(0);
+    t = t0 + 59 * 60_000 + 59_000;
+    expect(c.usos('api')).toBe(3);
+    t = t0 + VENTANA_TOPE_MS + 1;
+    expect(c.usos('api')).toBe(2);
+    c.reiniciar('api');
+    expect(c.usos('api')).toBe(0);
+    expect(c.usos('bd')).toBe(1);
+  });
+
+  it('tope: no guarda mas de lo que el tope mas alto necesita', () => {
+    let t = 0;
+    const c = new ContadorUsos(() => t);
+    for (let i = 0; i < TOPE_MAX + 50; i++) {
+      t += 1;
+      c.anotar('api');
+    }
+    expect(c.usos('api')).toBe(TOPE_MAX);
+  });
+
+  it('tope: el mensaje sin telefono dice el tope y como subirlo', () => {
+    const m = mensajeTopeSinTelefono('api', 3);
+    expect(m).toContain('«api»');
+    expect(m).toContain('3 usos por hora');
+    expect(m).toContain('santo politica api --tope N');
+    expect(mensajeTopeSinTelefono('api', 1)).toContain('1 uso por hora');
   });
 });
