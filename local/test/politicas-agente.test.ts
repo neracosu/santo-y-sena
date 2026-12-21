@@ -1,7 +1,7 @@
 // Politica por credencial en el agente (Task 3): cambiarla con la frase o con el telefono y verla en lista y estado.
 // Agente real, relevo real en un puerto al azar y el telefono de la PWA en Node.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, type Socket } from 'node:net';
@@ -38,7 +38,9 @@ const ENT_WEB: Entrada = {
 
 const dormir = (ms: number) => new Promise((res) => setTimeout(res, ms));
 const noUsado = async () => 99;
-const ejecutores: Ejecutores = { ssh: noUsado, 'ssh-envoltura': noUsado, mysql: noUsado, mysqldump: noUsado, http: noUsado };
+// el de http se cambia por prueba (vuelve a noUsado en cada una)
+let httpEj: Ejecutores['http'] = noUsado;
+const ejecutores: Ejecutores = { ssh: noUsado, 'ssh-envoltura': noUsado, mysql: noUsado, mysqldump: noUsado, http: (e, a, f) => httpEj(e, a, f) };
 
 let base = '';
 let cerrarRelevo: () => Promise<void>;
@@ -71,6 +73,7 @@ beforeEach(async () => {
     relevo: base,
   };
   ahora = Date.now();
+  httpEj = noUsado;
   agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores, esperaAprobacionMs: 8000 });
   await agente.escuchar();
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
@@ -258,5 +261,99 @@ describe('politica con el telefono', () => {
     expect(await op({ op: 'politica', alias: 'bd', cambio: { siempre: true }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: { siempre: true } } });
     expect(await op({ op: 'politica', alias: 'bd', cambio: { siempre: false }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: {} } });
     expect(await politicaDe('bd')).toBeNull();
+  });
+});
+
+describe('horario con el telefono', () => {
+  // fuera: solo el dia de manana; dentro: todos los dias, todo el dia
+  const fuera = () => ({ dias: [(new Date(ahora).getDay() + 1) % 7], desde: '00:00', hasta: '23:59' });
+  const DENTRO = { dias: [0, 1, 2, 3, 4, 5, 6], desde: '00:00', hasta: '23:59' };
+  const pendientes = () => (agente as unknown as { aprob: { pendientes(): number } }).aprob.pendientes();
+  const sinSolicitud = async (tel: Telefono) => expect(await tel.recibir(0)).not.toContainEqual(expect.objectContaining({ t: 'solicitud' }));
+  const usarPedido = (alias: string, uso = 'http') => ({ op: 'usar', alias, uso, args: uso === 'http' ? ['GET', '/x'] : [], origen: 'cli' });
+  const filas = () => readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { alias: string; resultado: string });
+  const reiniciar = async () => {
+    await agente!.cerrar();
+    agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores, esperaAprobacionMs: 8000 });
+    await agente.escuchar();
+  };
+
+  it('horario: fuera de la franja, con o sin permiso, no se pide nada al telefono emparejado', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'politica', alias: 'api', cambio: { horario: fuera() }, frase: FRASE })).ok).toBe(true);
+    for (const conPermiso of [false, true]) {
+      if (conPermiso) expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
+      const m = await (await conexion(usarPedido('api'))).fin;
+      expect(m).toHaveLength(1);
+      expect(final(m)).toMatchObject({ t: 'respuesta', ok: false });
+      expect(final(m).mensaje).toContain('hora del servidor');
+      expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'horario' });
+      expect(pendientes()).toBe(0);
+      await sinSolicitud(t.tel);
+    }
+  });
+
+  it('horario: bloqueada con la copia, fuera rechaza sin pedir desbloquear; dentro pide desbloquear como hoy', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'politica', alias: 'api', cambio: { horario: fuera() }, frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'politica', alias: 'bd', cambio: { horario: DENTRO }, frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    const m = await (await conexion(usarPedido('api'))).fin;
+    expect(m).toHaveLength(1);
+    expect(final(m).mensaje).toContain('no se pidió aprobación');
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'horario' });
+    expect(pendientes()).toBe(0);
+    await sinSolicitud(t.tel);
+    const d = await conexion(usarPedido('bd', 'mysql'));
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    expect(await t.tel.rechazar(p.id)).toBe('ok');
+    const m2 = await d.fin;
+    expect(m2[0]).toEqual({ t: 'esperando' });
+    expect(final(m2)).toMatchObject({ ok: false });
+  });
+
+  it('horario: sin copia, el desbloqueo aprobado aplica el horario de la boveda antes de correr nada', async () => {
+    const t = await emparejar();
+    let corrio = false;
+    httpEj = async () => {
+      corrio = true;
+      return 0;
+    };
+    expect((await op({ op: 'politica', alias: 'api', cambio: { horario: fuera() }, frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    rmSync(join(dir, 'horarios.json'), { force: true });
+    await reiniciar();
+    const d = await conexion(usarPedido('api'));
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('desbloquear');
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const m = await d.fin;
+    expect(final(m)).toMatchObject({ ok: false });
+    expect(final(m).mensaje).toContain('hora del servidor');
+    expect(corrio).toBe(false);
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'horario' });
+    // y la copia quedo reescrita al abrir
+    expect(JSON.parse(readFileSync(join(dir, 'horarios.json'), 'utf8'))).toEqual({ api: fuera() });
+  });
+
+  it('horario: aprobar en el telefono una politica que excluye la hora actual corta el uso en curso (Review Focus 4)', async () => {
+    const t = await emparejar();
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    httpEj = (_e, _a, f) =>
+      new Promise<number>((res) => {
+        empezo();
+        f.senal.addEventListener('abort', () => res(143), { once: true });
+      });
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 30 })).ok).toBe(true);
+    const u = await conexion(usarPedido('api'));
+    await empezado;
+    const d = await conexion({ op: 'politica', alias: 'api', cambio: { horario: fuera() } });
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('politica');
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: true });
+    expect((await u.fin).find((x) => x.t === 'codigo')).toEqual({ t: 'codigo', n: 143 });
   });
 });

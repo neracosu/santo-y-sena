@@ -31,7 +31,9 @@ import { ErrorUso } from './usos/error.js';
 import { borrarUsuarioMysql, generarMysql, prepararNombres } from './generar.js';
 import { azar, b64u, deB64u, hpkeSellarAuth, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { tieneEnganosos, VIGENCIA_LOCAL_MS } from '@santo-y-sena/nucleo/aprobacion-local';
-import { ErrorPolitica, politicaVacia, validarPolitica, type Politica } from '@santo-y-sena/nucleo/politica';
+import { dentroDeHorario, ErrorPolitica, finDeFranja, politicaVacia, validarPolitica, type Politica } from '@santo-y-sena/nucleo/politica';
+import type { Horario } from '@santo-y-sena/nucleo/puerta';
+import { guardarHorarios, horariosDe, leerHorarios, mensajeFueraDeHorario } from './politicas.js';
 import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
 import { guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
@@ -274,7 +276,11 @@ type AccionPrograma = 'agregar' | 'rotar' | 'pausar' | 'reanudar';
 type DatosPrograma = { programa: 'agregar' | 'rotar'; alias: string; secreto: string };
 type PedidoTelefono = { op: 'desbloquear' } | { op: 'agregar'; entrada: Entrada } | PedidoGenerar | ({ op: 'programa' } & DatosPrograma) | PedidoPolitica;
 // lo que se le pide al telefono para un uso
-type Chequeo = { listo: EntradaMem; vence: number } | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem } | { error: string; mem?: EntradaMem };
+// motivo 'horario': la politica lo rechazo (se anota asi y nunca se pregunta al telefono)
+type Chequeo =
+  | { listo: EntradaMem; vence: number }
+  | { pedir: 'desbloquear' | 'permiso'; mem?: EntradaMem }
+  | { error: string; mem?: EntradaMem; motivo?: 'horario' };
 
 // Sesion de emparejar (11.4): vive en la conexion que presento la frase. DK queda en memoria hasta
 // que termina, para escribir la ranura del telefono.
@@ -491,6 +497,9 @@ export class Agente {
   private readonly entregas = new Map<string, { desde: number; extra: number; ultima: number }>();
   // rechazos anotados en el minuto en curso
   private rechazosEntrega = { desde: 0, n: 0 };
+  // Copia de los horarios (alias -> franja) para la boveda bloqueada: se lee al arrancar y se reescribe en cada
+  // desbloqueo y cambio de entradas. null (sin copia o ilegible): bloqueada se pide desbloquear, como sin horario.
+  private horariosCopia: Map<string, Horario> | null = null;
 
   constructor(o: OpcionesAgente) {
     this.r = o.rutas;
@@ -584,6 +593,8 @@ export class Agente {
     // nunca lanza: si no abre, `entregar` responde no-disponible y lo demas sigue
     await this.caja.abrir();
     if (!this.caja.disponible) console.error('agente: la caja de programas no se pudo abrir; no se entrega ninguna credencial de programa');
+    // nunca lanza: sin copia valida, la boveda bloqueada se porta como siempre
+    this.horariosCopia = await leerHorarios(this.rutaHorarios());
     await limpiarSocketViejo(ruta);
     const srv = createServer((s) => {
       this.atender(s).catch(() => s.destroy());
@@ -671,6 +682,7 @@ export class Agente {
         this.avisarEstado();
       }
     }
+    this.cortarFueraDeHorario();
     this.aprob.vencer();
     this.vaciarEntregas(false);
     for (const ses of [...this.sesiones.values()]) {
@@ -681,6 +693,43 @@ export class Agente {
   // Aborta los usos en curso de un alias, o todos si no se dice.
   private abortarUsos(alias?: string): void {
     for (const [ac, a] of this.enCurso) if (alias === undefined || a === alias) ac.abort();
+  }
+
+  // ---- horario por credencial ----
+
+  private rutaHorarios(): string {
+    return this.r.horarios ?? join(dirname(this.r.boveda), 'horarios.json');
+  }
+
+  // El horario de un alias: el de memoria con la boveda abierta, el de la copia con ella bloqueada.
+  private horarioDe(alias: string): Horario | undefined {
+    if (this.entradas) return this.entradas.find((e) => e.alias === alias)?.politica?.horario;
+    return this.horariosCopia?.get(alias);
+  }
+
+  // Si el alias tiene horario y la hora del agente cae fuera, el texto del rechazo; si no, null.
+  private fueraDeHorario(alias: string): string | null {
+    const h = this.horarioDe(alias);
+    return h && !dentroDeHorario(h, new Date(this.ahora())) ? mensajeFueraDeHorario(alias, h) : null;
+  }
+
+  // Corta los usos en curso cuya credencial tiene horario y la hora ya cae fuera (fin de franja, salto de reloj o
+  // una politica nueva). Con la boveda bloqueada no hay usos en curso: bloquear los aborta todos.
+  private cortarFueraDeHorario(): void {
+    if (!this.entradas) return;
+    for (const [ac, alias] of this.enCurso) if (this.fueraDeHorario(alias) !== null) ac.abort();
+  }
+
+  // Reescribe la copia de los horarios con las entradas leidas de la boveda (el disco manda). La de memoria cambia
+  // siempre; un fallo al escribir el archivo se avisa y no tumba la operacion (tras un reinicio no habria copia o
+  // quedaria la anterior: con la boveda abierta manda la de la boveda).
+  private async copiarHorarios(entradas: readonly Entrada[]): Promise<void> {
+    this.horariosCopia = horariosDe(entradas);
+    try {
+      await guardarHorarios(this.rutaHorarios(), entradas);
+    } catch (e) {
+      console.error('agente: no se pudo guardar la copia de los horarios:', e instanceof Error ? e.message : String(e));
+    }
   }
 
   private bloquear(): void {
@@ -1008,6 +1057,7 @@ export class Agente {
     this.entradas = nuevas;
     this.dk = a.dk;
     this.desbloqueadaEn = this.ultimoUso = this.ahora();
+    await this.copiarHorarios(a.contenido.entradas);
     this.refrescarTelefonos();
     return ok();
   }
@@ -1075,6 +1125,7 @@ export class Agente {
     } catch {
       return falla('No se pudo guardar la bóveda.');
     }
+    await this.copiarHorarios(c.entradas);
     if (this.entradas) {
       this.olvidarDeMemoria(entrada.alias);
       this.entradas.push(this.aMemoria(entrada));
@@ -1108,6 +1159,7 @@ export class Agente {
       if (i < 0 || c.entradas[i]!.tipo !== 'web' || (c.sistemas ?? []).some((x) => x.alias === alias)) return;
       c.entradas.splice(i, 1);
       await guardarConDk(this.r.boveda, dk, c);
+      await this.copiarHorarios(c.entradas);
       if (this.permisos.delete(alias)) this.avisarEstado();
       this.olvidarDeMemoria(alias);
     } catch {
@@ -1133,6 +1185,7 @@ export class Agente {
       } catch {
         return falla('No se pudo guardar la bóveda.');
       }
+      await this.copiarHorarios(c.entradas);
     } finally {
       a.dk.fill(0);
     }
@@ -1400,6 +1453,9 @@ export class Agente {
       if (politicaVacia(despues)) delete mem.politica;
       else mem.politica = structuredClone(despues);
     }
+    await this.copiarHorarios(c.entradas);
+    // un horario nuevo que deja fuera la hora actual corta los usos en curso de esa credencial
+    this.cortarFueraDeHorario();
     this.ultimoUso = this.ahora();
     this.avisarEstado();
     return ok({ alias, politica: despues });
@@ -1813,6 +1869,7 @@ export class Agente {
           this.entradas = nuevas;
           this.dk = a.dk;
           this.desbloqueadaEn = this.ultimoUso = this.ahora();
+          await this.copiarHorarios(a.contenido.entradas);
           // la jornada que pidio el desbloqueo (13.2): sistemas que ya no existen se ignoran
           if (Array.isArray(v.detalle.jornada)) {
             const existentes = new Set((a.contenido.sistemas ?? []).map((x) => x.id));
@@ -2115,6 +2172,12 @@ export class Agente {
     }
     const admin = this.entradas.find((e) => e.alias === p.admin);
     if (!admin) return falla(noExiste(p.admin));
+    // la credencial de cPanel fuera de su horario: muro, sin pedir nada al telefono
+    const fuera = this.fueraDeHorario(p.admin);
+    if (fuera !== null) {
+      this.anotarSeguro({ hora: new Date(this.ahora()).toISOString(), alias: p.admin, uso: 'generar', destino: destino(admin), codigo: null, origen: p.origen, resultado: 'horario' });
+      return falla(fuera);
+    }
     const adminEntrada = this.deMemoria(admin);
     let n: ReturnType<typeof prepararNombres>;
     try {
@@ -2152,6 +2215,9 @@ export class Agente {
     this.revisar();
     const mem = this.entradas?.find((e) => e.alias === d.admin);
     if (!this.entradas || !this.dk || generacion !== this.generacion || !mem) return 'La bóveda se bloqueó antes de la aprobación.';
+    // la franja pudo terminar mientras se esperaba la aprobacion: no se crea nada en cPanel
+    const fuera = this.fueraDeHorario(d.admin);
+    if (fuera !== null) return fuera;
     // el alias pudo ocuparse mientras esperaba la aprobacion: se mira de nuevo antes de crear nada en cPanel
     // (en la boveda o en la caja de programas; sin la caja a la vista no se crea nada, porque no se podria guardar)
     const ocupado = await this.enSerie(async () => (this.caja.disponible ? ((this.entradas?.some((e) => e.alias === d.nuevo) ?? false) || this.caja.obtener(d.nuevo) !== undefined) : null));
@@ -2217,12 +2283,19 @@ export class Agente {
 
   // Si el uso puede correr ya, lo que hace falta pedirle al telefono, o el error.
   private chequearUso(p: PedidoUsar): Chequeo {
-    if (!this.entradas) return { pedir: 'desbloquear' };
+    if (!this.entradas) {
+      // bloqueada: la copia de los horarios decide antes de pedir desbloquear (sin copia o sin el alias, como siempre)
+      const fuera = this.fueraDeHorario(p.alias);
+      return fuera !== null ? { error: fuera, motivo: 'horario' } : { pedir: 'desbloquear' };
+    }
     const mem = this.entradas.find((e) => e.alias === p.alias);
     if (!mem) return { error: noExiste(p.alias) };
     if (TIPO_DE_USO[p.uso] !== mem.tipo) {
       return { error: `La credencial «${p.alias}» es de tipo ${mem.tipo}; no sirve para ${p.uso}.`, mem };
     }
+    // el horario es un muro: fuera de la franja no se pregunta al telefono, ni con permiso ni sin el
+    const fuera = this.fueraDeHorario(p.alias);
+    if (fuera !== null) return { error: fuera, mem, motivo: 'horario' };
     const vence = this.permisos.get(p.alias);
     if (vence === undefined) return { pedir: 'permiso', mem };
     return { listo: mem, vence };
@@ -2243,9 +2316,9 @@ export class Agente {
     const c = this.chequearUso(p);
     if ('listo' in c) return { cola: this.correrUso(s, p, c.listo, c.vence, new ColaBytes()) };
     if ('error' in c || this.telefonos().length === 0) {
-      // sin telefono, como la 1a
+      // sin telefono, como la 1a; un rechazo del horario se anota como tal
       const m = 'error' in c ? c.error : c.pedir === 'desbloquear' ? MENSAJE_BLOQUEADA : mensajeFaltaPermiso(p.alias);
-      this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado: 'rechazado' });
+      this.anotarSeguro({ ...fila(c.mem), codigo: null, resultado: 'error' in c && c.motivo === 'horario' ? 'horario' : 'rechazado' });
       await responder(s, falla(m));
       return undefined;
     }
@@ -2285,7 +2358,9 @@ export class Agente {
           this.correrUso(s, p, c2.listo, c2.vence, cola);
           return;
         } else m = 'error' in c2 ? c2.error : c2.pedir === 'desbloquear' ? MENSAJE_BLOQUEADA : mensajeFaltaPermiso(p.alias);
-        this.anotarSeguro({ ...fila(c.mem ?? ('mem' in c2 ? c2.mem : undefined)), codigo: null, resultado: 'rechazado' });
+        // aprobado, pero abierta la boveda su horario lo deja fuera (o la hora salio de la franja mientras tanto)
+        const porHorario = r.ok && 'error' in c2 && c2.motivo === 'horario';
+        this.anotarSeguro({ ...fila(c.mem ?? ('mem' in c2 ? c2.mem : undefined)), codigo: null, resultado: porHorario ? 'horario' : 'rechazado' });
         void responder(s, falla(m, r.ok ? undefined : r.motivo));
       });
     return { cola };
@@ -2313,8 +2388,11 @@ export class Agente {
       if (!terminado) ac.abort();
     });
     const limite = p.limiteMs !== undefined ? setTimeout(() => ac.abort(), Math.min(p.limiteMs, LIMITE_MAX_MS)) : undefined;
-    // el permiso (o el bloqueo de las 8 h) es el limite del uso: al llegar, revisar() lo aborta
-    const hasta = Math.min(vence, this.desbloqueadaEn + BLOQUEO_TOTAL_MS);
+    // el permiso (o el bloqueo de las 8 h, o el fin de la franja del horario) es el limite del uso: al llegar,
+    // revisar() lo aborta
+    const h = mem.politica?.horario;
+    const finFranja = h ? finDeFranja(h, new Date(this.ahora())) : null;
+    const hasta = Math.min(vence, this.desbloqueadaEn + BLOQUEO_TOTAL_MS, finFranja ?? Infinity);
     const finPermiso = setTimeout(() => this.revisar(), Math.min(Math.max(0, hasta - this.ahora()) + 50, 2 ** 31 - 1));
     finPermiso.unref();
     const escribir = (t: 'salida' | 'error', b: Uint8Array) => {

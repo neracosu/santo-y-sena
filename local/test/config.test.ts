@@ -30,6 +30,7 @@ describe('rutas', () => {
       cortadas: '/tmp/x/cortadas.json',
       programas: '/tmp/x/programas.syp',
       llaveProgramas: '/tmp/x/programas.llave',
+      horarios: '/tmp/x/horarios.json',
     });
   });
 
@@ -69,6 +70,7 @@ describe('rutas', () => {
       cortadas: '/var/lib/santo/cortadas.json',
       programas: '/var/lib/santo/programas.syp',
       llaveProgramas: '/var/lib/santo/programas.llave',
+      horarios: '/var/lib/santo/horarios.json',
     });
   });
 

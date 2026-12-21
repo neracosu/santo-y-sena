@@ -47,6 +47,8 @@ export type Rutas = {
   programas?: string;
   /** llave de la caja de programas (600); por defecto junto a la boveda */
   llaveProgramas?: string;
+  /** copia de los horarios por credencial (600, sin secretos); por defecto junto a la boveda */
+  horarios?: string;
 };
 
 /**
@@ -75,5 +77,6 @@ export function rutas(): Rutas {
     cortadas: join(estado, 'cortadas.json'),
     programas: join(estado, 'programas.syp'),
     llaveProgramas: join(estado, 'programas.llave'),
+    horarios: join(estado, 'horarios.json'),
   };
 }

@@ -1,7 +1,7 @@
 // Generar usuarios MySQL por cPanel (Task 9): agente real, relevo real y el telefono de la PWA; cPanel es un fetch
 // de mentira que anota las peticiones (nunca se contacta un cPanel real).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, type Socket } from 'node:net';
@@ -340,6 +340,21 @@ describe('generar con la aprobacion del telefono', () => {
     expect(m).toMatchObject({ ok: false, motivo: 'sin-telefono' });
     expect((m as { mensaje: string }).mensaje).toContain('teléfono');
     expect(cpanel.llamadas).toEqual([]);
+  });
+
+  it('horario: con la credencial de cPanel fuera de su horario, generar falla sin solicitud ni llamada a cPanel', async () => {
+    const t = await emparejar();
+    // solo el dia de manana: ahora queda fuera
+    const fuera = { dias: [(new Date(ahora).getDay() + 1) % 7], desde: '00:00', hasta: '23:59' };
+    expect((await op({ op: 'politica', alias: 'cp', cambio: { horario: fuera }, frase: FRASE })).ok).toBe(true);
+    const m = await op(generarPedido());
+    expect(m).toMatchObject({ ok: false });
+    expect((m as { mensaje: string }).mensaje).toContain('hora del servidor');
+    expect((m as { mensaje: string }).mensaje).toContain('no se pidió aprobación');
+    expect(await t.tel.recibir(0)).not.toContainEqual(expect.objectContaining({ t: 'solicitud' }));
+    expect(cpanel.llamadas).toEqual([]);
+    const filas = readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { alias: string; uso: string; resultado: string });
+    expect(filas.at(-1)).toMatchObject({ alias: 'cp', uso: 'generar', resultado: 'horario' });
   });
 
   it('la boveda bloqueada, un alias repetido y una credencial que no es cpanel se rechazan sin pedir nada', async () => {

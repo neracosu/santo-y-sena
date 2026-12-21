@@ -319,6 +319,7 @@ describe('config', () => {
       cortadas: '/var/lib/santo/cortadas.json',
       programas: '/var/lib/santo/programas.syp',
       llaveProgramas: '/var/lib/santo/programas.llave',
+      horarios: '/var/lib/santo/horarios.json',
     });
     process.env.SANTO_ESTADO = '/x';
     process.env.SANTO_SOCKET = '/y/s.sock';

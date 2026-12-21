@@ -7,8 +7,8 @@ export type FilaRegistro = {
   destino: string;
   codigo: number | null;
   origen: string;
-  // aprobada, rechazada, vencida y pausa: solicitudes al telefono (11.7)
-  resultado: 'ok' | 'rechazado' | 'aprobada' | 'rechazada' | 'vencida' | 'pausa';
+  // aprobada, rechazada, vencida y pausa: solicitudes al telefono (11.7); horario y tope: la politica lo rechazo
+  resultado: 'ok' | 'rechazado' | 'aprobada' | 'rechazada' | 'vencida' | 'pausa' | 'horario' | 'tope';
   /** solo en la fila que resume entregas (15.5): cuantas mas hubo del mismo alias hasta esa hora */
   veces?: number;
 };

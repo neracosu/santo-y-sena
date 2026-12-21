@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, readdirSync, statSync, readFileSync, existsSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, statSync, readFileSync, existsSync, copyFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { connect } from 'node:net';
@@ -965,5 +965,151 @@ describe('boveda v2 y DK en memoria', () => {
     expect(l.datos.map((e) => e.alias)).toEqual(['api']);
     expect((await agente!.agregarAprobado(ENT_SQL)).ok).toBe(true);
     expect((await abrirBoveda(r.boveda, 'frase de la boveda v1 fija')).entradas.map((e) => e.alias)).toEqual(['api', 'bd']);
+  });
+});
+
+describe('horario por credencial', () => {
+  // 2026-12-16 es miercoles; la hora es la local del proceso, como la del agente
+  const local = (h: number, m = 0) => new Date(2026, 11, 16, h, m).getTime();
+  const H = { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '11:00' };
+  const FUERA = (a: string) => `«${a}» solo se puede usar lunes a viernes, de 08:00 a 11:00, hora del servidor. Ahora está fuera de ese horario; no se pidió aprobación al teléfono.`;
+  const rutaHorarios = () => join(dir, 'horarios.json');
+  const filas = () => readFileSync(r.registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { alias: string; uso: string; resultado: string });
+  const ponerHorario = async (h: object | null, alias = 'api') =>
+    expect((await op({ op: 'politica', alias, cambio: { horario: h }, frase: FRASE })).ok).toBe(true);
+
+  function esperarAborto(empezo: () => void) {
+    return (_e: Entrada, _a: string[], f: FlujoUso) =>
+      new Promise<number>((res) => {
+        empezo();
+        f.senal.addEventListener('abort', () => res(143), { once: true });
+      });
+  }
+
+  it('horario: fuera de la franja se rechaza con la franja y fila horario; al entrar, el mismo permiso sirve', async () => {
+    ahora = local(7, 30);
+    await arrancar();
+    await preparar([ENT_HTTP, ENT_SQL]);
+    await ponerHorario(H);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 120 })).ok).toBe(true);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FUERA('api') });
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', uso: 'http', resultado: 'horario' });
+    // una credencial sin politica no cambia
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'bd', minutos: 120 })).ok).toBe(true);
+    expect((await usar('bd', { uso: 'mysqldump', args: [] })).codigo).toBe(0);
+    avanzar(35 * MIN); // 08:05
+    const u = await usar('api');
+    expect(u.codigo).toBe(0);
+    expect(u.salida).toBe('hola');
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'ok' });
+    avanzar(3 * HORA); // 11:05; tambien vencio el permiso, pero el horario va primero
+    expect((await usar('api')).respuesta).toMatchObject({ ok: false, mensaje: FUERA('api') });
+  });
+
+  it('horario: un uso largo se corta al llegar el fin de la franja aunque nadie pida nada', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    // reloj que avanza con el tiempo real, puesto a las 10:00 locales
+    let desfase = local(10) - Date.now();
+    agente = new Agente({ rutas: r, reloj: () => Date.now() + desfase, ejecutores: ejecutores({ http: esperarAborto(() => empezo()) }) });
+    await agente.escuchar();
+    await preparar();
+    await ponerHorario(H);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 720 })).ok).toBe(true);
+    desfase = local(11) - 200 - Date.now();
+    const t0 = Date.now();
+    const largo = usar('api');
+    await empezado;
+    expect((await largo).codigo).toBe(143);
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+
+  it('horario: revisar corta un uso en curso cuando el reloj sale de la franja (Review Focus 1)', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    ahora = local(10, 50);
+    await arrancar({ http: esperarAborto(() => empezo()) });
+    await preparar();
+    await ponerHorario(H);
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 120 })).ok).toBe(true);
+    const largo = usar('api');
+    await empezado;
+    avanzar(5 * MIN);
+    expect((await op({ op: 'estado' })).ok).toBe(true);
+    avanzar(6 * MIN); // 11:01
+    expect((await op({ op: 'estado' })).ok).toBe(true);
+    expect((await largo).codigo).toBe(143);
+  });
+
+  it('horario: guardar una politica cuyo horario excluye la hora actual corta el uso en curso (Review Focus 4)', async () => {
+    let empezo!: () => void;
+    const empezado = new Promise<void>((res) => (empezo = res));
+    ahora = local(10);
+    await arrancar({ http: esperarAborto(() => empezo()) });
+    await preparar();
+    expect((await op({ op: 'permitir', frase: FRASE, alias: 'api', minutos: 120 })).ok).toBe(true);
+    const largo = usar('api');
+    await empezado;
+    await ponerHorario({ dias: [3], desde: '12:00', hasta: '13:00' });
+    expect((await largo).codigo).toBe(143);
+  });
+
+  it('horario: con la boveda bloqueada la copia rechaza fuera de franja; dentro pide desbloquear como hoy; vale tras reiniciar', async () => {
+    ahora = local(7, 30);
+    await arrancar();
+    await preparar();
+    await ponerHorario(H);
+    expect(JSON.parse(readFileSync(rutaHorarios(), 'utf8'))).toEqual({ api: H });
+    expect(statSync(rutaHorarios()).mode & 0o777).toBe(0o600);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FUERA('api') });
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'horario' });
+    // un alias que la copia no trae: como hoy
+    expect((await usar('otro')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+    await agente!.cerrar();
+    await arrancar();
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: FUERA('api') });
+    avanzar(35 * MIN);
+    expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+    expect(filas().at(-1)).toMatchObject({ alias: 'api', resultado: 'rechazado' });
+  });
+
+  it('horario: arranca con la copia rota, ausente o con un alias que no existe; bloqueada pide desbloquear y al abrir queda reescrita (Review Focus 3)', async () => {
+    ahora = local(7, 30);
+    await arrancar();
+    await preparar();
+    await ponerHorario(H);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    for (const copia of ['{roto', null, JSON.stringify({ fantasma: H })]) {
+      await agente!.cerrar();
+      if (copia === null) rmSync(rutaHorarios(), { force: true });
+      else writeFileSync(rutaHorarios(), copia, { mode: 0o600 });
+      await arrancar();
+      expect((await usar('api')).respuesta).toEqual({ t: 'respuesta', ok: false, mensaje: BLOQUEADA });
+      expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+      expect(JSON.parse(readFileSync(rutaHorarios(), 'utf8'))).toEqual({ api: H });
+      // abierta, manda el horario de la boveda
+      expect((await usar('api')).respuesta).toMatchObject({ ok: false, mensaje: FUERA('api') });
+      expect((await op({ op: 'bloquear' })).ok).toBe(true);
+      expect((await usar('api')).respuesta).toMatchObject({ ok: false, mensaje: FUERA('api') });
+    }
+  });
+
+  it('horario: desbloquear, cambiar la politica y quitar reescriben la copia', async () => {
+    ahora = local(7, 30);
+    await arrancar();
+    await preparar();
+    expect(JSON.parse(readFileSync(rutaHorarios(), 'utf8'))).toEqual({});
+    expect((await op({ op: 'agregar', frase: FRASE, entrada: ENT_SQL })).ok).toBe(true);
+    await ponerHorario(H, 'bd');
+    expect(JSON.parse(readFileSync(rutaHorarios(), 'utf8'))).toEqual({ bd: H });
+    await ponerHorario(H);
+    expect(JSON.parse(readFileSync(rutaHorarios(), 'utf8'))).toEqual({ api: H, bd: H });
+    await ponerHorario(null);
+    expect(JSON.parse(readFileSync(rutaHorarios(), 'utf8'))).toEqual({ bd: H });
+    expect((await op({ op: 'quitar', frase: FRASE, alias: 'bd' })).ok).toBe(true);
+    expect(JSON.parse(readFileSync(rutaHorarios(), 'utf8'))).toEqual({});
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    expect((await usar('bd', { uso: 'mysql', args: [] })).respuesta).toMatchObject({ mensaje: BLOQUEADA });
   });
 });
