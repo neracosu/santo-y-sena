@@ -61,6 +61,11 @@ export const mensajeFueraDeHorario = (alias: string, h: Horario, preguntado = fa
   `«${alias}» solo se puede usar ${politicaEnPalabras({ horario: h })}. Ahora está fuera de ese horario` +
   (preguntado ? '.' : '; no se pidió aprobación al teléfono.');
 
+/** Cambiar la politica sin frase fuera del horario: no se le pide al telefono, hace falta la frase. */
+export const mensajePoliticaFueraDeHorario = (alias: string, h: Horario): string =>
+  `«${alias}» solo se puede usar ${politicaEnPalabras({ horario: h })} y ahora está fuera de su horario: ` +
+  'fuera de él no se le pide al teléfono cambiar su política. Hace falta la frase de la bóveda.';
+
 // ---- tope de usos por hora (Task 5) ----
 
 export const VENTANA_TOPE_MS = 60 * 60_000;

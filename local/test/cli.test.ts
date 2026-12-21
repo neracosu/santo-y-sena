@@ -1264,6 +1264,24 @@ describe('politica', () => {
     expect(p.error).toContain('No admite permisos');
   });
 
+  it('fuera del horario, santo politica con un telefono emparejado no lo suena: pide la frase y el cambio se hace (I2)', async () => {
+    await preparar();
+    await agregarHttp('x');
+    // fuera hoy y manana: vale a cualquier hora del reloj real, tambien cerca de medianoche
+    const hoy = new Date().getDay();
+    const dias = [0, 1, 2, 3, 4, 5, 6].filter((d) => d !== hoy && d !== (hoy + 1) % 7);
+    expect((await pedir(join(dir, 'a.sock'), { op: 'politica', alias: 'x', cambio: { horario: { dias, desde: '00:00', hasta: '23:59' } }, frase: FRASE })).ok).toBe(true);
+    telefonoFalso();
+    const r = await correr(['politica', 'x', '--quitar'], { ocultos: [FRASE] });
+    expect(r.codigo).toBe(0);
+    expect(r.hechas).toEqual([FRASE_PEDIDA]);
+    // el motivo lo dice el agente (no un fallo del relevo, que aqui no existe)
+    expect(r.error).toContain('fuera de su horario');
+    expect(r.error).not.toContain('Esperando');
+    expect(r.salida).toContain('sin política');
+    expect(await politicaEnAgente('x')).toBeNull();
+  });
+
   it('lista sin politicas no agrega nada al final de la fila; estado muestra la politica bajo el permiso', async () => {
     await preparar();
     await agregarHttp('x');

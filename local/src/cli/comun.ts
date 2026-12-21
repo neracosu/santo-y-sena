@@ -97,7 +97,8 @@ export async function pedirAgente(p: Pedido, alOtro?: Parameters<typeof pedir>[2
 }
 
 // Motivos por los que, sin la aprobacion del telefono, se le ofrece la frase a la persona.
-const RESPALDO_FRASE = new Set(['relevo', 'pausa', 'freno', 'sin-telefono', 'bloqueada']);
+// 'horario': cambiar la politica de una credencial fuera de su franja no se le pide al telefono (18.7).
+const RESPALDO_FRASE = new Set(['relevo', 'pausa', 'freno', 'sin-telefono', 'bloqueada', 'horario']);
 
 /**
  * Pide al agente algo que aprueba el telefono (sin frase). Mientras espera, avisa en stderr. Devuelve

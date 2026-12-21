@@ -41,6 +41,7 @@ import {
   mensajeFueraDeHorario,
   mensajeTopeOtraVez,
   mensajeTopeTrasAprobar,
+  mensajePoliticaFueraDeHorario,
   mensajeTopeRechazado,
   mensajeTopeSinTelefono,
   respaldoTope,
@@ -1392,6 +1393,12 @@ export class Agente {
     if (p.frase === undefined && this.telefonos().length === 0) return falla('No hay ningún teléfono emparejado; hace falta la frase.', 'sin-telefono');
     const plan = this.planPolitica(p.alias, p.cambio);
     if (typeof plan === 'string') return falla(plan);
+    // el horario es un muro tambien para el telefono: fuera de la franja no suena para cambiar la politica (quien
+    // pide podria ser la IA queriendo quitar el muro); solo con la frase. El motivo hace que la CLI la pida
+    const h = plan.antes.horario;
+    if (p.frase === undefined && h && !dentroDeHorario(h, new Date(this.ahora()))) {
+      return falla(mensajePoliticaFueraDeHorario(p.alias, h), 'horario');
+    }
     if (p.frase !== undefined) {
       const a = await this.comprobarFrase(p.frase, 'politica');
       if (typeof a === 'string') return falla(a);

@@ -367,6 +367,41 @@ describe('horario con el telefono', () => {
     expect(JSON.parse(readFileSync(join(dir, 'horarios.json'), 'utf8'))).toEqual({ api: fuera() });
   });
 
+  it('horario: fuera de la franja, cambiar la politica sin frase no suena el telefono y pide la frase; con la frase si (I2)', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'politica', alias: 'api', cambio: { horario: fuera() }, frase: FRASE })).ok).toBe(true);
+    for (const cambio of [{ quitar: true }, { horario: null }, { tope: 5 }]) {
+      const res = await op({ op: 'politica', alias: 'api', cambio });
+      expect(res).toMatchObject({ ok: false, motivo: 'horario' });
+      expect((res as { mensaje: string }).mensaje).toContain('fuera de su horario');
+      expect((res as { mensaje: string }).mensaje).toContain('frase');
+      expect(pendientes()).toBe(0);
+      await sinSolicitud(t.tel);
+      expect(await politicaDe('api')).toEqual({ horario: fuera() });
+    }
+    // otra credencial sin horario sigue pidiendo al telefono
+    const d = await conexion({ op: 'politica', alias: 'bd', cambio: { tope: 5 } });
+    const p = await solicitudNueva(t.tel);
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'bd', antes: {}, despues: { tope: 5 } });
+    expect(await t.tel.rechazar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: false, motivo: 'rechazada' });
+    // con la frase el cambio se hace
+    expect(await op({ op: 'politica', alias: 'api', cambio: { quitar: true }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: {} } });
+    expect(await politicaDe('api')).toBeNull();
+  });
+
+  it('horario: dentro de la franja, cambiar la politica sin frase se pide al telefono como siempre (I2)', async () => {
+    const t = await emparejar();
+    expect((await op({ op: 'politica', alias: 'api', cambio: { horario: DENTRO }, frase: FRASE })).ok).toBe(true);
+    const d = await conexion({ op: 'politica', alias: 'api', cambio: { quitar: true } });
+    const p = await solicitudNueva(t.tel);
+    expect(p.solicitud.tipo).toBe('politica');
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'api', antes: { horario: DENTRO }, despues: {} });
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    expect(final(await d.fin)).toMatchObject({ ok: true, datos: { politica: {} } });
+    expect(await politicaDe('api')).toBeNull();
+  });
+
   it('horario: aprobar en el telefono una politica que excluye la hora actual corta el uso en curso (Review Focus 4)', async () => {
     const t = await emparejar();
     let empezo!: () => void;
