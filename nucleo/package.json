@@ -24,6 +24,10 @@
     "./equipos": {
       "types": "./src/equipos.ts",
       "default": "./dist/equipos.js"
+    },
+    "./politica": {
+      "types": "./src/politica.ts",
+      "default": "./dist/politica.js"
     }
   },
   "scripts": {

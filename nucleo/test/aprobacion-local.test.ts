@@ -83,6 +83,13 @@ describe("solicitud", () => {
       expect(() => codificarSolicitud(solicitud(m)), JSON.stringify(m)).toThrow(ErrorProtocolo);
     }
   });
+  it("los tipos de politica (politica, tope, uso) se codifican y se leen de vuelta; otra sigue rechazada", () => {
+    for (const tipo of ["politica", "tope", "uso"] as const) {
+      const s = solicitud({ tipo, detalle: '{"alias":"bd-prod"}' });
+      expect(decodificarSolicitud(codificarSolicitud(s))).toEqual(s);
+    }
+    expect(() => codificarSolicitud(solicitud({ tipo: "otra" as never }))).toThrow(ErrorProtocolo);
+  });
   it("el decodificador rechaza un tipo alterado y un detalle que no es UTF-8", () => {
     const b = codificarSolicitud(solicitud());
     const t = b.slice();
