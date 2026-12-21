@@ -13,17 +13,6 @@ import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
 import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 
-// El telefono todavia no sabe mostrar una solicitud `politica` (Task 8): hasta entonces, para poder aprobarla aqui,
-// la prueba le hace entenderla.
-vi.mock('../../pwa/src/logica.js', async (original) => {
-  const o = await original<typeof import('../../pwa/src/logica.js')>();
-  return {
-    ...o,
-    textoSolicitud: (s: Parameters<typeof o.textoSolicitud>[0]) =>
-      s.tipo === 'politica' ? { titulo: 'Cambiar la política', lineas: [], entendida: true } : o.textoSolicitud(s),
-  };
-});
-
 vi.setConfig({ testTimeout: 30_000 });
 
 const FRASE = 'frase de prueba larga';

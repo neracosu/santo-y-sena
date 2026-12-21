@@ -83,6 +83,43 @@ describe('textos de las solicitudes', () => {
     }
   });
 
+  it('textoSolicitud: politica, tope y uso', () => {
+    const antes = { tope: 10 };
+    const despues = { horario: { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '18:00' }, tope: 30 };
+    expect(textoSolicitud(sol('politica', { alias: 'prod-db', antes, despues }))).toEqual({
+      titulo: 'Cambiar la política de «prod-db»',
+      lineas: [
+        ['Queda', 'lunes a viernes, de 08:00 a 18:00, hora del servidor · hasta 30 usos por hora'],
+        ['Antes', 'hasta 10 usos por hora'],
+      ],
+      entendida: true,
+    });
+    expect(textoSolicitud(sol('politica', { alias: 'a', antes: {}, despues: { tope: 0 } }))).toEqual({ titulo: 'Solicitud que este teléfono no entiende', lineas: [], entendida: false });
+    expect(textoSolicitud(sol('politica', { alias: 'a', antes: {} })).entendida).toBe(false);
+    expect(textoSolicitud(sol('tope', { alias: 'prod-db', tipo: 'mysql', destino: 'u@localhost', tope: 30, usos: 30 }))).toEqual({
+      titulo: '«prod-db» pasó de su tope (mysql · u@localhost)',
+      lineas: [
+        ['Tope', '30 usos por hora'],
+        ['Lleva', '30 en la última hora'],
+        ['Al aprobar', 'se permiten otros 30'],
+      ],
+      entendida: true,
+    });
+    expect(textoSolicitud(sol('tope', { alias: 'a', tipo: 'mysql', destino: 'd', tope: 30 })).entendida).toBe(false);
+    expect(textoSolicitud(sol('uso', { alias: 'prod-db', tipo: 'mysql', destino: 'u@localhost' }))).toEqual({
+      titulo: 'Usar «prod-db» (mysql · u@localhost)',
+      lineas: [['Vale para', 'solo este uso']],
+      entendida: true,
+    });
+    expect(textoSolicitud(sol('uso', { alias: 'a', tipo: 'mysql' })).entendida).toBe(false);
+    // caracteres de control en el alias: salen neutralizados
+    const t = textoSolicitud(sol('uso', { alias: 'a\u202Eb', tipo: 'mysql', destino: 'd' }));
+    expect(t.titulo).not.toContain('\u202E');
+    expect(t.titulo).toContain('\uFFFD');
+    expect(textoSolicitud(sol('tope', { alias: 'a\u202Eb', tipo: 't', destino: 'd', tope: 1, usos: 1 })).titulo).toContain('\uFFFD');
+    expect(textoSolicitud(sol('politica', { alias: 'a\u202Eb', antes: {}, despues: { tope: 1 } })).titulo).toContain('\uFFFD');
+  });
+
   it('cada tipo tiene su frase', () => {
     expect(textoSolicitud(sol('desbloquear', {})).titulo).toBe('Abrir la bóveda');
     expect(textoSolicitud(sol('desbloquear', { alias: 'prod-db' })).titulo).toBe('Abrir la bóveda y permitir usar «prod-db»');

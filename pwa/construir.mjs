@@ -31,6 +31,7 @@ const comun = {
     '@santo-y-sena/nucleo/puerta': nucleo('puerta'),
     '@santo-y-sena/nucleo/enlaces': nucleo('enlaces'),
     '@santo-y-sena/nucleo/equipos': nucleo('equipos'),
+    '@santo-y-sena/nucleo/politica': nucleo('politica'),
   },
 };
 

@@ -3,6 +3,7 @@
 import { b64u, concatenar, deB64u, sha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { CARACTERES_ENGANOSOS, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import { leerEnlaceMiembro } from '@santo-y-sena/nucleo/puerta';
+import { politicaEnPalabras, validarPolitica } from '@santo-y-sena/nucleo/politica';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 const ETIQUETA_RELEVO = 'SyS v1 relevo';
@@ -463,11 +464,44 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
     case 'jornada':
     case 'ruta-web':
       return textoPuerta(s.tipo, d);
-    // provisional: la Task 8 les da su texto; mientras, no se entienden y no se aprueban
-    case 'politica':
-    case 'tope':
-    case 'uso':
-      return NO_ENTENDIDA;
+    case 'politica': {
+      if (!mismas(d, ['alias', 'antes', 'despues']) || !esTxt(d.alias, 1, 64)) return NO_ENTENDIDA;
+      try {
+        const antes = validarPolitica(d.antes);
+        const despues = validarPolitica(d.despues);
+        return {
+          titulo: `Cambiar la política de «${neutralizar(d.alias)}»`,
+          lineas: [
+            ['Queda', politicaEnPalabras(despues)],
+            ['Antes', politicaEnPalabras(antes)],
+          ],
+          entendida: true,
+        };
+      } catch {
+        return NO_ENTENDIDA;
+      }
+    }
+    case 'tope': {
+      if (!mismas(d, ['alias', 'tipo', 'destino', 'tope', 'usos']) || !esTxt(d.alias, 1, 64) || !esTxt(d.tipo, 1, 64) || !esTxt(d.destino, 1, 256)) return NO_ENTENDIDA;
+      if (!Number.isInteger(d.tope) || (d.tope as number) < 1 || !Number.isInteger(d.usos) || (d.usos as number) < 0) return NO_ENTENDIDA;
+      return {
+        titulo: `«${neutralizar(d.alias)}» pasó de su tope (${neutralizar(d.tipo)} · ${neutralizar(d.destino)})`,
+        lineas: [
+          ['Tope', `${d.tope} usos por hora`],
+          ['Lleva', `${d.usos} en la última hora`],
+          ['Al aprobar', `se permiten otros ${d.tope}`],
+        ],
+        entendida: true,
+      };
+    }
+    case 'uso': {
+      if (!mismas(d, ['alias', 'tipo', 'destino']) || !esTxt(d.alias, 1, 64) || !esTxt(d.tipo, 1, 64) || !esTxt(d.destino, 1, 256)) return NO_ENTENDIDA;
+      return {
+        titulo: `Usar «${neutralizar(d.alias)}» (${neutralizar(d.tipo)} · ${neutralizar(d.destino)})`,
+        lineas: [['Vale para', 'solo este uso']],
+        entendida: true,
+      };
+    }
   }
 }
 
