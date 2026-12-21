@@ -400,7 +400,8 @@ sea de la IA o tuyo:
   empieza otra tanda igual al tope; si rechazas, no corre (el permiso sigue: para cortarlo, `santo revocar`).
   Sin teléfono emparejado, se rechaza.
 - **Pedir siempre al teléfono**: cada uso pide tu huella («solo este uso»). La aprobación no deja permiso ni
-  sirve para otro uso. `santo permitir` no funciona para esa credencial.
+  sirve para otro uso. `santo permitir` no funciona para esa credencial, y ponerle la regla le borra el permiso
+  que tuviera (como `santo revocar`). Sin teléfono emparejado, el uso se rechaza.
 
 ```bash
 santo politica bd-prod                                   # muestra la política
@@ -416,6 +417,11 @@ santo politica bd-prod --horario "todos 07:00-22:00" --tope 30   # se pueden com
   teléfono (que te muestra la política que va a quedar y la que había); si no, con la frase. La bóveda tiene
   que estar abierta. La IA no tiene ninguna herramienta para cambiar políticas; cuando una regla frena un uso,
   el mensaje le dice cuál, para que te avise en vez de reintentar.
+- **Pedir un cambio lo puede cualquier programa** que corra como `micuenta`, también la IA, y en el teléfono
+  aparece siempre como pedido desde la terminal. Lo que te protege es leer «Antes» y «Queda» antes de aprobar:
+  si no lo pediste tú, rechaza.
+- **Fuera del horario de una credencial, cambiar su política no hace sonar el teléfono**: `santo politica` te
+  pide la frase. Así nadie puede pedirte en el teléfono, a deshoras, que quites el muro.
 - `santo lista` y `santo estado` muestran la política en corto (`lun-vie 08:00-18:00 · 30 usos/h · siempre teléfono`).
 - **Pedir siempre admite un uso cada 20 segundos.** Siguen valiendo los límites contra el cansancio de
   siempre: una solicitud por credencial cada 20 s y como mucho 3 esperando. Un uso que llega antes de los 20 s
@@ -424,8 +430,10 @@ santo politica bd-prod --horario "todos 07:00-22:00" --tope 30   # se pueden com
 - Una solicitud de «solo este uso» espera tu respuesta 60 s; después ya no vale aunque el teléfono la siga
   mostrando un rato (si el relevo no está, hasta 5 minutos): aprobarla tarde no corre nada.
 - La cuenta de usos de la última hora no se pierde al bloquear y desbloquear ni al cambiar la política; sí si el
-  servicio se reinicia. Abrir la bóveda con el teléfono para esa credencial, o aprobarle el permiso en el
-  teléfono, también empieza otra tanda si ya estaba en el tope (el teléfono no avisa del tope en ese caso).
+  servicio se reinicia. **Solo aprobar el aviso de tope** (el que dice el tope y cuántos usos lleva) empieza otra
+  tanda. Si la credencial ya está en su tope y el teléfono te pide un permiso o abrir la bóveda para ella,
+  aprobarlo da el permiso pero ese uso no corre; el siguiente intento (pasados unos 20 segundos) te muestra el
+  aviso de tope.
 - Con la bóveda bloqueada el horario sigue valiendo: el agente guarda aparte una copia solo de los horarios
   (`horarios.json` en su carpeta de estado, sin ninguna clave). Si esa copia falta o está dañada, el teléfono te
   pedirá abrir la bóveda y, ya abierta, el horario se aplica igual antes de correr nada.
@@ -433,8 +441,11 @@ santo politica bd-prod --horario "todos 07:00-22:00" --tope 30   # se pueden com
 - Si quitas tu último teléfono con `santo olvidar`, antes te dice qué credenciales con «pedir siempre» quedarían
   sin poder usarse y te pregunta (con la bóveda bloqueada no puede comprobarlo: lo dice y pregunta igual).
 - **Lo que no hace**: dentro del horario y por debajo del tope, cualquier programa que corra como `micuenta`
-  sigue pudiendo usar la credencial mientras haya permiso. El tope avisa, no impide: si apruebas, sigue. Y la
-  hora la da el reloj del servidor, que root puede cambiar. El detalle está en la sección 18 de
+  sigue pudiendo usar la credencial mientras haya permiso. El tope avisa, no impide: si apruebas, sigue. La hora
+  la da el reloj del servidor, que root puede cambiar: un salto del reloj hacia adelante también vacía la cuenta
+  del tope. Y cualquier programa de `micuenta` puede gastar los turnos para pedir al teléfono (uno por
+  credencial cada 20 s, como mucho 3 esperando): con «pedir siempre», eso puede dejarte sin poder usar tú esa
+  credencial mientras dure (lo verías en el teléfono y en `santo registro`). El detalle está en la sección 18 de
   `protocolo/ESPECIFICACION.md`.
 
 ## Riesgos que quedan

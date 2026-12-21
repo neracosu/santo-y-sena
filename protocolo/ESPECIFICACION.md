@@ -1944,7 +1944,8 @@ cada uso: un **horario** (fuera de él no se usa y el teléfono no suena), un **
 tope, se pregunta al teléfono) y **pedir siempre al teléfono** (cada uso lleva su propia huella). Una credencial
 sin política se comporta exactamente como en §11. Todo vive en el agente: el relevo, el formato de los mensajes
 de §11.5 a §11.8 y el modelo formal no cambian; solo se agregan valores al `tipo` de la solicitud y a su
-`detalle`, que viajan cifrados como siempre.
+`detalle`, que viajan cifrados como siempre, y en el socket local la operación `politica` y un `motivo` de
+respuesta (`horario`, §18.7).
 
 ### 18.1 La política y dónde vive
 
@@ -1955,8 +1956,10 @@ politica = { horario?: { dias: [0..6, …], desde: "HH:MM", hasta: "HH:MM" },   
 ```
 
 - Va dentro del contenido cifrado de la bóveda (§11.9), como campo `politica` de la entrada: el usuario de la
-  cuenta no la puede leer ni escribir. Las entradas `web` no la llevan, y las credenciales `programa` (§15) viven
-  fuera de la bóveda y tampoco.
+  cuenta no la puede leer del archivo ni escribirla sin la aprobación de la persona (la frase o el teléfono,
+  §18.7). No es secreta: `lista` y `estado` la devuelven sin frase, y el rechazo por horario dice la franja,
+  también con la bóveda bloqueada (con la copia de §18.4). Las entradas `web` no la llevan, y las credenciales
+  `programa` (§15) viven fuera de la bóveda y tampoco.
 - `dias` va de 0 (domingo) a 6 (sábado), al menos uno; se guarda ordenado y sin repetir. `desde` y `hasta` van de
   `00:00` a `23:59` y `desde < hasta`: una sola franja dentro del mismo día, que no cruza la medianoche.
 - Ningún otro campo. Una política vacía (`{}`) no se guarda: la entrada queda sin el campo. Al leer, una
@@ -1986,8 +1989,8 @@ Antes de cada uso, con la bóveda abierta:
 1. La credencial existe y es del tipo pedido (como en §11).
 2. **Horario.** Fuera de la franja: se rechaza (§18.4). No se pide nada al teléfono, aunque haya permiso.
 3. **Pedir siempre.** Si la tiene: se pide una solicitud `uso` (§18.6), haya o no permiso. El tope no se mira.
-4. **Permiso**, como en §11.7: sin permiso y con teléfono, se pide `permiso` (aunque el tope esté alcanzado:
-   ver §18.5).
+4. **Permiso**, como en §11.7: sin permiso y con teléfono, se pide `permiso` (aunque el tope esté alcanzado;
+   aprobarlo no da otra tanda: ver §18.5).
 5. **Tope.** Con permiso, si los usos contados en los últimos 60 minutos ya llegan al tope: se pide `tope`
    (§18.5).
 
@@ -2033,8 +2036,10 @@ igual.
 ### 18.5 Tope de usos por hora
 
 - **Ventana móvil de 60 minutos**, por credencial, solo en memoria del agente. La cuenta **no** se reinicia al
-  bloquear y desbloquear ni al cambiar la política; la reinician solo una tanda nueva aprobada (abajo) y quitar
-  la credencial. Se pierde si el servicio se reinicia (y entonces la bóveda queda bloqueada).
+  bloquear y desbloquear, al aprobar un permiso ni al cambiar la política; la reinician solo una tanda nueva
+  aprobada en una solicitud `tope` (abajo) y quitar la credencial. Se pierde si el servicio se reinicia (y
+  entonces la bóveda queda bloqueada). La ventana se mide con el reloj de pared del servidor: un salto del reloj
+  hacia adelante de una hora o más la deja vacía.
 - Con permiso y la cuenta en el tope, el siguiente uso pide `tope`; el teléfono muestra la credencial, el tope y
   cuántos usos lleva en la última hora.
   - **Aprobado**: la cuenta vuelve a cero (una **tanda nueva**, igual al tope) y corre el uso que esperaba, que es
@@ -2044,16 +2049,21 @@ igual.
     se conserva: para cortarlo está `santo revocar`.
   - **Sin teléfono emparejado** (o si desapareció entre la comprobación y el pedido): se rechaza
     (`resultado: "tope"`) con un texto que dice cómo subir el tope (`santo politica <alias> --tope N`).
-- **Un solo aviso.** Un uso sin permiso con el tope ya alcanzado pide solo `permiso`: aprobarlo da el permiso
-  **y** una tanda nueva, para no preguntar dos veces. Lo mismo vale para `desbloquear` con `alias` (§11.5): abrir
-  la bóveda por el teléfono para una credencial que está en su tope reinicia la cuenta, y el teléfono **no** dice
-  que el tope estaba alcanzado. Si el tope no se había alcanzado, la cuenta sigue como iba. Un permiso dado con
-  la frase (`santo permitir`) no reinicia la cuenta.
+- **Solo el aviso de tope da otra tanda.** La única aprobación que reinicia la cuenta es la de una solicitud
+  `tope`, cuya pantalla dice el tope y cuántos usos lleva. Aprobar un `permiso`, o un `desbloquear` con `alias`
+  (§11.5), da el permiso pero **no** otra tanda, y tampoco la da un permiso con la frase (`santo permitir`). Así
+  quien pide no puede cambiar el aviso del tope por otro que no lo menciona (por ejemplo, revocar o bloquear y
+  volver a pedir, para que el teléfono muestre un permiso común).
+- **En dos pasos.** Un uso sin permiso (o con la bóveda bloqueada) y con el tope ya alcanzado pide primero
+  `permiso` (o `desbloquear`). Al aprobarse, vuelve a comprobar, encuentra el tope alcanzado y termina **sin correr** y sin pedir `tope` en
+  esa misma espera (el freno de §11.7, una solicitud por alias cada 20 s, por lo general no lo dejaría):
+  `resultado: "tope"`, con un texto que dice el tope y que vuelva a intentar en unos segundos. El permiso recién
+  dado queda. El siguiente intento pide `tope` (si llega antes de los 20 s, choca con el freno).
 - **Unión.** Las solicitudes `tope` de la misma credencial se unen en una, como las de `permiso`, solo si su
   `detalle` es **idéntico** (`alias`, `tipo`, `destino`, `tope` y `usos`). Si la cuenta está por encima del tope
   (se bajó el tope con usos ya contados) y una marca vence entre dos usos, `usos` cambia: la segunda solicitud no
   se une y choca con el freno de 20 s de §11.7. Es un rechazo de más, nunca un uso de más.
-- Si varios usos esperaban la misma solicitud unida, al aprobarse cada uno vuelve a comprobar: corren mientras
+- Si varios usos esperaban la misma solicitud `tope` unida, al aprobarse cada uno vuelve a comprobar: corren mientras
   quepan en la tanda nueva y el resto se rechaza («volvió a llegar a su tope antes de este uso»,
   `resultado: "tope"`).
 - **Aprobación tardía.** Si quien pidió ya se fue pero la solicitud sigue viva (5 minutos, §11.5), aprobarla
@@ -2076,14 +2086,18 @@ igual.
 - **Los límites de §11.7 no cambian**: como mucho 3 solicitudes pendientes y una por credencial cada 20 s. En la
   práctica, una credencial con «pedir siempre» admite **un uso cada 20 segundos**; el que llega antes se rechaza
   con el texto de freno de siempre («Se acaba de pedir «alias» al teléfono; espera 20 s…»). Los 20 s son por
-  alias y los comparten las solicitudes `uso`, `permiso`, `tope` y `politica` de esa credencial.
-- `permitir` se niega para esa credencial y dice por qué. Si ya tenía un permiso de antes (o queda uno por la
-  aprobación tardía de una solicitud `permiso` anterior a la regla), sigue en la lista de permisos hasta que venza
-  o se revoque, pero no da ningún uso mientras la regla esté puesta; si se quita la regla, vuelve a valer.
+  alias y los comparten las solicitudes `uso`, `permiso`, `tope`, `politica` y `desbloquear` con `alias` de esa
+  credencial.
+- `permitir` se niega para esa credencial y dice por qué. **Poner la regla borra el permiso** que tuviera la
+  credencial, como `revocar`: corta los usos que corrían con él, y al quitar después la regla no revive nada.
+  Una solicitud `permiso` anterior a la regla que se apruebe después no da ningún permiso: el agente responde con
+  un error. Un uso de una sola huella no lo corta, entonces, el vencimiento de un permiso de antes.
 - **Con la bóveda bloqueada**, el uso pide `desbloquear` con `alias`, como siempre. Aprobado, abre la bóveda pero
   **no** da permiso a esa credencial: deja correr exactamente **un** uso de los que esperaban esa aprobación (si
   varios se unieron a la misma, el primero); a los demás se les dice que vuelvan a intentar, y cada uno pedirá su
-  propia `uso`.
+  propia `uso`. El teléfono muestra el texto de siempre para ese desbloqueo («Abrir la bóveda y permitir usar
+  «alias»»), aunque con esta regla la aprobación da un solo uso y ningún permiso: el `detalle` de `desbloquear`
+  no lleva la política y la app no la conoce.
 - Sin teléfono emparejado el uso se rechaza. No se puede **activar** sin un teléfono emparejado. Si después se
   quita el último teléfono, `santo olvidar` avisa antes qué credenciales con «pedir siempre» quedarán sin poder
   usarse y pide confirmación; con la bóveda bloqueada no puede comprobarlo, lo dice y pregunta igual (no se
@@ -2093,7 +2107,10 @@ igual.
 
 ### 18.7 Quién cambia una política
 
-Solo la persona, y vale igual para apretar que para aflojar. Pedido por el socket del agente:
+Solo la persona **aprueba** un cambio, y vale igual para apretar que para aflojar. **Pedirlo** lo puede cualquier
+proceso del usuario de la cuenta, también la IA (el socket no sabe quién llama): la solicitud al teléfono va
+siempre rotulada como pedida desde la terminal (`cli@<máquina>`). Lo que protege es que la persona ve en el
+teléfono la política de antes y la que queda, y la aprueba. Pedido por el socket del agente:
 
 ```
 {"op": "politica", "alias", "cambio": {"horario"?: Horario | null, "tope"?: número | null, "siempre"?: bool} | {"quitar": true}, "frase"?}
@@ -2104,13 +2121,16 @@ Solo la persona, y vale igual para apretar que para aflojar. Pedido por el socke
 - La bóveda debe estar **abierta**, también con la frase. Se rechaza si la credencial no existe, si es `web` o
   `programa`, si la política no cambiaría, o si el cambio activa «pedir siempre» sin un teléfono emparejado.
 - **Con `frase`**: se comprueba la frase y se guarda (registro: `uso: "politica"`, `resultado: "ok"`).
-- **Sin `frase`**: exige un teléfono emparejado y manda una solicitud `politica` con el antes y el después
+- **Sin `frase`**: exige un teléfono emparejado. Si la credencial tiene horario y la hora del agente cae fuera
+  de la franja, **no se pide nada al teléfono**: el horario es un muro también para cambiarlo. Se responde una
+  falla con `motivo: "horario"` y `santo politica` pide entonces la frase en la terminal; con la frase el cambio
+  se hace como siempre. Dentro de la franja (o sin horario), manda una solicitud `politica` con el antes y el después
   (§18.8); quien pide espera hasta 5 minutos, y la solicitud se cancela si se va o si la bóveda se bloquea. Al aprobarse, el agente vuelve a leer
   la bóveda del disco y aplica el cambio solo si la política guardada sigue siendo la de «antes»: si otro cambio
   llegó mientras tanto, no la pisa («cambió mientras tanto; vuelve a intentar»). Lo que se aprueba es pasar de
   esa política a esa otra.
 - Tras cada cambio se reescribe la copia de los horarios y se cortan los usos en curso que queden fuera de la
-  franja nueva.
+  franja nueva. Un cambio que deja puesta «pedir siempre» borra además el permiso de la credencial (§18.6).
 - Las herramientas para la IA (MCP) no tienen ninguna operación para cambiar políticas. Sus mensajes de error
   dicen qué regla frenó el uso, y la descripción del servidor MCP le pide a la IA que avise a la persona en vez
   de reintentar.
@@ -2127,13 +2147,14 @@ El campo `tipo` de §11.5 admite además:
 | `tope` | `{"alias", "tipo", "destino", "tope", "usos"}` | tanda nueva, si el permiso sigue vigente (§18.5) |
 | `uso` | `{"alias", "tipo", "destino"}` | nada se guarda; corre el uso que la pidió, si sigue esperando (§18.6) |
 
-`antes` y `despues` son políticas de §18.1 (`{}` es «sin política»); `tipo` y `destino` son los de `permiso`
-(el agente recorta `destino` a 512 caracteres); `tope` es el de la credencial y `usos` los contados en la última
-hora (como mucho 1000). Un teléfono que reciba otras llaves, o
-valores fuera de rango, la muestra como solicitud que no entiende y no deja aprobarla. La app de referencia
-acepta en `tope` y `uso` un `destino` de hasta 256 caracteres (en `permiso` no lo mira): con un destino más largo
-esas dos solicitudes llegan al teléfono, pero no se pueden aprobar; solo se pueden rechazar. Las tres usan
-`pk_efimera` vacía y la misma vigencia de 5 minutos en el cable.
+`antes` y `despues` son políticas de §18.1 (`{}` es «sin política»); `tipo` y `destino` son los de `permiso`,
+salvo que en `tope` y `uso` el agente recorta `destino` a 256 caracteres (largo de JavaScript, terminando en «…»),
+que es lo que acepta la app de referencia para esos dos tipos; en `permiso` y los demás lo recorta a 512. `tope`
+es el de la credencial y `usos` los contados en la última hora (como mucho 1000). Un teléfono con la app de
+esta versión que reciba otras llaves, o valores fuera de rango, la muestra como solicitud que no entiende y no
+deja aprobarla. Una app **anterior** a esta sección descarta en silencio estos tres tipos (no los muestra, ni
+como «no entendida»): la solicitud vence sin que la persona la vea. Por eso la app se publica antes que el
+agente. Las tres usan `pk_efimera` vacía y la misma vigencia de 5 minutos en el cable.
 
 Registro (§11.7, §15.5):
 
@@ -2143,6 +2164,9 @@ Registro (§11.7, §15.5):
 - La respuesta del teléfono queda como en las demás solicitudes, con `uso` igual al `tipo` (`politica`, `tope` o
   `uso`) y `resultado` `aprobada`, `rechazada`, `vencida` o `pausa`. Un cambio con la frase deja
   `uso: "politica"`, `resultado: "ok"`.
+- Una solicitud `uso` sin respuesta termina, en el caso común, como fila `uso: "cancelada"`,
+  `resultado: "rechazado"`, y no como `vencida`: la espera de 60 s de quien la pidió termina antes que la
+  revisión que la da por vencida, y al irse quien pidió la solicitud se cancela.
 
 ### 18.9 Lo que no cubre
 
@@ -2158,3 +2182,10 @@ Registro (§11.7, §15.5):
   va a correr: la persona aprueba **un** uso de esa credencial, no su contenido.
 - La copia de los horarios no es secreta para el usuario del agente ni para root: dice qué alias tienen horario
   y cuál.
+- **Cualquier proceso de la cuenta puede ocupar los turnos.** Una solicitud por credencial cada 20 s y como
+  mucho 3 pendientes (§11.7) valen para todos: un proceso de la cuenta puede pedir a cada rato y dejar sin turno
+  a la persona. Con «pedir siempre» eso puede impedir a la persona su propio uso de esa credencial mientras
+  dure. Se nota en el teléfono (solicitudes que no pidió) y en `santo registro`.
+- **La ventana del tope usa el reloj de pared del servidor** (la hora absoluta; la zona horaria del servicio
+  solo cuenta para el horario): un salto del reloj hacia adelante de una hora o más vacía la cuenta, y root puede
+  provocarlo. La cuenta vive en memoria: reiniciar el servicio la borra; bloquear y desbloquear no.
