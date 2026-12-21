@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { tieneEnganosos } from '@santo-y-sena/nucleo/aprobacion-local';
 import { abrirDialogo, enviar, lineas, type Respuesta } from '../protocolo.js';
 import type { FilaLista } from './operaciones.js';
-import { ErrorCli, horaFinal, hora, linea, noConecta, pedirAgente, rutaSocket, pedirOk, type IoCompleta } from './comun.js';
+import { ErrorCli, esSi, horaFinal, hora, linea, noConecta, pedirAgente, rutaSocket, pedirOk, type IoCompleta } from './comun.js';
 
 // santo emparejar, santo dispositivos y santo olvidar (11.4). Los tres piden la frase en la terminal
 // de la persona; emparejar ademas pide el codigo que muestra el telefono, por la misma conexion.
@@ -82,19 +82,26 @@ export async function dispositivos(io: IoCompleta): Promise<number> {
 const textoSinUso = (alias: string[]): string =>
   `Sin teléfonos, no se podrán usar las credenciales que piden siempre al teléfono: ${alias.map((a) => `«${a}»`).join(', ')}. Quítales la regla con: santo politica <alias> --sin-siempre`;
 
-// Si es el ultimo telefono y alguna credencial pide siempre al telefono, avisa y pide confirmar antes de olvidarlo.
-// Necesita la frase (dispositivos la pide); si algo de esta consulta falla, sigue: el agente decide y responde sinUso.
+// Si es el ultimo telefono, avisa y pide confirmar antes de olvidarlo: lista las credenciales que piden siempre al
+// telefono, o, si no se pudo leer la lista (boveda bloqueada), dice que no se pudo comprobar. Si dispositivos falla
+// (la misma frase fallaria en olvidar), termina con el error del agente sin mandar olvidar.
 async function avisarSinUso(id: string, frase: string, io: IoCompleta): Promise<void> {
   const tels = await pedirAgente({ op: 'dispositivos', frase });
-  if (!tels.ok) return;
+  if (!tels.ok) throw new ErrorCli(tels.mensaje);
   const filas = tels.datos as Array<{ id: string }>;
   if (filas.length !== 1 || filas[0]!.id !== id) return;
   const l = await pedirAgente({ op: 'lista' });
-  if (!l.ok) return;
-  const sinUso = (l.datos as FilaLista[]).filter((f) => f.politica?.siempre).map((f) => f.alias);
-  if (sinUso.length === 0) return;
-  linea(io.salida, `Es tu último teléfono. ${textoSinUso(sinUso)}`);
-  if (!/^s$/i.test((await io.preguntar('¿Continuar? (s/N) ')).trim())) throw new ErrorCli('No se olvidó ningún teléfono.');
+  if (l.ok) {
+    const sinUso = (l.datos as FilaLista[]).filter((f) => f.politica?.siempre).map((f) => f.alias);
+    if (sinUso.length === 0) return;
+    linea(io.salida, `Es tu último teléfono. ${textoSinUso(sinUso)}`);
+  } else {
+    linea(
+      io.salida,
+      'Es tu último teléfono. Con la bóveda bloqueada no se puede comprobar si alguna credencial pide siempre al teléfono; si la hay, quedaría sin poder usarse. Para verlo antes, abre la bóveda con: santo desbloquear',
+    );
+  }
+  if (!esSi(await io.preguntar('¿Continuar? (s/N) '))) throw new ErrorCli('No se olvidó ningún teléfono.');
 }
 
 export async function olvidar(args: string[], io: IoCompleta): Promise<number> {

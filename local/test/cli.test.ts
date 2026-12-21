@@ -1319,6 +1319,51 @@ describe('politica', () => {
       expect(telefonosEnDisco()).toBe(0);
     });
 
+    describe('con la boveda bloqueada', () => {
+      const AVISO_BLOQUEADA = /bóveda bloqueada no se puede comprobar/;
+
+      it('ultimo telefono, responde n: avisa que no se pudo comprobar y no olvida', async () => {
+        const id = await conSiempre();
+        expect((await correr(['bloquear'])).codigo).toBe(0);
+        const antes = readFileSync(join(dir, 'telefonos.json'), 'utf8');
+        const r = await correr(['olvidar', id], { ocultos: [FRASE], preguntas: ['n'] });
+        expect(r.codigo).toBe(1);
+        expect(r.salida).toMatch(AVISO_BLOQUEADA);
+        expect(r.hechas).toEqual([FRASE_PEDIDA, 'pregunta:¿Continuar? (s/N) ']);
+        expect(readFileSync(join(dir, 'telefonos.json'), 'utf8')).toBe(antes);
+      });
+
+      it('ultimo telefono, responde s: sigue y olvida', async () => {
+        const id = await conSiempre();
+        await correr(['bloquear']);
+        const r = await correr(['olvidar', id], { ocultos: [FRASE], preguntas: ['s'] });
+        expect(r.codigo).toBe(0);
+        expect(r.salida).toMatch(AVISO_BLOQUEADA);
+        expect(r.salida).toContain('olvidado');
+        expect(telefonosEnDisco()).toBe(0);
+      });
+
+      it('no es el ultimo: no pregunta nada', async () => {
+        const id = await conSiempre();
+        const dos = JSON.parse(readFileSync(join(dir, 'telefonos.json'), 'utf8')) as { id: string }[];
+        writeFileSync(join(dir, 'telefonos.json'), JSON.stringify([...dos, { ...dos[0]!, id: 'otroTelefono2', buzonTel: 'buzon2' }]), { mode: 0o600 });
+        await correr(['bloquear']);
+        const r = await correr(['olvidar', id], { ocultos: [FRASE] });
+        expect(r.codigo).toBe(0);
+        expect(r.hechas).toEqual([FRASE_PEDIDA]);
+        expect(telefonosEnDisco()).toBe(1);
+      });
+    });
+
+    it('frase equivocada: muestra el error del agente, sale con 1 y no olvida', async () => {
+      const id = await conSiempre();
+      const r = await correr(['olvidar', id], { ocultos: ['frase equivocada!!'] });
+      expect(r.codigo).toBe(1);
+      expect(r.error).not.toBe('');
+      expect(r.hechas).toEqual([FRASE_PEDIDA]);
+      expect(telefonosEnDisco()).toBe(1);
+    });
+
     it('sin credenciales con siempre no pregunta nada', async () => {
       await preparar();
       await agregarHttp('x');

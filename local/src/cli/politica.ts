@@ -1,6 +1,6 @@
 import { leerHorario, politicaEnPalabras, ErrorPolitica, TOPE_MAX, TOPE_MIN, type Politica } from '@santo-y-sena/nucleo/politica';
 import type { CambioPolitica } from '../protocolo.js';
-import { ErrorCli, hayTelefono, linea, pedirConTelefono, pedirOk, validarAlias, type IoCompleta } from './comun.js';
+import { ErrorCli, hayTelefono, linea, pedirAgente, pedirConTelefono, pedirOk, validarAlias, type IoCompleta } from './comun.js';
 import type { FilaLista } from './operaciones.js';
 
 const USO =
@@ -93,9 +93,11 @@ export async function politica(args: string[], io: IoCompleta): Promise<number> 
   const pedido = { op: 'politica' as const, alias, cambio };
   if (await hayTelefono({ abierta: true })) {
     if (await pedirConTelefono(pedido, io)) {
-      // el telefono aprobo: la respuesta del agente trae la politica que quedo; se vuelve a leer de la lista
-      const filas = (await pedirOk({ op: 'lista' })) as FilaLista[];
-      linea(io.salida, cuenta(alias, filas.find((x) => x.alias === alias)?.politica));
+      // el telefono aprobo: el cambio ya esta hecho; se relee la lista solo para mostrar lo que quedo
+      const r = await pedirAgente({ op: 'lista' });
+      const fila = r.ok ? (r.datos as FilaLista[]).find((x) => x.alias === alias) : undefined;
+      if (r.ok && fila) linea(io.salida, cuenta(alias, fila.politica));
+      else linea(io.salida, `Política de «${alias}» cambiada, pero no se pudo leer la que quedó. Míralo con: santo politica ${alias}`);
       return 0;
     }
   }

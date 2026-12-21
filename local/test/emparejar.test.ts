@@ -483,7 +483,7 @@ describe('santo emparejar (CLI)', () => {
       expect(s2.texto()).toContain('Teléfono de Neri');
 
       const s3 = new Recolector();
-      expect(await principal(['olvidar', id], { ...io, salida: s3 })).toBe(0);
+      expect(await principal(['olvidar', id], { ...io, salida: s3, preguntar: async () => 's' })).toBe(0);
       expect(s3.texto()).toContain('olvidado');
       expect(s3.texto()).not.toContain('boveda.syb.bak');
       expect(s3.texto()).toContain('respaldos');
