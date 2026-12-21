@@ -277,6 +277,21 @@ describe('politica con el telefono', () => {
     expect(await enDisco('api')).toEqual({ tope: 30 });
   });
 
+  it('si la politica cambia por otro lado mientras el telefono decide, lo aprobado no se aplica y queda lo otro (I5)', async () => {
+    const t = await emparejar();
+    const d = await conexion({ op: 'politica', alias: 'api', cambio: { tope: 30 } });
+    const p = await solicitudNueva(t.tel);
+    expect(JSON.parse(p.solicitud.detalle)).toEqual({ alias: 'api', antes: {}, despues: { tope: 30 } });
+    // mientras tanto, la frase pone otra
+    expect((await op({ op: 'politica', alias: 'api', cambio: { tope: 10 }, frase: FRASE })).ok).toBe(true);
+    expect(await t.tel.aprobar(p.id)).toBe('ok');
+    const m = final(await d.fin);
+    expect(m).toMatchObject({ t: 'respuesta', ok: false, motivo: 'fallo' });
+    expect(m.mensaje).toContain('cambió mientras tanto');
+    expect(await politicaDe('api')).toEqual({ tope: 10 });
+    expect(await enDisco('api')).toEqual({ tope: 10 });
+  });
+
   it('con telefono emparejado, siempre se puede poner con la frase', async () => {
     await emparejar();
     expect(await op({ op: 'politica', alias: 'bd', cambio: { siempre: true }, frase: FRASE })).toMatchObject({ ok: true, datos: { politica: { siempre: true } } });

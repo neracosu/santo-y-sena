@@ -425,6 +425,28 @@ describe('politica por credencial dentro de la boveda (SYSB3)', () => {
     await expect(abrirConFrase(ruta, FRASE)).rejects.toThrow(/inv/i);
   });
 
+  it('la magia va autenticada: cambiar SYSB3 por SYSB2 (o al reves) en una boveda sellada impide abrirla', async () => {
+    await crearBoveda(ruta, FRASE);
+    const { dk } = await abrirConFrase(ruta, FRASE);
+    const k = kTel();
+    await agregarRanuraTel(ruta, dk, 'tel1', k);
+    for (const [politica, de, a] of [[{ tope: 30 }, 'SYSB3', 'SYSB2'], [undefined, 'SYSB2', 'SYSB3']] as const) {
+      await guardarConDk(ruta, dk, conPolitica(politica));
+      expect(magia()).toBe(de);
+      const original = readFileSync(ruta);
+      const cambiado = Buffer.from(original);
+      cambiado.write(a, 0, 'latin1');
+      writeFileSync(ruta, cambiado);
+      expect(magia()).toBe(a);
+      await expect(abrirConFrase(ruta, FRASE)).rejects.toThrow();
+      await expect(abrirConDk(ruta, dk)).rejects.toThrow();
+      await expect(abrirConTelefono(ruta, 'tel1', k)).rejects.toThrow();
+      // con los bytes de antes vuelve a abrir: lo que falla es la magia cambiada
+      writeFileSync(ruta, original);
+      expect((await abrirConDk(ruta, dk)).entradas).toHaveLength(1);
+    }
+  });
+
   it('el .bak y las ranuras de telefono se conservan al pasar de v2 a v3', async () => {
     await crearBoveda(ruta, FRASE);
     const { dk } = await abrirConFrase(ruta, FRASE);
