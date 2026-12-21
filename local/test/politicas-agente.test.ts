@@ -673,18 +673,16 @@ describe('tope de usos por hora', () => {
     expect((await op({ op: 'bloquear' })).ok).toBe(true);
     expect(final(await d.fin)).toMatchObject({ ok: false, motivo: 'cancelada' });
     await t.tel.aprobar(p.id).catch(() => undefined);
-    await dormir(300);
-    expect(cuenta()).toBe(3);
-    expect(corridos).toBe(3);
     expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
     await permitir();
-    expect(cuenta()).toBe(3);
     ahora += ENTRE_ALIAS_MS;
     const d2 = await conexion(usarPedido);
     const p2 = await solicitudNueva(t.tel);
     expect(p2.solicitud.tipo).toBe('tope');
     expect(await t.tel.rechazar(p2.id)).toBe('ok');
-    expect(final(await d2.fin)).toMatchObject({ ok: false });
+    // las respuestas del telefono se ejecutan en orden: procesado este rechazo, la aprobacion tardia ya se proceso
+    expect(final(await d2.fin)).toMatchObject({ ok: false, motivo: 'rechazada' });
+    expect(cuenta()).toBe(3);
     expect(corridos).toBe(3);
   });
 
@@ -1011,14 +1009,13 @@ describe('pedir siempre al telefono', () => {
     await hasta(() => pendientes() === 0);
     // el telefono todavia la tiene (no leyo el aviso de resuelta): su aprobacion llega al agente y no hace nada
     expect(await t.tel.aprobar(p.id)).toBe('ok');
-    await dormir(300);
-    expect(corridos).toBe(0);
-    expect((await estado()).permisos).toEqual([]);
-    expect(cuenta()).toBe(0);
-    // el siguiente uso vuelve a preguntar: la aprobacion tardia no dejo credito
+    // el siguiente uso vuelve a preguntar: la aprobacion tardia no dejo credito. Las respuestas del telefono se
+    // ejecutan en orden: procesado el rechazo de este, la aprobacion tardia ya se proceso
     ahora += ENTRE_ALIAS_MS;
     await rechazadoNoCorre(t.tel);
     expect(corridos).toBe(0);
+    expect((await estado()).permisos).toEqual([]);
+    expect(cuenta()).toBe(0);
   });
 
   it('un destino de 300 caracteres va recortado a 256 en las solicitudes uso y tope, y el telefono las entiende (I4)', async () => {
