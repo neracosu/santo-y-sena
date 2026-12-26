@@ -1289,7 +1289,7 @@ hace S en esta sección es una defensa de la que dependan P1, P2 o P3.
 | `POST /api/enlaces/<id>/aprobacion` | `aprobacion` | `204` |
 | `POST /api/enlaces/<id>/rechazo` | `rechazo` | `200 {version, id, fallos}` |
 | `POST /api/enlaces/<id>/liberar` | `{version, id}` | `204` |
-| `DELETE /api/enlaces/<id>` | — | `204`; S borra todo lo de esa invitación |
+| `DELETE /api/enlaces/<id>` | — | `204`; S borra todo lo de esa invitación (salvo el rastro de 19.8, si llevaba archivo y ya se aprobó) |
 | `PUT /api/enlaces/emisor/<ik_e>/push` | `{version, suscripcion}` | `204` |
 
 **Estado, no cola.** S no le entrega a E mensajes sueltos que puedan perderse: E pide el estado de todas sus
@@ -2230,7 +2230,8 @@ sobre = 0xFF || uint8(version) || k_archivo(32) || hash(32) || uint64_be(tamano)
 | `tipo` | 1 + 0 a 127 | UTF-8, el que declara E (`MAX_TIPO`) |
 | `nota` | 2 + 0 a 4096 | UTF-8 (`MAX_NOTA_SOBRE`) |
 
-Los largos son en bytes. El sobre mide 78 bytes más los tres textos: 4556 como mucho.
+Los largos son en bytes. El sobre mide 78 bytes más los tres textos: 4556 como mucho. El transporte admite menos que
+2^40: el índice de un trozo tiene hasta 6 cifras (19.5), así que un archivo no pasa de 10^6 trozos (unos 244 GiB).
 
 - **Un archivo vacío no se puede adjuntar.**
 - La lectura es estricta: R DEBE rechazar otra `version`, un largo fuera de rango, un texto que no es UTF-8 válido, un
@@ -2286,17 +2287,19 @@ Errores nuevos, además de los de 14.1:
 | `lleno` | 507 | S no tiene espacio: su tope total de archivos, o el disco al escribir un trozo |
 | `vetado` | 403 | el operador vetó a ese emisor, su red o su cuenta (19.8) |
 
-- **Sin firma válida, `vencida`** en las cuatro, igual que un `id` que no existe. En la primera, un `<ik_e>` mal
-  formado es `invalido`, y S no recuerda la firma: de un emisor que no conoce no guarda nada.
+- **Sin firma válida, `vencida`** en las cuatro. En las de `<id>` es la regla de 14.1; en la del tope es una excepción:
+  las demás rutas `emisor/<ik_e>` responden `firma` (14.1, 14.2). En esa misma ruta un `<ik_e>` mal formado es
+  `invalido`, y S no recuerda la firma (la acepta repetida dentro de la ventana): de un emisor que no conoce no guarda
+  nada.
 - **Tope.** `tope` son los bytes que puede medir el archivo **con su relleno**; `con_plan` dice si lo concedió una
   extensión (19.7).
 - **Declarar.** Solo sobre una invitación viva, sin solicitud abierta y sin archivo ya declarado; si no, `orden`.
   `bytes` son los cifrados: `relleno + 16 * trozos`. Si esas medidas no salen de ningún archivo según 19.3 y 19.4,
   `invalido`. Pasado un tope, `limite` o `lleno` (19.7).
-- **Subir.** En cualquier orden. Un trozo que no mide lo que le toca, o con un índice que no existe, es `invalido`; un
-  cuerpo de más de 262 160 bytes, `grande`. Repetir uno igual da `200` sin cambiar nada; uno distinto reemplaza al
-  guardado mientras falte alguno, y con la subida completa es `orden`. `faltan` es cuántos quedan: con `0`, el archivo
-  está **completo**.
+- **Subir.** En cualquier orden. Sin archivo declarado, o si S ya no tiene `c`, `orden`. Un trozo que no mide lo que
+  le toca, o con un índice que no existe, es `invalido`; un cuerpo de más de 262 160 bytes, `grande`. Repetir uno
+  igual da `200` sin cambiar nada; uno distinto reemplaza al guardado mientras falte alguno, y con la subida completa
+  es `orden`. `faltan` es cuántos quedan: con `0`, el archivo está **completo**.
 - **Consultar.** `tiene` es la lista de índices guardados. Sin archivo declarado, `vencida`.
 - Las firmas de los trozos tienen su propia memoria de repetidas (14.2), de 2048 por `IK_E`
   (`MAX_USADAS_POR_BUZON`), aparte de la de sus demás peticiones: una subida grande no le impide a E aprobar o
@@ -2327,7 +2330,7 @@ Sin firma, con el testigo de su solicitud (14.2).
 
 - **Los trozos solo se sirven tras la aprobación.** Con la solicitud abierta y sin aprobar, `orden`; con un testigo
   que no es el de la solicitud abierta, después del acuse, con el enlace vencido o si el trozo no está, `vencida`. Quien
-  solo tiene el enlace no baja nada, ni siquiera cifrado.
+  solo tiene el enlace no baja ningún trozo, ni siquiera cifrado; el sobre cifrado (`c`) sí se puede pedir, como en 14.4.
 - El trozo va como `application/octet-stream`, con `Content-Disposition: attachment`, `Cache-Control: no-store` y
   `X-Content-Type-Options: nosniff`.
 - **Orden de R**: abrir `m` como en §5, leer el sobre, bajar y verificar todos los trozos (19.4) y **solo entonces**
@@ -2396,12 +2399,15 @@ hasta 24 h después del acuse o, si no hubo acuse, hasta 24 h después de quitar
 se le muestra a nadie.
 
 **Qué pasa.** S anota la denuncia y responde `204`; no borra ni bloquea nada, ni le avisa a E. `motivo` es opcional,
-de hasta 500 caracteres (largo de JavaScript); S le quita los de control, los saltos de línea y los que cambian la dirección del texto.
-Repetirla da `204` sin anotar otra. Tope: 5 por hora y por IP (`limite`).
+de hasta 500 caracteres (largo de JavaScript); S le quita los de control, los saltos de línea y los que incrustan,
+fuerzan o aíslan la dirección del texto (U+202A a U+202E y U+2066 a U+2069), no las marcas sueltas (U+200E, U+200F,
+U+061C). Repetirla da `204` sin anotar otra. Tope: 5 por hora y por IP (`limite`).
 
 **Qué se guarda.** `denuncias.json`, junto al archivo de enlaces: número, `id`, `IK_E`, cuenta, marca de red de quien
 declaró el archivo, hora y motivo, durante **90 días**. Los números no se repiten. Caben 10 000 (`MAX_DENUNCIAS`): con el
-registro lleno, S responde `204` igual y no guarda la nueva. El diario del servicio anota el número y el `id`.
+registro lleno, S responde `204` igual y no guarda la nueva. El diario del servicio anota el número y el `id`. Si
+`denuncias.json` está dañado al arrancar, S lo aparta como `denuncias.json.malo-*` y empieza otro: el apartado no se
+purga, y lo que contiene dura más de 90 días, hasta que el operador lo retire.
 
 **Vetos.** Los pone el operador con `relevo/bin/archivos.mjs`, que los escribe en `vetos.json`; el relevo solo lee ese
 archivo, y lo relee cuando cambia (al declarar un archivo y en cada purga). Las órdenes son `denuncias`,
@@ -2410,7 +2416,8 @@ archivo, y lo relee cuando cambia (al declarar un archivo y en cada purga). Las 
 - `vetar emisor` veta la llave de esa denuncia, sin vencimiento, y su red por **30 días**; `vetar equipo`, la cuenta,
   sin vencimiento. Un veto solo impide **declarar** archivos: no toca los enlaces de texto ni lo ya declarado. El de red
   alcanza a todos los que declaren desde ella, tengan plan o no.
-- `borrar` destruye el enlace y su archivo, si aún vive, en la purga siguiente (hasta un minuto).
+- `borrar` destruye el enlace y su archivo en la purga siguiente (hasta un minuto), solo si lleva un archivo que sigue
+  vivo (19.7). Con un enlace de texto, uno ya usado o uno que no existe no hace nada.
 - Un `vetos.json` dañado se ignora entero: no veta a nadie. Si es el disco el que no deja leerlo, siguen los vetos de
   antes y S reintenta.
 

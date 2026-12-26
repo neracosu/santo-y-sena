@@ -214,6 +214,10 @@ si borra el usuario `santo` y el grupo `santo-uso` (el usuario solo se borra si 
 de sistema, sin shell y con hogar `/var/lib/santo`). El usuario `santo-relevo` se pregunta aparte. Si agregaste `/run/santo` a CageFS, quítalo a mano, y
 quita, con root, los `include` de Apache de `app.santoysena.app` (`relevo/instalar/LEEME-apache.md`).
 
+Tampoco quita lo que hayas creado a mano para los [archivos adjuntos](#archivos-adjuntos-en-los-enlaces):
+`/etc/systemd/system/santo-relevo.service.d/archivos.conf` y `/etc/santo-relevo`. Borra los dos juntos, y corre
+`systemctl daemon-reload`. Si queda el primero apuntando a un JSON que ya no está, al reinstalar el relevo **no arranca**.
+
 ## Uso diario
 
 **La frase de la bóveda solo se escribe en tu propia terminal SSH, y solo con
@@ -473,7 +477,8 @@ omisión:
 ```
 
 `total` es el espacio para los archivos de todos. `archivo` (lo que puede medir uno solo, con su relleno), los
-`vivosPor…`, `porIpHora` y `totalSinCuenta` son solo para los que no van a cargo de la cuenta de una extensión. `incompletaMs` es cuánto espera a una subida que no termina.
+`vivosPor…`, `porIpHora` y `totalSinCuenta` son solo para los que no van a cargo de la cuenta de una extensión.
+`incompletaMs` es cuánto espera a una subida que no termina.
 
 Después dile al relevo dónde está, con un archivo aparte que `instalar.sh` no pisa
 (`/etc/systemd/system/santo-relevo.service.d/archivos.conf`):
@@ -483,8 +488,13 @@ Después dile al relevo dónde está, con un archivo aparte que `instalar.sh` no
 Environment=RELEVO_TOPES_ARCHIVOS=/etc/santo-relevo/topes-archivos.json
 ```
 
-y corre `systemctl daemon-reload` y `systemctl restart santo-relevo`. Con una clave desconocida o un valor que no vale,
-el relevo **no arranca** y dice cuál en `journalctl -u santo-relevo`: un tope mal escrito no se ignora en silencio.
+y corre `systemctl daemon-reload` y `systemctl restart santo-relevo`. Con una clave desconocida o un valor que no
+vale, el relevo **no arranca** y dice cuál en `journalctl -u santo-relevo`: un tope mal escrito no se ignora en
+silencio. Lo mismo si el archivo falta o no se puede leer.
+
+**Para no aceptar archivos**, pon `"total": 0` en ese JSON: se rechaza cada archivo nuevo, y lo ya declarado termina de
+subir y se entrega como siempre. No hay un interruptor: la app sigue ofreciendo adjuntar y falla al intentarlo, y
+`/api/salud` sigue diciendo `"archivos":true`. Dejar `RELEVO_ARCHIVOS` vacía no los apaga: vuelve a la carpeta de siempre.
 
 **Denuncias y vetos.** Quien recibió un archivo puede denunciar el enlace. No hay aviso: hay que mirar la lista. La
 orden se corre con el usuario del servicio (con otro se niega):
@@ -498,13 +508,18 @@ sudo -u santo-relevo /usr/bin/node /opt/santo/relevo/bin/archivos.mjs denuncias
 |---|---|
 | `denuncias` | lista las denuncias, la más nueva primero |
 | `vetar emisor <n>` | quien envió lo de la denuncia `<n>` no puede adjuntar más archivos: su llave, sin vencimiento, y su red por 30 días |
-| `vetar equipo <cuenta>` | lo mismo para una cuenta de una extensión, tal como sale en la lista |
+| `vetar equipo <cuenta>` | nadie puede adjuntar más archivos a cargo de esa cuenta de una extensión (escríbela como sale en la lista); sin vencimiento. No veta las llaves ni la red de sus miembros |
 | `quitar-veto llave\|red\|equipo <valor>` | quita un veto |
-| `borrar <id>` | destruye ese enlace y su archivo, si todavía existe; tarda hasta un minuto |
+| `borrar <id>` | destruye ese enlace y su archivo; tarda hasta un minuto. Solo sirve con un enlace que todavía tiene su archivo: con uno de solo texto, o ya usado, la orden muestra el mismo mensaje y no pasa nada |
 | `vetos` | lista los vetos y los borrados pedidos |
 
-Un veto no toca los enlaces de solo texto ni lo que ya estaba subido, y no hace falta reiniciar el relevo. El motivo de
-una denuncia lo escribe quien denuncia: léelo como texto de un desconocido.
+Un veto no toca los enlaces de solo texto ni lo que ya estaba subido, y no hace falta reiniciar el relevo. **El
+veto de red alcanza a todos los que declaren un archivo desde esa red**, no solo a quien se denunció (una oficina entera,
+por ejemplo); si estorba, quita solo ese con `quitar-veto red <valor>`. El motivo de una denuncia lo escribe quien
+denuncia: léelo como texto de un desconocido.
+
+Las denuncias se borran solas a los 90 días. La excepción es un `denuncias.json.malo-…`: es un registro que el relevo
+encontró dañado y apartó, y no se borra nunca solo. Bórralo tú cuando ya no te haga falta.
 
 **Si aparece `enlaces.json.malo-…`** en `/var/lib/santo-relevo`, el relevo encontró dañado su archivo de enlaces, lo
 apartó y empezó vacío. Mientras ese archivo siga ahí no borra los trozos que quedaron sueltos, para que restaurarlo los
