@@ -187,3 +187,9 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 /* enviar un archivo */
 .enlace .s,.subiendo h1{overflow-wrap:anywhere}
 .avance{width:100%;height:14px;accent-color:var(--acento)}
+/* recibir un archivo */
+.ficha-archivo{display:grid;gap:4px}
+.ficha-archivo .t{margin:0;font-weight:700;overflow-wrap:anywhere}
+.ficha-archivo .s{margin:0;font:500 13px 'JetBrains Mono',monospace;color:var(--mut);overflow-wrap:anywhere}
+.nota-archivo{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
+.denuncia,.denuncia-formulario{display:grid;gap:12px}

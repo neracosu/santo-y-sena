@@ -2,10 +2,14 @@
 // Todo queda en memoria: sk_R, el fragmento y el secreto se pierden al cerrar la pagina. Nada de lo que manda S
 // se da por bueno: la huella, el reto y la aprobacion se comprueban con el nucleo antes de mostrar algo.
 import {
-  codificarAcuse, codificarRevelacion, codificarSolicitud, codigoReceptor, ErrorAprobacion, huella, iniciarApertura, leerAprobacion, leerEnlace,
-  leerRegistroServido, leerReto, type FragmentoEnlace, type RegistroInvitacion,
+  abrirAprobadaBytes, armarArchivo, codificarAcuse, codificarRevelacion, codificarSolicitud, codigoReceptor, descifrarTrozo, ErrorAprobacion,
+  ErrorArchivo, ErrorCifrado, esSobre, huella, iniciarApertura, largoTrozoCifrado, leerAprobacion, leerEnlace, leerRegistroServido, leerReto,
+  leerSobre, planDeTrozos, type FragmentoEnlace, type RegistroInvitacion, type Sobre,
 } from '@santo-y-sena/nucleo/enlaces';
-import { abrirAprobada, leerAprobacionRespaldo } from '@santo-y-sena/nucleo/equipos';
+import { leerAprobacionRespaldo } from '@santo-y-sena/nucleo/equipos';
+
+/** Lo que quien envia dice de su archivo: nada de esto esta comprobado, salvo el tamano al terminar. */
+interface DatosArchivo { nombre: string; tamano: number; tipo: string; nota: string; porRespaldo: boolean }
 
 export type PasoR =
   | { t: 'cargando' }
@@ -22,8 +26,14 @@ export type PasoR =
   | { t: 'codigo'; codigo: string }
   /** `porRespaldo`: lo aprobo un companero de quien envia, con su delegacion firmada (verificada aqui) */
   | { t: 'abierto'; secreto: string; borrado: boolean; porRespaldo: boolean }
+  /** aprobado y con archivo: van `hechos` trozos de `total` bajados y descifrados */
+  | ({ t: 'bajando'; hechos: number; total: number } & DatosArchivo)
+  /** el archivo entero, ya verificado contra lo que mando quien envia */
+  | ({ t: 'archivo'; datos: Uint8Array; borrado: boolean } & DatosArchivo)
   | { t: 'rechazado' }
-  | { t: 'fallo'; motivo: 'limite' | 'servidor' | 'aprobacion' };
+  | { t: 'fallo'; motivo: 'limite' | 'servidor' | 'aprobacion' }
+  /** `archivo`: no es el que mando quien envia; `memoria`: no cabe en este aparato */
+  | { t: 'fallo'; motivo: 'archivo' | 'memoria' };
 
 /**
  * Lee la direccion completa (con el fragmento) y quita el fragmento de la barra y del historial. El fragmento
@@ -66,6 +76,7 @@ class Fin extends Error {
 }
 
 const INTENTOS_ACUSE = 6;
+const MAX_MOTIVO = 500;
 const igual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export class Receptor {
@@ -79,6 +90,8 @@ export class Receptor {
   private vuelta = 0;
   /** La solicitud abierta en S y todavia sin aprobar: lo que hay que soltar si la pagina se va. */
   private pendiente: { raiz: string; testigo: string; id: string } | null = null;
+  /** La solicitud aprobada que traia un archivo: con ella se puede denunciar el enlace, tambien despues del acuse. */
+  private denunciable: { raiz: string; testigo: string; id: string } | null = null;
 
   constructor(private readonly o: OpcionesReceptor) {
     this.base = o.base ?? '';
@@ -102,6 +115,7 @@ export class Receptor {
   async abrir(): Promise<PasoR> {
     this.detener();
     this.corte = new AbortController();
+    this.denunciable = null;
     const vuelta = this.vuelta;
     const decir = (p: PasoR): void => {
       if (vuelta === this.vuelta) this.o.alCambiar(p);
@@ -156,6 +170,22 @@ export class Receptor {
       // no se pudo avisar: la solicitud caduca sola en S
     }
     return true;
+  }
+
+  /**
+   * Denuncia el enlace ante quien opera S; solo vale cuando la aprobacion trajo un archivo. Devuelve true si S la
+   * acepto. `motivo` puede ir vacio.
+   */
+  async denunciar(motivo: string): Promise<boolean> {
+    const d = this.denunciable;
+    if (!d) return false;
+    const m = motivo.trim().slice(0, MAX_MOTIVO);
+    try {
+      const r = await this.pedir(`${d.raiz}/solicitud/${d.testigo}/denuncia`, 'POST', { version: 1, id: d.id, ...(m === '' ? {} : { motivo: m }) });
+      return r.status === 204;
+    } catch {
+      return false;
+    }
   }
 
   private async pedir(ruta: string, metodo: 'GET' | 'POST', cuerpo?: object): Promise<Response> {
@@ -279,23 +309,81 @@ export class Receptor {
     const p3 = await this.esperarPaso(raiz, testigo, 2);
     // ya hay aprobacion: desde aqui no se suelta nada (S tampoco lo aceptaria)
     if (vuelta === this.vuelta) this.pendiente = null;
-    let secreto: string;
+    let m: Uint8Array;
     let porRespaldo: boolean;
+    let secreto = '';
     try {
       if (p3.paso !== 3) throw new Error('paso');
       // la aprobacion de un respaldo trae la delegacion firmada por quien envia; la de quien envia, no. El nucleo
       // verifica una u otra entera: aqui solo se elige como leerla.
       const ap = 'delegacion' in p3 ? leerAprobacionRespaldo(p3) : leerAprobacion(p3);
       if (ap.id !== id) throw new Error('id');
-      const apertura = await abrirAprobada({ registro, fragmento, estado, entrega: ap.entrega, ahora: this.reloj() });
-      secreto = apertura.secreto;
+      const apertura = await abrirAprobadaBytes({ registro, fragmento, estado, entrega: ap.entrega, ahora: this.reloj() });
+      m = apertura.m;
       porRespaldo = apertura.aprobador === 'respaldo';
+      if (!esSobre(m)) secreto = new TextDecoder('utf-8', { fatal: true }).decode(m);
     } catch {
       return { t: 'fallo', motivo: 'aprobacion' };
     }
 
     // 6. el acuse: S borra el cifrado. Si no llega a la primera, el secreto ya se muestra y se insiste.
-    return this.acusar(raiz, testigo, id, { secreto, porRespaldo }, decir);
+    if (!esSobre(m)) return this.acusar(raiz, testigo, id, (borrado) => ({ t: 'abierto', secreto, borrado, porRespaldo }), decir);
+
+    // con archivo, el acuse espera: S borra los trozos al recibirlo, asi que primero se baja y se verifica todo
+    if (vuelta === this.vuelta) this.denunciable = { raiz, testigo, id };
+    let sobre: Sobre;
+    try {
+      sobre = leerSobre(m);
+    } catch {
+      return { t: 'fallo', motivo: 'archivo' };
+    } finally {
+      m.fill(0);
+    }
+    const { nombre, tamano, tipo, nota } = sobre;
+    const que: DatosArchivo = { nombre, tamano, tipo, nota, porRespaldo };
+    let datos: Uint8Array;
+    try {
+      datos = await this.bajar(`${raiz}/solicitud/${testigo}/archivo`, id, sobre, (hechos, total) => decir({ t: 'bajando', ...que, hechos, total }));
+    } catch (e) {
+      if (e instanceof ErrorCifrado || e instanceof ErrorArchivo) return { t: 'fallo', motivo: 'archivo' };
+      if (e instanceof RangeError) return { t: 'fallo', motivo: 'memoria' };
+      throw e;
+    } finally {
+      sobre.kArchivo.fill(0);
+    }
+    return this.acusar(raiz, testigo, id, (borrado) => ({ t: 'archivo', ...que, datos, borrado }), decir);
+  }
+
+  /**
+   * Baja los trozos en orden y descifra cada uno al llegar. Solo devuelve bytes si el archivo entero es el del sobre;
+   * si no, lanza ErrorCifrado o ErrorArchivo (o RangeError si no hay memoria).
+   */
+  private async bajar(ruta: string, id: string, sobre: Sobre, alAvanzar: (hechos: number, total: number) => void): Promise<Uint8Array> {
+    const plan = planDeTrozos(sobre.tamano);
+    const claros: Uint8Array[] = [];
+    alAvanzar(0, plan.trozos);
+    for (let i = 0; i < plan.trozos; i++) {
+      const cifrado = await this.bajarTrozo(`${ruta}/${i}`);
+      if (cifrado.length !== largoTrozoCifrado(plan, i)) throw new ErrorArchivo('trozo');
+      claros.push(descifrarTrozo(sobre.kArchivo, id, i, plan.trozos, cifrado));
+      alAvanzar(i + 1, plan.trozos);
+    }
+    return armarArchivo(sobre, claros);
+  }
+
+  /** Un trozo entero; si la red se corta a mitad del cuerpo, lo vuelve a pedir. */
+  private async bajarTrozo(ruta: string): Promise<Uint8Array> {
+    for (let n = 0; ; n++) {
+      const r = await this.insistir(ruta, 'GET');
+      if (r.status === 404) throw new Fin({ t: 'no-disponible' });
+      if (r.status !== 200) throw new Fin({ t: 'fallo', motivo: 'servidor' });
+      try {
+        return new Uint8Array(await r.arrayBuffer());
+      } catch (e) {
+        if (e instanceof RangeError) throw e;
+      }
+      await this.dormir(this.pausaMs * Math.min(2 ** n, 8));
+    }
   }
 
   /** Tras un 404 en la revelacion: si la solicitud se cerro (rechazo), lo dice; si no, null. */
@@ -309,19 +397,19 @@ export class Receptor {
     return null;
   }
 
-  private async acusar(raiz: string, testigo: string, id: string, a: { secreto: string; porRespaldo: boolean }, decir: (p: PasoR) => void): Promise<PasoR> {
+  private async acusar(raiz: string, testigo: string, id: string, paso: (borrado: boolean) => PasoR, decir: (p: PasoR) => void): Promise<PasoR> {
     for (let n = 0; n < INTENTOS_ACUSE; n++) {
       if (this.corte.signal.aborted) break;
       try {
         const r = await this.pedir(`${raiz}/solicitud/${testigo}/acuse`, 'POST', codificarAcuse(id));
         // 404: S ya no lo tiene (vencio o se cancelo entre tanto): tampoco queda nada que borrar
-        if (r.status === 204 || r.status === 404) return { t: 'abierto', ...a, borrado: true };
+        if (r.status === 204 || r.status === 404) return paso(true);
       } catch {
         // sin red
       }
-      if (n === 0) decir({ t: 'abierto', ...a, borrado: false });
+      if (n === 0) decir(paso(false));
       await this.dormir(this.pausaMs * Math.min(2 ** n, 8));
     }
-    return { t: 'abierto', ...a, borrado: false };
+    return paso(false);
   }
 }
