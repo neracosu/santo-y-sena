@@ -76,7 +76,16 @@ export function crearInvitacion(
   ahora: number,
   vigenciaMs: number = VIGENCIA_INVITACION_MS,
 ): { registro: RegistroInvitacion; fragmento: FragmentoEnlace; guardado: GuardadoEmisor } {
-  const m = new TextEncoder().encode(secreto);
+  return crearInvitacionBytes(new TextEncoder().encode(secreto), emisor, ahora, vigenciaMs);
+}
+
+/** Igual, con el secreto en bytes: un texto UTF-8 o el sobre de un archivo (archivo.ts). */
+export function crearInvitacionBytes(
+  m: Bytes,
+  emisor: IdentidadEmisor,
+  ahora: number,
+  vigenciaMs: number = VIGENCIA_INVITACION_MS,
+): { registro: RegistroInvitacion; fragmento: FragmentoEnlace; guardado: GuardadoEmisor } {
   if (m.length === 0) throw new ErrorSecreto("vacio");
   if (m.length > MAX_SECRETO) throw new ErrorSecreto("muy-grande");
   if (!Number.isFinite(vigenciaMs) || vigenciaMs <= 0) throw new ErrorVigencia("no-positiva");

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import vectoresGuardados from "../../protocolo/vectores-v1.json";
 import { ServidorMemoria } from "../src/servidor-memoria.js";
-import { crearInvitacion, formatearEnlace, leerEnlace } from "../src/invitacion.js";
+import { crearInvitacion, crearInvitacionBytes, formatearEnlace, leerEnlace } from "../src/invitacion.js";
 import { aprobar, abrir, liberarSolicitud, olvidarAprobacion, recibirSolicitud } from "../src/aprobacion.js";
 import { iniciarApertura, calcularCodigo, codigoReceptor } from "../src/codigo.js";
 import { firmaNueva, hpkeNuevoDesde, hpkeSellar, hpkeAbrir } from "../src/primitivas.js";
@@ -9,7 +9,10 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { MAX_INTENTOS } from "../src/constantes.js";
+import { MAX_INTENTOS, MAX_SECRETO } from "../src/constantes.js";
+import { codificarSobre, leerSobre, prepararArchivo } from "../src/archivo.js";
+import { abrirAprobada, abrirAprobadaBytes } from "../src/respaldo.js";
+import { ErrorCifrado, ErrorSecreto } from "../src/errores.js";
 import { generarVectores, SEMILLA_V1, SECRETO_VECTORES } from "./fijos/vectores.js";
 
 const T0 = 1_800_000_000_000;
@@ -61,6 +64,46 @@ describe("flujo normal", () => {
         codigoEscrito: codigo, ahora: T0,
       })),
     ).toBe("cerrada");
+  });
+});
+
+describe("variantes en bytes (archivos adjuntos)", () => {
+  async function aprobada(crear: (emisor: ReturnType<typeof firmaNueva>) => ReturnType<typeof crearInvitacionBytes>) {
+    const emisor = firmaNueva();
+    const inv = crear(emisor);
+    const R = await iniciarApertura();
+    const nE = recibirSolicitud(inv.guardado, R.compromiso, T0);
+    const entrega = await aprobar({
+      emisor, guardado: inv.guardado, registro: inv.registro, publicaR: R.estado.publica, nR: R.estado.nR,
+      codigoEscrito: codigoReceptor(inv.registro, inv.fragmento, R.estado, nE), ahora: T0,
+    });
+    return { registro: inv.registro, fragmento: inv.fragmento, estado: R.estado, entrega, ahora: T0 };
+  }
+
+  it("un sobre se crea y se abre en bytes; quien solo espera texto recibe ErrorCifrado('utf8')", async () => {
+    const { sobre } = await prepararArchivo(new Uint8Array(10).fill(7), { nombre: "a.bin", tipo: "", nota: "" });
+    const m = codificarSobre(sobre);
+    const datos = await aprobada((emisor) => crearInvitacionBytes(m, emisor, T0));
+    const r = await abrirAprobadaBytes(datos);
+    expect(r.aprobador).toBe("emisor");
+    expect(r.respaldo).toBeUndefined();
+    expect(aHex(r.m)).toBe(aHex(m));
+    expect(leerSobre(r.m)).toEqual(sobre);
+    await expect(abrir(datos)).rejects.toThrow(ErrorCifrado);
+    expect(await motivo(() => abrir(datos))).toBe("utf8");
+    expect(await motivo(() => abrirAprobada(datos))).toBe("utf8");
+  });
+
+  it("un texto creado con crearInvitacion se abre en bytes y decodifica al texto", async () => {
+    const r = await abrirAprobadaBytes(await aprobada((emisor) => crearInvitacion(SECRETO, emisor, T0)));
+    expect(new TextDecoder("utf-8", { fatal: true }).decode(r.m)).toBe(SECRETO);
+  });
+
+  it("crearInvitacionBytes conserva los errores de vacio y muy grande", async () => {
+    const emisor = firmaNueva();
+    expect(() => crearInvitacionBytes(new Uint8Array(0), emisor, T0)).toThrow(ErrorSecreto);
+    expect(await motivo(() => crearInvitacionBytes(new Uint8Array(0), emisor, T0))).toBe("vacio");
+    expect(await motivo(() => crearInvitacionBytes(new Uint8Array(MAX_SECRETO + 1), emisor, T0))).toBe("muy-grande");
   });
 });
 

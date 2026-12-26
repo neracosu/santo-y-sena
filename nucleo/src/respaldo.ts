@@ -14,7 +14,7 @@
 //
 // R acepta esa aprobacion solo si firma_D verifica contra el IK_E de la huella del enlace y D nombra ese id, ese
 // IK_B y el registro que R recibio. La aprobacion normal de E no cambia.
-import { abrir, abrirCon, aprobarCon, type Entrega } from "./aprobacion.js";
+import { abrirBytes, abrirCon, aprobarCon, decodificarTexto, type Entrega } from "./aprobacion.js";
 import type { EstadoReceptor } from "./codigo.js";
 import { ErrorAprobacion, ErrorCodigo, ErrorMensaje, ErrorServidor } from "./errores.js";
 import {
@@ -190,9 +190,16 @@ export async function aprobarComoRespaldo(p: {
 export async function abrirConRespaldo(p: {
   registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: EntregaRespaldo; ahora: number;
 }): Promise<{ secreto: string; respaldo: Bytes }> {
+  const { m, respaldo } = await abrirConRespaldoBytes(p);
+  return { secreto: decodificarTexto(m), respaldo };
+}
+
+async function abrirConRespaldoBytes(p: {
+  registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: EntregaRespaldo; ahora: number;
+}): Promise<{ m: Bytes; respaldo: Bytes }> {
   const { registro, entrega } = p;
   let respaldo: Bytes | null = null;
-  const secreto = await abrirCon(p, {
+  const m = await abrirCon(p, {
     firmaValida: (A) => {
       const d = leerDelegacion(entrega.delegacion);
       if (
@@ -208,7 +215,7 @@ export async function abrirConRespaldo(p: {
     info: () => concatenar(utf8(ETIQUETA_RESPALDO_ENTREGA), idCrudo(registro.id)),
     aad: (A) => concatenar(A, entrega.delegacion),
   });
-  return { secreto, respaldo: respaldo! };
+  return { m, respaldo: respaldo! };
 }
 
 /**
@@ -218,12 +225,21 @@ export async function abrirConRespaldo(p: {
 export async function abrirAprobada(p: {
   registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: Entrega | EntregaRespaldo; ahora: number;
 }): Promise<Apertura> {
+  const { m, aprobador, respaldo } = await abrirAprobadaBytes(p);
+  const secreto = decodificarTexto(m);
+  return aprobador === "respaldo" ? { secreto, aprobador, respaldo: respaldo! } : { secreto, aprobador };
+}
+
+/** Lo mismo sin decodificar: `m` es un texto UTF-8 o el sobre de un archivo (esSobre, archivo.ts). `respaldo` solo si aprobo uno. */
+export async function abrirAprobadaBytes(p: {
+  registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: Entrega | EntregaRespaldo; ahora: number;
+}): Promise<{ m: Bytes; aprobador: "emisor" | "respaldo"; respaldo?: Bytes }> {
   const e = p.entrega;
   if ("delegacion" in e) {
-    const r = await abrirConRespaldo({ ...p, entrega: e });
-    return { secreto: r.secreto, aprobador: "respaldo", respaldo: r.respaldo };
+    const { m, respaldo } = await abrirConRespaldoBytes({ ...p, entrega: e });
+    return { m, aprobador: "respaldo", respaldo };
   }
-  return { secreto: await abrir({ ...p, entrega: e }), aprobador: "emisor" };
+  return { m: await abrirBytes({ ...p, entrega: e }), aprobador: "emisor" };
 }
 
 // ---------- en el cable (JSON, bytes en base64url sin relleno; mismas reglas que la seccion 6) ----------

@@ -6,6 +6,7 @@ export const ETIQUETA_COMPROMISO = "SyS v1 compromiso";
 export const ETIQUETA_CODIGO = "SyS v1 codigo";
 export const ETIQUETA_APROBACION = "SyS v1 aprobacion";
 export const ETIQUETA_ENTREGA = "SyS v1 entrega";
+export const ETIQUETA_ARCHIVO = "SyS v1 archivo";
 
 export const MAX_SECRETO = 65536;
 export const MAX_INTENTOS = 5;

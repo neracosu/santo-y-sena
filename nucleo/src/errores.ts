@@ -26,6 +26,24 @@ export class ErrorSecreto extends ErrorProtocolo {
   }
 }
 
+const MENSAJES_ARCHIVO = {
+  vacio: "El archivo está vacío.",
+  sobre: "Los datos del archivo no son válidos.",
+  nombre: "El nombre del archivo no es válido (máximo 255 bytes).",
+  tipo: "El tipo del archivo no es válido.",
+  nota: "La nota es demasiado larga (máximo 4096 bytes).",
+  trozo: "El archivo llegó incompleto o dañado.",
+  tamano: "El tamaño del archivo no es válido.",
+  relleno: "El archivo llegó incompleto o dañado.",
+  hash: "El archivo llegó incompleto o dañado.",
+};
+export class ErrorArchivo extends ErrorProtocolo {
+  declare readonly motivo: keyof typeof MENSAJES_ARCHIVO;
+  constructor(motivo: keyof typeof MENSAJES_ARCHIVO) {
+    super("ErrorArchivo", motivo, MENSAJES_ARCHIVO[motivo]);
+  }
+}
+
 export class ErrorVigencia extends ErrorProtocolo {
   constructor(motivo = "excede-maximo") {
     super("ErrorVigencia", motivo, "La vigencia de la invitación no es válida (máximo 7 días).");

@@ -66,11 +66,19 @@ export { ErrorCifrado };
 
 export function cifrar(k: Bytes, texto: Bytes, aad: Bytes): { nonce: Bytes; cifrado: Bytes } {
   const nonce = azar(24);
-  const cifrado = xchacha20poly1305(k, nonce, aad).encrypt(texto);
-  return { nonce, cifrado };
+  return { nonce, cifrado: cifrarConNonce(k, nonce, texto, aad) };
+}
+
+/** Con el nonce (24 bytes) puesto por quien llama, que responde de no repetirlo nunca con la misma llave. */
+export function cifrarConNonce(k: Bytes, nonce: Bytes, texto: Bytes, aad: Bytes): Bytes {
+  return xchacha20poly1305(k, nonce, aad).encrypt(texto);
 }
 
 export function descifrar(k: Bytes, nonce: Bytes, cifrado: Bytes, aad: Bytes): Bytes {
+  return descifrarConNonce(k, nonce, cifrado, aad);
+}
+
+export function descifrarConNonce(k: Bytes, nonce: Bytes, cifrado: Bytes, aad: Bytes): Bytes {
   try {
     return xchacha20poly1305(k, nonce, aad).decrypt(cifrado);
   } catch {

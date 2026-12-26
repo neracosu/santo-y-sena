@@ -189,6 +189,22 @@ export async function aprobarCon(
 export async function abrir(p: {
   registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: Entrega; ahora: number;
 }): Promise<string> {
+  return decodificarTexto(await abrirBytes(p));
+}
+
+/** @internal El secreto como texto. Un sobre de archivo no es UTF-8 y falla aqui: ErrorCifrado('utf8'). */
+export function decodificarTexto(m: Bytes): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(m);
+  } catch {
+    throw new ErrorCifrado("utf8");
+  }
+}
+
+/** @internal `abrir` sin decodificar; hacia afuera sale por abrirAprobadaBytes (respaldo.ts). */
+export async function abrirBytes(p: {
+  registro: RegistroInvitacion; fragmento: FragmentoEnlace; estado: EstadoReceptor; entrega: Entrega; ahora: number;
+}): Promise<Bytes> {
   const { registro, entrega } = p;
   return abrirCon(p, {
     firmaValida: (A) => verificar(registro.emisorPublica, concatenar(utf8(ETIQUETA_APROBACION), A), entrega.firma),
@@ -210,7 +226,7 @@ type DatosApertura = {
 };
 
 /** @internal El paso 6 tal cual, con la firma y el sellado segun `modo`: lo comparten `abrir` y respaldo.ts. */
-export async function abrirCon(p: DatosApertura, modo: ModoApertura): Promise<string> {
+export async function abrirCon(p: DatosApertura, modo: ModoApertura): Promise<Bytes> {
   let kAprob: Bytes | null = null;
   let K: Bytes | null = null;
   try {
@@ -231,7 +247,7 @@ async function abrirInterno(
   modo: ModoApertura,
   verK: (k: Bytes) => void,
   verKK: (k: Bytes) => void,
-): Promise<string> {
+): Promise<Bytes> {
   const { registro, fragmento, estado, entrega } = p;
   const h = huella(registro.emisorPublica);
   if (!igualesBytes(h, fragmento.huellaEmisor)) throw new ErrorAprobacion("huella");
@@ -257,9 +273,5 @@ async function abrirInterno(
   const m = descifrar(K, registro.nonce, registro.cifrado, cabecera(VERSION, registro.id, registro.emisorPublica));
   if (m.length === 0) throw new ErrorCifrado("vacio");
   if (m.length > MAX_SECRETO) throw new ErrorCifrado("muy-grande");
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(m);
-  } catch {
-    throw new ErrorCifrado("utf8");
-  }
+  return m;
 }

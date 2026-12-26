@@ -3,7 +3,7 @@ import { describe, it, expect } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
-  abrirAprobada, abrirConRespaldo, abrirCustodia, aprobarComoRespaldo, codificarAprobacionRespaldo, codificarCustodia,
+  abrirAprobada, abrirAprobadaBytes, abrirConRespaldo, abrirCustodia, aprobarComoRespaldo, codificarAprobacionRespaldo, codificarCustodia,
   codificarDelegacion, crearCustodia, leerAprobacionRespaldo, leerCustodia, leerDelegacion,
   ETIQUETA_CUSTODIA, ETIQUETA_DELEGACION, ETIQUETA_RESPALDO_APROBACION, ETIQUETA_RESPALDO_ENTREGA, LARGO_DELEGACION,
   type Custodia, type EntregaRespaldo,
@@ -217,6 +217,18 @@ describe("aprobacion de un respaldo y apertura de R", () => {
     expect(res2.aprobador).toBe("respaldo");
     expect(res2.secreto).toBe(SECRETO);
     expect(Array.from((res2 as { respaldo: Bytes }).respaldo)).toEqual(Array.from(e.b.firma.publica));
+  });
+
+  it("abrirAprobadaBytes con la entrega de un respaldo da los bytes y dice que aprobo un respaldo", async () => {
+    const e = await escenario();
+    const { r, codigo, base } = await ronda(e);
+    const entrega = await aprobarComoRespaldo({ ...base, codigoEscrito: codigo });
+    const res = await abrirAprobadaBytes({
+      registro: e.inv.registro, fragmento: e.inv.fragmento, estado: r.estado, entrega, ahora: AHORA + 2000,
+    });
+    expect(res.aprobador).toBe("respaldo");
+    expect(Array.from(res.respaldo!)).toEqual(Array.from(e.b.firma.publica));
+    expect(Array.from(res.m)).toEqual(Array.from(utf8(SECRETO)));
   });
 
   it("el sellado para R usa info = etiqueta || id y aad = A || D: no abre como una entrega normal", async () => {
