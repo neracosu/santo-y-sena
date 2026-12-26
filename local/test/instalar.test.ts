@@ -136,6 +136,22 @@ describe('archivos fijos de instalar.sh', () => {
     expect(i).toContain('pwa/dist/sw.js pwa/dist/recibir.html pwa/dist/recibir.js; do');
   });
 
+  it('la orden del operador (archivos.mjs) se prepara y se instala con el relevo, y sus rutas por omision caen en la carpeta de estado', () => {
+    // la carpeta bin va entera a la preparacion, y la copia instalada se niega si falta la orden o lo que carga
+    expect(leer('preparar.sh')).toContain('cp -R "$RAIZ/relevo/bin" "$STAGING/relevo/bin"');
+    const i = leer('instalar.sh');
+    expect(i).toContain('-f:relevo/dist/operador.js -f:relevo/bin/relevo.mjs -f:relevo/bin/archivos.mjs ');
+    expect(i).toContain('relevo/bin/relevo.mjs relevo/bin/archivos.mjs relevo/dist/servidor.js relevo/dist/operador.js ');
+    // la unidad no declara estas rutas: el lanzador y la orden ya usan las mismas, dentro de StateDirectory
+    const bin = (n: string) => readFileSync(new URL(`../../relevo/bin/${n}`, import.meta.url), 'utf8');
+    expect(leerRelevo('santo-relevo.service')).not.toMatch(/RELEVO_(ENLACES|ARCHIVOS|TOPES_ARCHIVOS)/);
+    expect(bin('relevo.mjs')).toContain("process.env.RELEVO_ARCHIVOS || '/var/lib/santo-relevo/archivos'");
+    for (const n of ['relevo.mjs', 'archivos.mjs']) expect(bin(n)).toContain("process.env.RELEVO_ENLACES || '/var/lib/santo-relevo/enlaces.json'");
+    expect(bin('archivos.mjs')).toContain("from '../dist/operador.js'");
+    // el LEEME dice como correrla: con el usuario del servicio
+    expect(leer('LEEME.md')).toContain('sudo -u santo-relevo /usr/bin/node /opt/santo/relevo/bin/archivos.mjs denuncias');
+  });
+
   it('las librerias (fase 4) se preparan y quedan en /opt/santo/librerias, de root y solo lectura, sin reiniciar el agente', () => {
     const p = leer('preparar.sh');
     // estan en el repo antes de construir nada, se copian archivo por archivo y la de Node carga desde la preparacion

@@ -1406,7 +1406,8 @@ Lo que declara §7, y nada más: `c`, `nonce`, `IK_E`, `creada`, `vence`, el nú
 solo en memoria, para los topes. La única huella de una IP que llega al disco es, por cada invitación que aún
 tiene `c`, una marca de la IP que la creó (para el tope de bytes por IP): un resumen SHA-256 con una sal al azar
 guardada en el mismo archivo, truncado a 22 caracteres. No es anonimato frente a S, que ya ve las IP y con la
-sal puede probar direcciones contra la marca; se borra junto con `c`. Con eso S no obtiene `m`, `k_enlace` ni `k_aprob`. Lo que este transporte no
+sal puede probar direcciones contra la marca; se borra junto con `c`. Con un archivo adjunto S ve y guarda algo más,
+entre otras cosas otra marca de red, que no se borra con `c` (§19.9). Con eso S no obtiene `m`, `k_enlace` ni `k_aprob`. Lo que este transporte no
 cubre, además de §9: la página de R la sirve S, así que un S malicioso puede servir otra que robe el fragmento o
 el secreto.
 
@@ -1718,7 +1719,7 @@ Quien verifica DEBE rechazar el pase si: no mide 102 bytes; la firma no verifica
 `version` no es 1; `plan` es desconocido; `cupo` es 0; `hasta <= desde` o un tiempo no cabe en 53 bits; `equipo`
 no es el del equipo al que se aplica; o la hora actual está fuera de `[desde, hasta)`. Un pase vencido o inválido
 equivale a no tener pase (plan gratis). El plan solo limita **crear** cosas nuevas; nunca corta el acceso a lo
-que ya existe, y nunca limita enviar enlaces.
+que ya existe. El plan no limita enviar enlaces ni archivos pequeños; da capacidad para archivos grandes (§19.7).
 
 ### Bitácora (auditoría)
 
@@ -2189,3 +2190,276 @@ Registro (§11.7, §15.5):
 - **La ventana del tope usa el reloj de pared del servidor** (la hora absoluta; la zona horaria del servicio
   solo cuenta para el horario): un salto del reloj hacia adelante de una hora o más vacía la cuenta, y root puede
   provocarlo. La cuenta vive en memoria: reiniciar el servicio la borra; bloquear y desbloquear no.
+
+## 19. Archivos adjuntos
+
+Un enlace (§4, §14) puede llevar **un** archivo. El secreto `m` pasa a ser un **sobre** pequeño con la llave del
+archivo, y el archivo va cifrado aparte, en trozos que S guarda y entrega solo a quien fue aprobado. Un enlace de
+solo texto se comporta exactamente como antes.
+
+### 19.1 Alcance
+
+- **§1 a §10 no cambian**, ni los siete mensajes de §6, ni los modelos de ProVerif. Para el protocolo, el sobre es un
+  `m` como cualquier otro: cumple el largo de §4, se cifra en `c`, y la aprobación firma `SHA-256(nonce || c)`. La
+  llave del archivo (`k_archivo`) y el SHA-256 del archivo van **dentro de `m`**, así que P1 a P3 (§8) los cubren:
+  quien no fue aprobado no tiene la llave, y quien fue aprobado sabe exactamente qué archivo mandó E.
+- Lo que esos modelos no cubren es el cifrado por trozos (19.4), que se apoya en `k_archivo` y en la AEAD. Es un
+  punto señalado para el auditor externo (19.10).
+- Etiqueta de dominio nueva, distinta de las anteriores: `SyS v1 archivo` (`ETIQUETA_ARCHIVO`), prefijo del `aad` de
+  cada trozo.
+- La aprobación por un respaldo (§17) sirve igual: el archivo cuelga del enlace, no de quien aprueba.
+- Si S no ofrece archivos, las rutas de esta sección no existen (404 sin `codigo`). Cuando los ofrece,
+  `GET /api/salud` trae `"archivos": true`.
+- Una página de R anterior a esta sección no entiende el sobre: no es UTF-8 válido, así que falla sin mostrar nada.
+
+### 19.2 El sobre
+
+```
+sobre = 0xFF || uint8(version) || k_archivo(32) || hash(32) || uint64_be(tamano)
+        || uint8(largo) || nombre || uint8(largo) || tipo || uint16_be(largo) || nota
+```
+
+| Campo | Bytes | Regla |
+|---|---|---|
+| marca | 1 | `0xFF`, que nunca aparece en un UTF-8 válido: un `m` que no empieza así es texto |
+| `version` | 1 | `1` |
+| `k_archivo` | 32 | al azar, una por archivo |
+| `hash` | 32 | SHA-256 del archivo en claro, sin relleno |
+| `tamano` | 8 | largo real, de 1 a 2^40 bytes |
+| `nombre` | 1 + 1 a 255 | UTF-8, obligatorio (`MAX_NOMBRE`) |
+| `tipo` | 1 + 0 a 127 | UTF-8, el que declara E (`MAX_TIPO`) |
+| `nota` | 2 + 0 a 4096 | UTF-8 (`MAX_NOTA_SOBRE`) |
+
+Los largos son en bytes. El sobre mide 78 bytes más los tres textos: 4556 como mucho.
+
+- **Un archivo vacío no se puede adjuntar.**
+- La lectura es estricta: R DEBE rechazar otra `version`, un largo fuera de rango, un texto que no es UTF-8 válido, un
+  sobre cortado o con bytes de sobra. Un `m` que empieza por `0xFF` y no es un sobre válido es un fallo, nunca texto.
+
+### 19.3 Escalones
+
+Antes de cifrar, E rellena el archivo con ceros al final hasta su **escalón** (`tamanoRelleno`), para que S no vea el
+tamaño exacto:
+
+- hasta 1 MiB (1 048 576 bytes): la menor potencia de dos que lo contiene, desde 1024;
+- de ahí en adelante: el siguiente múltiplo de 1 MiB.
+
+El tamaño real solo va en el sobre.
+
+### 19.4 Cifrado por trozos
+
+El archivo relleno se parte en trozos de `TROZO` = 262 144 bytes (256 KiB). Todos miden eso, salvo el único trozo de un
+archivo cuyo escalón es menor. Con `total = ceil(relleno / TROZO)` e `indice` de 0 a `total - 1`:
+
+```
+nonce = 0x00 * 19 || uint32_be(indice) || uint8(ultimo)                 (24 bytes; ultimo = 1 si indice = total - 1, si no 0)
+aad   = "SyS v1 archivo" || id                                         (id: los 16 bytes del enlace)
+trozo = XChaCha20-Poly1305.Seal(k_archivo, nonce, claro, aad)          (|claro| + 16 bytes; 262 160 el trozo entero)
+```
+
+- **El nonce es determinista.** Es seguro porque `k_archivo` es al azar y sirve para **un solo archivo**: ningún nonce
+  se repite con dos contenidos. Volver a cifrar un trozo da los mismos bytes, y por eso una subida se puede retomar.
+  E NO DEBE usar la misma `k_archivo` con otro contenido: si el archivo cambió, hace falta otra llave (y otro enlace).
+- El índice y la marca de último van en el nonce y el `id` en el `aad`: un trozo alterado, cambiado de sitio,
+  repetido en otro lugar, de otro enlace, o un final cortado no descifran.
+- R DEBE calcular `total` y el largo de cada trozo a partir del `tamano` del sobre, nunca de lo que diga S; descifrar
+  cada trozo con su índice; y comprobar al final que el relleno son ceros y que el SHA-256 del contenido, ya sin
+  relleno, es el del sobre. Ante cualquier fallo NO DEBE entregar nada, tampoco lo ya descifrado.
+
+### 19.5 Rutas de E
+
+Todas firmadas con `IK_E` (14.2). Valen las convenciones de 14.1, salvo que el cuerpo de un trozo son sus bytes
+cifrados tal cual, no JSON. `<n>` es el índice en decimal, sin ceros a la izquierda y de hasta 6 cifras (con otra
+forma, 404).
+
+| Método y ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `GET /api/enlaces/emisor/<ik_e>/archivos` | — | `200 {version, tope, con_plan}` |
+| `POST /api/enlaces/<id>/archivo` | `{version, id, trozos, bytes}` | `201 {version, id}` |
+| `PUT /api/enlaces/<id>/archivo/<n>` | el trozo cifrado | `200 {version, id, faltan}` |
+| `GET /api/enlaces/<id>/archivo` | — | `200 {version, id, trozos, bytes, completo, tiene}` |
+
+Errores nuevos, además de los de 14.1:
+
+| `codigo` | Estado | Cuándo |
+|---|---|---|
+| `lleno` | 507 | S no tiene espacio: su tope total de archivos, o el disco al escribir un trozo |
+| `vetado` | 403 | el operador vetó a ese emisor, su red o su cuenta (19.8) |
+
+- **Sin firma válida, `vencida`** en las cuatro, igual que un `id` que no existe. En la primera, un `<ik_e>` mal
+  formado es `invalido`, y S no recuerda la firma: de un emisor que no conoce no guarda nada.
+- **Tope.** `tope` son los bytes que puede medir el archivo **con su relleno**; `con_plan` dice si lo concedió una
+  extensión (19.7).
+- **Declarar.** Solo sobre una invitación viva, sin solicitud abierta y sin archivo ya declarado; si no, `orden`.
+  `bytes` son los cifrados: `relleno + 16 * trozos`. Si esas medidas no salen de ningún archivo según 19.3 y 19.4,
+  `invalido`. Pasado un tope, `limite` o `lleno` (19.7).
+- **Subir.** En cualquier orden. Un trozo que no mide lo que le toca, o con un índice que no existe, es `invalido`; un
+  cuerpo de más de 262 160 bytes, `grande`. Repetir uno igual da `200` sin cambiar nada; uno distinto reemplaza al
+  guardado mientras falte alguno, y con la subida completa es `orden`. `faltan` es cuántos quedan: con `0`, el archivo
+  está **completo**.
+- **Consultar.** `tiene` es la lista de índices guardados. Sin archivo declarado, `vencida`.
+- Las firmas de los trozos tienen su propia memoria de repetidas (14.2), de 2048 por `IK_E`
+  (`MAX_USADAS_POR_BUZON`), aparte de la de sus demás peticiones: una subida grande no le impide a E aprobar o
+  cancelar. Con una memoria llena, S responde como a una firma que no vale, hasta que las recordadas caducan.
+- En el estado de E (14.3), el elemento de una invitación con archivo lleva además
+  `archivo: { trozos, bytes, completo }`.
+
+**Mientras el archivo no está completo, el enlace no existe para R**: `GET /api/enlaces/<id>` y la `solicitud`
+responden `vencida`, igual que a un `id` inexistente.
+
+E DEBE seguir este orden: `registro`, declarar, subir los trozos. NO DEBE mostrar ni compartir el enlace hasta que S
+confirme que está completo (`faltan: 0`, o `completo: true`): entre el `registro` y la declaración S lo sirve como uno
+de texto. Si la subida no termina, E DEBE cancelar el enlace (`DELETE`, 14.3).
+
+*Decisión de esta app, no del protocolo:* consulta el tope antes de cifrar; si un trozo falla por la red o con un 5xx,
+pregunta cuáles llegaron y sigue desde ahí; se rinde tras cinco intentos seguidos de retomarla sin que llegue ningún
+trozo nuevo y entonces cancela. No guarda copia del archivo: si se cierra a medias, el enlace queda como «Subida
+incompleta» y solo se puede cancelar.
+
+### 19.6 Rutas de R
+
+Sin firma, con el testigo de su solicitud (14.2).
+
+| Método y ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `GET /api/enlaces/<id>/solicitud/<testigo>/archivo/<n>` | — | `200` con el trozo cifrado |
+| `POST /api/enlaces/<id>/solicitud/<testigo>/denuncia` | `{version, id, motivo?}` | `204` (19.8) |
+
+- **Los trozos solo se sirven tras la aprobación.** Con la solicitud abierta y sin aprobar, `orden`; con un testigo
+  que no es el de la solicitud abierta, después del acuse, con el enlace vencido o si el trozo no está, `vencida`. Quien
+  solo tiene el enlace no baja nada, ni siquiera cifrado.
+- El trozo va como `application/octet-stream`, con `Content-Disposition: attachment`, `Cache-Control: no-store` y
+  `X-Content-Type-Options: nosniff`.
+- **Orden de R**: abrir `m` como en §5, leer el sobre, bajar y verificar todos los trozos (19.4) y **solo entonces**
+  mandar el `acuse`. Con el acuse S borra `c`, `nonce`, la entrega y los trozos: uno anterior perdería el archivo. Hasta
+  el acuse, R puede pedir un trozo las veces que haga falta, mientras el enlace no venza.
+- `nombre`, `tipo` y `nota` los escribe E: R DEBE tratarlos como texto no confiable. La página NO DEBE abrir, mostrar ni
+  ejecutar el archivo en su origen: lo entrega como descarga, de tipo `application/octet-stream` y con el nombre
+  saneado, sin rutas ni caracteres de control o de dirección del texto (en esta app, `nombreSeguro`).
+
+### 19.7 Reglas y topes de S
+
+**Topes por omisión** (`TOPES_ARCHIVOS`; el operador los cambia con un JSON, `RELEVO_TOPES_ARCHIVOS`):
+
+| Clave | Valor | Qué limita | Al pasarlo |
+|---|---|---|---|
+| `archivo` | 1 048 576 | bytes con relleno de un archivo | `limite` |
+| `vivosPorEmisor` | 8 388 608 | bytes cifrados vivos por `IK_E` | `limite` |
+| `vivosPorIp` | 8 388 608 | bytes cifrados vivos por la IP que los declaró | `limite` |
+| `porIpHora` | 10 | archivos declarados por hora y por IP | `limite` |
+| `totalSinCuenta` | 1 073 741 824 | bytes cifrados vivos de todos los que van sin cuenta | `limite` |
+| `total` | 5 368 709 120 | bytes cifrados vivos de todos | `lleno` |
+| `incompletaMs` | 3 600 000 | plazo de una subida desde que se declara | se borra el enlace |
+
+- Un archivo está vivo mientras S tenga `c` y el enlace no venza, haya terminado de subir o no; cuenta desde que se
+  declara, por los bytes declarados. Son bytes **cifrados**: de archivos de 1 MiB exacto caben siete en 8 MiB, no ocho.
+- Salvo `total` e `incompletaMs`, los topes son solo para los archivos **sin cuenta**. Los que van a cargo de la cuenta de una
+  extensión cuentan contra el cupo de esa cuenta y contra `total`, y nada más.
+- Una IPv6 cuenta por su /64 (14.6). Solo gasta el tope por hora una declaración aceptada.
+- Con el tope total alcanzado, S rechaza archivos nuevos; los enlaces de texto siguen igual.
+
+**Punto de extensión.** Una extensión del relevo puede ofrecer `planArchivos(ikE, usado)`, que responde en el momento
+`{ tope, cuenta, cupo }` o `null`: el tope de un archivo con su relleno, la cuenta a la que se carga y los bytes
+cifrados vivos que admite esa cuenta. `usado(cuenta)` dice cuántos lleva. Vale la primera que conceda un plan; si
+ninguna lo hace, falla o responde algo sin esa forma, rigen los topes sin cuenta. Los números los pone la extensión;
+este documento no fija ninguno.
+
+**Regla dura:** el plan solo decide **al declarar** el archivo (y se consulta para informar el tope, 19.5). Un pase que
+vence después nunca impide terminar de subir, servir ni borrar lo que ya se declaró.
+
+**Cuándo se borran los trozos.** Con el enlace: acuse, cancelación de E, quinto fallo, vencimiento, subida incompleta
+que pasó su plazo (S borra el enlace entero, en su purga de cada minuto) u orden del operador (19.8). S guarda primero
+el cambio en su archivo de enlaces y borra los trozos después: un corte en medio deja trozos huérfanos, nunca un enlace
+que promete trozos que S ya borró.
+
+**Al arrancar**, S cuadra los trozos con su archivo de enlaces, por presencia y largo (el contenido lo comprueba R):
+
+- un archivo completo al que le falta un trozo, o que tiene uno de otro largo, ya no se puede entregar: el enlace queda
+  `destruida`;
+- una subida incompleta que tiene todos sus trozos pasa a completa; uno de otro largo se borra, para que E lo repita;
+- los trozos que no son de ningún enlace vivo se borran. **Excepción:** mientras exista, junto al archivo de enlaces,
+  uno dañado que S apartó (`<enlaces>.malo-*`), no se borran, para que restaurarlo los recupere. Ocupan disco sin contar
+  en `total` hasta que el operador restaure o retire ese archivo y S vuelva a arrancar.
+
+**Disco lleno.** Si un trozo no se puede escribir, `lleno`; el que hubiera antes sigue igual. El archivo de enlaces se
+reemplaza entero o no se toca: una escritura a medias nunca lo sustituye. Los enlaces de texto siguen funcionando
+mientras ese archivo, que es pequeño, se pueda reescribir; si ni eso cabe, ningún cambio de ningún enlace entra (500) y
+lo guardado queda como estaba.
+
+### 19.8 Denuncias y vetos
+
+**Quién denuncia.** Solo quien fue aprobado, con el testigo de esa solicitud, y solo un enlace con archivo; en
+cualquier otro caso, `vencida`. Puede hacerlo desde la aprobación y hasta 24 h después del acuse, **aunque E cancele el
+enlace o venza entre tanto**: al quitar un enlace aprobado que llevaba archivo, S conserva un **rastro** mínimo (`id`,
+testigo de la solicitud aprobada, `IK_E`, cuenta, marca de red, si ya se denunció y hasta cuándo vale). El rastro dura
+hasta 24 h después del acuse o, si no hubo acuse, hasta 24 h después de quitarse el enlace. No cuenta en ningún tope ni
+se le muestra a nadie.
+
+**Qué pasa.** S anota la denuncia y responde `204`; no borra ni bloquea nada, ni le avisa a E. `motivo` es opcional,
+de hasta 500 caracteres (largo de JavaScript); S le quita los de control, los saltos de línea y los que cambian la dirección del texto.
+Repetirla da `204` sin anotar otra. Tope: 5 por hora y por IP (`limite`).
+
+**Qué se guarda.** `denuncias.json`, junto al archivo de enlaces: número, `id`, `IK_E`, cuenta, marca de red de quien
+declaró el archivo, hora y motivo, durante **90 días**. Los números no se repiten. Caben 10 000 (`MAX_DENUNCIAS`): con el
+registro lleno, S responde `204` igual y no guarda la nueva. El diario del servicio anota el número y el `id`.
+
+**Vetos.** Los pone el operador con `relevo/bin/archivos.mjs`, que los escribe en `vetos.json`; el relevo solo lee ese
+archivo, y lo relee cuando cambia (al declarar un archivo y en cada purga). Las órdenes son `denuncias`,
+`vetar emisor <n>`, `vetar equipo <cuenta>`, `quitar-veto llave|red|equipo <valor>`, `borrar <id>` y `vetos`.
+
+- `vetar emisor` veta la llave de esa denuncia, sin vencimiento, y su red por **30 días**; `vetar equipo`, la cuenta,
+  sin vencimiento. Un veto solo impide **declarar** archivos: no toca los enlaces de texto ni lo ya declarado. El de red
+  alcanza a todos los que declaren desde ella, tengan plan o no.
+- `borrar` destruye el enlace y su archivo, si aún vive, en la purga siguiente (hasta un minuto).
+- Un `vetos.json` dañado se ignora entero: no veta a nadie. Si es el disco el que no deja leerlo, siguen los vetos de
+  antes y S reintenta.
+
+### 19.9 Lo que S ve de más
+
+Además de lo de 14.7, de un enlace con archivo S ve:
+
+- que lo lleva, su escalón (y con él, cuántos trozos y bytes cifrados), a qué cuenta se carga, y las horas en que se
+  declara, sube y baja cada trozo;
+- **la suma de los largos del nombre, el tipo y la nota**: el sobre no se rellena, y el largo de `m` se ve exacto (§9);
+- si alguien lo denunció, y el motivo.
+
+No ve el contenido, el nombre, el tipo, la nota ni el tamaño exacto.
+
+**La marca de red.** Es un cambio respecto de 14.7. S guarda con el archivo la marca (el mismo resumen con sal) de la IP
+que lo **declaró**, y esa no se borra con `c`: se conserva en la invitación hasta que vence o E la cancela; en el rastro,
+si lo hay, hasta 24 h (19.8); y en una denuncia, 90 días. Un veto de red la guarda mientras dura, y hasta la siguiente orden que cambie los vetos.
+
+### 19.10 Lo que no cubre
+
+- **S no revisa el archivo.** No puede: no lo ve. Que sea exactamente el que mandó E no dice que sea seguro abrirlo.
+- **Quien lo abre puede guardarlo** y reenviarlo, como cualquier secreto (§9).
+- **La descarga a medias.** Hay una sola aprobación por enlace y la llave de R vive solo en su página: si la página se
+  cierra antes del acuse, ese enlace ya no sirve y E tiene que enviar otro. También la corta el vencimiento, o que E
+  cancele.
+- **La memoria del navegador.** La página de R arma el archivo entero en memoria antes de ofrecerlo; uno grande puede no
+  caber en un teléfono.
+- **Cerrar la app de E a media subida.** No se retoma: hay que cancelar y empezar de nuevo.
+- **E puede cancelar después de la entrega.** No le quita el archivo a R, y la denuncia sigue valiendo su plazo (19.8).
+- **Un enlace aprobado y sin acuse que destruye el operador (`borrar`) o el cuadre del arranque** no deja rastro: R ya
+  no puede denunciarlo.
+- **Un disco lleno del todo no se libera solo.** Borrar trozos exige antes reescribir el archivo de enlaces; hasta que
+  se haga lugar por otro lado, S no borra nada.
+- **Si el archivo de enlaces se aparta por dañado, cambia la sal** de las marcas de red: los vetos de red anteriores
+  dejan de coincidir. Los de llave y de cuenta siguen valiendo.
+- **El veto de una llave se esquiva** creando otra identidad en el navegador, y el de red, cambiando de red. Por eso el
+  tope sin cuenta es pequeño.
+- **Topes, vetos, denuncias y borrado los cumple S**, que es el atacante del modelo: un S malicioso puede guardar los
+  trozos cifrados, no entregarlos o callar una denuncia. No puede leerlos ni cambiarlos sin que R lo note, con la
+  salvedad de 14.7 sobre la página que sirve.
+- **El cifrado por trozos no está en el modelo formal.** Queda señalado para el auditor externo: el nonce determinista,
+  la unión con el `id` y el orden de las comprobaciones de R.
+
+### 19.11 Vectores
+
+`protocolo/vectores-archivo.json` trae tres casos, de 10, 300 000 y 1 048 577 bytes (1, 2 y 8 trozos): el sobre
+completo, el escalón y, de cada trozo, `nonce`, `aad` y el SHA-256 del cifrado; el primero trae además el cifrado
+entero. Una implementación conforme DEBE reproducirlos byte a byte. El azar es el flujo de §10, con una semilla por
+caso y este orden de extracción: `id` (16), `k_archivo` (32) y el contenido (`tamano` bytes).
+
+Los escribe `nucleo/scripts/vectores-archivo.mjs`. `python3 protocolo/verificar-vectores-archivo.py` los rehace con
+otra implementación (PyNaCl), sin usar código de este repositorio, y compara campo por campo.

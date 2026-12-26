@@ -209,7 +209,7 @@ Como root, desde la copia de root (ver el paso 2):
 
 Detiene y deshabilita el agente y el relevo y borra `/opt/santo`, `/usr/local/bin/santo` y las dos
 unidades. Luego pregunta **aparte** si borra `/var/lib/santo` (la bóveda: se pierden las credenciales),
-si borra `/var/lib/santo-relevo` (buzones y llaves VAPID: los teléfonos emparejados dejan de servir) y
+si borra `/var/lib/santo-relevo` (buzones, enlaces con sus archivos adjuntos, y llaves VAPID: los teléfonos emparejados dejan de servir) y
 si borra el usuario `santo` y el grupo `santo-uso` (el usuario solo se borra si es el que creó `instalar.sh`:
 de sistema, sin shell y con hogar `/var/lib/santo`). El usuario `santo-relevo` se pregunta aparte. Si agregaste `/run/santo` a CageFS, quítalo a mano, y
 quita, con root, los `include` de Apache de `app.santoysena.app` (`relevo/instalar/LEEME-apache.md`).
@@ -448,6 +448,71 @@ santo politica bd-prod --horario "todos 07:00-22:00" --tope 30   # se pueden com
   credencial mientras dure (lo verías en el teléfono y en `santo registro`). El detalle está en la sección 18 de
   `protocolo/ESPECIFICACION.md`.
 
+### Archivos adjuntos en los enlaces
+
+Un enlace de persona a persona puede llevar un archivo. El teléfono lo cifra antes de subirlo; el relevo guarda los
+trozos cifrados en `/var/lib/santo-relevo/archivos` (la carpeta la crea él mismo) y los borra con el enlace. No hay
+nada que activar: el relevo instalado ya usa esa carpeta. El detalle está en la sección 19 de
+`protocolo/ESPECIFICACION.md`.
+
+**Topes.** Los que trae el relevo son pequeños a propósito. Para cambiarlos, como root, crea un JSON que el usuario
+`santo-relevo` pueda leer, por ejemplo `/etc/santo-relevo/topes-archivos.json` (carpeta `755`, archivo `644`), solo con
+las claves que cambian (enteros de 0 en adelante; los tamaños, en bytes). Este ejemplo trae todas, con su valor por
+omisión:
+
+```json
+{
+  "archivo": 1048576,
+  "vivosPorEmisor": 8388608,
+  "vivosPorIp": 8388608,
+  "porIpHora": 10,
+  "total": 5368709120,
+  "totalSinCuenta": 1073741824,
+  "incompletaMs": 3600000
+}
+```
+
+`total` es el espacio para los archivos de todos. `archivo` (lo que puede medir uno solo, con su relleno), los
+`vivosPor…`, `porIpHora` y `totalSinCuenta` son solo para los que no van a cargo de la cuenta de una extensión. `incompletaMs` es cuánto espera a una subida que no termina.
+
+Después dile al relevo dónde está, con un archivo aparte que `instalar.sh` no pisa
+(`/etc/systemd/system/santo-relevo.service.d/archivos.conf`):
+
+```ini
+[Service]
+Environment=RELEVO_TOPES_ARCHIVOS=/etc/santo-relevo/topes-archivos.json
+```
+
+y corre `systemctl daemon-reload` y `systemctl restart santo-relevo`. Con una clave desconocida o un valor que no vale,
+el relevo **no arranca** y dice cuál en `journalctl -u santo-relevo`: un tope mal escrito no se ignora en silencio.
+
+**Denuncias y vetos.** Quien recibió un archivo puede denunciar el enlace. No hay aviso: hay que mirar la lista. La
+orden se corre con el usuario del servicio (con otro se niega):
+
+```bash
+cd /
+sudo -u santo-relevo /usr/bin/node /opt/santo/relevo/bin/archivos.mjs denuncias
+```
+
+| Orden | Qué hace |
+|---|---|
+| `denuncias` | lista las denuncias, la más nueva primero |
+| `vetar emisor <n>` | quien envió lo de la denuncia `<n>` no puede adjuntar más archivos: su llave, sin vencimiento, y su red por 30 días |
+| `vetar equipo <cuenta>` | lo mismo para una cuenta de una extensión, tal como sale en la lista |
+| `quitar-veto llave\|red\|equipo <valor>` | quita un veto |
+| `borrar <id>` | destruye ese enlace y su archivo, si todavía existe; tarda hasta un minuto |
+| `vetos` | lista los vetos y los borrados pedidos |
+
+Un veto no toca los enlaces de solo texto ni lo que ya estaba subido, y no hace falta reiniciar el relevo. El motivo de
+una denuncia lo escribe quien denuncia: léelo como texto de un desconocido.
+
+**Si aparece `enlaces.json.malo-…`** en `/var/lib/santo-relevo`, el relevo encontró dañado su archivo de enlaces, lo
+apartó y empezó vacío. Mientras ese archivo siga ahí no borra los trozos que quedaron sueltos, para que restaurarlo los
+recupere. Ocupan disco sin contar en el tope: restáuralo, o retíralo de esa carpeta, y reinicia el relevo.
+
+**Al actualizar**, si usas el servidor de equipos (una extensión aparte del relevo), repite su instalación después de
+cada reinstalación de este programa: se compila contra el núcleo instalado en `/opt/santo/nucleo`.
+
 ## Riesgos que quedan
 
 Lo que santo **no** cubre en este nivel, dicho sin rodeos:
@@ -554,4 +619,6 @@ Con las credenciales de programa (fase 4):
   caja de programas o su llave están dañadas o falta `programas.syp` (ver
   [Claves para tus programas](#claves-para-tus-programas-fase-4)).
 - El relevo: `systemctl status santo-relevo` y `journalctl -u santo-relevo -n 50 --no-pager` (como root);
-  `curl -fsS http://127.0.0.1:3050/api/salud` debe dar `{"ok":true}`.
+  `curl -fsS http://127.0.0.1:3050/api/salud` debe dar `"ok":true` (y `"archivos":true`, que dice que acepta archivos adjuntos).
+- El relevo no arranca y su diario dice «topes de archivos»: el JSON de `RELEVO_TOPES_ARCHIVOS` tiene una clave o
+  un valor que no vale, o no se puede leer (ver [Archivos adjuntos en los enlaces](#archivos-adjuntos-en-los-enlaces)).

@@ -119,6 +119,7 @@ y a tu propia terminal solo les llega el resultado.
 | Importar lo que ya existe (`~/.my.cnf`, `~/.ssh/config`, una llave privada) | `santo agregar --desde` | 1b |
 | Que la IA cree un usuario MySQL sin conocer su clave | `santo generar mysql` | 1b |
 | Revocar un permiso o bloquear la bóveda desde el teléfono | App en `app.santoysena.app/app/` | 1b |
+| Pasarle a otra persona una clave, o un archivo cifrado, con un enlace que solo se abre si lo apruebas | «Enviar una clave» en la app | 2 (archivos: sin instalar) |
 | Que un programa tuyo (PHP, Node) pida su clave por alias en vez de tenerla en un `.env` | `santo agregar programa` · `Secreto::get('alias')` | 4 (sin instalar) |
 
 ---
@@ -329,7 +330,7 @@ flowchart LR
 | **1a · Programa local** | Agente, bóveda, CLI `santo` y servidor MCP (nivel *Blindado*) | ✅ Instalada |
 | **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Falta probarla en los teléfonos reales |
 | **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas, revisadas y probadas de punta a punta. Faltan dos arreglos, instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
-| **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Primera entrega (texto) construida y probada de punta a punta: servidor, app de quien envía y página de quien recibe. Sin instalar. Faltan los archivos adjuntos y lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
+| **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Texto: construido y probado de punta a punta (servidor, app de quien envía y página de quien recibe). Archivos adjuntos: construidos, sin instalar. Falta lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
 | **3 · Equipos y respaldos** | Varias personas en un equipo y aprobadores de respaldo para los enlaces | 🟡 Construida y probada de punta a punta: protocolo (especificación, vectores y modelo formal), la app y un servidor de equipos de código cerrado. Sin instalar. El cobro, los precios y el alojamiento no están decididos. Ver [Equipos y aprobadores de respaldo (fase 3)](#equipos-y-aprobadores-de-respaldo-fase-3) |
 | **4 · Librería** | Usar Santo y Seña desde el código de una aplicación: `Secreto::get('alias')` | 🟡 Construida y probada (agente, línea de comandos, librerías PHP y Node, instalador). Sin instalar. No depende de la fase 3. Ver [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4) |
 | **Políticas para la IA** | Por credencial: horario permitido, tope de usos por hora y pedir siempre al teléfono (`santo politica`) | 🟡 Construida y probada de punta a punta con el teléfono simulado. Todavía sin instalar ni publicar. Ver la sección 18 de la [especificación](protocolo/ESPECIFICACION.md) |
@@ -412,8 +413,14 @@ transporte (§14). El secreto se cifra en el aparato de quien envía; el servido
 abrirlo hacen falta dos mitades de la llave: una va en el enlace y la otra la entrega el aparato de quien envía,
 cifrada para el navegador que aprobó.
 
-**Estado.** Construido y probado de punta a punta (texto de hasta 64 KiB). **No está instalado.** Los archivos
-adjuntos y el resto de la segunda entrega no están hechos.
+**Estado.** Construido y probado de punta a punta con texto de hasta 64 KiB. Los archivos adjuntos están construidos, sin
+instalar; el resto de la segunda entrega no está hecho.
+
+**Archivos adjuntos.** El mismo enlace puede llevar un archivo, con una nota opcional. Se cifra por trozos en el
+aparato de quien envía y el servidor no ve el contenido, el nombre ni el tipo; sí ve que hay un archivo y su tamaño
+aproximado. Solo lo puede bajar quien fue aprobado: su página lo comprueba entero antes de ofrecer guardarlo y nunca lo
+abre. El servidor no puede revisarlo en busca de virus. El tope de tamaño lo fija cada servidor (1 MiB por omisión).
+El detalle está en la §19 de la especificación.
 
 **Cómo se usa.**
 
@@ -503,9 +510,9 @@ servidor de equipos está cargado).
 
 **Planes.** El servidor de equipos dice qué plan tiene el equipo y sus topes (miembros, respaldos por enlace, días
 de auditoría), y la app los muestra tal cual: en este repositorio no hay ningún número de ningún plan. Un tope nunca
-quita lo que ya existe, solo frena añadir más. Mandar enlaces nunca tiene tope de plan. Un plan mayor se activa
-pegando un *pase* (un documento firmado) en «Mi equipo». **Cómo se cobra, cuánto cuesta y dónde se aloja no está
-decidido.**
+quita lo que ya existe, solo frena añadir más. El plan no limita mandar enlaces ni archivos pequeños; da
+capacidad para archivos grandes. Un plan mayor se activa pegando un *pase* (un documento firmado) en «Mi equipo».
+**Cómo se cobra, cuánto cuesta y dónde se aloja no está decidido.**
 
 **Qué no cubre.**
 
