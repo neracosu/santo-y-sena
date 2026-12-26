@@ -283,6 +283,8 @@ minutos con el servidor cargado. Los contenidos son bytes al azar: no hay archiv
 7. (Al final.) Ninguna página tuvo errores de consola, de página ni violaciones de la CSP. Solo se admiten, en su
    caso, los que la prueba provoca: el `PUT` abortado del 3 y los 500 del d.
 
+Los casos 6 y 7 resumen la corrida del archivo entero: solos, con `-t`, fallan porque no hay nada que mirar.
+
 Y además:
 
 - a. «Cancelar» a media subida: vuelve el formulario con el archivo y las notas, el relevo queda como antes, y desde

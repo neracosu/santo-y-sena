@@ -88,7 +88,7 @@ describe('E: el tamano en palabras', () => {
   it('bytes, KiB enteros y MiB con una decimal y coma, sin «,0»', () => {
     const casos: Array<[number, string]> = [
       [0, '0 bytes'], [1023, '1023 bytes'], [1024, '1 KiB'], [812 * 1024 + 100, '812 KiB'], [MIB - 1, '1024 KiB'],
-      [MIB, '1 MiB'], [Math.round(3.4 * MIB), '3,4 MiB'], [100 * MIB, '100 MiB'],
+      [MIB, '1 MiB'], [Math.round(3.4 * MIB), '3,4 MiB'], [64 * MIB, '64 MiB'],
     ];
     for (const [n, t] of casos) expect(E.textoTamano(n)).toBe(t);
   });
@@ -103,7 +103,7 @@ describe('E: crear con archivo', () => {
     const p = crear();
     expect(botonCon(p, 'Adjuntar un archivo')).toBeDefined();
     expect(p.textContent).toContain('Hasta 1 MiB por archivo.');
-    expect(crear({ tope: { tope: 100 * MIB, conPlan: true } }).textContent).toContain('Hasta 100 MiB por archivo (plan de tu equipo).');
+    expect(crear({ tope: { tope: 12 * MIB, conPlan: true } }).textContent).toContain('Hasta 12 MiB por archivo (plan de tu equipo).');
   }));
 
   it('sin tope, mientras se pregunta o si la pregunta falla no hay boton y el texto se envia igual', conDom(async () => {

@@ -43,6 +43,8 @@ const errores: string[] = [];
 let paginasVigiladas = 0;
 /** Todo lo que los navegadores de quienes reciben mandaron por la red: URL, cuerpo y cabeceras. */
 const pedidosR: string[] = [];
+/** De esos, los POST que llevaban cuerpo: que de verdad se ven los cuerpos, y no solo las URL. */
+const cuerposR: Array<{ url: string; cuerpo: string }> = [];
 /** Lo que no puede salir de ahi: los fragmentos de los enlaces y los nombres de los archivos. */
 const enlacesAbiertos: string[] = [];
 const nombresEnviados: string[] = [];
@@ -207,7 +209,11 @@ async function abrirYAprobar(s: Puesto, pagE: Page, enlace: string, etiqueta: st
   const paginasNuevas: Page[] = [];
   p.on('download', (d) => descargas.push(d));
   ctx.on('page', (x) => paginasNuevas.push(x));
-  ctx.on('request', (r) => pedidosR.push(`${r.method()} ${r.url()} ${r.postData() ?? ''} ${JSON.stringify(r.headers())}`));
+  ctx.on('request', (r) => {
+    const cuerpo = r.postData() ?? '';
+    pedidosR.push(`${r.method()} ${r.url()} ${cuerpo} ${JSON.stringify(r.headers())}`);
+    if (r.method() === 'POST' && cuerpo !== '') cuerposR.push({ url: r.url(), cuerpo });
+  });
   await p.goto(enlace);
   const c = p.locator('p.codigo');
   await c.waitFor({ timeout: ESPERA });
@@ -368,7 +374,7 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     await botonCrear(e).click();
     await freno.detenida();
     expect(todoEnS(s).enlaces).toHaveLength(antes.enlaces.length + 1);
-    // abrir un enlace de la app en la misma ventana es la unica salida de esa pantalla, aparte de «Cancelar»
+    // abrir un enlace de la app en la misma ventana es la unica salida de esa pantalla dentro de la app, aparte de «Cancelar»
     await e.evaluate(() => {
       location.hash = '#otra-cosa';
     });
@@ -517,7 +523,10 @@ describe('en todos los recorridos de arriba', () => {
     expect(enlacesAbiertos.length).toBeGreaterThanOrEqual(6);
     for (const enlace of enlacesAbiertos) {
       const { pathname, hash } = new URL(enlace);
-      expect(todo).toMatch(new RegExp(`GET ${ORIGEN}/api/enlaces/${pathname.split('/').pop()}/solicitud/[A-Za-z0-9_-]{22}/archivo/0 `));
+      const id = pathname.split('/').pop()!;
+      // y se miraron sus cuerpos: el de su solicitud nombra el enlace
+      expect(cuerposR.filter((x) => x.url === `${ORIGEN}/api/enlaces/${id}/solicitud` && x.cuerpo.includes(id))).not.toHaveLength(0);
+      expect(todo).toMatch(new RegExp(`GET ${ORIGEN}/api/enlaces/${id}/solicitud/[A-Za-z0-9_-]{22}/archivo/0 `));
       const [kEnlace, huella] = hash.slice(1).split('.') as [string, string];
       for (const prohibido of [hash.slice(1), kEnlace, huella]) expect(todo).not.toContain(prohibido);
     }
