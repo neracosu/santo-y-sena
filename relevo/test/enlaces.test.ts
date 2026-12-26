@@ -1463,7 +1463,7 @@ describe('archivos', () => {
     const a = conArchivo(s);
     const testigo = await pedir(s, a.id);
     const b = conArchivo(s, 3_600_000);
-    // sin la carpeta del JSON no se puede guardar nada
+    // con una carpeta donde va el archivo JSON no se puede guardar nada
     renameSync(s.ruta, `${s.ruta}.bak`);
     mkdirSync(s.ruta);
     expect(() => s.al.acusar(a.id, testigo)).toThrow();
@@ -1539,6 +1539,97 @@ describe('archivos', () => {
     // quedo guardado: el siguiente arranque ya no avisa
     abrirAlmacen({ dir: s.dir });
     expect(errores).toHaveBeenCalledTimes(1);
+  });
+
+  it('la purga reintenta los borrados pendientes, aunque no haya nada mas que purgar', () => {
+    class Terco extends Trozos {
+      falla = false;
+      override borrar(id: string): void {
+        if (this.falla) throw new Error('EIO');
+        super.borrar(id);
+      }
+    }
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let t!: Terco;
+    const s = abrirAlmacen({ trozos: (c) => (t = new Terco(c)) });
+    // el borrado fallo despues de guardar
+    const a = conArchivo(s);
+    t.falla = true;
+    s.al.cancelar(a.id);
+    s.al.purgar();
+    expect(s.trozos.presentes(a.id)).toEqual([0]);
+    expect(errores).toHaveBeenCalled();
+    t.falla = false;
+    s.al.purgar();
+    expect(existsSync(join(s.carpeta, a.id))).toBe(false);
+    // el guardado de la purga fallo
+    const b = conArchivo(s, 3_600_000);
+    s.reloj.t += 3_600_000;
+    const guardar = vi.spyOn(s.al, 'guardar').mockImplementationOnce(() => { throw new Error('disco'); });
+    expect(() => s.al.purgar()).toThrow('disco');
+    expect(s.trozos.presentes(b.id)).toEqual([0]);
+    s.al.purgar();
+    expect(existsSync(join(s.carpeta, b.id))).toBe(false);
+    // y sin pendientes no se vuelve a escribir
+    guardar.mockClear();
+    s.al.purgar();
+    expect(guardar).not.toHaveBeenCalled();
+  });
+
+  it('un borrado pendiente no se lleva los trozos de un archivo nuevo con el mismo id', () => {
+    class Terco extends Trozos {
+      falla = false;
+      override borrar(id: string): void {
+        if (this.falla) throw new Error('EIO');
+        super.borrar(id);
+      }
+    }
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let t!: Terco;
+    const s = abrirAlmacen({ trozos: (c) => (t = new Terco(c)) });
+    const { r, id } = conArchivo(s);
+    t.falla = true;
+    s.al.cancelar(id);
+    s.al.registrar(r);
+    expect(() => declarar(s, id)).toThrow('EIO');
+    t.falla = false;
+    declarar(s, id);
+    s.al.guardarTrozo(id, 0, trozo(1040, 9));
+    s.al.purgar();
+    invitar(s);
+    expect(s.trozos.leer(id, 0)).toEqual(trozo(1040, 9));
+  });
+
+  it('al arrancar: una subida con todos sus trozos en disco queda completa', () => {
+    const s = abrirAlmacen();
+    const { e, id } = invitar(s);
+    declarar(s, id, DOS);
+    s.al.guardarTrozo(id, 0, trozo(T));
+    s.trozos.escribir(id, 1, trozo(T)); // el corte llego entre el ultimo trozo y el JSON
+    const v = s.al.version(e.ik);
+    const s2 = abrirAlmacen({ dir: s.dir });
+    expect(s2.al.archivoDe(id)).toEqual({ ...DOS, completo: true, tiene: [0, 1] });
+    expect(s2.al.registro(id).id).toBe(id);
+    expect(s2.al.version(e.ik)).toBe(v + 1);
+    expect(readFileSync(s.ruta, 'utf8')).toContain('"completo":true');
+  });
+
+  it('al arrancar: un trozo cortado es como si faltara', () => {
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = abrirAlmacen();
+    const completa = conArchivo(s);
+    s.trozos.escribir(completa.id, 0, trozo(1039));
+    const subiendo = invitar(s);
+    declarar(s, subiendo.id, DOS);
+    s.al.guardarTrozo(subiendo.id, 0, trozo(T));
+    s.trozos.escribir(subiendo.id, 1, trozo(T - 1));
+    const s2 = abrirAlmacen({ dir: s.dir });
+    expect(s2.al.item(completa.id)!.estado).toBe('destruida');
+    expect(codigo(() => s2.al.registro(completa.id))).toBe('vencida');
+    expect(existsSync(join(s.carpeta, completa.id))).toBe(false);
+    expect(errores).toHaveBeenCalledTimes(1);
+    expect(s2.al.archivoDe(subiendo.id)).toEqual({ ...DOS, completo: false, tiene: [0] });
+    expect(s2.al.guardarTrozo(subiendo.id, 1, trozo(T))).toEqual({ faltan: 0 });
   });
 
   it('al arrancar: no poder leer los trozos no impide arrancar ni destruye el enlace', () => {

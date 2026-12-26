@@ -46,6 +46,19 @@ describe('trozos en disco', () => {
     expect(t.presentes(A)).toEqual([0]);
   });
 
+  it('tamano y quitar, de un solo trozo', () => {
+    const { t } = nuevo();
+    t.escribir(A, 0, Buffer.from('cinco'));
+    t.escribir(A, 1, Buffer.from('x'));
+    expect(t.tamano(A, 0)).toBe(5);
+    expect(t.tamano(A, 2)).toBeNull();
+    t.quitar(A, 0);
+    t.quitar(A, 0);
+    expect(t.presentes(A)).toEqual([1]);
+    expect(() => t.tamano(A, -1)).toThrow();
+    expect(() => t.quitar('../x', 0)).toThrow();
+  });
+
   it('borrar quita la carpeta y repetirlo no lanza', () => {
     const { dir, t } = nuevo();
     t.escribir(A, 0, Buffer.from('x'));

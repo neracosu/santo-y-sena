@@ -2,7 +2,7 @@
 // atomica, modo 600), cargado en memoria al arrancar. S es el atacante del modelo: estas reglas son defensa
 // adicional, no la seguridad. Aqui nunca entran k_enlace, k_aprob ni el codigo.
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import {
   largoTrozoCifrado, MAX_INTENTOS, planDesdeCifrado, verificarRevelacion, VIGENCIA_MAXIMA_MS, VIGENCIA_SOLICITUD_MS,
@@ -290,7 +290,7 @@ export class Enlaces {
 
   private readonly trozos: Trozos | undefined;
   private readonly topesArchivos: TopesArchivos;
-  /** Invitaciones que ya no estan en memoria pero cuyo cambio no llego al disco: sus trozos esperan al que si llegue. */
+  /** Invitaciones que perdieron sus trozos y aun los tienen en disco: se borran tras el proximo guardado que entre. */
   private readonly sobrantes = new Set<string>();
 
   /**
@@ -361,37 +361,53 @@ export class Enlaces {
     return readdirSync(dirname(this.ruta)).some((x) => x.startsWith(`${basename(this.ruta)}.malo-`));
   }
 
-  // Al arrancar: un archivo completo al que le falta un trozo ya no se puede entregar (se destruye su enlace), y los
-  // trozos que no son de ninguna invitacion son de un corte entre guardar el JSON y borrarlos. Con un archivo de
-  // enlaces apartado pueden ser de los suyos: no se barre hasta que se retire, para que restaurarlo los recupere.
+  // Cuantos trozos de ese archivo estan enteros en disco. Uno de otro largo (cortado) es como si faltara: si la subida
+  // sigue abierta se borra, para que E lo vuelva a mandar.
+  private trozosEnteros(trozos: Trozos, id: string, a: Archivo): number {
+    const plan = planDesdeCifrado(a.trozos, a.bytes)!;
+    let enteros = 0;
+    for (const n of trozos.presentes(id)) {
+      if (n < a.trozos && trozos.tamano(id, n) === largoTrozoCifrado(plan, n)) enteros++;
+      else if (!a.completo) trozos.quitar(id, n);
+    }
+    return enteros;
+  }
+
+  // Al arrancar: un archivo completo al que le falta un trozo ya no se puede entregar (se destruye su enlace); uno
+  // incompleto que los tiene todos es de un corte entre el ultimo trozo y el JSON (se completa); y los trozos que no
+  // son de ninguna invitacion son de un corte entre guardar el JSON y borrarlos. Con un archivo de enlaces apartado
+  // pueden ser de los suyos: no se barre hasta que se retire, para que restaurarlo los recupere.
   private cuadrarTrozos(trozos: Trozos): void {
     let rotos = 0;
+    let cambios = 0;
     const vivos = new Set<string>();
-    const entero = (id: string, total: number): boolean => {
-      try {
-        return trozos.presentes(id).length === total;
-      } catch {
-        return true; // no poder leer la carpeta no es que falten: ni se destruye el enlace ni se deja de arrancar
-      }
-    };
     for (const [id, i] of this.mapa) {
       if (!i.archivo || i.c === null) continue;
-      if (!i.archivo.completo || entero(id, i.archivo.trozos)) {
-        vivos.add(id);
-        continue;
+      vivos.add(id);
+      let entero: boolean;
+      try {
+        entero = this.trozosEnteros(trozos, id, i.archivo) === i.archivo.trozos;
+      } catch {
+        continue; // no poder leer la carpeta no es que falten: ni se destruye el enlace ni se deja de arrancar
       }
+      if (entero === i.archivo.completo) continue;
       const copia = clonar(i);
-      cerrar(copia, 'cerrada');
-      destruir(copia);
-      delete copia.ip;
+      if (entero) {
+        copia.archivo!.completo = true;
+      } else {
+        cerrar(copia, 'cerrada');
+        destruir(copia);
+        delete copia.ip;
+        this.bytes -= i.c.length;
+        this.sobrantes.add(id);
+        rotos++;
+      }
       this.mapa.set(id, copia);
-      this.bytes -= i.c.length;
       this.emisores.get(i.ikE)!.v += 1;
-      this.sobrantes.add(id);
-      rotos++;
+      cambios++;
     }
-    if (rotos > 0) {
-      console.error(`relevo: ${rotos} enlace(s) con un archivo al que le faltan trozos en disco se destruyeron`);
+    if (rotos > 0) console.error(`relevo: ${rotos} enlace(s) con un archivo al que le faltan trozos en disco se destruyeron`);
+    if (cambios > 0) {
       try {
         this.guardar();
       } catch {
@@ -860,6 +876,7 @@ export class Enlaces {
       if (pasado) throw new ErrorEnlaces(pasado);
     }
     trozos.borrar(id); // si un borrado anterior fallo, lo que quedo no cuenta como subido
+    this.sobrantes.delete(id); // ni ese borrado pendiente se lleva los trozos nuevos
     this.cambiar(id, (c) => {
       c.archivo = {
         trozos: d.trozos, bytes: d.bytes, completo: false, declarado: this.reloj(), cuenta: o.plan?.cuenta ?? null, red,
@@ -961,7 +978,8 @@ export class Enlaces {
       const e = this.emisores.get(ikE);
       if (e) e.v += 1;
     }
-    if (cambios.length === 0 && olvidados === 0) return;
+    // con borrados de trozos pendientes tambien se guarda: es lo que los reintenta
+    if (cambios.length === 0 && olvidados === 0 && this.sobrantes.size === 0) return;
     // si guardar falla, lo vencido ya no se sirve (queda fuera de la memoria) y el disco se pone al dia con el proximo cambio
     try {
       this.guardar();
@@ -978,27 +996,38 @@ export class Enlaces {
     this.escribirJson();
     if (sinTrozos !== undefined) this.sobrantes.add(sinTrozos);
     for (const id of this.sobrantes) {
-      this.sobrantes.delete(id);
       try {
         this.trozos?.borrar(id);
-      } catch (e) {
-        console.error(`relevo: no se pudieron borrar los trozos de un archivo (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
+        this.sobrantes.delete(id);
+      } catch {
+        // queda pendiente para el proximo guardado o la proxima purga
       }
     }
+    if (this.sobrantes.size > 0) console.error(`relevo: no se pudieron borrar los trozos de ${this.sobrantes.size} archivo(s); se reintenta`);
   }
 
   private escribirJson(): void {
     const tmp = join(dirname(this.ruta), `.${basename(this.ruta)}.tmp`);
     const datos = JSON.stringify({ version: 1, sal: this.sal, invitaciones: Object.fromEntries(this.mapa), emisores: Object.fromEntries(this.emisores) });
-    const fd = openSync(tmp, 'w', 0o600);
     try {
-      writeSync(fd, datos);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+      const fd = openSync(tmp, 'w', 0o600);
+      try {
+        // no writeSync: con el disco casi lleno escribe una parte y no lanza
+        writeFileSync(fd, datos);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, this.ruta);
+    } catch (e) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // el proximo guardado lo reescribe
+      }
+      throw e;
     }
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.ruta);
     // el cambio de nombre tambien debe llegar al disco
     try {
       const dir = openSync(dirname(this.ruta), 'r');

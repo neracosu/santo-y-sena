@@ -1,7 +1,7 @@
 // Los trozos cifrados de los archivos adjuntos, uno por archivo en disco: <dir>/<id>/<n>. Quien decide que se
 // guarda y hasta cuando es el almacen de enlaces (enlaces.ts); aqui solo se escribe, se lee y se borra.
 import {
-  chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
+  chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 
@@ -99,6 +99,16 @@ export class Trozos {
       throw e;
     }
     return nombres.filter((x) => RE_TROZO.test(x)).map(Number).sort((a, b) => a - b);
+  }
+
+  /** Lo que mide en disco, sin leerlo; null si no esta. */
+  tamano(id: string, n: number): number | null {
+    return statSync(join(this.carpeta(id), Trozos.nombre(n)), { throwIfNoEntry: false })?.size ?? null;
+  }
+
+  /** Borra un solo trozo; si no esta, no hace nada. */
+  quitar(id: string, n: number): void {
+    rmSync(join(this.carpeta(id), Trozos.nombre(n)), { force: true });
   }
 
   /** Borra todos los trozos de ese id; si no hay, no hace nada. */
