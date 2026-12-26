@@ -5,14 +5,18 @@
 // algo que atender.
 import { b64u, deB64u, firmaNueva, firmar, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import {
-  aprobar as aprobarNucleo, codificarAprobacion, codificarRechazo, codificarRegistro, codificarReto, crearInvitacion, ErrorAprobacion, ErrorCodigo,
-  ErrorProtocolo, ErrorSecreto, ErrorServidor, formatearEnlace, leerRegistroServido, liberarSolicitud, MAX_INTENTOS, olvidarAprobacion,
+  aprobar as aprobarNucleo, codificarAprobacion, codificarRechazo, codificarRegistro, codificarReto, codificarSobre, crearInvitacion, crearInvitacionBytes,
+  ErrorAprobacion, ErrorArchivo, ErrorCodigo, ErrorProtocolo, ErrorSecreto, ErrorServidor, formatearEnlace, leerRegistroServido, liberarSolicitud,
+  MAX_INTENTOS, MAX_NOMBRE, MAX_NOTA_SOBRE, MAX_TIPO, olvidarAprobacion, planDeTrozos, prepararArchivo,
   rechazar as rechazarNucleo, recibirSolicitud, verificarRevelacion,
   type CableAprobacion, type GuardadoEmisor, type IdentidadEmisor, type MotivoRechazo, type RegistroInvitacion,
 } from '@santo-y-sena/nucleo/enlaces';
 import type { Almacen } from './almacen.js';
 import { bytesFirmaRelevo, cabeceraFirma, neutralizar } from './logica.js';
 import { ErrorRelevo } from './relevo.js';
+import { FalloSubida, subirArchivo, TEXTO_FALLO_SUBIDA, TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
+
+export type { Avance } from './subida.js';
 
 /** Un fallo que se le explica a la persona tal cual (siempre texto propio, en espanol). */
 export class ErrorEnvio extends Error {
@@ -28,9 +32,13 @@ export const VIGENCIA_POR_OMISION: Vigencia = '72h';
 const MAX_NOTA = 80;
 const MAX_NAVEGADOR = 60;
 
-export type EstadoVisto = 'abierta' | 'pendiente' | 'filtrada' | 'respaldo' | 'aprobada' | 'usada' | 'destruida' | 'vencida' | 'cancelando' | 'ausente';
+/** Lo que la persona eligio para adjuntar, ya leido. */
+export interface ArchivoElegido { nombre: string; tipo: string; datos: Uint8Array }
+
+export type EstadoVisto = 'subiendo' | 'abierta' | 'pendiente' | 'filtrada' | 'respaldo' | 'aprobada' | 'usada' | 'destruida' | 'vencida' | 'cancelando' | 'ausente';
 
 export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
+  subiendo: 'Subida incompleta',
   abierta: 'Nadie lo ha abierto',
   pendiente: 'Alguien lo abrió: falta tu aprobación',
   filtrada: 'Alguien lo abrió: revisa el aviso antes de aprobar',
@@ -45,6 +53,9 @@ export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
 /** Cuando quien aprobo fue un respaldo (lo dice S; R lo comprueba por su cuenta con la delegacion firmada). */
 export const TEXTO_APROBADA_RESPALDO = 'Lo aprobó un respaldo: falta que termine de abrirse';
 export const TEXTO_USADA_RESPALDO = 'Abierto con la aprobación de un respaldo y borrado del servidor';
+
+/** Un enlace con archivo sigue aprobado hasta que quien recibe confirma que lo guardo. */
+export const TEXTO_APROBADA_ARCHIVO = 'Aprobado: la descarga no terminó';
 
 /** Lo que E hace con un enlace que tiene respaldos, para la auditoria del equipo. */
 export type AccionEmisor = 'aprobar' | 'rechazar' | 'cancelar';
@@ -64,6 +75,8 @@ export interface EnlaceVisto {
   respaldos: number;
   /** lo aprobo un respaldo (lo dice S, o se deduce de que se abrio sin que E aprobara) */
   porRespaldo: boolean;
+  /** el archivo adjunto, si lleva: el nombre y los bytes reales (S solo conoce el escalon) */
+  archivo?: { nombre: string; tamano: number };
   solicitud?: {
     /** lo dice S a partir de lo que dijo el navegador de quien pide: no es un hecho */
     navegador: string;
@@ -97,12 +110,20 @@ interface Guardada {
   /** Los IK_B (base64url) de los respaldos en los que E delego este enlace. */
   respaldos?: string[];
   porRespaldo?: boolean;
+  /**
+   * El archivo adjunto. `completo` es false hasta que S tiene todos los trozos: antes el enlace no se le mostro a
+   * nadie y, si la app se cerro a medias, solo queda cancelarlo.
+   */
+  archivo?: { nombre: string; tamano: number; completo: boolean };
 }
+
+const subidaIncompleta = (g: Guardada): boolean => g.archivo?.completo === false;
 
 /** Lo que S dice de una invitacion, ya con la forma comprobada. */
 interface ItemS {
   estado: string;
   solicitud: { compromiso: Bytes; compromisoTexto: string; navegador: string; pkR: Bytes | null; pkRTexto: string | null; nR: Bytes | null; respaldo: string | null } | null;
+  conArchivo?: boolean;
 }
 
 /**
@@ -138,7 +159,14 @@ export interface OpcionesEmisor {
   origen: string;
   reloj?: () => number;
   fetch?: typeof fetch;
+  /** La primera pausa al retomar una subida que fallo; cada ronda la duplica, hasta 8 veces. */
+  pausaSubidaMs?: number;
 }
+
+const PAUSA_SUBIDA_MS = 1000;
+const MIB = 1_048_576;
+/** Hasta aqui, lo que sigue al ultimo punto se toma por la extension del archivo. */
+const MAX_EXTENSION = 16;
 
 const CLAVE_IDENTIDAD = 'enlaces:identidad';
 const CLAVE_LISTA = 'enlaces:lista';
@@ -181,6 +209,33 @@ function fundir(g: Guardada, a: Guardada): void {
   const respaldos = [...new Set([...(g.respaldos ?? []), ...(a.respaldos ?? [])])];
   if (respaldos.length > 0) g.respaldos = respaldos;
   if (a.porRespaldo) g.porRespaldo = true;
+  // una subida terminada no vuelve a estar a medias
+  if (g.archivo && a.archivo?.completo) g.archivo.completo = true;
+}
+
+const largoUtf8 = (t: string): number => enc.encode(t).length;
+
+/** El nombre recortado a lo que cabe en el sobre, por caracteres enteros y sin perder la extension. */
+function nombreQueCabe(nombre: string): string {
+  if (nombre === '') return 'archivo';
+  if (largoUtf8(nombre) <= MAX_NOMBRE) return nombre;
+  const letras = Array.from(nombre);
+  const punto = letras.lastIndexOf('.');
+  const extension = punto > 0 && letras.length - punto - 1 <= MAX_EXTENSION ? letras.splice(punto).join('') : '';
+  let quedan = MAX_NOMBRE - largoUtf8(extension);
+  let base = '';
+  for (const l of letras) {
+    quedan -= largoUtf8(l);
+    if (quedan < 0) break;
+    base += l;
+  }
+  return base + extension;
+}
+
+function vigenciaMs(v: Vigencia | undefined): number {
+  const ms = VIGENCIAS[v ?? VIGENCIA_POR_OMISION];
+  if (ms === undefined) throw new ErrorEnvio('Elige cuánto dura el enlace.');
+  return ms;
 }
 
 function bytes32(x: unknown): Bytes | null {
@@ -201,7 +256,7 @@ function leerEstado(j: unknown): { v: number; items: Map<string, ItemS> } | null
   const items = new Map<string, ItemS>();
   for (const x of o.invitaciones as unknown[]) {
     if (typeof x !== 'object' || x === null) continue;
-    const i = x as { id?: unknown; estado?: unknown; solicitud?: unknown };
+    const i = x as { id?: unknown; estado?: unknown; solicitud?: unknown; archivo?: unknown };
     if (typeof i.id !== 'string' || typeof i.estado !== 'string') continue;
     let solicitud: ItemS['solicitud'] = null;
     if (i.solicitud !== undefined) {
@@ -222,7 +277,7 @@ function leerEstado(j: unknown): { v: number; items: Map<string, ItemS> } | null
         respaldo: typeof s.respaldo === 'string' && bytes32(s.respaldo) !== null ? s.respaldo : null,
       };
     }
-    items.set(i.id, { estado: i.estado, solicitud });
+    items.set(i.id, { estado: i.estado, solicitud, conArchivo: typeof i.archivo === 'object' && i.archivo !== null });
   }
   return { v: o.v, items };
 }
@@ -357,7 +412,7 @@ export class Emisor {
    */
   async paraCustodia(id: string): Promise<{ emisor: IdentidadEmisor; guardado: GuardadoEmisor; registro: RegistroInvitacion }> {
     const g = (await this.leerCruda()).find((x) => x.guardado.id === id);
-    if (!g || g.cancelar || g.fin !== null) throw new ErrorEnvio('Ese enlace ya no se puede delegar.');
+    if (!g || g.cancelar || g.fin !== null || subidaIncompleta(g)) throw new ErrorEnvio('Ese enlace ya no se puede delegar.');
     const r = await this.pedirCorta('GET', `/api/enlaces/${id}`, undefined, { firmada: false });
     if (r.status === 404) throw new ErrorEnvio('El servidor ya no tiene este enlace.');
     if (r.status !== 200) throw new ErrorRelevo(r.status);
@@ -389,17 +444,20 @@ export class Emisor {
     return this.ultimoTs;
   }
 
-  private async pedir(metodo: string, ruta: string, cuerpo?: object, o: { firmada?: boolean; consulta?: string; senal?: AbortSignal; plazoMs?: number } = {}): Promise<Response> {
-    const datos = cuerpo === undefined ? VACIO : enc.encode(JSON.stringify(cuerpo));
+  /** Un cuerpo en bytes va tal cual; cualquier otro, como JSON. */
+  private async pedir(metodo: string, ruta: string, cuerpo?: object | Bytes, o: { firmada?: boolean; consulta?: string; senal?: AbortSignal; plazoMs?: number } = {}): Promise<Response> {
+    const crudo = cuerpo instanceof Uint8Array;
+    const datos = cuerpo === undefined ? VACIO : crudo ? cuerpo : enc.encode(JSON.stringify(cuerpo));
     const cab: Record<string, string> = {};
-    if (cuerpo !== undefined) cab['content-type'] = 'application/json';
+    if (cuerpo !== undefined) cab['content-type'] = crudo ? 'application/octet-stream' : 'application/json';
     if (o.firmada !== false) {
       const ik = await this.identidad();
       const ts = this.ts();
       cab['x-santo-firma'] = cabeceraFirma(ts, firmar(ik.privada, bytesFirmaRelevo(metodo, ruta, ts, datos)));
     }
     // con plazo, la peticion se corta sola (y sale como un fallo de red cualquiera)
-    const senal = o.senal ?? (o.plazoMs !== undefined && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(o.plazoMs) : undefined);
+    const plazo = o.plazoMs !== undefined && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(o.plazoMs) : undefined;
+    const senal = o.senal && plazo && typeof AbortSignal.any === 'function' ? AbortSignal.any([o.senal, plazo]) : (o.senal ?? plazo);
     try {
       return await this.f(this.base + ruta + (o.consulta ?? ''), {
         method: metodo,
@@ -435,8 +493,7 @@ export class Emisor {
    * no se guarda en ningun sitio. `vence` en segundos Unix.
    */
   async crear(secreto: string, o: { nota?: string; vigencia?: Vigencia }): Promise<{ id: string; enlace: string; vence: number }> {
-    const vigencia = VIGENCIAS[o.vigencia ?? VIGENCIA_POR_OMISION];
-    if (vigencia === undefined) throw new ErrorEnvio('Elige cuánto dura el enlace.');
+    const vigencia = vigenciaMs(o.vigencia);
     const emisor = await this.identidad();
     let inv: ReturnType<typeof crearInvitacion>;
     try {
@@ -445,7 +502,17 @@ export class Emisor {
       if (e instanceof ErrorSecreto) throw new ErrorEnvio(e.message);
       throw e;
     }
-    const r = await this.pedir('POST', '/api/enlaces', codificarRegistro(inv.registro));
+    await this.registrar(inv, o.nota);
+    return this.creado(inv);
+  }
+
+  private creado(inv: ReturnType<typeof crearInvitacion>): { id: string; enlace: string; vence: number } {
+    return { id: inv.registro.id, enlace: formatearEnlace(this.o.origen, inv.registro.id, inv.fragmento), vence: inv.registro.vence };
+  }
+
+  /** Sube el registro firmado y, si S lo acepta, guarda lo de E. */
+  private async registrar(inv: ReturnType<typeof crearInvitacion>, nota: string | undefined, archivo?: Guardada['archivo']): Promise<void> {
+    const r = await this.pedir('POST', '/api/enlaces', codificarRegistro(inv.registro), archivo ? { plazoMs: PLAZO_CON_CANDADO_MS } : {});
     if (r.status !== 201) {
       const codigo = await Emisor.codigoDe(r);
       if (codigo === 'limite') throw new ErrorEnvio('Llegaste al tope de enlaces por ahora. Cancela alguno o espera un rato.');
@@ -453,7 +520,7 @@ export class Emisor {
     }
     const nueva: Guardada = {
       guardado: inv.guardado,
-      nota: (o.nota ?? '').trim().slice(0, MAX_NOTA),
+      nota: (nota ?? '').trim().slice(0, MAX_NOTA),
       creada: inv.registro.creada,
       fin: null,
       retoEntregado: false,
@@ -462,6 +529,7 @@ export class Emisor {
       rechazado: null,
       liberar: false,
       cancelar: false,
+      ...(archivo ? { archivo } : {}),
     };
     await this.enSerie(async () => {
       const lista = await this.leerLista();
@@ -469,7 +537,97 @@ export class Emisor {
       await this.guardarLista(lista);
       this.items.set(inv.registro.id, { estado: 'abierta', solicitud: null });
     });
-    return { id: inv.registro.id, enlace: formatearEnlace(this.o.origen, inv.registro.id, inv.fragmento), vence: inv.registro.vence };
+  }
+
+  // ---------- crear con archivo ----------
+
+  /** Lo que puede medir un archivo de este emisor, con su relleno; null si S no ofrece archivos. */
+  async topeArchivo(): Promise<{ tope: number; conPlan: boolean } | null> {
+    const ik = b64u((await this.identidad()).publica);
+    const r = await this.pedir('GET', `/api/enlaces/emisor/${ik}/archivos`, undefined, { plazoMs: PLAZO_CON_CANDADO_MS });
+    let j: Partial<Record<'tope' | 'con_plan' | 'codigo', unknown>> | undefined;
+    try {
+      const x: unknown = await r.json();
+      if (typeof x === 'object' && x !== null) j = x;
+    } catch {
+      // no contesto S (un proxy) o se corto: no dice nada de los archivos
+    }
+    // una ruta que S no tiene responde 404 sin `codigo`; con `codigo`, lo que no valio fue la firma
+    if (r.status === 404 && j && j.codigo === undefined) return null;
+    if (r.status !== 200 || typeof j?.tope !== 'number' || !Number.isSafeInteger(j.tope) || j.tope < 0) throw new ErrorRelevo(r.status);
+    return { tope: j.tope, conPlan: j.con_plan === true };
+  }
+
+  /**
+   * Como `crear`, con un archivo: `mensaje` es la nota que va cifrada con el, y `nota` la etiqueta que se queda aqui.
+   * Devuelve el enlace solo cuando S tiene todos los trozos. Si la subida no termina (o se aborta con `senal`),
+   * cancela en S y no deja nada; si ni eso se pudo, el enlace queda en la lista como 'subiendo'.
+   */
+  async crearConArchivo(
+    a: ArchivoElegido,
+    o: { nota?: string; mensaje?: string; vigencia?: Vigencia; alAvanzar?: (a: Avance) => void; senal?: AbortSignal },
+  ): Promise<{ id: string; enlace: string; vence: number }> {
+    const vigencia = vigenciaMs(o.vigencia);
+    const mensaje = o.mensaje ?? '';
+    if (a.datos.length === 0) throw new ErrorEnvio('El archivo está vacío.');
+    if (largoUtf8(mensaje) > MAX_NOTA_SOBRE) throw new ErrorEnvio('La nota es demasiado larga.');
+    const seguir = (): void => {
+      if (o.senal?.aborted) throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
+    };
+    seguir();
+    const t = await this.topeArchivo();
+    seguir();
+    if (!t) throw new ErrorEnvio('Este servidor no admite archivos adjuntos.');
+    if (planDeTrozos(a.datos.length).relleno > t.tope) {
+      throw new ErrorEnvio(`El archivo es demasiado grande: el máximo es ${(t.tope / MIB).toLocaleString('es-VE', { maximumFractionDigits: 2 })} MiB.`);
+    }
+
+    const nombre = nombreQueCabe(a.nombre);
+    let listo: Awaited<ReturnType<typeof prepararArchivo>>;
+    try {
+      listo = await prepararArchivo(a.datos, { nombre, tipo: largoUtf8(a.tipo) > MAX_TIPO ? '' : a.tipo, nota: mensaje });
+    } catch (e) {
+      if (e instanceof ErrorArchivo) throw new ErrorEnvio(e.message);
+      throw e;
+    }
+    const { sobre, plan } = listo;
+    const inv = crearInvitacionBytes(codificarSobre(sobre), await this.identidad(), this.reloj(), vigencia);
+    seguir();
+    const id = inv.registro.id;
+    await this.registrar(inv, o.nota, { nombre, tamano: a.datos.length, completo: false });
+    try {
+      await subirArchivo({
+        pedir: (metodo, ruta, cuerpo, op) => this.pedir(metodo, ruta, cuerpo, op),
+        id, datos: a.datos, kArchivo: sobre.kArchivo, plan, pausaMs: this.o.pausaSubidaMs ?? PAUSA_SUBIDA_MS, alAvanzar: o.alAvanzar, senal: o.senal,
+      });
+      await this.enSerie(async () => {
+        const lista = await this.leerLista();
+        const g = lista.find((x) => x.guardado.id === id);
+        // cancelado aqui o desde la lista mientras subia el ultimo trozo: el enlace ya no se entrega
+        if (o.senal?.aborted || !g?.archivo || g.cancelar) throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
+        g.archivo.completo = true;
+        await this.guardarLista(lista);
+      });
+    } catch (e) {
+      await this.descartarSubida(id);
+      if (o.senal?.aborted) throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
+      throw new ErrorEnvio(e instanceof FalloSubida || e instanceof ErrorEnvio ? e.message : TEXTO_FALLO_SUBIDA);
+    }
+    return this.creado(inv);
+  }
+
+  /** Borra en S una subida que no termino y la quita de aqui. Si S no contesta, queda como 'subiendo'. */
+  private async descartarSubida(id: string): Promise<void> {
+    try {
+      await this.enSerie(async () => {
+        await this.borrarEnS(id);
+        const lista = await this.leerLista();
+        await this.guardarLista(lista.filter((g) => g.guardado.id !== id));
+        this.items.delete(id);
+      });
+    } catch {
+      // la persona la puede cancelar despues desde la lista
+    }
   }
 
   // ---------- lo que se muestra ----------
@@ -498,16 +656,22 @@ export class Emisor {
     let estado: EstadoVisto;
     if (g.cancelar) estado = 'cancelando';
     else if (g.fin !== null) estado = g.fin;
+    else if (subidaIncompleta(g)) estado = 'subiendo';
     else if (gd.aprobadaPara !== null) estado = 'aprobada';
     else if (g.porRespaldo && item?.estado === 'aprobada') estado = 'aprobada';
     else if (act !== null) estado = filtrada ? 'filtrada' : 'pendiente';
     else if (Emisor.atiendeRespaldo(g, item)) estado = 'respaldo';
     else estado = this.conocido && !item ? 'ausente' : 'abierta';
     const porRespaldo = g.porRespaldo === true && gd.aprobadaPara === null;
-    const texto = porRespaldo && estado === 'aprobada' ? TEXTO_APROBADA_RESPALDO : porRespaldo && estado === 'usada' ? TEXTO_USADA_RESPALDO : TEXTO_ESTADO[estado];
+    const conArchivo = g.archivo !== undefined || item?.conArchivo === true;
+    let texto = TEXTO_ESTADO[estado];
+    if (estado === 'aprobada' && conArchivo) texto = TEXTO_APROBADA_ARCHIVO;
+    else if (estado === 'aprobada' && porRespaldo) texto = TEXTO_APROBADA_RESPALDO;
+    else if (estado === 'usada' && porRespaldo) texto = TEXTO_USADA_RESPALDO;
     const v: EnlaceVisto = {
       id: gd.id, nota: g.nota, creada: g.creada, vence: gd.vence, estado, texto, fallos: gd.fallos,
       viva: g.fin === null && !g.cancelar, respaldos: (g.respaldos ?? []).length, porRespaldo,
+      ...(g.archivo ? { archivo: { nombre: g.archivo.nombre, tamano: g.archivo.tamano } } : {}),
     };
     if ((estado === 'pendiente' || estado === 'filtrada') && act !== null) {
       const s = item?.solicitud;
@@ -625,7 +789,8 @@ export class Emisor {
         g.rechazo = null;
         if (laMisma) continue;
       }
-      if (g.fin !== null) continue;
+      // una subida a medias no se le ha dado a nadie: diga lo que diga S, no hay nada que atender
+      if (g.fin !== null || subidaIncompleta(g)) continue;
       if (g.aprobacion) {
         const entregada = item?.estado === 'aprobada' || item?.estado === 'usada';
         const laMisma = !entregada && gd.aprobadaPara !== null && item?.solicitud?.pkRTexto === b64u(gd.aprobadaPara);

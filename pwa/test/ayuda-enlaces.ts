@@ -11,6 +11,7 @@ import {
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
 import type { Extension } from '../../relevo/src/extensiones.js';
+import type { TopesArchivos } from '../../relevo/src/enlaces.js';
 import type { TopesEnlaces } from '../../relevo/src/rutas-enlaces.js';
 
 export const T0 = 1_800_000_000_000;
@@ -24,8 +25,10 @@ export interface S {
   cerrar(): Promise<void>;
 }
 
-/** Un S propio; nunca el del servidor. El reloj es el de la prueba. */
-export async function levantarS(o: { topes?: Partial<TopesEnlaces>; reloj?: { t: number }; extensiones?: Extension[] } = {}): Promise<S> {
+/** Un S propio; nunca el del servidor. El reloj es el de la prueba. Ofrece archivos adjuntos salvo con `archivos: false`. */
+export async function levantarS(
+  o: { topes?: Partial<TopesEnlaces>; reloj?: { t: number }; extensiones?: Extension[]; archivos?: boolean; topesArchivos?: Partial<TopesArchivos> } = {},
+): Promise<S> {
   const dir = mkdtempSync(join(tmpdir(), 'pwa-enlaces-'));
   const dirPwa = join(dir, 'dist');
   mkdirSync(dirPwa);
@@ -44,6 +47,7 @@ export async function levantarS(o: { topes?: Partial<TopesEnlaces>; reloj?: { t:
       enlaces: archivo,
       vapidPublica: 'VAPIDPUB',
       ...(o.extensiones ? { extensiones: o.extensiones } : {}),
+      ...(o.archivos === false ? {} : { archivos: join(dir, 'trozos'), ...(o.topesArchivos ? { topesArchivos: o.topesArchivos } : {}) }),
       topesEnlaces: { creacionesPorIpHora: 1e9, solicitudesPorIpMin: 1e9, ...o.topes },
       push: async (sub, carga) => {
         pushes.push({ sub, carga });

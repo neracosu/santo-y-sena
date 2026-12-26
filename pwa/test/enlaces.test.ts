@@ -2,9 +2,12 @@
 // y reintentos de red. Quien recibe es un R hecho con el nucleo (ayuda-enlaces.ts).
 import { afterEach, describe, expect, it } from 'vitest';
 import { b64u } from '@santo-y-sena/nucleo/primitivas';
-import { codificarRevelacion, iniciarApertura, leerEnlace, type GuardadoEmisor, type IdentidadEmisor } from '@santo-y-sena/nucleo/enlaces';
+import {
+  abrirAprobadaBytes, armarArchivo, codificarRevelacion, descifrarTrozo, iniciarApertura, leerAprobacion, leerEnlace, leerSobre, planDeTrozos,
+  type GuardadoEmisor, type IdentidadEmisor,
+} from '@santo-y-sena/nucleo/enlaces';
 import { AlmacenMemoria, type Almacen } from '../src/almacen.js';
-import { Emisor, ErrorEnvio, type Candado, type EnlaceVisto } from '../src/enlaces.js';
+import { Emisor, ErrorEnvio, TEXTO_APROBADA_ARCHIVO, type Avance, type Candado, type EnlaceVisto } from '../src/enlaces.js';
 import { ErrorRelevo } from '../src/relevo.js';
 import { AlmacenEspia } from './ayuda-tel.js';
 import { firmada, levantarS, ORIGEN, ReceptorDePrueba, sinCifrado, T0, type S } from './ayuda-enlaces.js';
@@ -867,5 +870,332 @@ describe('E: avisos push', () => {
   it('sin enlaces no hay donde poner la suscripcion: no falla', async () => {
     const { e } = await montar();
     await expect(e.activarAvisos({ endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'p', auth: 'a' } })).resolves.toBeUndefined();
+  });
+});
+
+describe('E: enviar con archivo', () => {
+  type Peticion = { metodo: string; ruta: string; cuerpo: Buffer };
+  const REGISTRO = 'POST /api/enlaces';
+
+  /** Un fetch que anota lo que E manda y deja que `antes` falle o conteste en lugar de S. */
+  function espia(antes?: (p: Peticion) => Response | undefined | void) {
+    const vistas: Peticion[] = [];
+    const f: typeof fetch = async (u, init) => {
+      const cuerpo = init?.body instanceof ArrayBuffer ? Buffer.from(init.body) : Buffer.alloc(0);
+      const p = { metodo: init?.method ?? 'GET', ruta: new URL(String(u)).pathname, cuerpo };
+      vistas.push(p);
+      return antes?.(p) ?? fetch(u, init);
+    };
+    const de = (metodo: string, fin: RegExp) => vistas.filter((p) => p.metodo === metodo && fin.test(p.ruta));
+    return { f, vistas, de, trozos: () => de('PUT', /\/archivo\/\d+$/).map((p) => Number(p.ruta.split('/').pop())) };
+  }
+  const sinRed = (): never => {
+    throw new TypeError('sin red');
+  };
+  const contesta = (estado: number, cuerpo: object): Response => new Response(JSON.stringify(cuerpo), { status: estado });
+  const esTrozo = (p: Peticion, n?: number): boolean => p.metodo === 'PUT' && (n === undefined ? /\/archivo\/\d+$/.test(p.ruta) : p.ruta.endsWith(`/archivo/${n}`));
+
+  async function montarA(antes?: (p: Peticion) => Response | undefined | void, o: { almacen?: AlmacenMemoria; s?: S } = {}) {
+    const red = espia(antes);
+    const s = o.s ?? (await levantarS());
+    if (!o.s) cierres.push(s.cerrar);
+    const almacen = o.almacen ?? new AlmacenMemoria();
+    const e = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t, fetch: red.f, pausaSubidaMs: 1 });
+    return { s, almacen, e, red };
+  }
+
+  const datosDe = (n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i * 31 + (i >> 8)) & 0xff);
+  const archivo = (n = 700_000, nombre = 'cotización-secreta.pdf') => ({ nombre, tipo: 'application/pdf', datos: datosDe(n) });
+  const FALLO = 'No se pudo subir el archivo. Inténtalo de nuevo.';
+  /** Lo que tiene S de ese emisor. */
+  const enS = async (s: S, a: AlmacenMemoria): Promise<Array<{ id: string; archivo?: { completo: boolean } }>> => {
+    const ik = await identidadDe(a);
+    const r = await firmada(s, ik, 'GET', `/api/enlaces/emisor/${b64u(ik.publica)}`);
+    return ((await r.json()) as { invitaciones: Array<{ id: string }> }).invitaciones;
+  };
+
+  it('sube los trozos en orden, avisa el avance y devuelve un enlace que abre el archivo', async () => {
+    const almacen = new AlmacenEspia();
+    const { e, s, red } = await montarA(undefined, { almacen });
+    const a = archivo();
+    const avances: Avance[] = [];
+    const { id, enlace, vence } = await e.crearConArchivo(a, { nota: 'para Ana', mensaje: 'léelo hoy', vigencia: '24h', alAvanzar: (x) => avances.push(x) });
+    expect(avances).toEqual([0, 1, 2, 3, 4].map((hechos) => ({ hechos, total: 4 })));
+    expect(red.trozos()).toEqual([0, 1, 2, 3]);
+    expect(vence).toBe(Math.floor(T0 / 1000) + 86_400);
+    expect(await visto(e, id)).toMatchObject({ estado: 'abierta', nota: 'para Ana', viva: true, archivo: { nombre: a.nombre, tamano: 700_000 } });
+    expect(await enS(s, almacen)).toMatchObject([{ id, archivo: { completo: true } }]);
+
+    // S no recibio el nombre, la nota ni el contenido en claro; aqui no quedo guardado el enlace
+    const enviado = Buffer.concat(red.vistas.map((p) => p.cuerpo));
+    for (const claro of [Buffer.from(a.nombre), Buffer.from(a.tipo), Buffer.from('léelo hoy'), Buffer.from('para Ana'), Buffer.from(a.datos.slice(0, 64)), Buffer.from(a.datos.slice(300_000, 300_064))]) {
+      expect(enviado.includes(claro)).toBe(false);
+      expect(enviado.includes(claro.toString('base64url'))).toBe(false);
+    }
+    expect(almacen.escrito.join('\n')).not.toContain(b64u(leerEnlace(enlace).fragmento.kEnlace));
+
+    // quien recibe, de punta a punta
+    const { r, codigo } = await hastaElCodigo(s, e, enlace);
+    await e.aprobar(id, codigo);
+    const { m } = await abrirAprobadaBytes({ registro: r.registro, fragmento: r.fragmento, estado: r.estado, entrega: leerAprobacion(await r.paso()).entrega, ahora: s.reloj.t });
+    const sobre = leerSobre(m);
+    expect(sobre).toMatchObject({ nombre: a.nombre, tipo: a.tipo, nota: 'léelo hoy', tamano: 700_000 });
+    expect(almacen.escrito.join('\n')).not.toContain(b64u(sobre.kArchivo));
+    const claros: Uint8Array[] = [];
+    for (let i = 0; i < planDeTrozos(sobre.tamano).trozos; i++) {
+      const t = await fetch(`${s.base}/api/enlaces/${id}/solicitud/${r.testigo}/archivo/${i}`);
+      claros.push(descifrarTrozo(sobre.kArchivo, id, i, 4, new Uint8Array(await t.arrayBuffer())));
+    }
+    expect(Buffer.from(await armarArchivo(sobre, claros)).equals(Buffer.from(a.datos))).toBe(true);
+
+    // aprobado y sin acuse: la descarga no termino, y se puede cancelar
+    await e.sincronizar();
+    expect(await visto(e, id)).toMatchObject({ estado: 'aprobada', texto: TEXTO_APROBADA_ARCHIVO, viva: true });
+    await e.cancelar(id);
+    expect(await e.lista()).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+  });
+
+  it('un enlace de texto aprobado conserva su texto, y crear uno no toca ninguna ruta de archivo', async () => {
+    const { e, s, red } = await montarA();
+    const { id, enlace } = await e.crear('secreto', {});
+    expect(red.vistas.map((p) => `${p.metodo} ${p.ruta}`)).toEqual([REGISTRO]);
+    const { codigo } = await hastaElCodigo(s, e, enlace);
+    await e.aprobar(id, codigo);
+    await e.sincronizar();
+    const v = await visto(e, id);
+    expect(v.texto).toBe('Aprobado: falta que termine de abrirse');
+    expect(v).not.toHaveProperty('archivo');
+    expect(red.vistas.some((p) => p.ruta.includes('archivo'))).toBe(false);
+  });
+
+  it('topeArchivo: el tope de S, el del plan, y null solo si S no ofrece archivos', async () => {
+    expect(await (await montarA()).e.topeArchivo()).toEqual({ tope: 1_048_576, conPlan: false });
+
+    const conPlan = await levantarS({
+      extensiones: [{ manejar: async () => false, planArchivos: () => ({ tope: 5_242_880, cuenta: 'c', cupo: 10_485_760 }) }],
+    });
+    cierres.push(conPlan.cerrar);
+    expect(await (await montarA(undefined, { s: conPlan })).e.topeArchivo()).toEqual({ tope: 5_242_880, conPlan: true });
+
+    const sin = await levantarS({ archivos: false });
+    cierres.push(sin.cerrar);
+    const { e, red } = await montarA(undefined, { s: sin });
+    expect(await e.topeArchivo()).toBeNull();
+    await expect(e.crearConArchivo(archivo(), {})).rejects.toThrow(ErrorEnvio);
+    expect(red.de('POST', /./)).toEqual([]);
+
+    for (const r of [() => contesta(404, { error: 'x', codigo: 'vencida' }), () => contesta(500, {}), () => new Response('<html>', { status: 404 }), () => contesta(200, {}), sinRed]) {
+      await expect((await montarA(r)).e.topeArchivo()).rejects.toThrow(ErrorRelevo);
+    }
+  });
+
+  it('lo que no se puede enviar se dice antes de registrar nada', async () => {
+    const { e, red } = await montarA();
+    await expect(e.crearConArchivo(archivo(2_097_152), {})).rejects.toThrow('1 MiB');
+    await expect(e.crearConArchivo(archivo(2_097_152), {})).rejects.toThrow(ErrorEnvio);
+    await expect(e.crearConArchivo(archivo(0), {})).rejects.toThrow(new ErrorEnvio('El archivo está vacío.'));
+    await expect(e.crearConArchivo(archivo(10), { mensaje: 'ñ'.repeat(2049) })).rejects.toThrow(new ErrorEnvio('La nota es demasiado larga.'));
+    await expect(e.crearConArchivo(archivo(10), { vigencia: '30d' as never })).rejects.toThrow(ErrorEnvio);
+    expect(red.de('POST', /./)).toEqual([]);
+    expect(await e.lista()).toEqual([]);
+    // justo en el limite si pasa
+    await e.crearConArchivo(archivo(10), { mensaje: 'ñ'.repeat(2048) });
+    expect(await e.lista()).toHaveLength(1);
+  });
+
+  it('un nombre largo se recorta sin perder la extension y un tipo largo queda vacio', async () => {
+    const { e, s } = await montarA();
+    const { id, enlace } = await e.crearConArchivo({ nombre: `${'ñ'.repeat(200)}.pdf`, tipo: `x/${'y'.repeat(200)}`, datos: datosDe(10) }, {});
+    expect((await visto(e, id)).archivo).toEqual({ nombre: `${'ñ'.repeat(125)}.pdf`, tamano: 10 });
+    const { r, codigo } = await hastaElCodigo(s, e, enlace);
+    await e.aprobar(id, codigo);
+    const { m } = await abrirAprobadaBytes({ registro: r.registro, fragmento: r.fragmento, estado: r.estado, entrega: leerAprobacion(await r.paso()).entrega, ahora: s.reloj.t });
+    expect(leerSobre(m)).toMatchObject({ nombre: `${'ñ'.repeat(125)}.pdf`, tipo: '' });
+  });
+
+  it('un trozo que falla dos veces se retoma sin repetir los que ya llegaron', async () => {
+    let n = 0;
+    const { e, red } = await montarA((p) => (esTrozo(p, 2) && n++ < 2 ? (n === 1 ? sinRed() : contesta(503, {})) : undefined));
+    const avances: Avance[] = [];
+    const { id } = await e.crearConArchivo(archivo(), { alAvanzar: (x) => avances.push(x) });
+    expect(red.trozos()).toEqual([0, 1, 2, 2, 2, 3]);
+    expect(red.de('GET', /\/archivo$/)).toHaveLength(2);
+    expect(avances.map((x) => x.hechos)).toEqual([0, 1, 2, 3, 4]);
+    expect((await visto(e, id)).estado).toBe('abierta');
+  });
+
+  it('si se pierde la respuesta del ultimo trozo, S dice que ya esta completo y no se repite', async () => {
+    let perdida = false;
+    const red = espia();
+    const s = await levantarS();
+    cierres.push(s.cerrar);
+    const f: typeof fetch = async (u, init) => {
+      const r = await red.f(u, init);
+      if (String(u).endsWith('/archivo/3') && !perdida) {
+        perdida = true;
+        throw new TypeError('se corto');
+      }
+      return r;
+    };
+    const e = new Emisor({ almacen: new AlmacenMemoria(), base: s.base, origen: ORIGEN, reloj: () => s.reloj.t, fetch: f, pausaSubidaMs: 1 });
+    const avances: Avance[] = [];
+    await e.crearConArchivo(archivo(), { alAvanzar: (x) => avances.push(x) });
+    expect(red.trozos()).toEqual([0, 1, 2, 3]);
+    expect(avances.at(-1)).toEqual({ hechos: 4, total: 4 });
+  });
+
+  it('si S tiene todos los trozos pero no lo da por completo, se repite el ultimo', async () => {
+    let falla = true;
+    const { e, red } = await montarA((p) => {
+      if (esTrozo(p, 3) && falla) return contesta(500, {});
+      if (p.metodo === 'GET' && p.ruta.endsWith('/archivo') && falla) {
+        falla = false;
+        return contesta(200, { version: 1, id: p.ruta.split('/')[3], trozos: 4, bytes: 0, completo: false, tiene: [0, 1, 2, 3] });
+      }
+    });
+    await e.crearConArchivo(archivo(), {});
+    expect(red.trozos()).toEqual([0, 1, 2, 3, 3]);
+  });
+
+  it('las cinco rondas son por atasco: un trozo que llega las renueva', async () => {
+    const fallos = new Map<string, number>();
+    const { e } = await montarA((p) => {
+      if (!esTrozo(p)) return;
+      const n = fallos.get(p.ruta) ?? 0;
+      fallos.set(p.ruta, n + 1);
+      return n < 3 ? contesta(502, {}) : undefined;
+    });
+    await expect(e.crearConArchivo(archivo(), {})).resolves.toMatchObject({ id: expect.any(String) });
+  });
+
+  it('si la subida falla siempre, se rinde tras cinco rondas y no queda nada en S ni en la lista', async () => {
+    const { e, s, almacen, red } = await montarA((p) => (esTrozo(p, 1) ? sinRed() : undefined));
+    await expect(e.crearConArchivo(archivo(), {})).rejects.toThrow(new ErrorEnvio(FALLO));
+    expect(red.trozos()).toEqual([0, 1, 1, 1, 1, 1, 1]);
+    expect(await enS(s, almacen)).toEqual([]);
+    expect(await e.lista()).toEqual([]);
+  });
+
+  it('un 4xx en un trozo no se reintenta', async () => {
+    const { e, s, almacen, red } = await montarA((p) => (esTrozo(p, 1) ? contesta(404, { codigo: 'vencida' }) : undefined));
+    await expect(e.crearConArchivo(archivo(), {})).rejects.toThrow(new ErrorEnvio(FALLO));
+    expect(red.trozos()).toEqual([0, 1]);
+    expect(await enS(s, almacen)).toEqual([]);
+    expect(await e.lista()).toEqual([]);
+  });
+
+  it.each([
+    [429, { error: 'x', codigo: 'limite' }, 'Llegaste al tope de archivos por ahora. Cancela alguno o espera un rato.'],
+    [507, { error: 'x', codigo: 'lleno' }, 'El servidor no tiene espacio para más archivos por ahora.'],
+    [403, { error: 'Desde esta cuenta no se pueden adjuntar archivos.', codigo: 'vetado' }, 'Desde esta cuenta no se pueden adjuntar archivos.'],
+    [409, { error: 'x', codigo: 'orden' }, FALLO],
+    [500, {}, FALLO],
+  ])('la declaracion responde %i: se explica y no queda nada', async (estado, cuerpo, texto) => {
+    const { e, s, almacen, red } = await montarA((p) => (p.metodo === 'POST' && p.ruta.endsWith('/archivo') ? contesta(estado, cuerpo) : undefined));
+    await expect(e.crearConArchivo(archivo(), {})).rejects.toThrow(new ErrorEnvio(texto));
+    expect(red.trozos()).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+    expect(await e.lista()).toEqual([]);
+  });
+
+  it('el tope de archivos vivos de S de verdad', async () => {
+    const s = await levantarS({ topesArchivos: { vivosPorEmisor: 1_100_000 } });
+    cierres.push(s.cerrar);
+    const { e } = await montarA(undefined, { s });
+    const uno = await e.crearConArchivo(archivo(), {});
+    await expect(e.crearConArchivo(archivo(), {})).rejects.toThrow('Llegaste al tope de archivos por ahora.');
+    expect((await e.lista()).map((x) => x.id)).toEqual([uno.id]);
+  });
+
+  it('abortar a media subida, tambien durante una pausa, cancela en S y lo quita de la lista', async () => {
+    const ctl = new AbortController();
+    const { e, s, almacen, red } = await montarA();
+    const p = e.crearConArchivo(archivo(), { senal: ctl.signal, alAvanzar: (x) => x.hechos === 2 && ctl.abort() });
+    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    expect(red.trozos()).toEqual([0, 1]);
+    expect(await enS(s, almacen)).toEqual([]);
+    expect(await e.lista()).toEqual([]);
+
+    // en la pausa entre rondas (de una hora): vuelve enseguida
+    const otro = new AbortController();
+    const lento = espia((q) => {
+      if (!esTrozo(q)) return;
+      setTimeout(() => otro.abort(), 50);
+      return contesta(503, {});
+    });
+    const e2 = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t, fetch: lento.f, pausaSubidaMs: 3_600_000 });
+    await expect(e2.crearConArchivo(archivo(), { senal: otro.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    expect(await e2.lista()).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+
+    // abortada de antemano, no sale ninguna peticion
+    const antes = red.vistas.length;
+    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    expect(red.vistas.length).toBe(antes);
+  });
+
+  it('abortar en el ultimo trozo no deja un enlace vivo que nadie vio', async () => {
+    const ctl = new AbortController();
+    const { e, s, almacen } = await montarA();
+    const p = e.crearConArchivo(archivo(), { senal: ctl.signal, alAvanzar: (x) => x.hechos === 4 && ctl.abort() });
+    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    expect(await e.lista()).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+  });
+
+  it('cancelar desde la lista mientras sube: no se devuelve el enlace ni revive', async () => {
+    const { e, s, almacen } = await montarA();
+    let cancelado: Promise<void> | undefined;
+    const p = e.crearConArchivo(archivo(), {
+      alAvanzar: (x) => {
+        if (x.hechos === 4) cancelado = e.lista().then(([v]) => e.cancelar(v!.id));
+      },
+    });
+    const r = await p.then(() => 'enlace', (x: unknown) => x);
+    await cancelado;
+    if (r !== 'enlace') expect(r).toBeInstanceOf(ErrorEnvio);
+    expect(await e.lista()).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+  });
+
+  it('si tampoco se puede cancelar en S, queda como subida incompleta y se cancela despues', async () => {
+    let cortada = false;
+    const { e, s, almacen } = await montarA((p) => {
+      if (esTrozo(p, 1)) cortada = true;
+      if (cortada) sinRed();
+    });
+    await expect(e.crearConArchivo(archivo(), { nota: 'n' })).rejects.toThrow(new ErrorEnvio(FALLO));
+    const [v] = await e.lista();
+    expect(v).toMatchObject({ nota: 'n', estado: 'subiendo', texto: 'Subida incompleta', viva: true });
+
+    // la app se abre de nuevo, con red: sigue igual tras sincronizar y solo admite cancelar
+    const e2 = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t });
+    expect((await visto(e2, v!.id)).estado).toBe('subiendo');
+    await e2.sincronizar();
+    expect(await visto(e2, v!.id)).toMatchObject({ estado: 'subiendo', archivo: { nombre: 'cotización-secreta.pdf', tamano: 700_000 } });
+    await expect(e2.aprobar(v!.id, '1234')).rejects.toThrow(ErrorEnvio);
+    await expect(e2.paraCustodia(v!.id)).rejects.toThrow(ErrorEnvio);
+    await e2.cancelar(v!.id);
+    expect(await e2.lista()).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+  });
+
+  it('mientras sube se ve como subiendo, aunque se sincronice a mitad', async () => {
+    let durante = '';
+    const b = await montarA();
+    const otro = new Emisor({
+      almacen: b.almacen, base: b.s.base, origen: ORIGEN, reloj: () => b.s.reloj.t,
+      fetch: async (u, init) => {
+        if (String(u).endsWith('/archivo/2')) {
+          await otro.sincronizar();
+          durante = (await otro.lista())[0]!.estado;
+        }
+        return fetch(u, init);
+      },
+    });
+    const { id } = await otro.crearConArchivo(archivo(), {});
+    expect(durante).toBe('subiendo');
+    expect((await visto(otro, id)).estado).toBe('abierta');
   });
 });
