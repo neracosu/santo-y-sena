@@ -15,6 +15,8 @@ export class Elemento {
   checked = false;
   disabled = false;
   hidden = false;
+  /** lo elegido en un `input type=file` */
+  files: unknown[] = [];
   constructor(public tag: string) {}
   setAttribute(k: string, v: string): void {
     this.attrs[k] = v;
@@ -49,6 +51,11 @@ export class Elemento {
   async click(): Promise<void> {
     if (this.disabled) return;
     for (const f of this.oyentes.click ?? []) await f();
+  }
+  /** la persona elige archivos en un `input type=file` */
+  elegir(...archivos: unknown[]): void {
+    this.files = archivos;
+    for (const f of this.oyentes.change ?? []) f();
   }
 }
 

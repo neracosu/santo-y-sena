@@ -1,9 +1,10 @@
 // Arranque de la PWA: elige la pantalla, sondea el buzon mientras la app esta a la vista y conecta los botones.
 // La logica vive en telefono.ts; aqui solo hay pegamento con el navegador.
+import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
-import { Emisor, ErrorEnvio } from './enlaces.js';
+import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
@@ -19,6 +20,7 @@ import * as M from './pantallas-miembro.js';
 import * as PP from './pantallas-panel.js';
 import { ErrorRelevo } from './relevo.js';
 import { AVISO_RESPALDO, Respaldos } from './respaldos.js';
+import { TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
 import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
 
 type Vista =
@@ -48,7 +50,9 @@ type Vista =
   | { v: 'ensenar'; id: string; campos: CampoVisto[] }
   | { v: 'hoy' }
   | { v: 'registro'; persona: string; sistema: string }
-  | { v: 'enviar' }
+  // `formulario`: el que ya estaba escrito, cuando la subida de su archivo no termino
+  | { v: 'enviar'; formulario?: HTMLElement }
+  | { v: 'subiendo'; subida: Subida }
   | { v: 'enlace-creado'; enlace: string; vence: number }
   | { v: 'enlaces' }
   | { v: 'aprobar-enlace'; id: string }
@@ -181,10 +185,91 @@ async function compartirEnlace(texto: string): Promise<void> {
   }
 }
 
-const cancelarEnlace = accion(async (id: string) => {
+/** La subida de un archivo en esta ventana, hasta que termina o se acaba de deshacer. */
+interface Subida {
+  ctl: AbortController;
+  archivo: File;
+  /** a donde se vuelve si no termina, con todo lo escrito */
+  formulario: HTMLElement;
+  avance: Avance;
+  /** mueve la barra de la pantalla que se esta viendo */
+  mover: (a: Avance) => void;
+  /** los enlaces que habia antes de empezar: el Emisor no dice el id hasta el final */
+  antes: Set<string>;
+}
+let subida: Subida | null = null;
+
+function subidaEnCurso(enlaces: EnlaceVisto[]): string | undefined {
+  const s = subida;
+  return s ? enlaces.find((e) => e.estado === 'subiendo' && !s.antes.has(e.id) && e.archivo?.tamano === s.archivo.size)?.id : undefined;
+}
+
+async function nombrarRespaldos(id: string, elegidos: string[]): Promise<void> {
+  if (elegidos.length === 0) return;
+  try {
+    await equipos.delegar(id, elegidos);
+  } catch (e) {
+    // el enlace ya existe y sirve; lo que no quedo fue (todo o parte de) el respaldo, y se dice
+    P.avisar(`El enlace se creó, pero no se pudo nombrar el respaldo. ${propio(e).message}`);
+  }
+}
+
+async function crearDeTexto(f: PE.FormEnlace): Promise<{ id: string; enlace: string; vence: number }> {
+  const r = await emisor.crear(f.secreto, { nota: f.nota, vigencia: f.vigencia });
+  await nombrarRespaldos(r.id, f.respaldos);
+  return r;
+}
+
+/**
+ * Sube el archivo del formulario con la pantalla de avance a la vista. Salir de ella aborta (ver `ir`). Si no termina,
+ * vuelve el mismo formulario, con lo escrito, y ahi se lee el motivo.
+ */
+async function enviarArchivo(f: PE.FormEnlace, archivo: File, formulario: HTMLElement): Promise<{ id: string; enlace: string; vence: number }> {
+  const antes = new Set((await emisor.lista()).map((e) => e.id));
+  const s: Subida = {
+    ctl: new AbortController(), archivo, formulario, avance: { hechos: 0, total: planDeTrozos(archivo.size).trozos }, mover: () => undefined, antes,
+  };
+  subida = s;
+  ir({ v: 'subiendo', subida: s });
+  try {
+    let datos: Uint8Array;
+    try {
+      datos = new Uint8Array(await archivo.arrayBuffer());
+    } catch {
+      throw new ErrorEnvio('No se pudo leer el archivo. Vuelve a elegirlo.');
+    }
+    const r = await emisor.crearConArchivo(
+      { nombre: archivo.name, tipo: archivo.type, datos },
+      {
+        nota: f.nota, mensaje: f.secreto, vigencia: f.vigencia, senal: s.ctl.signal,
+        alAvanzar: (a) => {
+          s.avance = a;
+          s.mover(a);
+        },
+      },
+    );
+    await nombrarRespaldos(r.id, f.respaldos);
+    if (s.ctl.signal.aborted) {
+      // se cancelo cuando ya estaba terminando: ese enlace no se le va a mostrar a nadie
+      await emisor.cancelar(r.id).catch(() => undefined);
+      throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
+    }
+    return r;
+  } catch (e) {
+    if (vista.v === 'subiendo' && vista.subida === s) ir({ v: 'enviar', formulario });
+    else if (!(vista.v === 'enviar' && vista.formulario === formulario)) P.avisar(propio(e).message);
+    throw e;
+  } finally {
+    if (subida === s) subida = null;
+    if (vista.v === 'enlaces') repintarSiLibre();
+  }
+}
+
+const cancelarEnlace = accion(async (id: string, reenviar = false) => {
+  if (subida && subidaEnCurso(await emisor.lista()) === id) return subida?.ctl.abort();
   if (!window.confirm('¿Cancelar este enlace? Se borra del servidor y ya nadie podrá abrirlo.')) return;
   await emisor.cancelar(id);
-  ir({ v: 'enlaces' });
+  ir({ v: reenviar ? 'enviar' : 'enlaces' });
 });
 
 // Sondeo de los enlaces: espera larga contra S mientras la app esta a la vista y haya algun enlace sin terminar.
@@ -400,6 +485,8 @@ async function sondearAlta(): Promise<void> {
         const e = await miembro.revisarAlta();
         if (e === 'lista') {
           P.avisar('Listo. Ya puedes entrar a los sistemas de tu equipo.');
+          // salir de la pantalla cortaria la subida
+          if (vista.v === 'subiendo') return;
           return await inicioSegunFase();
         }
         if (e === 'vencida') {
@@ -418,6 +505,8 @@ async function sondearAlta(): Promise<void> {
 }
 
 function ir(v: Vista): void {
+  // salir mientras sube, a donde sea, la cancela; si ya termino, abortar no hace nada
+  if (vista.v === 'subiendo' && v.v !== 'subiendo') vista.subida.ctl.abort();
   vista = v;
   edicion.limpiar();
   void pintar();
@@ -425,6 +514,8 @@ function ir(v: Vista): void {
 
 /** Repinta por algo que paso fuera de la pantalla (un evento, el fin de una operacion), salvo que haya un formulario a medio escribir. */
 function repintarSiLibre(): void {
+  // el selector de archivos del telefono tapa la app: al volver, otro formulario perderia lo elegido
+  if (vista.v === 'enviar') return;
   if (!edicion.editado()) void pintar();
 }
 
@@ -762,27 +853,39 @@ async function pintar(): Promise<void> {
     case 'resultado':
       n = M.pantallaResultado({ ok: v.ok, texto: v.texto, alVolver: () => void inicioSegunFase() });
       break;
-    case 'enviar':
-      n = PE.pantallaCrearEnlace({
+    case 'enviar': {
+      if (v.formulario) {
+        n = v.formulario;
+        break;
+      }
+      const formulario = PE.pantallaCrearEnlace({
         // la opcion de respaldo solo existe para quien esta en un equipo: los companeros salen de la nomina verificada
         ...(hayEquipos ? { respaldo: await equipos.candidatos() } : {}),
+        tope: emisor.topeArchivo(),
         alCrear: accion(async (f: PE.FormEnlace) => {
-          const r = await emisor.crear(f.secreto, { nota: f.nota, vigencia: f.vigencia });
-          if (f.respaldos.length > 0) {
-            try {
-              await equipos.delegar(r.id, f.respaldos);
-            } catch (e) {
-              // el enlace ya existe y sirve; lo que no quedo fue (todo o parte de) el respaldo, y se dice
-              P.avisar(`El enlace se creó, pero no se pudo nombrar el respaldo. ${propio(e).message}`);
-            }
-          }
+          const r = f.archivo ? await enviarArchivo(f, f.archivo, formulario) : await crearDeTexto(f);
           avisosDeEnlacesSiHayPermiso();
           ir({ v: 'enlace-creado', enlace: r.enlace, vence: r.vence });
           void bucleEnlaces();
         }),
         alVolver: () => void inicioSegunFase(),
       });
+      n = formulario;
       break;
+    }
+    case 'subiendo': {
+      const s = v.subida;
+      n = PE.pantallaSubiendo({
+        nombre: s.archivo.name,
+        avance: s.avance,
+        // `ir` la aborta; el motivo sale en el formulario cuando se acaba de deshacer
+        alCancelar: () => ir({ v: 'enviar', formulario: s.formulario }),
+        alMontar: (mover) => {
+          s.mover = mover;
+        },
+      });
+      break;
+    }
     case 'enlace-creado':
       n = PE.pantallaEnlaceCreado({
         enlace: v.enlace,
@@ -792,9 +895,12 @@ async function pintar(): Promise<void> {
         alListo: () => ir({ v: 'enlaces' }),
       });
       break;
-    case 'enlaces':
+    case 'enlaces': {
+      const enlaces = await emisor.lista();
+      const enCurso = subidaEnCurso(enlaces);
       n = PE.pantallaEnlaces({
-        enlaces: await emisor.lista(),
+        enlaces,
+        ...(enCurso === undefined ? {} : { subidaEnCurso: enCurso }),
         avisos: avisosPosibles(),
         alAbrir: (id) => ir({ v: 'aprobar-enlace', id }),
         alCancelar: cancelarEnlace,
@@ -811,6 +917,7 @@ async function pintar(): Promise<void> {
         alVolver: () => void inicioSegunFase(),
       });
       break;
+    }
     case 'aprobar-enlace': {
       const e = await emisor.enlace(v.id);
       if (!e || !e.solicitud) return ir({ v: 'enlaces' });

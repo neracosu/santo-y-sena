@@ -1,8 +1,10 @@
 // Pantallas de quien envia una clave por un enlace (fase 2). Solo DOM con textContent y clases de estilo.css.
 // El secreto solo vive en el campo mientras se escribe: nunca en un atributo, y el campo se vacia al crear.
+import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { boton, cajaError, el } from './dom.js';
-import { VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
+import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
+import type { Avance } from './subida.js';
 
 export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
 export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
@@ -23,6 +25,16 @@ function volver(alVolver: () => void): HTMLButtonElement {
 
 function fechaHora(ms: number): string {
   return new Date(ms).toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
+
+/** '812 KiB', '3,4 MiB'. Con coma puesta a mano: no depende de los idiomas que traiga el navegador. */
+export function textoTamano(bytes: number): string {
+  if (bytes < KIB) return `${bytes} bytes`;
+  if (bytes < MIB) return `${Math.round(bytes / KIB)} KiB`;
+  return `${String(Math.round((bytes / MIB) * 10) / 10).replace('.', ',')} MiB`;
 }
 
 const esperaAprobacion = (e: EnlaceVisto): boolean => e.estado === 'pendiente' || e.estado === 'filtrada';
@@ -46,6 +58,75 @@ export interface FormEnlace {
   vigencia: Vigencia;
   /** las ik (base64url) de los companeros elegidos como respaldo; vacio si la opcion quedo apagada */
   respaldos: string[];
+  /** Solo si se eligio un archivo: entonces `secreto` es la nota para quien lo recibe, y puede ir vacia. */
+  archivo?: File;
+}
+
+export interface TopeArchivo { tope: number; conPlan: boolean }
+
+const TEXTO_CAMPO_SECRETO = 'La clave o el texto (hasta 64 KiB)';
+const TEXTO_CAMPO_MENSAJE = 'Nota para quien lo recibe (opcional)';
+
+/** Por que no se puede enviar un archivo de ese tamano, o null. La misma regla del Emisor: cuenta el tamano relleno. */
+function motivoArchivo(tamano: number, tope: number): string | null {
+  if (tamano === 0) return 'El archivo está vacío.';
+  let cabe = false;
+  try {
+    cabe = planDeTrozos(tamano).relleno <= tope;
+  } catch {
+    // mas grande de lo que admite el formato
+  }
+  return cabe ? null : `Este archivo pesa ${textoTamano(tamano)}. El máximo es ${textoTamano(tope)}.`;
+}
+
+/**
+ * La zona de adjuntar: vacia y oculta hasta que se sepa el tope (`ofrecer`). `alCambiar` dice que hay elegido y si se
+ * puede enviar.
+ */
+function zonaArchivo(alCambiar: (archivo: File | null, sePuede: boolean) => void): { nodo: HTMLElement; ofrecer: (t: TopeArchivo) => void } {
+  const nodo = el('div', { class: 'botones adjunto' });
+  nodo.hidden = true;
+  const ofrecer = (t: TopeArchivo): void => {
+    const entrada = el('input', { type: 'file', class: 'campo-archivo' });
+    entrada.hidden = true;
+    const poner = (archivo: File | null): void => {
+      const motivo = archivo ? motivoArchivo(archivo.size, t.tope) : null;
+      if (archivo) {
+        const err = cajaError();
+        err.textContent = motivo ?? '';
+        err.hidden = motivo === null;
+        nodo.replaceChildren(
+          entrada,
+          el(
+            'div',
+            { class: 'caja enlace archivo-elegido' },
+            el('p', { class: 't' }, archivo.name),
+            el('p', { class: 's' }, textoTamano(archivo.size)),
+            boton('Quitar', 'btn btn-b btn-chico', () => poner(null)),
+          ),
+          err,
+        );
+      } else {
+        nodo.replaceChildren(
+          entrada,
+          boton('Adjuntar un archivo', 'btn btn-b', () => {
+            // sin esto, volver a elegir el mismo archivo no avisaria
+            entrada.value = '';
+            entrada.click();
+          }),
+          el('p', { class: 'nota' }, `Hasta ${textoTamano(t.tope)} por archivo${t.conPlan ? ' (plan de tu equipo)' : ''}.`),
+        );
+      }
+      alCambiar(archivo, motivo === null);
+    };
+    entrada.addEventListener('change', () => {
+      const f = entrada.files?.[0];
+      if (f) poner(f);
+    });
+    poner(null);
+    nodo.hidden = false;
+  };
+  return { nodo, ofrecer };
 }
 
 export function pantallaCrearEnlace(o: {
@@ -53,6 +134,8 @@ export function pantallaCrearEnlace(o: {
   alVolver: () => void;
   /** Solo si esta persona esta en un equipo: sus companeros (de la nomina verificada) y el tope que dijo el servidor. */
   respaldo?: { candidatos: MiembroVisto[]; tope: number | null };
+  /** Lo que puede medir un archivo; null si no se ofrecen. Si es una promesa, el boton aparece cuando llega (si falla, nunca). */
+  tope?: TopeArchivo | null | Promise<TopeArchivo | null>;
 }): HTMLElement {
   const err = cajaError();
   const r = o.respaldo && o.respaldo.candidatos.length > 0 ? o.respaldo : null;
@@ -89,6 +172,33 @@ export function pantallaCrearEnlace(o: {
     el('option', { value: '7d' }, '7 días'),
   );
   vigencia.value = VIGENCIA_POR_OMISION;
+  const etiqueta = el('span', {}, TEXTO_CAMPO_SECRETO);
+  const crear = boton(
+    'Crear el enlace',
+    'btn',
+    async () => {
+      enviando = true;
+      try {
+        await o.alCrear({
+          secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia, respaldos: elegidos(), ...(archivo ? { archivo } : {}),
+        });
+      } finally {
+        enviando = false;
+      }
+      // creado: lo escrito no se queda en el formulario
+      secreto.value = '';
+    },
+    err,
+  );
+  let archivo: File | null = null;
+  let enviando = false;
+  const adjunto = zonaArchivo((a, sePuede) => {
+    archivo = a;
+    etiqueta.textContent = a ? TEXTO_CAMPO_MENSAJE : TEXTO_CAMPO_SECRETO;
+    crear.disabled = enviando || !sePuede;
+  });
+  if (o.tope instanceof Promise) o.tope.then((t) => t && adjunto.ofrecer(t), () => undefined);
+  else if (o.tope) adjunto.ofrecer(o.tope);
   return el(
     'section',
     { class: 'botones' },
@@ -96,23 +206,40 @@ export function pantallaCrearEnlace(o: {
     el('p', { class: 'eti' }, 'Enviar una clave'),
     el('h1', {}, 'Escribe lo que quieres mandar'),
     el('p', { class: 'lede' }, 'Se cifra en este teléfono. El servidor guarda solo el cifrado, y nadie lo abre sin tu aprobación.'),
-    el('label', { class: 'campo' }, el('span', {}, 'La clave o el texto (hasta 64 KiB)'), secreto),
+    el('label', { class: 'campo' }, etiqueta, secreto),
+    adjunto.nodo,
     el('label', { class: 'campo' }, el('span', {}, 'Nota para ti (opcional; se queda en este teléfono)'), nota),
     el('label', { class: 'campo' }, el('span', {}, 'El enlace dura'), vigencia),
     r ? el('label', { class: 'casilla' }, interruptor, el('span', {}, TEXTO_OPCION_RESPALDO)) : null,
     r ? zona : null,
     el('p', { class: 'nota' }, 'Si borras los datos de este navegador pierdes tus enlaces pendientes.'),
     err,
-    boton(
-      'Crear el enlace',
-      'btn',
-      async () => {
-        await o.alCrear({ secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia, respaldos: elegidos() });
-        // creado: lo escrito no se queda en el formulario
-        secreto.value = '';
-      },
-      err,
-    ),
+    crear,
+  );
+}
+
+/** Mientras sube el archivo. `alMontar` recibe la funcion que mueve la barra: asi «Cancelar» no se vuelve a crear con cada trozo. */
+export function pantallaSubiendo(o: {
+  nombre: string;
+  avance: Avance;
+  alCancelar: () => void;
+  alMontar?: (mover: (a: Avance) => void) => void;
+}): HTMLElement {
+  const barra = el('progress', { class: 'avance', 'aria-label': 'Avance de la subida' });
+  const mover = (a: Avance): void => {
+    barra.setAttribute('max', String(a.total));
+    barra.setAttribute('value', String(a.hechos));
+  };
+  mover(o.avance);
+  o.alMontar?.(mover);
+  return el(
+    'section',
+    { class: 'botones subiendo' },
+    el('p', { class: 'eti' }, 'Enviar una clave'),
+    el('h1', {}, `Subiendo ${o.nombre}`),
+    barra,
+    el('p', { class: 'aviso' }, 'No cierres la app hasta que termine.'),
+    boton('Cancelar', 'btn btn-r', o.alCancelar),
   );
 }
 
@@ -156,8 +283,11 @@ export function pantallaEnlaceCreado(o: {
 export function pantallaEnlaces(o: {
   enlaces: EnlaceVisto[];
   avisos: boolean;
+  /** el id del enlace cuyo archivo esta subiendo esta misma app; los demas 'subiendo' quedaron a medias */
+  subidaEnCurso?: string;
   alAbrir: (id: string) => void;
-  alCancelar: (id: string) => Promise<void>;
+  /** `reenviar`: cancelarlo y pasar a enviar otro */
+  alCancelar: (id: string, reenviar?: boolean) => Promise<void>;
   alQuitar: (id: string) => Promise<void>;
   alCrear: () => void;
   alAvisos: () => Promise<void>;
@@ -169,16 +299,19 @@ export function pantallaEnlaces(o: {
       'li',
       { class: 'caja enlace' },
       el('p', { class: 't' }, e.nota === '' ? 'Sin nota' : e.nota),
-      el('p', {}, el('span', { class: esperaAprobacion(e) ? 'est esp' : e.estado === 'usada' ? 'est ok' : 'est' }, e.texto)),
+      el('p', {}, el('span', { class: esperaAprobacion(e) ? 'est esp' : e.estado === 'usada' ? 'est ok' : 'est' }, e.estado === 'subiendo' && e.id === o.subidaEnCurso ? 'Subiendo…' : e.texto)),
+      e.archivo ? el('p', { class: 's' }, `${e.archivo.nombre} · ${textoTamano(e.archivo.tamano)}`) : null,
       el('p', { class: 's' }, `Creado el ${fechaHora(e.creada * 1000)}${e.viva ? ` · vence el ${fechaHora(e.vence * 1000)}` : ''}`),
       e.fallos > 0 ? el('p', { class: 's' }, `${e.fallos} de 5 intentos fallidos`) : null,
       e.respaldos > 0
         ? el('p', { class: 's' }, e.respaldos === 1 ? 'Puede aprobarlo 1 compañero de respaldo' : `Pueden aprobarlo ${e.respaldos} compañeros de respaldo`)
         : null,
       esperaAprobacion(e) ? boton('Revisar y aprobar', 'btn', () => o.alAbrir(e.id)) : null,
-      e.viva || e.estado === 'cancelando'
-        ? boton('Cancelar', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
-        : boton('Quitar de la lista', 'btn btn-b btn-chico', () => o.alQuitar(e.id), err),
+      e.estado === 'aprobada' && e.texto === TEXTO_APROBADA_ARCHIVO
+        ? boton('Cancelar y enviar de nuevo', 'btn btn-r btn-chico', () => o.alCancelar(e.id, true), err)
+        : e.viva || e.estado === 'cancelando'
+          ? boton('Cancelar', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
+          : boton('Quitar de la lista', 'btn btn-b btn-chico', () => o.alQuitar(e.id), err),
     );
   return el(
     'section',
