@@ -19,7 +19,7 @@ type AccionesTexto = Pick<AccionesReceptor, 'alReintentar' | 'alCopiar'>;
 type PasoBajando = Extract<PasoR, { t: 'bajando' }>;
 type PasoArchivo = Extract<PasoR, { t: 'archivo' }>;
 /** Los pasos en que se sabe que el enlace traia un archivo, o que no se pudo con el. */
-type PasoConArchivo = PasoBajando | PasoArchivo | Extract<PasoR, { motivo: 'archivo' | 'memoria' }>;
+type PasoConArchivo = PasoBajando | PasoArchivo | Extract<PasoR, { motivo: 'archivo' | 'memoria' | 'inesperado' }>;
 
 const TEXTO_FALLO: Record<Extract<PasoR, { t: 'fallo' }>['motivo'], [string, string]> = {
   limite: ['Demasiados intentos', 'Hubo demasiados intentos desde tu conexión. Espera un minuto y vuelve a intentar.'],
@@ -27,6 +27,7 @@ const TEXTO_FALLO: Record<Extract<PasoR, { t: 'fallo' }>['motivo'], [string, str
   aprobacion: ['No se pudo abrir el enlace', 'La aprobación que llegó no es válida, así que no se abrió nada. Pídele a quien te lo envió un enlace nuevo.'],
   archivo: ['No se pudo abrir el archivo', 'El archivo no coincide con el que te enviaron. No se guardó nada. Pídele a quien te lo envió que lo mande de nuevo.'],
   memoria: ['No se pudo abrir el archivo', 'Este teléfono no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.'],
+  inesperado: ['No se pudo abrir el archivo', 'No se pudo abrir el archivo en este dispositivo. Pídele a quien te lo envió que lo mande de nuevo.'],
 };
 
 export const TEXTO_POR_RESPALDO = 'Aprobado por un respaldo de quien te lo envió';
@@ -160,6 +161,13 @@ function archivo(p: PasoArchivo, o: AccionesReceptor, denuncia: HTMLElement): HT
     err,
   );
   const errGuardar = cajaError();
+  const guardar = (): void => {
+    try {
+      o.alGuardar(p.nombre, p.datos);
+    } catch {
+      throw new Error('No se pudo guardar el archivo en este dispositivo.');
+    }
+  };
   return el(
     'section',
     { class: 'botones' },
@@ -167,7 +175,7 @@ function archivo(p: PasoArchivo, o: AccionesReceptor, denuncia: HTMLElement): HT
     el('h1', {}, 'Este es el archivo que te enviaron'),
     avisoRespaldo(p.porRespaldo),
     ficha(p),
-    boton('Guardar archivo', 'btn', () => o.alGuardar(p.nombre, p.datos), errGuardar),
+    boton('Guardar archivo', 'btn', guardar, errGuardar),
     errGuardar,
     el('p', { class: 'aviso' }, TEXTO_SIN_REVISAR),
     notaDe(p.nota),
@@ -288,7 +296,7 @@ export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, 
         el('h1', {}, titulo),
         el('p', { class: 'alerta' }, texto),
         otraVez ? reintentar() : null,
-        p.motivo === 'archivo' ? (denuncia ?? controlDenuncia(todas.alDenunciar)) : null,
+        p.motivo === 'archivo' || p.motivo === 'inesperado' ? (denuncia ?? controlDenuncia(todas.alDenunciar)) : null,
       );
     }
   }

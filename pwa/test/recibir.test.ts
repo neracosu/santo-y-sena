@@ -39,7 +39,7 @@ async function montar() {
 }
 
 /** Un R de la pagina, con todo lo que pide por la red anotado. */
-function receptor(s: S, enlace: string, o: { fetch?: typeof fetch } = {}) {
+function receptor(s: S, enlace: string, o: { fetch?: typeof fetch; plazoTrozoMs?: number } = {}) {
   const pasos: PasoR[] = [];
   const pedidos: Pedido[] = [];
   const base = o.fetch ?? fetch;
@@ -48,7 +48,8 @@ function receptor(s: S, enlace: string, o: { fetch?: typeof fetch } = {}) {
     pedidos.push({ url: String(u), metodo: init?.method ?? 'GET', cuerpo, cabeceras: JSON.stringify(init?.headers ?? {}) });
     return base(u, init);
   };
-  const r = new Receptor({ enlace, base: s.base, fetch: f, reloj: () => s.reloj.t, esperaS: 1, pausaMs: 20, alCambiar: (p) => pasos.push(p) });
+  const plazo = o.plazoTrozoMs === undefined ? {} : { plazoTrozoMs: o.plazoTrozoMs };
+  const r = new Receptor({ enlace, base: s.base, fetch: f, reloj: () => s.reloj.t, esperaS: 1, pausaMs: 20, ...plazo, alCambiar: (p) => pasos.push(p) });
   cierres.push(async () => r.detener());
   const ultimo = () => pasos[pasos.length - 1];
   const codigo = async (): Promise<string> => {
@@ -439,11 +440,11 @@ describe('R: recibir un archivo', () => {
   };
 
   /** Un enlace con archivo y un R que ya muestra su codigo; `aprobar` lo aprueba y devuelve el paso final. */
-  async function conArchivo(o: { fetch?: (s: S) => typeof fetch; datos?: Uint8Array } = {}) {
+  async function conArchivo(o: { fetch?: (s: S) => typeof fetch; datos?: Uint8Array; plazoTrozoMs?: number } = {}) {
     const { s, e } = await montar();
     const datos = o.datos ?? datosDe(700_000);
     const { id, enlace } = await e.crearConArchivo({ nombre: NOMBRE, tipo: 'application/pdf', datos }, { mensaje: 'léelo hoy' });
-    const x = receptor(s, enlace, o.fetch ? { fetch: o.fetch(s) } : {});
+    const x = receptor(s, enlace, { ...(o.fetch ? { fetch: o.fetch(s) } : {}), ...(o.plazoTrozoMs ? { plazoTrozoMs: o.plazoTrozoMs } : {}) });
     const fin = x.r.abrir();
     await hasta(() => x.ultimo()?.t === 'esperando');
     await e.sincronizar();
@@ -452,9 +453,9 @@ describe('R: recibir un archivo', () => {
     return { s, e, id, datos, x, fin, aprobar: async () => { await e.aprobar(id, codigo); return fin; } };
   }
   /** Un fetch que, para los trozos, usa `f`. */
-  const enTrozos = (f: (n: number, seguir: () => Promise<Response>) => Promise<Response>) => (): typeof fetch => async (u, init) => {
+  const enTrozos = (f: (n: number, seguir: () => Promise<Response>, senal: AbortSignal) => Promise<Response>) => (): typeof fetch => async (u, init) => {
     const m = RE_TROZO.exec(String(u));
-    return m ? f(Number(m[1]), () => fetch(u, init)) : fetch(u, init);
+    return m ? f(Number(m[1]), () => fetch(u, init), init!.signal!) : fetch(u, init);
   };
   const trozosPedidos = (x: { pedidos: Pedido[] }): number[] => x.pedidos.flatMap((p) => RE_TROZO.exec(p.url)?.[1] ?? []).map(Number);
   const nadaEntregado = (x: { pasos: PasoR[]; pedidos: Pedido[] }): void => {
@@ -530,7 +531,7 @@ describe('R: recibir un archivo', () => {
     nadaEntregado(c.x);
   });
 
-  it('si la red falla en un trozo (al pedirlo, a mitad del cuerpo o con un 5xx), lo vuelve a pedir', async () => {
+  it('si la red falla en un trozo (al pedirlo, a mitad del cuerpo, o con un 5xx, 408 o 429), lo vuelve a pedir', async () => {
     let intento = 0;
     const c = await conArchivo({
       fetch: enTrozos(async (n, seguir) => {
@@ -538,20 +539,99 @@ describe('R: recibir un archivo', () => {
         intento++;
         if (intento <= 2) throw new TypeError('sin red');
         if (intento === 3) return new Response(new ReadableStream({ start: (k) => { k.enqueue(new Uint8Array(10)); k.error(new TypeError('corte')); } }));
-        if (intento === 4) return new Response('', { status: 503 });
+        if (intento <= 6) return new Response('', { status: [503, 408, 429][intento - 4]! });
         return seguir();
       }),
     });
     const fin = (await c.aprobar()) as PasoArchivo;
     expect(fin).toMatchObject({ t: 'archivo', borrado: true });
     expect(Buffer.from(fin.datos).equals(Buffer.from(c.datos))).toBe(true);
-    expect(trozosPedidos(c.x)).toEqual([0, 1, 1, 1, 1, 1, 2, 3]);
+    expect(trozosPedidos(c.x)).toEqual([0, 1, 1, 1, 1, 1, 1, 1, 2, 3]);
   });
 
   it('si el enlace desaparece a media descarga, ya no esta disponible', async () => {
     const c = await conArchivo({ fetch: enTrozos(async (n, seguir) => (n === 2 ? new Response('{}', { status: 404 }) : seguir())) });
     expect(await c.aprobar()).toEqual({ t: 'no-disponible' });
     nadaEntregado(c.x);
+  });
+
+  it('una descarga colgada (sin respuesta o a mitad del cuerpo) vence y se pide de nuevo, sin dejar temporizadores ni oyentes', async () => {
+    const PLAZO = 1500;
+    const cuenta = { puestos: 1, quitados: 0 }; // el del trozo 0 ya esta puesto cuando se empieza a contar
+    let contando = false;
+    let colgadas = 0;
+    const c = await conArchivo({
+      plazoTrozoMs: PLAZO,
+      fetch: enTrozos(async (n, seguir, senal) => {
+        if (n === 0) contando = true;
+        // el acuse ya no es parte de la descarga: al pedir el ultimo trozo solo queda puesto el suyo
+        if (n === 3) contando = false;
+        if (n !== 1 || colgadas === 2) return seguir();
+        colgadas++;
+        const corte = new Promise<never>((_ok, mal) => senal.addEventListener('abort', () => mal(new DOMException('corte', 'AbortError'))));
+        if (colgadas === 1) return corte;
+        return new Response(new ReadableStream({ start: (k) => { k.enqueue(new Uint8Array(10)); corte.catch((e: unknown) => k.error(e)); } }));
+      }),
+    });
+    const pagina = (c.x.r as unknown as { corte: AbortController }).corte.signal;
+    const [poner, quitar] = [pagina.addEventListener.bind(pagina), pagina.removeEventListener.bind(pagina)];
+    pagina.addEventListener = (...a: Parameters<typeof poner>) => { if (contando) cuenta.puestos++; poner(...a); };
+    pagina.removeEventListener = (...a: Parameters<typeof quitar>) => { if (contando) cuenta.quitados++; quitar(...a); };
+    const espiaPoner = vi.spyOn(globalThis, 'setTimeout');
+    const espiaQuitar = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const fin = c.aprobar();
+      await hasta(() => { const u = c.x.ultimo(); return u?.t === 'bajando' && u.hechos === 1; });
+      await hasta(() => c.x.ultimo()?.t === 'archivo');
+      expect(Buffer.from(((await fin) as PasoArchivo).datos).equals(Buffer.from(c.datos))).toBe(true);
+      const plazos = espiaPoner.mock.calls.flatMap((a, i) => (a[1] === PLAZO ? [espiaPoner.mock.results[i]!.value as unknown] : []));
+      expect(plazos.length).toBeGreaterThanOrEqual(6);
+      const quitados = espiaQuitar.mock.calls.map((a) => a[0] as unknown);
+      expect(plazos.every((t) => quitados.includes(t))).toBe(true);
+    } finally {
+      espiaPoner.mockRestore();
+      espiaQuitar.mockRestore();
+    }
+    expect(colgadas).toBe(2);
+    expect(trozosPedidos(c.x).filter((n) => n === 1).length).toBeGreaterThanOrEqual(3);
+    expect(cuenta.puestos).toBeGreaterThanOrEqual(6);
+    expect(cuenta.puestos - cuenta.quitados).toBe(1);
+  });
+
+  it('un error que nadie espera (WebCrypto sin recursos) termina en un fallo, sin acuse', async () => {
+    const c = await conArchivo();
+    const original = crypto.subtle.digest.bind(crypto.subtle);
+    const espia = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (a, d) => {
+      if (d.byteLength === 700_000) throw new DOMException('sin recursos', 'OperationError');
+      return original(a, d);
+    });
+    try {
+      expect(await c.aprobar()).toEqual({ t: 'fallo', motivo: 'inesperado' });
+    } finally {
+      espia.mockRestore();
+    }
+    expect(c.x.ultimo()).toEqual({ t: 'fallo', motivo: 'inesperado' });
+    nadaEntregado(c.x);
+    expect(await c.x.r.denunciar('')).toBe(true);
+  });
+
+  it('una respuesta sin arreglo en un trozo termina sin ofrecer otro intento, que ya no podria servir', async () => {
+    const c = await conArchivo({ fetch: enTrozos(async () => new Response('', { status: 403 })) });
+    expect(await c.aprobar()).toEqual({ t: 'fallo', motivo: 'inesperado' });
+    expect(trozosPedidos(c.x)).toEqual([0]);
+    nadaEntregado(c.x);
+  });
+
+  it('soltar() mientras baja no hace nada, y la descarga termina', async () => {
+    let seguirBajando = (): void => undefined;
+    const pausa = new Promise<void>((ok) => (seguirBajando = ok));
+    const c = await conArchivo({ fetch: enTrozos(async (n, seguir) => { if (n === 1) await pausa; return seguir(); }) });
+    const fin = c.aprobar();
+    await hasta(() => (c.x.ultimo() as PasoBajando).hechos === 1);
+    expect(c.x.r.soltar()).toBe(false);
+    seguirBajando();
+    expect(await fin).toMatchObject({ t: 'archivo', borrado: true });
+    expect(c.x.pedidos.some((p) => p.url.endsWith('/soltar'))).toBe(false);
   });
 
   it('sin memoria para el archivo, lo dice', async () => {
@@ -738,13 +818,24 @@ describe('R: pantallas de un archivo', () => {
     expect(sin.textContent).toContain('Todavía no se pudo confirmar el borrado en el servidor');
   }));
 
-  it('los dos fallos: ni guardar ni reintentar', conDom(() => {
+  it('si el navegador no puede guardarlo, lo dice con palabras nuestras', conDom(async () => {
+    const p = ena(pantallaReceptor(archivo(), acciones({ alGuardar: () => { throw new RangeError('Array buffer allocation failed'); } })));
+    await botonCon(p, 'Guardar archivo')!.click();
+    expect(p.textContent).toContain('No se pudo guardar el archivo en este dispositivo.');
+    expect(p.textContent).not.toContain('allocation');
+  }));
+
+  it('los fallos de un archivo: ni guardar ni reintentar', conDom(() => {
     const mal = ena(pantallaReceptor({ t: 'fallo', motivo: 'archivo' }, acciones()));
     expect(mal.textContent).toContain('El archivo no coincide con el que te enviaron. No se guardó nada. Pídele a quien te lo envió que lo mande de nuevo.');
     expect(botonCon(mal, DENUNCIAR)).toBeDefined();
     const memoria = ena(pantallaReceptor({ t: 'fallo', motivo: 'memoria' }, acciones()));
     expect(memoria.textContent).toContain('Este teléfono no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.');
-    for (const p of [mal, memoria]) for (const b of ['Guardar archivo', 'Intentar de nuevo']) expect(botonCon(p, b)).toBeUndefined();
+    const inesperado = ena(pantallaReceptor({ t: 'fallo', motivo: 'inesperado' }, acciones()));
+    expect(inesperado.textContent).toContain('No se pudo abrir el archivo en este dispositivo. Pídele a quien te lo envió que lo mande de nuevo.');
+    expect(botonCon(inesperado, DENUNCIAR)).toBeDefined();
+    expect(botonCon(memoria, DENUNCIAR)).toBeUndefined();
+    for (const p of [mal, memoria, inesperado]) for (const b of ['Guardar archivo', 'Intentar de nuevo']) expect(botonCon(p, b)).toBeUndefined();
   }));
 
   it('denunciar: motivo opcional, cancelar, enviada y no se pudo', conDom(async () => {

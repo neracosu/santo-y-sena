@@ -7,6 +7,7 @@ import {
   leerSobre, planDeTrozos, type FragmentoEnlace, type RegistroInvitacion, type Sobre,
 } from '@santo-y-sena/nucleo/enlaces';
 import { leerAprobacionRespaldo } from '@santo-y-sena/nucleo/equipos';
+import { conPlazo, PLAZO_SUBIDA_MS } from './subida.js';
 
 /** Lo que quien envia dice de su archivo: nada de esto esta comprobado, salvo el tamano al terminar. */
 interface DatosArchivo { nombre: string; tamano: number; tipo: string; nota: string; porRespaldo: boolean }
@@ -32,8 +33,11 @@ export type PasoR =
   | ({ t: 'archivo'; datos: Uint8Array; borrado: boolean } & DatosArchivo)
   | { t: 'rechazado' }
   | { t: 'fallo'; motivo: 'limite' | 'servidor' | 'aprobacion' }
-  /** `archivo`: no es el que mando quien envia; `memoria`: no cabe en este aparato */
-  | { t: 'fallo'; motivo: 'archivo' | 'memoria' };
+  /**
+   * `archivo`: no es el que mando quien envia; `memoria`: no cabe en este aparato; `inesperado`: cualquier otra cosa.
+   * El enlace ya fue aprobado: en ninguno sirve volver a intentar.
+   */
+  | { t: 'fallo'; motivo: 'archivo' | 'memoria' | 'inesperado' };
 
 /**
  * Lee la direccion completa (con el fragmento) y quita el fragmento de la barra y del historial. El fragmento
@@ -66,6 +70,8 @@ export interface OpcionesReceptor {
   despedir?: (url: string, cuerpo: string) => void;
   /** Tiempo minimo entre dos preguntas por el estado cuando S contesta sin cambio antes de lo pedido, en ms. */
   pausaSondeoMs?: number;
+  /** Lo que se espera por cada trozo de un archivo, con su cuerpo, antes de volver a pedirlo, en ms. */
+  plazoTrozoMs?: number;
 }
 
 /** Sale del recorrido con el paso final que hay que mostrar. */
@@ -86,6 +92,7 @@ export class Receptor {
   private readonly esperaS: number;
   private readonly pausaMs: number;
   private readonly pausaSondeoMs: number;
+  private readonly plazoTrozoMs: number;
   private corte = new AbortController();
   private vuelta = 0;
   /** La solicitud abierta en S y todavia sin aprobar: lo que hay que soltar si la pagina se va. */
@@ -100,6 +107,7 @@ export class Receptor {
     this.esperaS = Math.max(0, Math.min(o.esperaS ?? 25, 25));
     this.pausaMs = o.pausaMs ?? 1000;
     this.pausaSondeoMs = o.pausaSondeoMs ?? 1000;
+    this.plazoTrozoMs = o.plazoTrozoMs ?? PLAZO_SUBIDA_MS;
   }
 
   /** Corta lo que este en curso (la pagina se va o empieza otro intento). */
@@ -188,23 +196,26 @@ export class Receptor {
     }
   }
 
-  private async pedir(ruta: string, metodo: 'GET' | 'POST', cuerpo?: object): Promise<Response> {
+  private async pedir(ruta: string, metodo: 'GET' | 'POST', cuerpo?: object, senal: AbortSignal = this.corte.signal): Promise<Response> {
     return this.f(this.base + ruta, {
       method: metodo,
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
-      signal: this.corte.signal,
+      signal: senal,
       ...(cuerpo === undefined ? {} : { body: JSON.stringify(cuerpo), headers: { 'content-type': 'application/json' } }),
     });
   }
 
   private dormir(ms: number): Promise<void> {
+    const senal = this.corte.signal;
     return new Promise((ok) => {
-      const t = setTimeout(ok, ms);
-      this.corte.signal.addEventListener('abort', () => {
+      const fin = (): void => {
         clearTimeout(t);
+        senal.removeEventListener('abort', fin);
         ok();
-      });
+      };
+      const t = setTimeout(fin, ms);
+      senal.addEventListener('abort', fin);
     });
   }
 
@@ -347,7 +358,9 @@ export class Receptor {
     } catch (e) {
       if (e instanceof ErrorCifrado || e instanceof ErrorArchivo) return { t: 'fallo', motivo: 'archivo' };
       if (e instanceof RangeError) return { t: 'fallo', motivo: 'memoria' };
-      throw e;
+      if (e instanceof Fin) throw e;
+      // p. ej. WebCrypto sin recursos para el SHA-256: la pagina no se puede quedar en «Bajando»
+      return { t: 'fallo', motivo: 'inesperado' };
     } finally {
       sobre.kArchivo.fill(0);
     }
@@ -371,17 +384,25 @@ export class Receptor {
     return armarArchivo(sobre, claros);
   }
 
-  /** Un trozo entero; si la red se corta a mitad del cuerpo, lo vuelve a pedir. */
+  /** Un trozo entero. Sin red, con el cuerpo cortado, pasado el plazo o con un 5xx, 408 o 429, lo vuelve a pedir. */
   private async bajarTrozo(ruta: string): Promise<Uint8Array> {
     for (let n = 0; ; n++) {
-      const r = await this.insistir(ruta, 'GET');
-      if (r.status === 404) throw new Fin({ t: 'no-disponible' });
-      if (r.status !== 200) throw new Fin({ t: 'fallo', motivo: 'servidor' });
+      if (this.corte.signal.aborted) throw new Fin({ t: 'cargando' });
+      let estado = 0;
       try {
-        return new Uint8Array(await r.arrayBuffer());
+        const bytes = await conPlazo(this.plazoTrozoMs, this.corte.signal, async (senal) => {
+          const r = await this.pedir(ruta, 'GET', undefined, senal);
+          estado = r.status;
+          return estado === 200 ? new Uint8Array(await r.arrayBuffer()) : null;
+        });
+        if (bytes) return bytes;
       } catch (e) {
         if (e instanceof RangeError) throw e;
+        estado = 0;
       }
+      if (estado === 404) throw new Fin({ t: 'no-disponible' });
+      // un `servidor` ofreceria «Intentar de nuevo», que con el enlace ya aprobado no puede recuperar el archivo
+      if (estado !== 0 && estado < 500 && estado !== 408 && estado !== 429) throw new Fin({ t: 'fallo', motivo: 'inesperado' });
       await this.dormir(this.pausaMs * Math.min(2 ** n, 8));
     }
   }
