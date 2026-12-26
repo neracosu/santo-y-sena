@@ -72,6 +72,8 @@ export interface ArchivoVisto { trozos: number; bytes: number; completo: boolean
 
 /** Reloj de E adelantado que S tolera en `creada` (s). */
 const HOLGURA_CREADA_S = 300;
+/** Cuanto despues del acuse se puede denunciar un archivo. */
+const PLAZO_DENUNCIA_MS = 86_400_000;
 /** Testigos cerrados que se recuerdan por invitacion, para decirle a R que su solicitud termino. */
 const MAX_CERRADAS = 8;
 
@@ -136,6 +138,10 @@ interface Invitacion {
   cerradas: Array<{ testigo: string; motivo: MotivoCierre }>;
   /** testigo que mando el acuse: repetirlo no rompe nada */
   acusada: string | null;
+  /** ms del acuse; solo si llevaba archivo (desde ahi se cuenta el plazo para denunciarlo) */
+  acusadaEn?: number;
+  /** quien fue aprobado ya denuncio su archivo */
+  denunciada?: boolean;
   /**
    * Marca de la IP que la creo (resumen con la sal del archivo, nunca la IP): solo para el tope de bytes por IP.
    * Existe mientras exista c.
@@ -206,6 +212,8 @@ function invitacionValida(x: unknown): x is Invitacion {
     Array.isArray(i.cerradas) &&
     i.cerradas.every((c) => typeof c === 'object' && c !== null && cadena((c as { testigo?: unknown }).testigo) && cadena((c as { motivo?: unknown }).motivo)) &&
     (i.acusada === null || cadena(i.acusada)) &&
+    (i.acusadaEn === undefined || Number.isSafeInteger(i.acusadaEn)) &&
+    (i.denunciada === undefined || typeof i.denunciada === 'boolean') &&
     (i.ip === undefined || cadena(i.ip, 64)) &&
     (i.archivo === undefined || archivoValido(i.archivo))
   );
@@ -472,9 +480,10 @@ export class Enlaces {
 
   /**
    * Marca de una IP para el tope de bytes: un resumen con la sal del archivo, no la IP. Quien tenga el archivo
-   * (S) puede probar IPs contra la marca; S ya ve las IP, y asi al menos no quedan escritas.
+   * (S) puede probar IPs contra la marca; S ya ve las IP, y asi al menos no quedan escritas. Es la misma que
+   * llevan las denuncias y los vetos por red.
    */
-  private marcaDeIp(claveIp: string): string {
+  marcaDeIp(claveIp: string): string {
     return createHash('sha256').update(this.sal).update('\0').update(claveIp).digest('base64url').slice(0, 22);
   }
 
@@ -760,6 +769,7 @@ export class Enlaces {
       c.nonce = null;
       c.fin = 'usada';
       c.acusada = testigo;
+      if (c.archivo) c.acusadaEn = this.reloj();
     });
   }
 
@@ -929,6 +939,33 @@ export class Enlaces {
     const datos = trozos.leer(id, n);
     if (!datos) throw new ErrorEnlaces('vencida');
     return datos;
+  }
+
+  /**
+   * De quien es el archivo que denuncia ese testigo: solo quien fue aprobado, hasta 24 h despues de su acuse; si no,
+   * `vencida`. Queda marcada, y `anotar` se llama solo la primera vez, antes de guardar la marca: si lanza, la
+   * denuncia no cuenta y se puede repetir. No borra nada, ni cambia la version que ve E: no tiene por que enterarse.
+   */
+  denunciar(
+    id: string, testigo: string, anotar: (d: { ikE: string; cuenta: string | null; red: string }) => void = () => {},
+  ): { ikE: string; cuenta: string | null; red: string } {
+    this.exigirTrozos();
+    const i = this.viva(id);
+    const aprobado = i.solicitud?.entrega !== undefined && igual(i.solicitud.testigo, testigo);
+    const acusado =
+      i.acusada !== null && igual(i.acusada, testigo) && i.acusadaEn !== undefined && this.reloj() - i.acusadaEn < PLAZO_DENUNCIA_MS;
+    if (!i.archivo || (!aprobado && !acusado)) throw new ErrorEnlaces('vencida');
+    const d = { ikE: i.ikE, cuenta: i.archivo.cuenta, red: i.archivo.red };
+    if (i.denunciada) return d;
+    anotar(d);
+    this.mapa.set(id, { ...clonar(i), denunciada: true });
+    try {
+      this.guardar();
+    } catch (x) {
+      this.mapa.set(id, i);
+      throw x;
+    }
+    return d;
   }
 
   /** Orden del operador: destruye el enlace y borra sus trozos. false si no hay un archivo vivo con ese id. */

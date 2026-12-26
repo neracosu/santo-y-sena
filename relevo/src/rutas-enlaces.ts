@@ -1,6 +1,7 @@
 // Rutas HTTP de S para los enlaces (ESPECIFICACION.md 14). E firma cada peticion con IK_E (x-santo-firma);
 // R no se autentica: usa el testigo al azar que S le dio al aceptar su solicitud. Nunca registra cuerpos.
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { dirname } from 'node:path';
 import {
   ErrorMensaje, leerAcuse, leerAprobacion, leerRechazo, leerRegistro, leerReto, leerRevelacion, leerSolicitud, type CableRegistro,
 } from '@santo-y-sena/nucleo/enlaces';
@@ -197,7 +198,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
   };
 
   const archivos = o.archivos && crearRutasArchivos({
-    almacen, firmaDeE, claveIp: o.claveIp, reloj,
+    almacen, dir: dirname(o.archivo), firmaDeE, claveIp: o.claveIp, reloj,
     topes: { ...TOPES_ARCHIVOS, ...o.archivos.topes },
     plan: (ikE) => o.archivos?.plan?.(ikE, (cuenta) => almacen.usoDeCuenta(cuenta)) ?? null,
   });
@@ -444,6 +445,16 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
         return fallo(res, 'vencida');
       }
       return accion === 'solicitud' ? solicitar(req, res, id) : deEmisor(req, res, metodo, ruta, id, accion);
+    }
+    if (archivos && accion === 'solicitud' && partes.length === 5 && partes[3] === 'archivo') {
+      if (metodo !== 'GET') return noPermitido();
+      if (!RE_ID.test(id) || !RE_ID.test(partes[2]!)) return fallo(res, 'vencida');
+      return archivos.bajar(res, id, partes[2]!, partes[4]!);
+    }
+    if (archivos && accion === 'solicitud' && partes.length === 4 && partes[3] === 'denuncia') {
+      if (metodo !== 'POST') return noPermitido();
+      if (!RE_ID.test(id) || !RE_ID.test(partes[2]!)) return fallo(res, 'vencida');
+      return archivos.denunciar(req, res, id, partes[2]!);
     }
     if (accion === 'solicitud' && (partes.length === 3 || (partes.length === 4 && ['revelacion', 'acuse', 'soltar'].includes(partes[3]!)))) {
       const testigo = partes[2]!;
