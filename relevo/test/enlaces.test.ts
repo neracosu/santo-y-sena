@@ -1568,6 +1568,25 @@ describe('archivos', () => {
     expect(abrirAlmacen({ dir: s.dir }).al.archivoDe(id)).toEqual({ ...CHICO, completo: true, tiene: [0] });
   });
 
+  it('mientras exista el archivo apartado ningun arranque barre; al quitarlo, si', () => {
+    const s = abrirAlmacen();
+    const vieja = conArchivo(s);
+    writeFileSync(s.ruta, '{dañado');
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const avisos = () => errores.mock.calls.filter((c) => /trozos.*se conservan/.test(String(c[0]))).length;
+    const nueva = conArchivo(abrirAlmacen({ dir: s.dir })); // aparta el dañado y guarda uno nuevo
+    expect(avisos()).toBe(1);
+    const s2 = abrirAlmacen({ dir: s.dir });
+    expect(s2.al.item(nueva.id)).toBeDefined();
+    expect(s2.al.item(vieja.id)).toBeUndefined();
+    expect(readdirSync(s.carpeta).sort()).toEqual([vieja.id, nueva.id].sort());
+    expect(avisos()).toBe(2);
+    for (const x of readdirSync(s.dir)) if (x.startsWith('e.json.malo-')) renameSync(join(s.dir, x), join(s.dir, 'revisado'));
+    abrirAlmacen({ dir: s.dir });
+    expect(readdirSync(s.carpeta)).toEqual([nueva.id]);
+    expect(avisos()).toBe(2);
+  });
+
   it('sin archivo de enlaces, todo lo que haya en la carpeta es huerfano', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ar-'));
     new Trozos(join(dir, 'archivos')).escribir('H'.repeat(22), 0, trozo(10));

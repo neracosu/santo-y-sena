@@ -2,7 +2,7 @@
 // atomica, modo 600), cargado en memoria al arrancar. S es el atacante del modelo: estas reglas son defensa
 // adicional, no la seguridad. Aqui nunca entran k_enlace, k_aprob ni el codigo.
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import {
   largoTrozoCifrado, MAX_INTENTOS, planDesdeCifrado, verificarRevelacion, VIGENCIA_MAXIMA_MS, VIGENCIA_SOLICITUD_MS,
@@ -307,16 +307,13 @@ export class Enlaces {
     this.topes = { ...TOPES_ENLACES, ...topes };
     this.trozos = archivos?.trozos;
     this.topesArchivos = { ...TOPES_ARCHIVOS, ...archivos?.topes };
-    const leido = this.cargar();
-    if (!this.trozos) return;
-    if (leido) this.cuadrarTrozos(this.trozos);
-    else console.error('relevo: los trozos de los archivos adjuntos se conservan, por si se restaura el archivo de enlaces apartado');
+    this.cargar();
+    if (this.trozos) this.cuadrarTrozos(this.trozos);
   }
 
-  /** false si el archivo de enlaces existia pero no se pudo leer (y se aparto). */
-  private cargar(): boolean {
+  private cargar(): void {
     const ruta = this.ruta;
-    if (!existsSync(ruta)) return true;
+    if (!existsSync(ruta)) return;
     let j: { invitaciones?: Record<string, unknown>; emisores?: Record<string, unknown>; sal?: unknown };
     try {
       const leido: unknown = JSON.parse(readFileSync(ruta, 'utf8'));
@@ -330,7 +327,7 @@ export class Enlaces {
       const malo = `${ruta}.malo-${this.reloj()}`;
       renameSync(ruta, malo);
       console.error(`relevo: el archivo de enlaces no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
-      return false;
+      return;
     }
     // sin la sal de antes las marcas guardadas no coinciden con ninguna IP: solo dejan de contar
     if (typeof j.sal === 'string' && /^[A-Za-z0-9_-]{22}$/.test(j.sal)) this.sal = j.sal;
@@ -357,11 +354,16 @@ export class Enlaces {
     } catch {
       // se reintenta en la purga periodica
     }
-    return true;
+  }
+
+  // Un archivo de enlaces dañado que cargar() aparto y nadie ha retirado todavia.
+  private hayApartado(): boolean {
+    return readdirSync(dirname(this.ruta)).some((x) => x.startsWith(`${basename(this.ruta)}.malo-`));
   }
 
   // Al arrancar: un archivo completo al que le falta un trozo ya no se puede entregar (se destruye su enlace), y los
-  // trozos que no son de ninguna invitacion son de un corte entre guardar el JSON y borrarlos.
+  // trozos que no son de ninguna invitacion son de un corte entre guardar el JSON y borrarlos. Con un archivo de
+  // enlaces apartado pueden ser de los suyos: no se barre hasta que se retire, para que restaurarlo los recupere.
   private cuadrarTrozos(trozos: Trozos): void {
     let rotos = 0;
     const vivos = new Set<string>();
@@ -397,6 +399,10 @@ export class Enlaces {
       }
     }
     try {
+      if (this.hayApartado()) {
+        console.error(`relevo: los trozos de los archivos adjuntos se conservan mientras exista ${basename(this.ruta)}.malo-*`);
+        return;
+      }
       trozos.barrer(new Set([...vivos, ...this.sobrantes]));
     } catch (e) {
       console.error(`relevo: no se pudieron barrer los trozos huerfanos (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
