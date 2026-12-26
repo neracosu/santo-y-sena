@@ -1,6 +1,6 @@
 // Quien envia (E) contra un S real: crear, reto solo, aprobar con el codigo, rechazos, filtrada, cancelar, vencer
 // y reintentos de red. Quien recibe es un R hecho con el nucleo (ayuda-enlaces.ts).
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { b64u } from '@santo-y-sena/nucleo/primitivas';
 import {
   abrirAprobadaBytes, armarArchivo, codificarRevelacion, descifrarTrozo, iniciarApertura, leerAprobacion, leerEnlace, leerSobre, planDeTrozos,
@@ -874,17 +874,18 @@ describe('E: avisos push', () => {
 });
 
 describe('E: enviar con archivo', () => {
-  type Peticion = { metodo: string; ruta: string; cuerpo: Buffer };
+  type Peticion = { metodo: string; ruta: string; cuerpo: Buffer; cabeceras: Record<string, string> };
+  type Antes = (p: Peticion, senal: AbortSignal | null | undefined) => Response | undefined | void | Promise<Response | undefined | void>;
   const REGISTRO = 'POST /api/enlaces';
 
   /** Un fetch que anota lo que E manda y deja que `antes` falle o conteste en lugar de S. */
-  function espia(antes?: (p: Peticion) => Response | undefined | void) {
+  function espia(antes?: Antes) {
     const vistas: Peticion[] = [];
     const f: typeof fetch = async (u, init) => {
       const cuerpo = init?.body instanceof ArrayBuffer ? Buffer.from(init.body) : Buffer.alloc(0);
-      const p = { metodo: init?.method ?? 'GET', ruta: new URL(String(u)).pathname, cuerpo };
+      const p = { metodo: init?.method ?? 'GET', ruta: new URL(String(u)).pathname, cuerpo, cabeceras: { ...(init?.headers as Record<string, string>) } };
       vistas.push(p);
-      return antes?.(p) ?? fetch(u, init);
+      return (await antes?.(p, init?.signal)) ?? fetch(u, init);
     };
     const de = (metodo: string, fin: RegExp) => vistas.filter((p) => p.metodo === metodo && fin.test(p.ruta));
     return { f, vistas, de, trozos: () => de('PUT', /\/archivo\/\d+$/).map((p) => Number(p.ruta.split('/').pop())) };
@@ -895,12 +896,12 @@ describe('E: enviar con archivo', () => {
   const contesta = (estado: number, cuerpo: object): Response => new Response(JSON.stringify(cuerpo), { status: estado });
   const esTrozo = (p: Peticion, n?: number): boolean => p.metodo === 'PUT' && (n === undefined ? /\/archivo\/\d+$/.test(p.ruta) : p.ruta.endsWith(`/archivo/${n}`));
 
-  async function montarA(antes?: (p: Peticion) => Response | undefined | void, o: { almacen?: AlmacenMemoria; s?: S } = {}) {
+  async function montarA(antes?: Antes, o: { almacen?: AlmacenMemoria; s?: S; plazoSubidaMs?: number } = {}) {
     const red = espia(antes);
     const s = o.s ?? (await levantarS());
     if (!o.s) cierres.push(s.cerrar);
     const almacen = o.almacen ?? new AlmacenMemoria();
-    const e = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t, fetch: red.f, pausaSubidaMs: 1 });
+    const e = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t, fetch: red.f, pausaSubidaMs: 1, ...(o.plazoSubidaMs ? { plazoSubidaMs: o.plazoSubidaMs } : {}) });
     return { s, almacen, e, red };
   }
 
@@ -1144,19 +1145,113 @@ describe('E: enviar con archivo', () => {
     expect(await enS(s, almacen)).toEqual([]);
   });
 
-  it('cancelar desde la lista mientras sube: no se devuelve el enlace ni revive', async () => {
-    const { e, s, almacen } = await montarA();
+  it('cancelar desde la lista a media subida: lo dice asi y no queda nada', async () => {
+    let id = '';
     let cancelado: Promise<void> | undefined;
-    const p = e.crearConArchivo(archivo(), {
-      alAvanzar: (x) => {
-        if (x.hechos === 4) cancelado = e.lista().then(([v]) => e.cancelar(v!.id));
-      },
+    // el trozo 1 sale cuando la cancelacion ya termino: S lo contesta con un 404
+    const { e, s, almacen, red } = await montarA((p) => {
+      if (esTrozo(p, 0)) id = p.ruta.split('/')[3]!;
+      if (esTrozo(p, 1)) return cancelado!.then(() => undefined);
     });
-    const r = await p.then(() => 'enlace', (x: unknown) => x);
-    await cancelado;
-    if (r !== 'enlace') expect(r).toBeInstanceOf(ErrorEnvio);
+    const p = e.crearConArchivo(archivo(), { alAvanzar: (x) => { if (x.hechos === 1) cancelado = e.cancelar(id); } });
+    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    expect(red.trozos()).toEqual([0, 1]);
     expect(await e.lista()).toEqual([]);
     expect(await enS(s, almacen)).toEqual([]);
+    expect(await sinCifrado(s, id)).toBe(true);
+  });
+
+  it('cancelar desde la lista con el ultimo trozo ya confirmado: el enlace no se devuelve ni revive', async () => {
+    let id = '';
+    let cancelado: Promise<void> | undefined;
+    const { e, s, almacen, red } = await montarA((p) => {
+      if (esTrozo(p, 0)) id = p.ruta.split('/')[3]!;
+    });
+    // la cancelacion entra en la cola antes que el paso final
+    const p = e.crearConArchivo(archivo(), { alAvanzar: (x) => { if (x.hechos === 4) cancelado = e.cancelar(id); } });
+    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await cancelado;
+    expect(red.trozos()).toEqual([0, 1, 2, 3]);
+    expect(await e.lista()).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+    expect(await sinCifrado(s, id)).toBe(true);
+  });
+
+  /** Una peticion que no contesta nunca: solo termina si su senal la corta, como el fetch de verdad. */
+  const colgada = (senal: AbortSignal | null | undefined): Promise<Response> =>
+    new Promise((_, mal) => senal?.addEventListener('abort', () => mal(new DOMException('cortada', 'AbortError'))));
+
+  it('abortar mientras se pregunta el tope corta la peticion y no registra nada', { timeout: 5000 }, async () => {
+    const ctl = new AbortController();
+    const { e, red } = await montarA((p, senal) => {
+      if (!p.ruta.endsWith('/archivos')) return;
+      setTimeout(() => ctl.abort(), 20);
+      return colgada(senal);
+    });
+    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    expect(red.de('POST', /./)).toEqual([]);
+    expect(await e.lista()).toEqual([]);
+  });
+
+  it('abortar durante el registro, aunque S ya lo haya hecho, no deja nada', { timeout: 5000 }, async () => {
+    const ctl = new AbortController();
+    const { e, s, almacen, red } = await montarA(async (p, senal) => {
+      if (p.metodo !== 'POST' || p.ruta !== '/api/enlaces') return;
+      const r = await fetch(s.base + p.ruta, { method: 'POST', headers: p.cabeceras, body: new Uint8Array(p.cuerpo) });
+      expect(r.status).toBe(201);
+      setTimeout(() => ctl.abort(), 20);
+      return colgada(senal);
+    });
+    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    expect(red.de('POST', /\/archivo$/)).toEqual([]);
+    expect(await enS(s, almacen)).toEqual([]);
+    expect(await e.lista()).toEqual([]);
+  });
+
+  it('una peticion que no contesta se corta y se retoma, con senal o sin ella y sin AbortSignal.any ni timeout', { timeout: 20_000 }, async () => {
+    const estaticos = AbortSignal as unknown as { any?: unknown; timeout?: unknown };
+    const { any, timeout } = estaticos;
+    estaticos.any = undefined;
+    estaticos.timeout = undefined;
+    try {
+      for (const ctl of [new AbortController(), undefined]) {
+        let n = 0;
+        const { e, red } = await montarA((p, senal) => (esTrozo(p, 1) && n++ === 0 ? colgada(senal) : undefined), { plazoSubidaMs: 2000 });
+        const pone = ctl && vi.spyOn(ctl.signal, 'addEventListener');
+        const quita = ctl && vi.spyOn(ctl.signal, 'removeEventListener');
+        await e.crearConArchivo(archivo(), ctl ? { senal: ctl.signal } : {});
+        expect(red.trozos()).toEqual([0, 1, 1, 2, 3]);
+        if (pone && quita) {
+          expect(pone.mock.calls.length).toBeGreaterThan(0);
+          expect(quita.mock.calls.map((c) => c[1])).toEqual(pone.mock.calls.map((c) => c[1]));
+        }
+      }
+    } finally {
+      estaticos.any = any;
+      estaticos.timeout = timeout;
+    }
+  });
+
+  it.each([['termina', false], ['falla', true]])('la llave del archivo y el sobre se borran de la memoria si la subida %s', async (_t, falla) => {
+    const { e } = await montarA((p) => (falla && esTrozo(p, 1) ? contesta(404, {}) : undefined));
+    const borrados: Array<{ b: Uint8Array; antes: Uint8Array }> = [];
+    const original = Uint8Array.prototype.fill;
+    const espiaFill = vi.spyOn(Uint8Array.prototype, 'fill').mockImplementation(function (this: Uint8Array, ...a: Parameters<Uint8Array['fill']>) {
+      if (a[0] === 0) borrados.push({ b: this, antes: this.slice() });
+      return original.apply(this, a) as never;
+    });
+    try {
+      const p = e.crearConArchivo(archivo(), {});
+      if (falla) await expect(p).rejects.toThrow(new ErrorEnvio(FALLO));
+      else await p;
+    } finally {
+      espiaFill.mockRestore();
+    }
+    const sobre = borrados.find((x) => x.antes[0] === 0xff && x.antes.length > 100 && Buffer.from(x.antes).includes('cotización-secreta.pdf'));
+    expect(sobre).toBeDefined();
+    const llave = borrados.find((x) => x.antes.length === 32 && Buffer.from(x.antes).equals(Buffer.from(sobre!.antes.slice(2, 34))));
+    expect(llave).toBeDefined();
+    for (const x of [sobre!, llave!]) expect(x.b.every((v) => v === 0)).toBe(true);
   });
 
   it('si tampoco se puede cancelar en S, queda como subida incompleta y se cancela despues', async () => {

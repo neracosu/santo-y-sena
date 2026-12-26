@@ -9,12 +9,12 @@ import {
   ErrorAprobacion, ErrorArchivo, ErrorCodigo, ErrorProtocolo, ErrorSecreto, ErrorServidor, formatearEnlace, leerRegistroServido, liberarSolicitud,
   MAX_INTENTOS, MAX_NOMBRE, MAX_NOTA_SOBRE, MAX_TIPO, olvidarAprobacion, planDeTrozos, prepararArchivo,
   rechazar as rechazarNucleo, recibirSolicitud, verificarRevelacion,
-  type CableAprobacion, type GuardadoEmisor, type IdentidadEmisor, type MotivoRechazo, type RegistroInvitacion,
+  type CableAprobacion, type GuardadoEmisor, type IdentidadEmisor, type MotivoRechazo, type PlanTrozos, type RegistroInvitacion,
 } from '@santo-y-sena/nucleo/enlaces';
 import type { Almacen } from './almacen.js';
 import { bytesFirmaRelevo, cabeceraFirma, neutralizar } from './logica.js';
 import { ErrorRelevo } from './relevo.js';
-import { FalloSubida, subirArchivo, TEXTO_FALLO_SUBIDA, TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
+import { conPlazo, FalloSubida, PLAZO_SUBIDA_MS, subirArchivo, TEXTO_FALLO_SUBIDA, TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
 
 export type { Avance } from './subida.js';
 
@@ -161,6 +161,8 @@ export interface OpcionesEmisor {
   fetch?: typeof fetch;
   /** La primera pausa al retomar una subida que fallo; cada ronda la duplica, hasta 8 veces. */
   pausaSubidaMs?: number;
+  /** Lo que se espera por cada peticion de la subida antes de darla por caida. */
+  plazoSubidaMs?: number;
 }
 
 const PAUSA_SUBIDA_MS = 1000;
@@ -456,8 +458,7 @@ export class Emisor {
       cab['x-santo-firma'] = cabeceraFirma(ts, firmar(ik.privada, bytesFirmaRelevo(metodo, ruta, ts, datos)));
     }
     // con plazo, la peticion se corta sola (y sale como un fallo de red cualquiera)
-    const plazo = o.plazoMs !== undefined && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(o.plazoMs) : undefined;
-    const senal = o.senal && plazo && typeof AbortSignal.any === 'function' ? AbortSignal.any([o.senal, plazo]) : (o.senal ?? plazo);
+    const senal = o.senal ?? (o.plazoMs !== undefined && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(o.plazoMs) : undefined);
     try {
       return await this.f(this.base + ruta + (o.consulta ?? ''), {
         method: metodo,
@@ -511,8 +512,8 @@ export class Emisor {
   }
 
   /** Sube el registro firmado y, si S lo acepta, guarda lo de E. */
-  private async registrar(inv: ReturnType<typeof crearInvitacion>, nota: string | undefined, archivo?: Guardada['archivo']): Promise<void> {
-    const r = await this.pedir('POST', '/api/enlaces', codificarRegistro(inv.registro), archivo ? { plazoMs: PLAZO_CON_CANDADO_MS } : {});
+  private async registrar(inv: ReturnType<typeof crearInvitacion>, nota: string | undefined, archivo?: Guardada['archivo'], senal?: AbortSignal): Promise<void> {
+    const r = await this.pedir('POST', '/api/enlaces', codificarRegistro(inv.registro), senal ? { senal } : {});
     if (r.status !== 201) {
       const codigo = await Emisor.codigoDe(r);
       if (codigo === 'limite') throw new ErrorEnvio('Llegaste al tope de enlaces por ahora. Cancela alguno o espera un rato.');
@@ -542,9 +543,12 @@ export class Emisor {
   // ---------- crear con archivo ----------
 
   /** Lo que puede medir un archivo de este emisor, con su relleno; null si S no ofrece archivos. */
-  async topeArchivo(): Promise<{ tope: number; conPlan: boolean } | null> {
-    const ik = b64u((await this.identidad()).publica);
-    const r = await this.pedir('GET', `/api/enlaces/emisor/${ik}/archivos`, undefined, { plazoMs: PLAZO_CON_CANDADO_MS });
+  async topeArchivo(senal?: AbortSignal): Promise<{ tope: number; conPlan: boolean } | null> {
+    const ruta = `/api/enlaces/emisor/${b64u((await this.identidad()).publica)}/archivos`;
+    return conPlazo(PLAZO_CON_CANDADO_MS, senal, async (s) => Emisor.leerTope(await this.pedir('GET', ruta, undefined, { senal: s })));
+  }
+
+  private static async leerTope(r: Response): Promise<{ tope: number; conPlan: boolean } | null> {
     let j: Partial<Record<'tope' | 'con_plan' | 'codigo', unknown>> | undefined;
     try {
       const x: unknown = await r.json();
@@ -575,7 +579,13 @@ export class Emisor {
       if (o.senal?.aborted) throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
     };
     seguir();
-    const t = await this.topeArchivo();
+    let t: Awaited<ReturnType<Emisor['topeArchivo']>>;
+    try {
+      t = await this.topeArchivo(o.senal);
+    } catch (e) {
+      seguir();
+      throw e;
+    }
     seguir();
     if (!t) throw new ErrorEnvio('Este servidor no admite archivos adjuntos.');
     if (planDeTrozos(a.datos.length).relleno > t.tope) {
@@ -591,14 +601,34 @@ export class Emisor {
       throw e;
     }
     const { sobre, plan } = listo;
-    const inv = crearInvitacionBytes(codificarSobre(sobre), await this.identidad(), this.reloj(), vigencia);
-    seguir();
-    const id = inv.registro.id;
-    await this.registrar(inv, o.nota, { nombre, tamano: a.datos.length, completo: false });
+    const m = codificarSobre(sobre);
     try {
+      const inv = crearInvitacionBytes(m, await this.identidad(), this.reloj(), vigencia);
+      seguir();
+      await this.registrarYSubir(inv, { a, nombre, plan, kArchivo: sobre.kArchivo }, o);
+      return this.creado(inv);
+    } finally {
+      // la llave del archivo solo hacia falta para subirlo: a quien recibe le llega cifrada en el enlace
+      m.fill(0);
+      sobre.kArchivo.fill(0);
+    }
+  }
+
+  /** Registra el enlace y sube el archivo. Si algo falla desde que S pudo tenerlo, no deja nada (ver `descartarSubida`). */
+  private async registrarYSubir(
+    inv: ReturnType<typeof crearInvitacion>,
+    f: { a: ArchivoElegido; nombre: string; plan: PlanTrozos; kArchivo: Bytes },
+    o: { nota?: string; alAvanzar?: (a: Avance) => void; senal?: AbortSignal },
+  ): Promise<void> {
+    const id = inv.registro.id;
+    let registrado = false;
+    try {
+      await conPlazo(PLAZO_CON_CANDADO_MS, o.senal, (s) => this.registrar(inv, o.nota, { nombre: f.nombre, tamano: f.a.datos.length, completo: false }, s));
+      registrado = true;
       await subirArchivo({
-        pedir: (metodo, ruta, cuerpo, op) => this.pedir(metodo, ruta, cuerpo, op),
-        id, datos: a.datos, kArchivo: sobre.kArchivo, plan, pausaMs: this.o.pausaSubidaMs ?? PAUSA_SUBIDA_MS, alAvanzar: o.alAvanzar, senal: o.senal,
+        pedir: (metodo, ruta, cuerpo, senal) => this.pedir(metodo, ruta, cuerpo, { senal }),
+        id, datos: f.a.datos, kArchivo: f.kArchivo, plan: f.plan, alAvanzar: o.alAvanzar, senal: o.senal,
+        pausaMs: this.o.pausaSubidaMs ?? PAUSA_SUBIDA_MS, plazoMs: this.o.plazoSubidaMs ?? PLAZO_SUBIDA_MS,
       });
       await this.enSerie(async () => {
         const lista = await this.leerLista();
@@ -609,25 +639,33 @@ export class Emisor {
         await this.guardarLista(lista);
       });
     } catch (e) {
-      await this.descartarSubida(id);
-      if (o.senal?.aborted) throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
+      // S rechazo el registro o no hubo red: se dice igual que al crear uno de texto
+      if (!registrado && !o.senal?.aborted) throw e;
+      const cancelada = await this.descartarSubida(id);
+      if (cancelada || o.senal?.aborted) throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
       throw new ErrorEnvio(e instanceof FalloSubida || e instanceof ErrorEnvio ? e.message : TEXTO_FALLO_SUBIDA);
     }
-    return this.creado(inv);
   }
 
-  /** Borra en S una subida que no termino y la quita de aqui. Si S no contesta, queda como 'subiendo'. */
-  private async descartarSubida(id: string): Promise<void> {
+  /**
+   * Borra en S una subida que no termino y la quita de aqui. Si S no contesta, queda como 'subiendo'. Devuelve true
+   * si la persona ya la habia cancelado desde la lista.
+   */
+  private async descartarSubida(id: string): Promise<boolean> {
+    let cancelada = false;
     try {
       await this.enSerie(async () => {
+        const g = (await this.leerCruda()).find((x) => x.guardado.id === id);
+        cancelada = !g || g.cancelar;
         await this.borrarEnS(id);
         const lista = await this.leerLista();
-        await this.guardarLista(lista.filter((g) => g.guardado.id !== id));
+        await this.guardarLista(lista.filter((x) => x.guardado.id !== id));
         this.items.delete(id);
       });
     } catch {
       // la persona la puede cancelar despues desde la lista
     }
+    return cancelada;
   }
 
   // ---------- lo que se muestra ----------

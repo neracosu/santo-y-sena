@@ -4,6 +4,7 @@
 import type { Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { cifrarTrozo, trozoClaro, type PlanTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { neutralizar } from './logica.js';
+import { ErrorRelevo } from './relevo.js';
 
 export interface Avance { hechos: number; total: number }
 
@@ -23,19 +24,46 @@ const RONDAS = 5;
 /** La pausa se duplica en cada ronda hasta 8 veces la primera (1, 2, 4, 8 y 8 s). */
 const MAX_DUPLICADO = 8;
 /** Una peticion colgada cuenta como caida: 256 KiB caben en este plazo hasta por una red muy lenta. */
-const PLAZO_MS = 120_000;
+export const PLAZO_SUBIDA_MS = 120_000;
 const MAX_TEXTO_S = 200;
 
 export interface OpcionesSubida {
   /** Una peticion a S firmada con IK_E; lanza si no hay red. */
-  pedir: (metodo: string, ruta: string, cuerpo: object | Bytes | undefined, o: { senal?: AbortSignal; plazoMs: number }) => Promise<Response>;
+  pedir: (metodo: string, ruta: string, cuerpo: object | Bytes | undefined, senal: AbortSignal) => Promise<Response>;
   id: string;
   datos: Bytes;
   kArchivo: Bytes;
   plan: PlanTrozos;
   pausaMs: number;
+  /** Lo que se espera por cada peticion, con su respuesta. */
+  plazoMs: number;
   alAvanzar?: ((a: Avance) => void) | undefined;
   senal?: AbortSignal | undefined;
+}
+
+/**
+ * Corre `f` con una senal que se corta al pasar `ms` o al abortarse `senal`, hasta que `f` termina (con la respuesta ya
+ * leida, si la lee ahi). Hecho a mano: AbortSignal.any y AbortSignal.timeout faltan en navegadores que aun se usan.
+ * Pasado el plazo lanza ErrorRelevo(0), como cualquier fallo de red.
+ */
+export async function conPlazo<T>(ms: number, senal: AbortSignal | undefined, f: (senal: AbortSignal) => Promise<T>): Promise<T> {
+  const ctl = new AbortController();
+  const cortar = (): void => ctl.abort();
+  let vencio = false;
+  const t = setTimeout(() => {
+    vencio = true;
+    cortar();
+  }, ms);
+  if (senal?.aborted) cortar();
+  senal?.addEventListener('abort', cortar);
+  try {
+    return await f(ctl.signal);
+  } catch (e) {
+    throw vencio ? new ErrorRelevo(0) : e;
+  } finally {
+    clearTimeout(t);
+    senal?.removeEventListener('abort', cortar);
+  }
 }
 
 /** Lo que se le dice a la persona cuando S contesta algo que no es un exito. */
@@ -73,29 +101,31 @@ export async function subirArchivo(o: OpcionesSubida): Promise<void> {
   const ruta = `/api/enlaces/${id}/archivo`;
   let motivo = TEXTO_FALLO_SUBIDA;
 
-  const pedir = (metodo: string, r: string, cuerpo?: object | Bytes): Promise<Response> => {
+  /** Una peticion y la lectura de su respuesta (`leer`), con un solo plazo para las dos. */
+  const pedir = async <T>(metodo: string, r: string, cuerpo: object | Bytes | undefined, leer: (res: Response) => Promise<T>): Promise<T> => {
     if (senal?.aborted) throw new FalloSubida(TEXTO_SUBIDA_CANCELADA);
-    return o.pedir(metodo, r, cuerpo, { plazoMs: PLAZO_MS, ...(senal ? { senal } : {}) });
+    return conPlazo(o.plazoMs, senal, async (s) => leer(await o.pedir(metodo, r, cuerpo, s)));
   };
 
   /** El JSON de un 200; null si fallo de un modo que se puede reintentar (red o 5xx). Con lo demas, lanza. */
   const intentar = async (metodo: string, r: string, cuerpo?: Bytes): Promise<Record<string, unknown> | null> => {
     motivo = TEXTO_FALLO_SUBIDA;
-    let res: Response;
     try {
-      res = await pedir(metodo, r, cuerpo);
-      if (res.status === 200) return (await res.json()) as Record<string, unknown> | null;
+      return await pedir(metodo, r, cuerpo, async (res) => {
+        if (res.status === 200) return (await res.json()) as Record<string, unknown> | null;
+        motivo = await textoDe(res);
+        if (res.status < 500) throw new FalloSubida(motivo);
+        return null;
+      });
     } catch (e) {
       if (e instanceof FalloSubida) throw e;
       return null;
     }
-    motivo = await textoDe(res);
-    if (res.status < 500) throw new FalloSubida(motivo);
-    return null;
   };
 
-  const declarada = await pedir('POST', ruta, { version: 1, id, trozos: total, bytes: plan.bytesCifrados });
-  if (declarada.status !== 201) throw new FalloSubida(await textoDe(declarada));
+  await pedir('POST', ruta, { version: 1, id, trozos: total, bytes: plan.bytesCifrados }, async (res) => {
+    if (res.status !== 201) throw new FalloSubida(await textoDe(res));
+  });
 
   let hechos = new Set<number>();
   let avisados = -1;
