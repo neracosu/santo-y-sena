@@ -5,11 +5,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import {
-  MAX_INTENTOS, verificarRevelacion, VIGENCIA_MAXIMA_MS, VIGENCIA_SOLICITUD_MS, type CableRegistro, type MotivoRechazo,
+  largoTrozoCifrado, MAX_INTENTOS, planDesdeCifrado, verificarRevelacion, VIGENCIA_MAXIMA_MS, VIGENCIA_SOLICITUD_MS,
+  type CableRegistro, type MotivoRechazo,
 } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import type { Suscripcion } from './buzones.js';
 import { suscripcionValida } from './push.js';
+import { ErrorDisco, type Trozos } from './trozos.js';
 
 /**
  * Topes de S (defensa contra abuso). `bytesTotal` acota lo que ocupan los cifrados en el archivo (en
@@ -38,12 +40,41 @@ export const TOPES_ENLACES: TopesEnlaces = {
   cambiosPushPorHora: 20,
 };
 
+/**
+ * Topes de los archivos adjuntos. Salvo `archivo` (bytes de relleno de uno solo), en bytes cifrados declarados de los
+ * que siguen vivos. `porIpHora` es de ritmo y lo aplican las rutas.
+ */
+export interface TopesArchivos {
+  archivo: number;
+  vivosPorEmisor: number;
+  vivosPorIp: number;
+  porIpHora: number;
+  total: number;
+  totalSinCuenta: number;
+  /** Una subida que no termino en este plazo desde que se declaro se cancela. */
+  incompletaMs: number;
+}
+export const TOPES_ARCHIVOS: TopesArchivos = {
+  archivo: 1_048_576,
+  vivosPorEmisor: 8_388_608,
+  vivosPorIp: 8_388_608,
+  porIpHora: 10,
+  total: 5_368_709_120,
+  totalSinCuenta: 1_073_741_824,
+  incompletaMs: 3_600_000,
+};
+
+/** Lo que una extension concede a un emisor: tope por archivo y cupo de bytes vivos, a cargo de `cuenta`. */
+export interface PlanArchivos { tope: number; cuenta: string; cupo: number }
+/** Lo que E ve del archivo de una invitacion. `bytes` son los cifrados que declaro. */
+export interface ArchivoVisto { trozos: number; bytes: number; completo: boolean }
+
 /** Reloj de E adelantado que S tolera en `creada` (s). */
 const HOLGURA_CREADA_S = 300;
 /** Testigos cerrados que se recuerdan por invitacion, para decirle a R que su solicitud termino. */
 const MAX_CERRADAS = 8;
 
-export type CodigoEnlace = 'vencida' | 'ocupada' | 'invalido' | 'limite' | 'orden' | 'existe';
+export type CodigoEnlace = 'vencida' | 'ocupada' | 'invalido' | 'limite' | 'orden' | 'existe' | 'lleno' | 'vetado';
 export class ErrorEnlaces extends Error {
   constructor(readonly codigo: CodigoEnlace) {
     super(codigo);
@@ -79,6 +110,16 @@ interface Solicitud {
   entrega?: CableEntrega;
 }
 
+/** El archivo que cuelga de una invitacion. Sus trozos estan en disco mientras exista c; el campo se queda despues. */
+interface Archivo extends ArchivoVisto {
+  /** ms */
+  declarado: number;
+  /** a que cuenta de una extension se le carga; null si es de los sin cuenta */
+  cuenta: string | null;
+  /** marca de la IP de quien lo declaro */
+  red: string;
+}
+
 interface Invitacion {
   ikE: string;
   /** null cuando S ya lo borro (acuse o quinto fallo) */
@@ -99,6 +140,7 @@ interface Invitacion {
    * Existe mientras exista c.
    */
   ip?: string;
+  archivo?: Archivo;
 }
 
 interface Emisor {
@@ -114,6 +156,7 @@ export interface ItemEmisor {
   estado: EstadoEnlace;
   fallos: number;
   solicitud?: { compromiso: string; desde: number; navegador: string; pk_r?: string; n_r?: string; respaldo?: string };
+  archivo?: ArchivoVisto;
 }
 
 export type PasoSolicitud =
@@ -139,6 +182,16 @@ function solicitudValida(x: unknown): x is Solicitud {
   );
 }
 
+function archivoValido(x: unknown): x is Archivo {
+  if (typeof x !== 'object' || x === null) return false;
+  const a = x as Record<string, unknown>;
+  return (
+    Number.isSafeInteger(a.trozos) && Number.isSafeInteger(a.bytes) && planDesdeCifrado(a.trozos as number, a.bytes as number) !== null &&
+    typeof a.completo === 'boolean' && Number.isSafeInteger(a.declarado) &&
+    (a.cuenta === null || typeof a.cuenta === 'string') && cadena(a.red, 64)
+  );
+}
+
 // Una invitacion leida del archivo con la forma que el resto del codigo da por cierta.
 function invitacionValida(x: unknown): x is Invitacion {
   if (typeof x !== 'object' || x === null) return false;
@@ -152,7 +205,8 @@ function invitacionValida(x: unknown): x is Invitacion {
     Array.isArray(i.cerradas) &&
     i.cerradas.every((c) => typeof c === 'object' && c !== null && cadena((c as { testigo?: unknown }).testigo) && cadena((c as { motivo?: unknown }).motivo)) &&
     (i.acusada === null || cadena(i.acusada)) &&
-    (i.ip === undefined || cadena(i.ip, 64))
+    (i.ip === undefined || cadena(i.ip, 64)) &&
+    (i.archivo === undefined || archivoValido(i.archivo))
   );
 }
 
@@ -164,6 +218,7 @@ function clonar(i: Invitacion): Invitacion {
     ...i,
     solicitud: i.solicitud ? { ...i.solicitud, ...(i.solicitud.entrega ? { entrega: { ...i.solicitud.entrega } } : {}) } : null,
     cerradas: i.cerradas.map((c) => ({ ...c })),
+    ...(i.archivo ? { archivo: { ...i.archivo } } : {}),
   };
 }
 
@@ -188,6 +243,8 @@ function entregasIguales(a: CableEntrega, b: CableEntrega): boolean {
   );
 }
 
+const archivoVisto = (a: Archivo): ArchivoVisto => ({ trozos: a.trozos, bytes: a.bytes, completo: a.completo });
+
 function itemDe(id: string, i: Invitacion): ItemEmisor {
   const s = i.solicitud;
   return {
@@ -201,6 +258,7 @@ function itemDe(id: string, i: Invitacion): ItemEmisor {
           },
         }
       : {}),
+    ...(i.archivo ? { archivo: archivoVisto(i.archivo) } : {}),
   };
 }
 
@@ -212,6 +270,15 @@ function cerrar(i: Invitacion, motivo: MotivoCierre): void {
   i.filtrada = false;
 }
 
+/** Tiene un archivo que no ha terminado de subir: para R todavia no existe. */
+const subiendo = (i: Invitacion): boolean => i.archivo !== undefined && !i.archivo.completo;
+
+function destruir(i: Invitacion): void {
+  i.c = null;
+  i.nonce = null;
+  i.fin = 'destruida';
+}
+
 export class Enlaces {
   private mapa = new Map<string, Invitacion>();
   private emisores = new Map<string, Emisor>();
@@ -220,14 +287,31 @@ export class Enlaces {
   /** Sal de las marcas de IP: al azar por archivo, se guarda con el. */
   private sal = randomBytes(16).toString('base64url');
 
-  /** `alCambiar` se llama despues de cada cambio ya guardado (para despertar a quien espera). */
+  private readonly trozos: Trozos | undefined;
+  private readonly topesArchivos: TopesArchivos;
+  /** Invitaciones que ya no estan en memoria pero cuyo cambio no llego al disco: sus trozos esperan al que si llegue. */
+  private readonly sobrantes = new Set<string>();
+
+  /**
+   * `alCambiar` se llama despues de cada cambio ya guardado (para despertar a quien espera). Sin `archivos` no hay
+   * archivos adjuntos: todos sus metodos lanzan `vencida`.
+   */
   constructor(
     private readonly ruta: string,
     private readonly reloj: () => number,
     topes: Partial<TopesEnlaces> = {},
     private readonly alCambiar: (ikE: string, id: string) => void = () => {},
+    archivos?: { trozos: Trozos; topes?: Partial<TopesArchivos> },
   ) {
     this.topes = { ...TOPES_ENLACES, ...topes };
+    this.trozos = archivos?.trozos;
+    this.topesArchivos = { ...TOPES_ARCHIVOS, ...archivos?.topes };
+    this.cargar();
+    if (this.trozos) this.cuadrarTrozos(this.trozos);
+  }
+
+  private cargar(): void {
+    const ruta = this.ruta;
     if (!existsSync(ruta)) return;
     let j: { invitaciones?: Record<string, unknown>; emisores?: Record<string, unknown>; sal?: unknown };
     try {
@@ -271,6 +355,49 @@ export class Enlaces {
     }
   }
 
+  // Al arrancar: un archivo completo al que le falta un trozo ya no se puede entregar (se destruye su enlace), y los
+  // trozos que no son de ninguna invitacion son de un corte entre guardar el JSON y borrarlos.
+  private cuadrarTrozos(trozos: Trozos): void {
+    let rotos = 0;
+    const vivos = new Set<string>();
+    const entero = (id: string, total: number): boolean => {
+      try {
+        return trozos.presentes(id).length === total;
+      } catch {
+        return true; // no poder leer la carpeta no es que falten: ni se destruye el enlace ni se deja de arrancar
+      }
+    };
+    for (const [id, i] of this.mapa) {
+      if (!i.archivo || i.c === null) continue;
+      if (!i.archivo.completo || entero(id, i.archivo.trozos)) {
+        vivos.add(id);
+        continue;
+      }
+      const copia = clonar(i);
+      cerrar(copia, 'cerrada');
+      destruir(copia);
+      delete copia.ip;
+      this.mapa.set(id, copia);
+      this.bytes -= i.c.length;
+      this.emisores.get(i.ikE)!.v += 1;
+      this.sobrantes.add(id);
+      rotos++;
+    }
+    if (rotos > 0) {
+      console.error(`relevo: ${rotos} enlace(s) con un archivo al que le faltan trozos en disco se destruyeron`);
+      try {
+        this.guardar();
+      } catch {
+        // se guarda con el proximo cambio
+      }
+    }
+    try {
+      trozos.barrer(new Set([...vivos, ...this.sobrantes]));
+    } catch (e) {
+      console.error(`relevo: no se pudieron barrer los trozos huerfanos (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
+    }
+  }
+
   // Un emisor nuevo no empieza en 0: si S lo olvido y vuelve, su version no repite las de antes.
   private versionInicial(): number {
     return Math.floor(this.reloj() / 1000);
@@ -299,7 +426,7 @@ export class Enlaces {
     this.mapa.set(id, copia);
     e.v += 1;
     try {
-      this.guardar();
+      this.guardar(antes.c !== null && copia.c === null && antes.archivo ? id : undefined);
     } catch (x) {
       this.mapa.set(id, antes);
       this.bytes = bytesAntes;
@@ -379,7 +506,7 @@ export class Enlaces {
     this.emisores.set(r.ik_e, e);
     e.v += 1;
     try {
-      this.guardar();
+      this.guardar(vieja?.archivo ? r.id : undefined);
     } catch (x) {
       if (vieja) this.mapa.set(r.id, vieja);
       else this.mapa.delete(r.id);
@@ -407,10 +534,10 @@ export class Enlaces {
     return this.emisores.get(ikE)?.v ?? 0;
   }
 
-  /** El registro como se le sirve a R: solo mientras exista c. */
+  /** El registro como se le sirve a R: solo mientras exista c y, si lleva archivo, cuando ya subio entero. */
   registro(id: string): RegistroServido {
     const i = this.viva(id);
-    if (i.c === null || i.nonce === null) throw new ErrorEnlaces('vencida');
+    if (i.c === null || i.nonce === null || subiendo(i)) throw new ErrorEnlaces('vencida');
     return { version: 1, id, c: i.c, nonce: i.nonce, ik_e: i.ikE, vence: i.vence };
   }
 
@@ -441,7 +568,7 @@ export class Enlaces {
    */
   solicitar(id: string, compromiso: string, navegador: string): { testigo: string; ikE: string } {
     const i = this.viva(id);
-    if (i.fin || i.c === null || i.solicitud?.entrega) throw new ErrorEnlaces('vencida');
+    if (i.fin || i.c === null || i.solicitud?.entrega || subiendo(i)) throw new ErrorEnlaces('vencida');
     if (i.solicitud && (i.filtrada || !this.caduca(i.solicitud))) {
       if (!i.filtrada) this.cambiar(id, (c) => { c.filtrada = true; });
       throw new ErrorEnlaces('ocupada');
@@ -560,11 +687,7 @@ export class Enlaces {
     return this.cambiar(id, (c) => {
       cerrar(c, motivo);
       c.fallos += 1;
-      if (c.fallos >= MAX_INTENTOS) {
-        c.c = null;
-        c.nonce = null;
-        c.fin = 'destruida';
-      }
+      if (c.fallos >= MAX_INTENTOS) destruir(c);
       return c.fallos;
     });
   }
@@ -621,7 +744,7 @@ export class Enlaces {
     this.bytes -= i.c?.length ?? 0;
     e.v += 1;
     try {
-      this.guardar();
+      this.guardar(i.archivo ? id : undefined);
     } catch (x) {
       this.mapa.set(id, i);
       this.bytes += i.c?.length ?? 0;
@@ -661,15 +784,150 @@ export class Enlaces {
     return true;
   }
 
+  // ---------- archivos adjuntos ----------
+
+  private exigirTrozos(): Trozos {
+    if (!this.trozos) throw new ErrorEnlaces('vencida');
+    return this.trozos;
+  }
+
+  // Bytes declarados de los archivos vivos (con c y sin vencer, subidos o no) de las invitaciones que cumplen `de`.
+  private bytesArchivos(de: (i: Invitacion, a: Archivo) => boolean): number {
+    let n = 0;
+    for (const i of this.mapa.values()) if (i.archivo && i.c !== null && de(i, i.archivo) && !this.vencida(i)) n += i.archivo.bytes;
+    return n;
+  }
+
+  /** Bytes de relleno que puede medir un archivo con ese plan (o sin ninguno). */
+  topeArchivo(plan: PlanArchivos | null): number {
+    this.exigirTrozos();
+    return plan?.tope ?? this.topesArchivos.archivo;
+  }
+
+  /** Bytes vivos que se le cargan a esa cuenta. */
+  usoDeCuenta(cuenta: string): number {
+    this.exigirTrozos();
+    return this.bytesArchivos((_, a) => a.cuenta === cuenta);
+  }
+
+  // El tope que se pasaria al sumar `bytes`, o null si cabe.
+  private topePasado(ikE: string, red: string, bytes: number, plan: PlanArchivos | null): 'limite' | 'lleno' | null {
+    const t = this.topesArchivos;
+    const pasa = (tope: number, de: (i: Invitacion, a: Archivo) => boolean): boolean => this.bytesArchivos(de) + bytes > tope;
+    const limite = plan
+      ? pasa(plan.cupo, (_, a) => a.cuenta === plan.cuenta)
+      : pasa(t.vivosPorEmisor, (i) => i.ikE === ikE) || pasa(t.vivosPorIp, (_, a) => a.red === red) ||
+        pasa(t.totalSinCuenta, (_, a) => a.cuenta === null);
+    if (limite) return 'limite';
+    return pasa(t.total, () => true) ? 'lleno' : null;
+  }
+
   /**
-   * Borra las invitaciones vencidas (con su c y su nonce), cierra las solicitudes de 24 h o mas y olvida a
-   * los emisores que se quedaron sin invitaciones. Avisa de cada cambio.
+   * E anuncia el archivo de una invitacion recien creada; desde aqui ocupa su lugar en los topes. `plan` es el que
+   * una extension le da a E (null: topes sin cuenta); solo se mira ahora, nunca despues.
+   */
+  declararArchivo(
+    id: string, d: { trozos: number; bytes: number }, o: { claveIp: string; plan: PlanArchivos | null; vetado: boolean },
+  ): void {
+    const trozos = this.exigirTrozos();
+    const i = this.viva(id);
+    if (i.c === null || i.fin || i.solicitud || i.archivo) throw new ErrorEnlaces('orden');
+    const p = planDesdeCifrado(d.trozos, d.bytes);
+    if (!p) throw new ErrorEnlaces('invalido');
+    if (o.vetado) throw new ErrorEnlaces('vetado');
+    if (p.relleno > this.topeArchivo(o.plan)) throw new ErrorEnlaces('limite');
+    const red = this.marcaDeIp(o.claveIp);
+    if (this.topePasado(i.ikE, red, d.bytes, o.plan)) {
+      // puede que lo ocupado sea de subidas abandonadas que la purga aun no quito
+      try {
+        this.purgar();
+      } catch {
+        // se reintenta en la purga periodica
+      }
+      const pasado = this.topePasado(i.ikE, red, d.bytes, o.plan);
+      if (pasado) throw new ErrorEnlaces(pasado);
+    }
+    trozos.borrar(id); // si un borrado anterior fallo, lo que quedo no cuenta como subido
+    this.cambiar(id, (c) => {
+      c.archivo = {
+        trozos: d.trozos, bytes: d.bytes, completo: false, declarado: this.reloj(), cuenta: o.plan?.cuenta ?? null, red,
+      };
+    });
+  }
+
+  /**
+   * Guarda un trozo cifrado y dice cuantos faltan; con el ultimo, el enlace queda disponible para R. Repetir uno
+   * igual no cambia nada (E reintenta). Uno distinto lo reemplaza mientras falte alguno; despues es `orden`.
+   */
+  guardarTrozo(id: string, n: number, datos: Buffer): { faltan: number } {
+    const trozos = this.exigirTrozos();
+    const i = this.viva(id);
+    const a = i.archivo;
+    if (!a || i.c === null) throw new ErrorEnlaces('orden');
+    const enRango = Number.isInteger(n) && n >= 0 && n < a.trozos;
+    const igualAlGuardado = enRango && trozos.leer(id, n)?.equals(datos) === true;
+    if (!igualAlGuardado) {
+      if (a.completo) throw new ErrorEnlaces('orden');
+      const plan = planDesdeCifrado(a.trozos, a.bytes)!;
+      if (!enRango || datos.length !== largoTrozoCifrado(plan, n)) throw new ErrorEnlaces('invalido');
+      try {
+        trozos.escribir(id, n, datos);
+      } catch (e) {
+        if (e instanceof ErrorDisco) throw new ErrorEnlaces('lleno');
+        throw e;
+      }
+    }
+    const faltan = a.trozos - trozos.presentes(id).length;
+    // tambien al repetir el ultimo: puede que la vez anterior no se pudiera guardar el JSON
+    if (faltan === 0 && !a.completo) this.cambiar(id, (c) => { c.archivo!.completo = true; });
+    return { faltan };
+  }
+
+  /** El archivo de una invitacion viva y los trozos que ya estan en disco; undefined si no hay. */
+  archivoDe(id: string): (ArchivoVisto & { tiene: number[] }) | undefined {
+    const trozos = this.exigirTrozos();
+    const i = this.mapa.get(id);
+    if (!i?.archivo || this.vencida(i)) return undefined;
+    return { ...archivoVisto(i.archivo), tiene: trozos.presentes(id) };
+  }
+
+  /** Un trozo para R: solo con la entrega ya guardada para ese testigo. */
+  trozoPara(id: string, testigo: string, n: number): Buffer {
+    const trozos = this.exigirTrozos();
+    const i = this.viva(id);
+    if (!this.deTestigo(i, testigo).entrega) throw new ErrorEnlaces('orden');
+    if (!i.archivo || !Number.isInteger(n) || n < 0 || n >= i.archivo.trozos) throw new ErrorEnlaces('vencida');
+    const datos = trozos.leer(id, n);
+    if (!datos) throw new ErrorEnlaces('vencida');
+    return datos;
+  }
+
+  /** Orden del operador: destruye el enlace y borra sus trozos. false si no hay un archivo vivo con ese id. */
+  quitarArchivo(id: string): boolean {
+    this.exigirTrozos();
+    const i = this.mapa.get(id);
+    if (!i?.archivo || i.c === null || this.vencida(i)) return false;
+    this.cambiar(id, (c) => {
+      cerrar(c, 'cerrada');
+      destruir(c);
+    });
+    return true;
+  }
+
+  private abandonada(i: Invitacion): boolean {
+    return i.c !== null && subiendo(i) && this.reloj() - i.archivo!.declarado >= this.topesArchivos.incompletaMs;
+  }
+
+  /**
+   * Borra las invitaciones vencidas (con su c, su nonce y sus trozos) y las que tienen una subida abandonada, cierra
+   * las solicitudes de 24 h o mas y olvida a los emisores que se quedaron sin invitaciones. Avisa de cada cambio.
    */
   purgar(): void {
     const cambios: Array<[string, string]> = [];
     for (const [id, i] of this.mapa) {
-      if (this.vencida(i)) {
+      if (this.vencida(i) || this.abandonada(i)) {
         this.mapa.delete(id);
+        if (i.archivo) this.sobrantes.add(id);
         this.bytes -= i.c?.length ?? 0;
         cambios.push([i.ikE, id]);
       } else if (i.solicitud && !i.solicitud.entrega && !i.filtrada && this.caduca(i.solicitud)) {
@@ -700,8 +958,24 @@ export class Enlaces {
     }
   }
 
-  /** Temporal + fsync + rename, modo 600. */
-  guardar(): void {
+  /**
+   * Temporal + fsync + rename, modo 600. `sinTrozos` es una invitacion que con este cambio pierde sus trozos: se
+   * borran despues de guardar, nunca antes (un corte en medio deja huerfanos, que se barren al arrancar).
+   */
+  guardar(sinTrozos?: string): void {
+    this.escribirJson();
+    if (sinTrozos !== undefined) this.sobrantes.add(sinTrozos);
+    for (const id of this.sobrantes) {
+      this.sobrantes.delete(id);
+      try {
+        this.trozos?.borrar(id);
+      } catch (e) {
+        console.error(`relevo: no se pudieron borrar los trozos de un archivo (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
+      }
+    }
+  }
+
+  private escribirJson(): void {
     const tmp = join(dirname(this.ruta), `.${basename(this.ruta)}.tmp`);
     const datos = JSON.stringify({ version: 1, sal: this.sal, invitaciones: Object.fromEntries(this.mapa), emisores: Object.fromEntries(this.emisores) });
     const fd = openSync(tmp, 'w', 0o600);

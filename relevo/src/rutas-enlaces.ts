@@ -35,6 +35,8 @@ const ERRORES: Record<Codigo, [number, string]> = {
   orden: [409, 'El mensaje llegó fuera de orden.'],
   grande: [413, 'El mensaje es demasiado grande.'],
   existe: [409, 'Ese enlace ya está registrado.'],
+  lleno: [507, 'El servidor no tiene espacio para más archivos por ahora.'],
+  vetado: [403, 'Desde esta cuenta no se pueden adjuntar archivos.'],
 };
 
 export function responder(res: ServerResponse, estado: number, obj?: unknown, cerrarConexion = false): void {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,10 +8,11 @@ import {
   codificarSolicitud, codigoReceptor, crearInvitacion, formatearEnlace, iniciarApertura, leerAprobacion, leerEnlace,
   leerRegistroServido, leerReto, recibirSolicitud, type CableRegistro,
 } from '@santo-y-sena/nucleo/enlaces';
-import { Enlaces } from '../src/enlaces.js';
+import { Enlaces, TOPES_ARCHIVOS, type PlanArchivos, type TopesArchivos } from '../src/enlaces.js';
 import { CARGA_PUSH_ENLACE } from '../src/push.js';
 import { navegadorDe, type TopesEnlaces } from '../src/rutas-enlaces.js';
 import { crearRelevo } from '../src/servidor.js';
+import { ErrorDisco, Trozos } from '../src/trozos.js';
 import { bytesFirmados, enc } from './ayuda.js';
 
 const T0 = 1_800_000_000_000;
@@ -1108,5 +1109,453 @@ describe('navegadorDe', () => {
       ['', 'Navegador desconocido'],
     ];
     for (const [ua, esperado] of casos) expect(navegadorDe(ua)).toBe(esperado);
+  });
+});
+
+describe('archivos', () => {
+  const MIB = 1_048_576;
+  /** Lo que declara un archivo cuyo escalon es `relleno`. */
+  const declarado = (relleno: number) => {
+    const trozos = Math.ceil(relleno / 262_144);
+    return { trozos, bytes: relleno + 16 * trozos };
+  };
+  const CHICO = declarado(1024); // un trozo de 1040
+  const DOS = declarado(524_288); // dos trozos de 262160
+  const trozo = (largo: number, relleno = 7): Buffer => Buffer.alloc(largo, relleno);
+  const T = 262_160;
+
+  interface Almacen { al: Enlaces; trozos: Trozos; dir: string; ruta: string; carpeta: string; reloj: { t: number }; cambios: string[] }
+  function abrirAlmacen(o: { dir?: string; reloj?: { t: number }; topes?: Partial<TopesArchivos>; trozos?: (carpeta: string) => Trozos } = {}): Almacen {
+    const dir = o.dir ?? mkdtempSync(join(tmpdir(), 'ar-'));
+    const reloj = o.reloj ?? { t: T0 };
+    const ruta = join(dir, 'e.json');
+    const carpeta = join(dir, 'archivos');
+    const trozos = o.trozos?.(carpeta) ?? new Trozos(carpeta);
+    const cambios: string[] = [];
+    const al = new Enlaces(ruta, () => reloj.t, {}, (_ik, id) => cambios.push(id), { trozos, ...(o.topes ? { topes: o.topes } : {}) });
+    return { al, trozos, dir, ruta, carpeta, reloj, cambios };
+  }
+  function invitar(s: { al: Enlaces; reloj: { t: number } }, e: Emisor = emisorNuevo(), vigenciaMs?: number) {
+    const r = codificarRegistro(crearInvitacion('x', e, s.reloj.t, vigenciaMs).registro);
+    s.al.registrar(r, '1.2.3.4');
+    return { e, r, id: r.id };
+  }
+  const declarar = (s: { al: Enlaces }, id: string, d = CHICO, o: { claveIp?: string; plan?: PlanArchivos | null; vetado?: boolean } = {}): void =>
+    s.al.declararArchivo(id, d, { claveIp: o.claveIp ?? '1.2.3.4', plan: o.plan ?? null, vetado: o.vetado ?? false });
+  /** El codigo del ErrorEnlaces que lanza `f`. */
+  function codigo(f: () => unknown): string | undefined {
+    try {
+      f();
+    } catch (e) {
+      return (e as { codigo?: string }).codigo ?? String(e);
+    }
+    return undefined;
+  }
+  /** Invitacion con un archivo de un trozo ya completo. */
+  function conArchivo(s: Almacen, vigenciaMs?: number) {
+    const a = invitar(s, undefined, vigenciaMs);
+    declarar(s, a.id);
+    expect(s.al.guardarTrozo(a.id, 0, trozo(1040))).toEqual({ faltan: 0 });
+    return a;
+  }
+  /** Una solicitud revelada y, si se pide, aprobada. */
+  async function pedir(s: Almacen, id: string, aprobada = true): Promise<string> {
+    const ap = await iniciarApertura();
+    const { testigo } = s.al.solicitar(id, b64u(ap.compromiso), 'x');
+    s.al.reto(id, b64u(nE()), b64u(ap.compromiso));
+    s.al.revelar(id, testigo, b64u(ap.estado.publica), b64u(ap.estado.nR));
+    if (aprobada) s.al.aprobar(id, { aprobado: 'a', firma: 'f', enc: 'e', ct: 'c' });
+    return testigo;
+  }
+  const estadoDe = (s: Almacen, e: Emisor) => s.al.estadoEmisor(e.ik).invitaciones;
+
+  it('los topes por omision', () => {
+    expect(TOPES_ARCHIVOS).toEqual({
+      archivo: 1_048_576, vivosPorEmisor: 8_388_608, vivosPorIp: 8_388_608, porIpHora: 10,
+      total: 5_368_709_120, totalSinCuenta: 1_073_741_824, incompletaMs: 3_600_000,
+    });
+    const { al } = abrirAlmacen();
+    expect(al.topeArchivo(null)).toBe(MIB);
+    expect(al.topeArchivo({ tope: 5, cuenta: 'c', cupo: 9 })).toBe(5);
+  });
+
+  it('declarar y subir: hasta el ultimo trozo el enlace no existe para R, y E ve como va', () => {
+    const s = abrirAlmacen();
+    const { e, r, id } = invitar(s);
+    expect(s.al.archivoDe(id)).toBeUndefined();
+    expect(estadoDe(s, e)[0]).not.toHaveProperty('archivo');
+    declarar(s, id, DOS);
+    const oculto = () => {
+      expect(codigo(() => s.al.registro(id))).toBe('vencida');
+      expect(codigo(() => s.al.solicitar(id, 'c', 'x'))).toBe('vencida');
+    };
+    oculto();
+    expect(estadoDe(s, e)[0]!.archivo).toEqual({ ...DOS, completo: false });
+    expect(s.al.archivoDe(id)).toEqual({ ...DOS, completo: false, tiene: [] });
+    expect(s.al.guardarTrozo(id, 1, trozo(T, 1))).toEqual({ faltan: 1 });
+    oculto();
+    expect(s.al.archivoDe(id)).toEqual({ ...DOS, completo: false, tiene: [1] });
+    s.cambios.length = 0;
+    const v = s.al.version(e.ik);
+    expect(s.al.guardarTrozo(id, 0, trozo(T, 0))).toEqual({ faltan: 0 });
+    expect(s.cambios).toEqual([id]);
+    expect(s.al.version(e.ik)).toBe(v + 1);
+    expect(s.al.archivoDe(id)).toEqual({ ...DOS, completo: true, tiene: [0, 1] });
+    expect(estadoDe(s, e)[0]!.archivo).toEqual({ ...DOS, completo: true });
+    expect(s.al.registro(id).c).toBe(r.c);
+    expect(s.al.solicitar(id, 'c', 'x').ikE).toBe(e.ik);
+  });
+
+  it('lo guardado: la cuenta y la marca de la red, nunca la IP; y reabrir conserva el archivo y sus trozos', () => {
+    const s = abrirAlmacen();
+    const a = invitar(s);
+    declarar(s, a.id, DOS, { claveIp: '9.8.7.6', plan: { tope: MIB, cuenta: 'equipo:x', cupo: 10 * MIB } });
+    s.al.guardarTrozo(a.id, 0, trozo(T, 1));
+    const texto = readFileSync(s.ruta, 'utf8');
+    expect(texto).not.toContain('9.8.7.6');
+    const j = JSON.parse(texto) as { invitaciones: Record<string, { archivo: unknown }> };
+    expect(j.invitaciones[a.id]!.archivo).toEqual({ ...DOS, completo: false, declarado: T0, cuenta: 'equipo:x', red: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) });
+    const s2 = abrirAlmacen({ dir: s.dir });
+    expect(s2.al.archivoDe(a.id)).toEqual({ ...DOS, completo: false, tiene: [0] });
+    expect(s2.al.usoDeCuenta('equipo:x')).toBe(DOS.bytes);
+    expect(s2.al.guardarTrozo(a.id, 1, trozo(T, 2))).toEqual({ faltan: 0 });
+    const s3 = abrirAlmacen({ dir: s.dir });
+    expect(s3.al.archivoDe(a.id)).toEqual({ ...DOS, completo: true, tiene: [0, 1] });
+    expect(s3.trozos.leer(a.id, 0)).toEqual(trozo(T, 1));
+  });
+
+  it('un campo archivo con forma invalida descarta la invitacion', () => {
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = abrirAlmacen();
+    const a = conArchivo(s);
+    const texto = readFileSync(s.ruta, 'utf8');
+    const malos = [{ trozos: 2 }, { bytes: 1041 }, { completo: 'si' }, { declarado: null }, { cuenta: 3 }, { red: undefined }];
+    for (const malo of malos) {
+      const j = JSON.parse(texto) as { invitaciones: Record<string, { archivo: object }> };
+      Object.assign(j.invitaciones[a.id]!.archivo, malo);
+      const dir = mkdtempSync(join(tmpdir(), 'ar-'));
+      writeFileSync(join(dir, 'e.json'), JSON.stringify(j));
+      expect(abrirAlmacen({ dir }).al.item(a.id), JSON.stringify(malo)).toBeUndefined();
+    }
+    expect(errores).toHaveBeenCalledTimes(malos.length);
+  });
+
+  it('declararArchivo: solo una vez, sobre una invitacion abierta y con numeros que salen de un archivo', async () => {
+    const s = abrirAlmacen();
+    const { id } = invitar(s);
+    expect(codigo(() => declarar(s, 'A'.repeat(22)))).toBe('vencida');
+    for (const d of [{ trozos: 1, bytes: 1041 }, { trozos: 2, bytes: 1056 }, { trozos: 0, bytes: 1024 }, { trozos: NaN, bytes: 1040 }]) {
+      expect(codigo(() => declarar(s, id, d)), JSON.stringify(d)).toBe('invalido');
+    }
+    expect(codigo(() => declarar(s, id, CHICO, { vetado: true }))).toBe('vetado');
+    expect(s.al.archivoDe(id)).toBeUndefined();
+    declarar(s, id);
+    expect(codigo(() => declarar(s, id))).toBe('orden');
+    // con una solicitud abierta, y ya usada
+    const b = invitar(s);
+    s.al.solicitar(b.id, 'c', 'x');
+    expect(codigo(() => declarar(s, b.id))).toBe('orden');
+    const c = invitar(s);
+    s.al.acusar(c.id, await pedir(s, c.id));
+    expect(codigo(() => declarar(s, c.id))).toBe('orden');
+  });
+
+  it('tope por archivo: el del plan o el de sin cuenta', () => {
+    const s = abrirAlmacen();
+    const { id } = invitar(s);
+    expect(codigo(() => declarar(s, id, declarado(2 * MIB)))).toBe('limite');
+    const plan = { tope: 2 * MIB, cuenta: 'c', cupo: 100 * MIB };
+    expect(codigo(() => declarar(s, id, declarado(3 * MIB), { plan }))).toBe('limite');
+    declarar(s, id, declarado(2 * MIB), { plan });
+    declarar(s, invitar(s).id, declarado(MIB));
+  });
+
+  it('tope de vivos por emisor: cuenta desde la declaracion, y con plan no rige', () => {
+    const s = abrirAlmacen({ topes: { vivosPorEmisor: 2_200_000 } });
+    const e = emisorNuevo();
+    declarar(s, invitar(s, e).id, declarado(MIB));
+    declarar(s, invitar(s, e).id, declarado(MIB));
+    const { id } = invitar(s, e);
+    expect(codigo(() => declarar(s, id, declarado(MIB)))).toBe('limite');
+    declarar(s, invitar(s).id, declarado(MIB)); // otro emisor si
+    declarar(s, id, declarado(MIB), { plan: { tope: MIB, cuenta: 'c', cupo: 2 * MIB } });
+  });
+
+  it('topes por IP, de todos los sin cuenta y del plan', () => {
+    const ip = abrirAlmacen({ topes: { vivosPorIp: 1040 } });
+    declarar(ip, invitar(ip).id);
+    const b = invitar(ip);
+    expect(codigo(() => declarar(ip, b.id))).toBe('limite');
+    declarar(ip, b.id, CHICO, { claveIp: '5.6.7.8' });
+
+    const sin = abrirAlmacen({ topes: { totalSinCuenta: 2080 } });
+    const plan = { tope: MIB, cuenta: 'c', cupo: 2080 };
+    declarar(sin, invitar(sin).id, CHICO, { plan }); // no gasta del cupo sin cuenta
+    declarar(sin, invitar(sin).id);
+    declarar(sin, invitar(sin).id);
+    const c = invitar(sin);
+    expect(codigo(() => declarar(sin, c.id))).toBe('limite');
+    declarar(sin, c.id, CHICO, { plan });
+    expect(sin.al.usoDeCuenta('c')).toBe(2080);
+    expect(sin.al.usoDeCuenta('otra')).toBe(0);
+    const d = invitar(sin);
+    expect(codigo(() => declarar(sin, d.id, CHICO, { plan }))).toBe('limite');
+    declarar(sin, d.id, CHICO, { plan: { ...plan, cuenta: 'otra' } });
+  });
+
+  it('tope total: lleno, tambien con plan; una subida abandonada deja de estorbar', () => {
+    const s = abrirAlmacen({ topes: { total: 2080 } });
+    const plan = { tope: MIB, cuenta: 'c', cupo: MIB };
+    const abandonada = invitar(s);
+    declarar(s, abandonada.id);
+    declarar(s, invitar(s).id, CHICO, { plan });
+    const { id } = invitar(s);
+    expect(codigo(() => declarar(s, id))).toBe('lleno');
+    expect(codigo(() => declarar(s, id, CHICO, { plan }))).toBe('lleno');
+    s.reloj.t += 3_600_000;
+    declarar(s, id); // la purga se intenta antes de responder
+    expect(s.al.item(abandonada.id)).toBeUndefined();
+  });
+
+  it('guardarTrozo: orden, rango y largo', () => {
+    const s = abrirAlmacen();
+    const { id } = invitar(s);
+    expect(codigo(() => s.al.guardarTrozo('A'.repeat(22), 0, trozo(1040)))).toBe('vencida');
+    expect(codigo(() => s.al.guardarTrozo(id, 0, trozo(1040)))).toBe('orden');
+    declarar(s, id, DOS);
+    for (const n of [-1, 2, 0.5, NaN]) expect(codigo(() => s.al.guardarTrozo(id, n, trozo(T))), String(n)).toBe('invalido');
+    for (const largo of [0, T - 1, T + 1]) expect(codigo(() => s.al.guardarTrozo(id, 0, trozo(largo))), String(largo)).toBe('invalido');
+    expect(s.trozos.presentes(id)).toEqual([]);
+  });
+
+  it('repetir un trozo no cambia nada; otro distinto lo reemplaza hasta completar y despues es orden', () => {
+    const s = abrirAlmacen();
+    const { id } = invitar(s);
+    declarar(s, id, DOS);
+    expect(s.al.guardarTrozo(id, 0, trozo(T, 1))).toEqual({ faltan: 1 });
+    expect(s.al.guardarTrozo(id, 0, trozo(T, 1))).toEqual({ faltan: 1 });
+    expect(s.al.guardarTrozo(id, 0, trozo(T, 2))).toEqual({ faltan: 1 });
+    expect(s.trozos.leer(id, 0)).toEqual(trozo(T, 2));
+    expect(s.al.guardarTrozo(id, 1, trozo(T, 3))).toEqual({ faltan: 0 });
+    s.cambios.length = 0;
+    expect(s.al.guardarTrozo(id, 1, trozo(T, 3))).toEqual({ faltan: 0 });
+    expect(codigo(() => s.al.guardarTrozo(id, 1, trozo(T, 4)))).toBe('orden');
+    expect(codigo(() => s.al.guardarTrozo(id, 2, trozo(T, 4)))).toBe('orden');
+    expect(s.trozos.leer(id, 1)).toEqual(trozo(T, 3));
+    expect(s.cambios).toEqual([]);
+  });
+
+  it('si al completar no se puede guardar el JSON, repetir el ultimo trozo lo termina', () => {
+    const s = abrirAlmacen();
+    const { id } = invitar(s);
+    declarar(s, id);
+    const falla = vi.spyOn(s.al, 'guardar').mockImplementationOnce(() => { throw new Error('disco'); });
+    expect(() => s.al.guardarTrozo(id, 0, trozo(1040))).toThrow('disco');
+    expect(s.al.archivoDe(id)!.completo).toBe(false);
+    falla.mockRestore();
+    expect(s.al.guardarTrozo(id, 0, trozo(1040))).toEqual({ faltan: 0 });
+    expect(s.al.archivoDe(id)!.completo).toBe(true);
+  });
+
+  it('disco lleno al escribir un trozo: lleno, nada a medias, y los enlaces de texto siguen entrando', () => {
+    class SinEspacio extends Trozos {
+      lleno = false;
+      override escribir(id: string, n: number, datos: Buffer): void {
+        if (this.lleno) throw new ErrorDisco('ENOSPC');
+        super.escribir(id, n, datos);
+      }
+    }
+    let t!: SinEspacio;
+    const s = abrirAlmacen({ trozos: (c) => (t = new SinEspacio(c)) });
+    const { id } = invitar(s);
+    declarar(s, id, DOS);
+    s.al.guardarTrozo(id, 0, trozo(T));
+    t.lleno = true;
+    expect(codigo(() => s.al.guardarTrozo(id, 1, trozo(T)))).toBe('lleno');
+    expect(s.trozos.presentes(id)).toEqual([0]);
+    expect(s.al.archivoDe(id)).toEqual({ ...DOS, completo: false, tiene: [0] });
+    const b = invitar(s);
+    expect(s.al.registro(b.id).id).toBe(b.id);
+    t.lleno = false;
+    expect(s.al.guardarTrozo(id, 1, trozo(T))).toEqual({ faltan: 0 });
+  });
+
+  it('trozoPara: solo con la entrega ya guardada para ese testigo', async () => {
+    const s = abrirAlmacen();
+    const { id } = conArchivo(s);
+    const testigo = await pedir(s, id, false);
+    expect(codigo(() => s.al.trozoPara(id, testigo, 0))).toBe('orden');
+    s.al.aprobar(id, { aprobado: 'a', firma: 'f', enc: 'e', ct: 'c' });
+    expect(s.al.trozoPara(id, testigo, 0)).toEqual(trozo(1040));
+    expect(codigo(() => s.al.trozoPara(id, 'B'.repeat(22), 0))).toBe('vencida');
+    expect(codigo(() => s.al.trozoPara('A'.repeat(22), testigo, 0))).toBe('vencida');
+    for (const n of [-1, 1, 0.5, NaN]) expect(codigo(() => s.al.trozoPara(id, testigo, n)), String(n)).toBe('vencida');
+    s.trozos.borrar(id);
+    expect(codigo(() => s.al.trozoPara(id, testigo, 0))).toBe('vencida');
+    // un enlace de solo texto no tiene trozos
+    const b = invitar(s);
+    const tb = await pedir(s, b.id);
+    expect(codigo(() => s.al.trozoPara(b.id, tb, 0))).toBe('vencida');
+  });
+
+  it('el acuse borra los trozos, deja el campo y libera los topes', async () => {
+    const s = abrirAlmacen({ topes: { total: 1040 } });
+    const { e, id } = conArchivo(s);
+    const testigo = await pedir(s, id);
+    expect(s.trozos.presentes(id)).toEqual([0]);
+    s.al.acusar(id, testigo);
+    expect(existsSync(join(s.carpeta, id))).toBe(false);
+    expect(s.al.archivoDe(id)).toEqual({ ...CHICO, completo: true, tiene: [] });
+    expect(estadoDe(s, e)[0]).toMatchObject({ estado: 'usada', archivo: { ...CHICO, completo: true } });
+    expect(codigo(() => s.al.trozoPara(id, testigo, 0))).toBe('vencida');
+    expect(codigo(() => s.al.guardarTrozo(id, 0, trozo(1040)))).toBe('orden');
+    declarar(s, invitar(s).id);
+    // y al reabrir sigue igual
+    expect(abrirAlmacen({ dir: s.dir }).al.archivoDe(id)).toEqual({ ...CHICO, completo: true, tiene: [] });
+  });
+
+  it('cancelar, el quinto rechazo y el vencimiento borran los trozos', () => {
+    const s = abrirAlmacen();
+    const a = conArchivo(s);
+    s.al.cancelar(a.id);
+    expect(existsSync(join(s.carpeta, a.id))).toBe(false);
+
+    const b = conArchivo(s);
+    for (let k = 1; k <= 5; k++) {
+      expect(s.trozos.presentes(b.id)).toEqual([0]);
+      s.al.solicitar(b.id, 'c', 'x');
+      expect(s.al.rechazar(b.id, 'codigo')).toBe(k);
+    }
+    expect(existsSync(join(s.carpeta, b.id))).toBe(false);
+
+    const c = conArchivo(s, 3_600_000);
+    const d = conArchivo(s);
+    s.reloj.t += 3_600_000;
+    s.al.purgar();
+    expect(existsSync(join(s.carpeta, c.id))).toBe(false);
+    expect(s.trozos.presentes(d.id)).toEqual([0]);
+  });
+
+  it('volver a registrar un id vencido sin purgar no hereda los trozos de antes', () => {
+    const s = abrirAlmacen();
+    const { e, r, id } = conArchivo(s, 3_600_000);
+    s.reloj.t += 3_600_000;
+    const ahora = Math.floor(s.reloj.t / 1000);
+    s.al.registrar({ ...r, ik_e: e.ik, creada: ahora, vence: ahora + 3600 });
+    expect(existsSync(join(s.carpeta, id))).toBe(false);
+    expect(s.al.archivoDe(id)).toBeUndefined();
+  });
+
+  it('el JSON se guarda antes de borrar: si guardar falla, los trozos quedan', async () => {
+    const s = abrirAlmacen();
+    const a = conArchivo(s);
+    const testigo = await pedir(s, a.id);
+    const b = conArchivo(s, 3_600_000);
+    // sin la carpeta del JSON no se puede guardar nada
+    renameSync(s.ruta, `${s.ruta}.bak`);
+    mkdirSync(s.ruta);
+    expect(() => s.al.acusar(a.id, testigo)).toThrow();
+    expect(() => s.al.cancelar(a.id)).toThrow();
+    expect(() => s.al.quitarArchivo(a.id)).toThrow();
+    expect(s.al.trozoPara(a.id, testigo, 0)).toEqual(trozo(1040));
+    s.reloj.t += 3_600_000;
+    expect(() => s.al.purgar()).toThrow();
+    expect(s.trozos.presentes(b.id)).toEqual([0]);
+    // con el siguiente guardado que entra se borran los que quedaron pendientes
+    rmdirSync(s.ruta);
+    invitar(s);
+    expect(existsSync(join(s.carpeta, b.id))).toBe(false);
+    expect(s.trozos.presentes(a.id)).toEqual([0]);
+  });
+
+  it('quitarArchivo: destruye el enlace; sin archivo vivo devuelve false', async () => {
+    const s = abrirAlmacen();
+    const { e, id } = conArchivo(s);
+    const testigo = await pedir(s, id);
+    expect(s.al.quitarArchivo(id)).toBe(true);
+    expect(existsSync(join(s.carpeta, id))).toBe(false);
+    expect(estadoDe(s, e)[0]).toMatchObject({ estado: 'destruida', fallos: 0, archivo: { ...CHICO, completo: true } });
+    expect(codigo(() => s.al.registro(id))).toBe('vencida');
+    expect(s.al.estadoSolicitud(id, testigo)).toEqual({ paso: 9, motivo: 'cerrada' });
+    expect(s.al.quitarArchivo(id)).toBe(false);
+    expect(s.al.quitarArchivo('A'.repeat(22))).toBe(false);
+    expect(s.al.quitarArchivo(invitar(s).id)).toBe(false);
+    const corta = conArchivo(s, 3_600_000);
+    s.reloj.t += 3_600_000;
+    expect(s.al.quitarArchivo(corta.id)).toBe(false);
+  });
+
+  it('purgar cancela una subida incompleta a la hora de declarada, no antes', () => {
+    const s = abrirAlmacen();
+    const a = invitar(s);
+    declarar(s, a.id, DOS);
+    s.al.guardarTrozo(a.id, 0, trozo(T));
+    const completa = conArchivo(s);
+    const texto = invitar(s);
+    s.reloj.t += 3_599_999;
+    s.al.purgar();
+    expect(s.trozos.presentes(a.id)).toEqual([0]);
+    s.reloj.t += 1;
+    s.cambios.length = 0;
+    s.al.purgar();
+    expect(s.cambios).toEqual([a.id]);
+    expect(s.al.item(a.id)).toBeUndefined();
+    expect(existsSync(join(s.carpeta, a.id))).toBe(false);
+    expect(s.al.archivoDe(completa.id)!.tiene).toEqual([0]);
+    expect(s.al.registro(texto.id).id).toBe(texto.id);
+  });
+
+  it('al arrancar: barre lo huerfano y destruye el completo al que le falta un trozo', () => {
+    const s = abrirAlmacen();
+    const buena = conArchivo(s);
+    const rota = conArchivo(s);
+    const subiendo = invitar(s);
+    declarar(s, subiendo.id, DOS);
+    s.trozos.borrar(rota.id);
+    const huerfana = 'H'.repeat(22);
+    s.trozos.escribir(huerfana, 0, trozo(10));
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s2 = abrirAlmacen({ dir: s.dir });
+    expect(readdirSync(s.carpeta)).toEqual([buena.id]);
+    expect(s2.al.registro(buena.id).id).toBe(buena.id);
+    expect(s2.al.item(rota.id)).toMatchObject({ estado: 'destruida', archivo: { ...CHICO, completo: true } });
+    expect(codigo(() => s2.al.registro(rota.id))).toBe('vencida');
+    expect(s2.al.archivoDe(subiendo.id)).toEqual({ ...DOS, completo: false, tiene: [] });
+    expect(errores).toHaveBeenCalledTimes(1);
+    expect(errores.mock.calls[0]![0]).toMatch(/\b1 enlace/);
+    expect(String(errores.mock.calls[0]![0])).not.toContain(rota.id);
+    // quedo guardado: el siguiente arranque ya no avisa
+    abrirAlmacen({ dir: s.dir });
+    expect(errores).toHaveBeenCalledTimes(1);
+  });
+
+  it('al arrancar: no poder leer los trozos no impide arrancar ni destruye el enlace', () => {
+    class Ilegible extends Trozos {
+      override presentes(): number[] {
+        throw new Error('EACCES');
+      }
+    }
+    const s = abrirAlmacen();
+    const { id } = conArchivo(s);
+    const s2 = abrirAlmacen({ dir: s.dir, trozos: (c) => new Ilegible(c) });
+    expect(s2.al.registro(id).id).toBe(id);
+    expect(s.trozos.presentes(id)).toEqual([0]);
+  });
+
+  it('sin archivo de enlaces, todo lo que haya en la carpeta es huerfano', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ar-'));
+    new Trozos(join(dir, 'archivos')).escribir('H'.repeat(22), 0, trozo(10));
+    expect(readdirSync(abrirAlmacen({ dir }).carpeta)).toEqual([]);
+  });
+
+  it('sin almacen de trozos todo metodo de archivos es vencida y lo demas sigue igual', () => {
+    const al = new Enlaces(join(mkdtempSync(join(tmpdir(), 'ar-')), 'e.json'), () => T0);
+    const s = { al, reloj: { t: T0 } };
+    const { id } = invitar(s);
+    for (const f of [
+      () => al.topeArchivo(null), () => declarar(s, id), () => al.guardarTrozo(id, 0, trozo(1040)), () => al.archivoDe(id),
+      () => al.trozoPara(id, 'B'.repeat(22), 0), () => al.quitarArchivo(id), () => al.usoDeCuenta('c'),
+    ]) expect(codigo(f)).toBe('vencida');
+    expect(al.registro(id).id).toBe(id);
   });
 });
