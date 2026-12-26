@@ -2296,10 +2296,11 @@ Errores nuevos, además de los de 14.1:
 - **Declarar.** Solo sobre una invitación viva, sin solicitud abierta y sin archivo ya declarado; si no, `orden`.
   `bytes` son los cifrados: `relleno + 16 * trozos`. Si esas medidas no salen de ningún archivo según 19.3 y 19.4,
   `invalido`. Pasado un tope, `limite` o `lleno` (19.7).
-- **Subir.** En cualquier orden. Sin archivo declarado, o si S ya no tiene `c`, `orden`. Un trozo que no mide lo que
-  le toca, o con un índice que no existe, es `invalido`; un cuerpo de más de 262 160 bytes, `grande`. Repetir uno
-  igual da `200` sin cambiar nada; uno distinto reemplaza al guardado mientras falte alguno, y con la subida completa
-  es `orden`. `faltan` es cuántos quedan: con `0`, el archivo está **completo**.
+- **Subir.** En cualquier orden. Sin archivo declarado, o si S ya no tiene `c`, `orden`. Un cuerpo de más de 262 160
+  bytes es `grande`. Repetir un trozo igual al guardado da `200` sin cambiar nada. Con la subida ya completa, cualquier
+  otro es `orden`, también si no mide lo que le toca o su índice no existe; mientras falte alguno, esos dos son
+  `invalido`, y uno distinto del guardado lo reemplaza. `faltan` es cuántos quedan: con `0`, el archivo está
+  **completo**.
 - **Consultar.** `tiene` es la lista de índices guardados. Sin archivo declarado, `vencida`.
 - Las firmas de los trozos tienen su propia memoria de repetidas (14.2), de 2048 por `IK_E`
   (`MAX_USADAS_POR_BUZON`), aparte de la de sus demás peticiones: una subida grande no le impide a E aprobar o
@@ -2315,9 +2316,9 @@ confirme que está completo (`faltan: 0`, o `completo: true`): entre el `registr
 de texto. Si la subida no termina, E DEBE cancelar el enlace (`DELETE`, 14.3).
 
 *Decisión de esta app, no del protocolo:* consulta el tope antes de cifrar; si un trozo falla por la red o con un 5xx,
-pregunta cuáles llegaron y sigue desde ahí; se rinde tras cinco intentos seguidos de retomarla sin que llegue ningún
-trozo nuevo y entonces cancela. No guarda copia del archivo: si se cierra a medias, el enlace queda como «Subida
-incompleta» y solo se puede cancelar.
+408 o 429, pregunta cuáles llegaron y sigue desde ahí; se rinde tras cinco intentos seguidos de retomarla sin que
+llegue ningún trozo nuevo y entonces cancela. No guarda copia del archivo: si se cierra a medias, el enlace queda como
+«Subida incompleta» y solo se puede cancelar.
 
 ### 19.6 Rutas de R
 
@@ -2334,8 +2335,11 @@ Sin firma, con el testigo de su solicitud (14.2).
 - El trozo va como `application/octet-stream`, con `Content-Disposition: attachment`, `Cache-Control: no-store` y
   `X-Content-Type-Options: nosniff`.
 - **Orden de R**: abrir `m` como en §5, leer el sobre, bajar y verificar todos los trozos (19.4) y **solo entonces**
-  mandar el `acuse`. Con el acuse S borra `c`, `nonce`, la entrega y los trozos: uno anterior perdería el archivo. Hasta
-  el acuse, R puede pedir un trozo las veces que haga falta, mientras el enlace no venza.
+  mandar el `acuse`. Con el acuse S borra `c`, `nonce`, la entrega y los trozos: uno anterior perdería el archivo.
+- **Cada trozo se sirve hasta 8 veces** (`DESCARGAS_POR_TROZO`), hasta el acuse y mientras el enlace no venza; después,
+  `vencida`. R puede repetir un trozo que se cortó, pero una implementación conforme NO DEBE necesitar más de 8
+  descargas de un mismo trozo. S cuenta cada trozo por separado y cuenta la respuesta aunque no llegue entera. La
+  cuenta está solo en memoria: S la olvida al reiniciar, y también cuando borra los trozos (19.7).
 - `nombre`, `tipo` y `nota` los escribe E: R DEBE tratarlos como texto no confiable. La página NO DEBE abrir, mostrar ni
   ejecutar el archivo en su origen: lo entrega como descarga, de tipo `application/octet-stream` y con el nombre
   saneado, sin rutas ni caracteres de control o de dirección del texto (en esta app, `nombreSeguro`).
@@ -2407,7 +2411,8 @@ U+061C). Repetirla da `204` sin anotar otra. Tope: 5 por hora y por IP (`limite`
 declaró el archivo, hora y motivo, durante **90 días**. Los números no se repiten. Caben 10 000 (`MAX_DENUNCIAS`): con el
 registro lleno, S responde `204` igual y no guarda la nueva. El diario del servicio anota el número y el `id`. Si
 `denuncias.json` está dañado al arrancar, S lo aparta como `denuncias.json.malo-*` y empieza otro: el apartado no se
-purga, y lo que contiene dura más de 90 días, hasta que el operador lo retire.
+purga, y lo que contiene dura más de 90 días, hasta que el operador lo retire. Si es el disco el que no deja leerlo, S
+no lo aparta: no arranca.
 
 **Vetos.** Los pone el operador con `relevo/bin/archivos.mjs`, que los escribe en `vetos.json`; el relevo solo lee ese
 archivo, y lo relee cuando cambia (al declarar un archivo y en cada purga). Las órdenes son `denuncias`,
@@ -2440,6 +2445,10 @@ si lo hay, hasta 24 h (19.8); y en una denuncia, 90 días. Un veto de red la gua
 
 - **S no revisa el archivo.** No puede: no lo ve. Que sea exactamente el que mandó E no dice que sea seguro abrirlo.
 - **Quien lo abre puede guardarlo** y reenviarlo, como cualquier secreto (§9).
+- **El testigo aprobado sirve para bajar los trozos a quien lo tenga**, sin más prueba: hasta 8 descargas de cada uno
+  (19.6; un reinicio de S pone la cuenta en cero), mientras no haya acuse ni venza el enlace. Quien envía y aprueba su
+  propio enlace puede repartir así bytes cualesquiera desde el dominio de S, dentro de esas 8 veces y de los topes de
+  19.7.
 - **La descarga a medias.** Hay una sola aprobación por enlace y la llave de R vive solo en su página: si la página se
   cierra antes del acuse, ese enlace ya no sirve y E tiene que enviar otro. También la corta el vencimiento, o que E
   cancele.

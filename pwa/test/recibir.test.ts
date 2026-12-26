@@ -549,6 +549,20 @@ describe('R: recibir un archivo', () => {
     expect(trozosPedidos(c.x)).toEqual([0, 1, 1, 1, 1, 1, 1, 1, 2, 3]);
   });
 
+  it('si S ya sirvio un trozo 8 veces, la pagina termina en «no disponible» y no lo pide mas', async () => {
+    // a S le llega cada peticion, pero la respuesta siempre se corta en el camino
+    const c = await conArchivo({
+      fetch: enTrozos(async (n, seguir) => {
+        const r = await seguir();
+        if (n === 1 && r.status === 200) throw new TypeError('corte');
+        return r;
+      }),
+    });
+    expect(await c.aprobar()).toEqual({ t: 'no-disponible' });
+    expect(trozosPedidos(c.x)).toEqual([0, ...Array<number>(9).fill(1)]);
+    nadaEntregado(c.x);
+  });
+
   it('si el enlace desaparece a media descarga, ya no esta disponible', async () => {
     const c = await conArchivo({ fetch: enTrozos(async (n, seguir) => (n === 2 ? new Response('{}', { status: 404 }) : seguir())) });
     expect(await c.aprobar()).toEqual({ t: 'no-disponible' });

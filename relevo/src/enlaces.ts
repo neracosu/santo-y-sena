@@ -58,6 +58,8 @@ export interface TopesArchivos {
   totalSinCuenta: number;
   /** Una subida que no termino en este plazo desde que se declaro se cancela. */
   incompletaMs: number;
+  /** Solo para las pruebas: otro valor de DESCARGAS_POR_TROZO. El operador no lo cambia (es parte del protocolo). */
+  descargasPorTrozo?: number;
 }
 export const TOPES_ARCHIVOS: TopesArchivos = {
   archivo: 1_048_576,
@@ -68,6 +70,12 @@ export const TOPES_ARCHIVOS: TopesArchivos = {
   totalSinCuenta: 1_073_741_824,
   incompletaMs: 3_600_000,
 };
+
+/**
+ * Veces que se le sirve cada trozo a quien fue aprobado: de sobra para los cortes de red, y sin que el testigo sirva
+ * para repartir bytes sin limite desde el dominio de S.
+ */
+export const DESCARGAS_POR_TROZO = 8;
 
 /** Lo que una extension concede a un emisor: tope por archivo y cupo de bytes vivos, a cargo de `cuenta`. */
 export interface PlanArchivos { tope: number; cuenta: string; cupo: number }
@@ -331,6 +339,11 @@ export class Enlaces {
   private readonly topesArchivos: TopesArchivos;
   /** Invitaciones que perdieron sus trozos y aun los tienen en disco: se borran tras el proximo guardado que entre. */
   private readonly sobrantes = new Set<string>();
+  /**
+   * Veces que se sirvio cada trozo (por su indice) de un enlace aprobado. Solo hay una aprobacion por enlace, asi que
+   * basta el id. Solo en memoria: un reinicio la pone en cero. Se olvida cuando el enlace pierde sus trozos.
+   */
+  private readonly descargas = new Map<string, Map<number, number>>();
 
   /**
    * `alCambiar` se llama despues de cada cambio ya guardado (para despertar a quien espera). Sin `archivos` no hay
@@ -985,14 +998,18 @@ export class Enlaces {
     return { ...archivoVisto(i.archivo), tiene: trozos.presentes(id) };
   }
 
-  /** Un trozo para R: solo con la entrega ya guardada para ese testigo. */
+  /** Un trozo para R: solo con la entrega ya guardada para ese testigo, y cada uno hasta DESCARGAS_POR_TROZO veces. */
   trozoPara(id: string, testigo: string, n: number): Buffer {
     const trozos = this.exigirTrozos();
     const i = this.viva(id);
     if (!this.deTestigo(i, testigo).entrega) throw new ErrorEnlaces('orden');
     if (!i.archivo || !Number.isInteger(n) || n < 0 || n >= i.archivo.trozos) throw new ErrorEnlaces('vencida');
+    const veces = this.descargas.get(id) ?? new Map<number, number>();
+    const van = veces.get(n) ?? 0;
+    if (van >= (this.topesArchivos.descargasPorTrozo ?? DESCARGAS_POR_TROZO)) throw new ErrorEnlaces('vencida');
     const datos = trozos.leer(id, n);
     if (!datos) throw new ErrorEnlaces('vencida');
+    this.descargas.set(id, veces.set(n, van + 1));
     return datos;
   }
 
@@ -1107,6 +1124,7 @@ export class Enlaces {
     this.escribirJson();
     if (sinTrozos !== undefined) this.sobrantes.add(sinTrozos);
     for (const id of this.sobrantes) {
+      this.descargas.delete(id);
       try {
         this.trozos?.borrar(id);
         this.sobrantes.delete(id);

@@ -444,6 +444,16 @@ describe('archivos: descarga', () => {
     expect((await deR(s, id, testigo, 'GET', 'denuncia')).status).toBe(405);
   });
 
+  it('un trozo se baja hasta 8 veces; la novena es 404 vencida, y la denuncia y el acuse siguen valiendo', async () => {
+    const s = await levantar();
+    const { id, testigo } = await aprobado(s);
+    for (let k = 1; k <= 8; k++) expect([k, (await bajar(s, id, testigo)).status]).toEqual([k, 200]);
+    const r = await bajar(s, id, testigo);
+    expect([r.status, await r.text()]).toEqual([404, VENCIDA]);
+    expect((await denunciar(s, id, testigo)).status).toBe(204);
+    await acusar(s, id, testigo);
+  });
+
   it('un enlace de solo texto aprobado no tiene trozos ni se denuncia', async () => {
     const s = await levantar();
     const { e, id } = await registrar(s);

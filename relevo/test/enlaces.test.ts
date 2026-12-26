@@ -8,7 +8,7 @@ import {
   codificarSolicitud, codigoReceptor, crearInvitacion, formatearEnlace, iniciarApertura, leerAprobacion, leerEnlace,
   leerRegistroServido, leerReto, recibirSolicitud, type CableRegistro,
 } from '@santo-y-sena/nucleo/enlaces';
-import { Enlaces, TOPES_ARCHIVOS, type PlanArchivos, type TopesArchivos } from '../src/enlaces.js';
+import { DESCARGAS_POR_TROZO, Enlaces, TOPES_ARCHIVOS, type PlanArchivos, type TopesArchivos } from '../src/enlaces.js';
 import { CARGA_PUSH_ENLACE } from '../src/push.js';
 import { navegadorDe, type TopesEnlaces } from '../src/rutas-enlaces.js';
 import { crearRelevo } from '../src/servidor.js';
@@ -1264,7 +1264,7 @@ describe('archivos', () => {
     const s = abrirAlmacen();
     const { id } = invitar(s);
     expect(codigo(() => declarar(s, id, declarado(2 * MIB)))).toBe('limite');
-    const plan = { tope: 2 * MIB, cuenta: 'c', cupo: 100 * MIB };
+    const plan = { tope: 2 * MIB, cuenta: 'c', cupo: 8 * MIB };
     expect(codigo(() => declarar(s, id, declarado(3 * MIB), { plan }))).toBe('limite');
     declarar(s, id, declarado(2 * MIB), { plan });
     declarar(s, invitar(s).id, declarado(MIB));
@@ -1284,7 +1284,7 @@ describe('archivos', () => {
   it('lo que va a cargo de un plan no gasta los topes sin cuenta del mismo emisor ni de la misma IP', () => {
     const s = abrirAlmacen();
     const e = emisorNuevo();
-    const plan = { tope: 100 * MIB, cuenta: 'c', cupo: 100 * MIB };
+    const plan = { tope: 32 * MIB, cuenta: 'c', cupo: 32 * MIB };
     declarar(s, invitar(s, e).id, declarado(20 * MIB), { plan });
     // siguen cabiendo los 8 MiB de siempre: siete de 1 MiB cifrado, y el octavo ya pasa por las etiquetas
     for (let k = 0; k < 7; k++) declarar(s, invitar(s, e).id, declarado(MIB));
@@ -1408,6 +1408,50 @@ describe('archivos', () => {
     const b = invitar(s);
     const tb = await pedir(s, b.id);
     expect(codigo(() => s.al.trozoPara(b.id, tb, 0))).toBe('vencida');
+  });
+
+  it('trozoPara: cada trozo se sirve hasta 8 veces, por separado, y despues es vencida', async () => {
+    const s = abrirAlmacen();
+    const { id } = invitar(s);
+    declarar(s, id, DOS);
+    for (const n of [0, 1]) s.al.guardarTrozo(id, n, trozo(T, n));
+    const testigo = await pedir(s, id, false);
+    // lo que no se sirvio no cuenta
+    for (let k = 0; k < 9; k++) expect(codigo(() => s.al.trozoPara(id, testigo, 0))).toBe('orden');
+    s.al.aprobar(id, { aprobado: 'a', firma: 'f', enc: 'e', ct: 'c' });
+    for (let k = 0; k < 9; k++) expect(codigo(() => s.al.trozoPara(id, 'B'.repeat(22), 0))).toBe('vencida');
+    expect(DESCARGAS_POR_TROZO).toBe(8);
+    for (let k = 1; k <= 8; k++) expect(s.al.trozoPara(id, testigo, 0), String(k)).toEqual(trozo(T, 0));
+    for (let k = 0; k < 2; k++) expect(codigo(() => s.al.trozoPara(id, testigo, 0))).toBe('vencida');
+    expect(s.al.trozoPara(id, testigo, 1)).toEqual(trozo(T, 1));
+    // no se guarda en disco: un reinicio la pone en cero
+    expect(abrirAlmacen({ dir: s.dir }).al.trozoPara(id, testigo, 0)).toEqual(trozo(T, 0));
+    // y agotarla no impide el acuse
+    s.al.acusar(id, testigo);
+  });
+
+  it('la cuenta de descargas se olvida con los trozos: acuse, cancelar, vencer y orden del operador', async () => {
+    const s = abrirAlmacen({ topes: { descargasPorTrozo: 1 } });
+    const cuentas = () => [...(s.al as unknown as { descargas: Map<string, unknown> }).descargas.keys()];
+    const bajado = async () => {
+      const { id } = conArchivo(s, 3_600_000);
+      const testigo = await pedir(s, id);
+      s.al.trozoPara(id, testigo, 0);
+      expect(codigo(() => s.al.trozoPara(id, testigo, 0))).toBe('vencida');
+      expect(cuentas()).toEqual([id]);
+      return { id, testigo };
+    };
+    const a = await bajado();
+    s.al.acusar(a.id, a.testigo);
+    expect(cuentas()).toEqual([]);
+    s.al.cancelar((await bajado()).id);
+    expect(cuentas()).toEqual([]);
+    s.al.quitarArchivo((await bajado()).id);
+    expect(cuentas()).toEqual([]);
+    await bajado();
+    s.reloj.t += 3_600_000;
+    s.al.purgar();
+    expect(cuentas()).toEqual([]);
   });
 
   it('el acuse borra los trozos, deja el campo y libera los topes', async () => {
