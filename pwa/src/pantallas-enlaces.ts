@@ -67,6 +67,16 @@ export interface TopeArchivo { tope: number; conPlan: boolean }
 const TEXTO_CAMPO_SECRETO = 'La clave o el texto (hasta 64 KiB)';
 const TEXTO_CAMPO_MENSAJE = 'Nota para quien lo recibe (opcional)';
 
+/**
+ * El peso de un archivo que no cabe, redondeado hacia arriba para que nunca se lea la misma cifra que el tope; si aun
+ * asi coincide, en KiB.
+ */
+function pesoDeMas(tamano: number, tope: number): string {
+  const paso = tamano < MIB ? KIB : MIB / 10;
+  const texto = textoTamano(Math.ceil(tamano / paso) * paso);
+  return texto === textoTamano(tope) ? `${Math.ceil(tamano / KIB)} KiB` : texto;
+}
+
 /** Por que no se puede enviar un archivo de ese tamano, o null. La misma regla del Emisor: cuenta el tamano relleno. */
 function motivoArchivo(tamano: number, tope: number): string | null {
   if (tamano === 0) return 'El archivo está vacío.';
@@ -76,7 +86,7 @@ function motivoArchivo(tamano: number, tope: number): string | null {
   } catch {
     // mas grande de lo que admite el formato
   }
-  return cabe ? null : `Este archivo pesa ${textoTamano(tamano)}. El máximo es ${textoTamano(tope)}.`;
+  return cabe ? null : `Este archivo pesa ${pesoDeMas(tamano, tope)}. El máximo es ${textoTamano(tope)}.`;
 }
 
 /**
@@ -173,29 +183,39 @@ export function pantallaCrearEnlace(o: {
   );
   vigencia.value = VIGENCIA_POR_OMISION;
   const etiqueta = el('span', {}, TEXTO_CAMPO_SECRETO);
-  const crear = boton(
-    'Crear el enlace',
-    'btn',
-    async () => {
-      enviando = true;
-      try {
-        await o.alCrear({
-          secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia, respaldos: elegidos(), ...(archivo ? { archivo } : {}),
-        });
-      } finally {
-        enviando = false;
-      }
+  let archivo: File | null = null;
+  let sePuede = true;
+  let enviando = false;
+  // no usa `boton`: al terminar, ese siempre se habilita, y aqui puede haber elegido un archivo que no se puede enviar
+  const crear = el('button', { type: 'button', class: 'btn' }, 'Crear el enlace');
+  const habilitar = (): void => {
+    crear.disabled = enviando || !sePuede;
+  };
+  crear.addEventListener('click', async () => {
+    if (enviando || !sePuede) return habilitar();
+    enviando = true;
+    habilitar();
+    err.hidden = true;
+    err.textContent = '';
+    try {
+      await o.alCrear({
+        secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia, respaldos: elegidos(), ...(archivo ? { archivo } : {}),
+      });
       // creado: lo escrito no se queda en el formulario
       secreto.value = '';
-    },
-    err,
-  );
-  let archivo: File | null = null;
-  let enviando = false;
-  const adjunto = zonaArchivo((a, sePuede) => {
+    } catch (e) {
+      err.textContent = e instanceof Error ? e.message : 'Algo salió mal. Vuelve a intentar.';
+      err.hidden = false;
+    } finally {
+      enviando = false;
+      habilitar();
+    }
+  });
+  const adjunto = zonaArchivo((a, puede) => {
     archivo = a;
+    sePuede = puede;
     etiqueta.textContent = a ? TEXTO_CAMPO_MENSAJE : TEXTO_CAMPO_SECRETO;
-    crear.disabled = enviando || !sePuede;
+    habilitar();
   });
   if (o.tope instanceof Promise) o.tope.then((t) => t && adjunto.ofrecer(t), () => undefined);
   else if (o.tope) adjunto.ofrecer(o.tope);

@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { etiquetaAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
 import * as E from '../src/pantallas-enlaces.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
@@ -151,6 +152,47 @@ describe('E: crear con archivo', () => {
     expect(boton.disabled).toBe(false);
   }));
 
+  it('un archivo que no se puede enviar, elegido mientras se envia, sigue bloqueado cuando el envio termina', conDom(async () => {
+    for (const falla of [false, true]) {
+      for (const [size, texto] of [[3 * MIB, 'Este archivo pesa 3 MiB. El máximo es 1 MiB.'], [0, 'El archivo está vacío.']] as const) {
+        let veces = 0;
+        let termina!: () => void;
+        const p = crear({
+          alCrear: () => {
+            veces++;
+            return new Promise<void>((ok, mal) => { termina = () => (falla ? mal(new Error('Subida cancelada.')) : ok()); });
+          },
+        });
+        const b = botonCon(p, 'Crear el enlace')!;
+        const envio = b.click();
+        conClase(p, 'campo-archivo').elegir(archivo('a.bin', size));
+        termina();
+        await envio;
+        expect(b.disabled).toBe(true);
+        expect(p.textContent).toContain(texto);
+        // aunque el toque llegara igual, no se envia
+        b.disabled = false;
+        await b.click();
+        expect(veces).toBe(1);
+        expect(b.disabled).toBe(true);
+        await botonCon(p, 'Quitar')!.click();
+        expect(b.disabled).toBe(false);
+      }
+    }
+  }));
+
+  it('un archivo apenas mayor que el tope nunca dice que pesa lo mismo que el tope', conDom(() => {
+    const motivo = (size: number, tope: number): string => {
+      const p = crear({ tope: { tope, conPlan: false } });
+      conClase(p, 'campo-archivo').elegir(archivo('a.bin', size));
+      return conClase(p, 'adjunto').hijos.at(-1)!.textContent;
+    };
+    expect(motivo(1_048_577, MIB)).toBe('Este archivo pesa 1,1 MiB. El máximo es 1 MiB.');
+    expect(motivo(1_100_000, MIB)).toBe('Este archivo pesa 1,1 MiB. El máximo es 1 MiB.');
+    // redondeado hacia arriba todavia coincide con el tope: en KiB
+    expect(motivo(1.08 * MIB, 1.07 * MIB)).toBe('Este archivo pesa 1106 KiB. El máximo es 1,1 MiB.');
+  }));
+
   it('el boton abre el selector de archivos', conDom(async () => {
     const p = crear();
     const entrada = conClase(p, 'campo-archivo');
@@ -248,6 +290,40 @@ describe('E: subiendo', () => {
     await cancelar.click();
     expect(cancelado).toBe(1);
   }));
+});
+
+describe('E: la navegacion mientras sube', () => {
+  const subiendo = () => ({ v: 'subiendo', subida: { ctl: new AbortController() } });
+
+  it('salir a otra pantalla, o a otra subida, corta la que habia; repintar la misma no', () => {
+    const a = subiendo();
+    cortarSubidaAlSalir(a, { v: 'subiendo', subida: a.subida });
+    expect(a.subida.ctl.signal.aborted).toBe(false);
+    const b = subiendo();
+    cortarSubidaAlSalir(a, b);
+    expect([a.subida.ctl.signal.aborted, b.subida.ctl.signal.aborted]).toEqual([true, false]);
+    cortarSubidaAlSalir(b, { v: 'enviar' });
+    expect(b.subida.ctl.signal.aborted).toBe(true);
+    cortarSubidaAlSalir({ v: 'inicio' }, subiendo());
+  });
+
+  it('la subida solo empieza si se sigue viendo ese mismo formulario', () => {
+    const f = {};
+    expect(sigueEnFormulario({ v: 'enviar', formulario: f }, f)).toBe(true);
+    expect(sigueEnFormulario({ v: 'enviar', formulario: {} }, f)).toBe(false);
+    expect(sigueEnFormulario({ v: 'enviar' }, f)).toBe(false);
+    expect(sigueEnFormulario({ v: 'inicio' }, f)).toBe(false);
+  });
+
+  it('lo que llega solo espera mientras sube: se guarda lo ultimo y se entrega una vez', () => {
+    const n = new NavegacionAplazada<{ v: string }>();
+    expect(n.aplazar({ v: 'inicio' }, { v: 'emparejado' })).toBe(false);
+    expect(n.tomar()).toBeNull();
+    expect(n.aplazar(subiendo(), { v: 'falta-huella' })).toBe(true);
+    expect(n.aplazar(subiendo(), { v: 'emparejado' })).toBe(true);
+    expect(n.tomar()).toEqual({ v: 'emparejado' });
+    expect(n.tomar()).toBeNull();
+  });
 });
 
 describe('E: la lista con archivos', () => {

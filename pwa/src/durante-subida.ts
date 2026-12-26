@@ -1,0 +1,34 @@
+// Lo que decide la navegacion de app.ts mientras sube un archivo. Aparte y sin DOM para poder probarlo.
+interface ConVista {
+  v: string;
+  subida?: { ctl: AbortController };
+  formulario?: object;
+}
+
+/** Salir de una subida, a otra pantalla o a otra subida, la cancela. Si ya habia terminado, no hace nada. */
+export function cortarSubidaAlSalir(antes: ConVista, despues: ConVista): void {
+  if (antes.subida !== despues.subida) antes.subida?.ctl.abort();
+}
+
+export function sigueEnFormulario(actual: ConVista, formulario: object): boolean {
+  return actual.v === 'enviar' && actual.formulario === formulario;
+}
+
+/** Las pantallas que se abren solas (nadie las pidio) esperan mientras sube un archivo: abrirlas lo cortaria. */
+export class NavegacionAplazada<V> {
+  private pendiente: V | null = null;
+
+  /** true si hay que esperar: `nueva` queda guardada (y reemplaza a la anterior). */
+  aplazar(actual: ConVista, nueva: V): boolean {
+    if (actual.v !== 'subiendo') return false;
+    this.pendiente = nueva;
+    return true;
+  }
+
+  /** La que esperaba, una sola vez. */
+  tomar(): V | null {
+    const p = this.pendiente;
+    this.pendiente = null;
+    return p;
+  }
+}

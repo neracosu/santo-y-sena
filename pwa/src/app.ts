@@ -4,6 +4,7 @@ import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
@@ -50,7 +51,7 @@ type Vista =
   | { v: 'ensenar'; id: string; campos: CampoVisto[] }
   | { v: 'hoy' }
   | { v: 'registro'; persona: string; sistema: string }
-  // `formulario`: el que ya estaba escrito, cuando la subida de su archivo no termino
+  // `formulario`: el que se esta viendo; si la subida de su archivo no termina, se vuelve a el con lo escrito
   | { v: 'enviar'; formulario?: HTMLElement }
   | { v: 'subiendo'; subida: Subida }
   | { v: 'enlace-creado'; enlace: string; vence: number }
@@ -226,6 +227,8 @@ async function crearDeTexto(f: PE.FormEnlace): Promise<{ id: string; enlace: str
  */
 async function enviarArchivo(f: PE.FormEnlace, archivo: File, formulario: HTMLElement): Promise<{ id: string; enlace: string; vence: number }> {
   const antes = new Set((await emisor.lista()).map((e) => e.id));
+  // se fue de la pantalla mientras tanto: no se empieza nada ni se le trae de vuelta
+  if (!sigueEnFormulario(vista, formulario)) throw new ErrorEnvio(TEXTO_SUBIDA_CANCELADA);
   const s: Subida = {
     ctl: new AbortController(), archivo, formulario, avance: { hechos: 0, total: planDeTrozos(archivo.size).trozos }, mover: () => undefined, antes,
   };
@@ -257,7 +260,7 @@ async function enviarArchivo(f: PE.FormEnlace, archivo: File, formulario: HTMLEl
     return r;
   } catch (e) {
     if (vista.v === 'subiendo' && vista.subida === s) ir({ v: 'enviar', formulario });
-    else if (!(vista.v === 'enviar' && vista.formulario === formulario)) P.avisar(propio(e).message);
+    else if (!sigueEnFormulario(vista, formulario)) P.avisar(propio(e).message);
     throw e;
   } finally {
     if (subida === s) subida = null;
@@ -467,6 +470,8 @@ const cortarPersona = accion(async (id: string, nombre: string) => {
 
 /** Adonde se vuelve despues de una entrada o un olvido: lo que corresponda a lo que este telefono es. */
 async function inicioSegunFase(): Promise<void> {
+  const pendiente = aplazada.tomar();
+  if (pendiente) return ir(pendiente);
   const f = await tel.fase();
   if (f === 'listo') return ir({ v: 'inicio' });
   if (f === 'nuevo' && (await miembro.fase()) === 'listo') return ir({ v: 'miembro' });
@@ -485,14 +490,14 @@ async function sondearAlta(): Promise<void> {
         const e = await miembro.revisarAlta();
         if (e === 'lista') {
           P.avisar('Listo. Ya puedes entrar a los sistemas de tu equipo.');
-          // salir de la pantalla cortaria la subida
+          // salir cortaria la subida, y no hace falta aplazarlo: al volver al inicio ya sale como miembro
           if (vista.v === 'subiendo') return;
           return await inicioSegunFase();
         }
         if (e === 'vencida') {
           // con el alta guardada se puede volver a pedir la misma; si no, la invitacion ya no sirve
           const codigo = (await miembro.fase()) === 'vencida' ? await miembro.codigoPendiente() : null;
-          return ir(codigo !== null ? { v: 'codigo-miembro', codigo, vencida: true } : { v: 'alta-vencida', texto: TEXTO_ALTA_VENCIDA });
+          return irSolo(codigo !== null ? { v: 'codigo-miembro', codigo, vencida: true } : { v: 'alta-vencida', texto: TEXTO_ALTA_VENCIDA });
         }
       } catch {
         // sin red o la puerta ocupada: se reintenta
@@ -504,9 +509,15 @@ async function sondearAlta(): Promise<void> {
   }
 }
 
+const aplazada = new NavegacionAplazada<Vista>();
+
+/** Para las pantallas que se abren por un evento, sin que nadie toque nada: si sube un archivo, salen al volver al inicio. */
+function irSolo(v: Vista): void {
+  if (!aplazada.aplazar(vista, v)) ir(v);
+}
+
 function ir(v: Vista): void {
-  // salir mientras sube, a donde sea, la cancela; si ya termino, abortar no hace nada
-  if (vista.v === 'subiendo' && v.v !== 'subiendo') vista.subida.ctl.abort();
+  cortarSubidaAlSalir(vista, v);
   vista = v;
   edicion.limpiar();
   void pintar();
@@ -870,6 +881,7 @@ async function pintar(): Promise<void> {
         }),
         alVolver: () => void inicioSegunFase(),
       });
+      v.formulario = formulario;
       n = formulario;
       break;
     }
@@ -1114,8 +1126,8 @@ async function pintar(): Promise<void> {
 async function alEventos(ev: Evento[]): Promise<void> {
   for (const e of ev) {
     if (e.t === 'aviso') P.avisar(AVISO_PUERTA);
-    if (e.t === 'emparejado') return ir({ v: 'emparejado' });
-    if (e.t === 'falta-huella') return ir({ v: 'falta-huella' });
+    if (e.t === 'emparejado') return irSolo({ v: 'emparejado' });
+    if (e.t === 'falta-huella') return irSolo({ v: 'falta-huella' });
     if (e.t === 'resuelta' && vista.v === 'detalle' && vista.id === e.id) {
       P.avisar(AVISO_RESUELTA);
       return ir({ v: 'inicio' });
@@ -1177,6 +1189,8 @@ document.addEventListener('visibilitychange', () => {
 async function desdeEnlace(): Promise<boolean> {
   const h = location.hash;
   if (!h) return false;
+  // un enlace nuevo deja sin sentido lo que esperaba
+  aplazada.tomar();
   // el secreto no se queda en la barra ni en el historial
   history.replaceState(null, '', location.pathname + location.search);
   const c = clasificarEnlace(h);
