@@ -1221,7 +1221,7 @@ describe('archivos', () => {
     expect(s2.al.guardarTrozo(a.id, 1, trozo(T, 2))).toEqual({ faltan: 0 });
     const s3 = abrirAlmacen({ dir: s.dir });
     expect(s3.al.archivoDe(a.id)).toEqual({ ...DOS, completo: true, tiene: [0, 1] });
-    expect(s3.trozos.leer(a.id, 0)).toEqual(trozo(T, 1));
+    expect(Buffer.from(s3.trozos.leer(a.id, 0)!).equals(trozo(T, 1))).toBe(true);
   });
 
   it('un campo archivo con forma invalida descarta la invitacion', () => {
@@ -1347,13 +1347,13 @@ describe('archivos', () => {
     expect(s.al.guardarTrozo(id, 0, trozo(T, 1))).toEqual({ faltan: 1 });
     expect(s.al.guardarTrozo(id, 0, trozo(T, 1))).toEqual({ faltan: 1 });
     expect(s.al.guardarTrozo(id, 0, trozo(T, 2))).toEqual({ faltan: 1 });
-    expect(s.trozos.leer(id, 0)).toEqual(trozo(T, 2));
+    expect(Buffer.from(s.trozos.leer(id, 0)!).equals(trozo(T, 2))).toBe(true);
     expect(s.al.guardarTrozo(id, 1, trozo(T, 3))).toEqual({ faltan: 0 });
     s.cambios.length = 0;
     expect(s.al.guardarTrozo(id, 1, trozo(T, 3))).toEqual({ faltan: 0 });
     expect(codigo(() => s.al.guardarTrozo(id, 1, trozo(T, 4)))).toBe('orden');
     expect(codigo(() => s.al.guardarTrozo(id, 2, trozo(T, 4)))).toBe('orden');
-    expect(s.trozos.leer(id, 1)).toEqual(trozo(T, 3));
+    expect(Buffer.from(s.trozos.leer(id, 1)!).equals(trozo(T, 3))).toBe(true);
     expect(s.cambios).toEqual([]);
   });
 
@@ -1421,11 +1421,11 @@ describe('archivos', () => {
     s.al.aprobar(id, { aprobado: 'a', firma: 'f', enc: 'e', ct: 'c' });
     for (let k = 0; k < 9; k++) expect(codigo(() => s.al.trozoPara(id, 'B'.repeat(22), 0))).toBe('vencida');
     expect(DESCARGAS_POR_TROZO).toBe(8);
-    for (let k = 1; k <= 8; k++) expect(s.al.trozoPara(id, testigo, 0), String(k)).toEqual(trozo(T, 0));
+    for (let k = 1; k <= 8; k++) expect(Buffer.from(s.al.trozoPara(id, testigo, 0)).equals(trozo(T, 0)), String(k)).toBe(true);
     for (let k = 0; k < 2; k++) expect(codigo(() => s.al.trozoPara(id, testigo, 0))).toBe('vencida');
-    expect(s.al.trozoPara(id, testigo, 1)).toEqual(trozo(T, 1));
+    expect(Buffer.from(s.al.trozoPara(id, testigo, 1)!).equals(trozo(T, 1))).toBe(true);
     // no se guarda en disco: un reinicio la pone en cero
-    expect(abrirAlmacen({ dir: s.dir }).al.trozoPara(id, testigo, 0)).toEqual(trozo(T, 0));
+    expect(Buffer.from(abrirAlmacen({ dir: s.dir }).al.trozoPara(id, testigo, 0)!).equals(trozo(T, 0))).toBe(true);
     // y agotarla no impide el acuse
     s.al.acusar(id, testigo);
   });
