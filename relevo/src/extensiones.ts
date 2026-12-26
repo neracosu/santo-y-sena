@@ -7,10 +7,10 @@ import { ErrorMensaje } from '@santo-y-sena/nucleo/enlaces';
 import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, Usadas, VENTANA_MS } from './auth.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
-import { ErrorEnlaces, type ItemEmisor, type RegistroServido } from './enlaces.js';
+import { ErrorEnlaces, type ItemEmisor, type PlanArchivos, type RegistroServido } from './enlaces.js';
 import { Esperas, fallo, responder, type Codigo } from './rutas-enlaces.js';
 
-export type { ItemEmisor, RegistroServido } from './enlaces.js';
+export type { ItemEmisor, PlanArchivos, RegistroServido } from './enlaces.js';
 export type { Ritmo } from './comun.js';
 export type CodigoError = Codigo;
 
@@ -75,6 +75,12 @@ export type ManejadorExtension = (req: IncomingMessage, res: ServerResponse, con
 
 export interface Extension {
   manejar: ManejadorExtension;
+  /**
+   * Los topes de archivos adjuntos que esta extension le concede a un emisor, o null si no le toca ninguno. `usado`
+   * dice cuantos bytes vivos lleva ya una cuenta. Se pregunta al consultar el tope y al declarar un archivo, nunca
+   * despues. Responde en el momento (no una promesa); si lanza, cuenta como null.
+   */
+  planArchivos?(ikE: string, usado: (cuenta: string) => number): PlanArchivos | null;
   /** Una vez, al crear el relevo. */
   iniciar?(servicios: ServiciosExtension): void;
   /** En cada purga del relevo (cada minuto). */
@@ -90,6 +96,8 @@ export interface OpcionesExtension {
 export interface Extensiones {
   /** true si alguna extension atendio la peticion. */
   manejar(req: IncomingMessage, res: ServerResponse, p: { metodo: string; ruta: string; query: string; ip: string; claveIp: string }): Promise<boolean>;
+  /** El plan de la primera extension que conceda uno, en orden; null si ninguna. */
+  planArchivos(ikE: string, usado: (cuenta: string) => number): PlanArchivos | null;
   purgar(): void;
   cerrar(): void;
 }
@@ -97,6 +105,12 @@ export interface Extensiones {
 /** true para /api/equipos y todo lo que cuelga de ahi. */
 export function esRutaDeExtension(ruta: string): boolean {
   return ruta === '/api/equipos' || ruta.startsWith('/api/equipos/');
+}
+
+// Un plan sin forma (un tope que no es numero, una promesa) dejaria pasar cualquier tamano: no cuenta como plan.
+function planValido(p: PlanArchivos | null | undefined): p is PlanArchivos {
+  const entero = (x: unknown): boolean => Number.isSafeInteger(x) && (x as number) >= 0;
+  return typeof p === 'object' && p !== null && typeof p.cuenta === 'string' && entero(p.tope) && entero(p.cupo);
 }
 
 export function crearExtensiones(lista: Extension[], o: { reloj: () => number; enlaces?: EnlacesParaExtensiones }): Extensiones {
@@ -139,6 +153,17 @@ export function crearExtensiones(lista: Extension[], o: { reloj: () => number; e
         return true;
       }
       return false;
+    },
+    planArchivos(ikE, usado) {
+      for (const e of lista) {
+        try {
+          const p = e.planArchivos?.(ikE, usado);
+          if (planValido(p)) return p;
+        } catch {
+          // no opina: se pregunta a la siguiente
+        }
+      }
+      return null;
     },
     purgar() {
       const ahora = o.reloj();

@@ -1,13 +1,17 @@
 #!/usr/bin/node
 // Lanzador del relevo: carga el servidor compilado (npm run construir lo deja en dist/).
 import { readFileSync } from 'node:fs';
-import { crearRelevo, PUERTO_DEFECTO } from '../dist/servidor.js';
+import { crearRelevo, leerTopesArchivos, PUERTO_DEFECTO } from '../dist/servidor.js';
 import { leerVapid, pushWeb } from '../dist/push.js';
 import { cargarExtensiones } from '../dist/cargar-extensiones.js';
 
 const datos = process.env.RELEVO_DATOS || '/var/lib/santo-relevo/buzones.json';
 // archivo de los enlaces persona a persona (misma carpeta de estado que los buzones)
 const enlaces = process.env.RELEVO_ENLACES || '/var/lib/santo-relevo/enlaces.json';
+// carpeta de los trozos cifrados de los archivos adjuntos
+const archivos = process.env.RELEVO_ARCHIVOS || '/var/lib/santo-relevo/archivos';
+// JSON opcional con otros topes para ellos (claves de TopesArchivos); si trae algo mal, el relevo no arranca y dice que
+const topesArchivos = process.env.RELEVO_TOPES_ARCHIVOS ? leerTopesArchivos(process.env.RELEVO_TOPES_ARCHIVOS) : undefined;
 const dirPwa = process.env.RELEVO_PWA || new URL('../../pwa/dist', import.meta.url).pathname;
 const puerto = Number(process.env.PORT || PUERTO_DEFECTO);
 
@@ -28,7 +32,7 @@ const secretoProxy = process.env.RELEVO_PROXY ? readFileSync(process.env.RELEVO_
 // modulos aparte para las rutas bajo /api/equipos/: rutas absolutas separadas por «:»; sin la variable, ninguno
 const extensiones = await cargarExtensiones(process.env.RELEVO_EXTENSIONES, { env: process.env });
 
-const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta, secretoProxy, enlaces, extensiones });
+const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta, secretoProxy, enlaces, archivos, topesArchivos, extensiones });
 await r.escuchar();
 for (const s of ['SIGTERM', 'SIGINT']) {
   process.on(s, () => r.cerrar().then(() => process.exit(0)));

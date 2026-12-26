@@ -1,13 +1,15 @@
 // Relevo: transportista de mensajes opacos entre el agente y el telefono. Nunca registra cuerpos.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { b64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
 import { Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { cspDe, origenPuertaValido, servirEstatico } from './estaticos.js';
-import { crearExtensiones, esRutaDeExtension, type Extension } from './extensiones.js';
-import { crearRutasEnlaces, type TopesEnlaces } from './rutas-enlaces.js';
+import { TOPES_ARCHIVOS, type TopesArchivos } from './enlaces.js';
+import { crearExtensiones, esRutaDeExtension, type Extension, type Extensiones } from './extensiones.js';
+import { crearRutasEnlaces, type RutasEnlaces, type TopesEnlaces } from './rutas-enlaces.js';
 import { CARGA_PUSH, CARGA_PUSH_AVISO, CARGA_PUSH_GENERADA, suscripcionValida, type EnviarPush } from './push.js';
 
 export const PUERTO_DEFECTO = 3050;
@@ -53,6 +55,10 @@ export interface OpcionesRelevo {
   enlaces?: string;
   /** Para las pruebas: otros topes de los enlaces. */
   topesEnlaces?: Partial<TopesEnlaces>;
+  /** Carpeta de los trozos de los archivos adjuntos. Sin ella, o sin `enlaces`, el relevo no ofrece archivos. */
+  archivos?: string;
+  /** Otros topes de los archivos adjuntos (ver leerTopesArchivos). */
+  topesArchivos?: Partial<TopesArchivos>;
   /**
    * Modulos aparte que atienden las rutas bajo /api/equipos/ (ver extensiones.ts). El relevo las consulta, en
    * orden, antes de responder 404 a una ruta de esas y a ninguna otra. Sin ellas no cambia nada.
@@ -66,6 +72,26 @@ export const CABECERA_PROXY = 'x-santo-proxy';
 export function secretoProxyValido(s: string): string {
   if (typeof s !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(s)) throw new Error('secretoProxy no es valido (32 a 128 caracteres base64url)');
   return s;
+}
+
+/**
+ * Los topes de archivos de un JSON del operador: un objeto con claves de TopesArchivos y enteros de 0 en adelante.
+ * Lanza si no, y dice cual: un tope mal escrito no se ignora en silencio.
+ */
+export function leerTopesArchivos(ruta: string): Partial<TopesArchivos> {
+  let j: Record<string, unknown>;
+  try {
+    j = objetoJson(readFileSync(ruta));
+  } catch (e) {
+    throw new Error(`no se pudieron leer los topes de archivos de ${ruta}: ${(e as Error).message}`);
+  }
+  const topes: Partial<TopesArchivos> = {};
+  for (const [k, v] of Object.entries(j)) {
+    if (!Object.hasOwn(TOPES_ARCHIVOS, k)) throw new Error(`topes de archivos: no existe la clave «${k}» (${ruta})`);
+    if (!Number.isSafeInteger(v) || (v as number) < 0) throw new Error(`topes de archivos: «${k}» debe ser un entero de 0 en adelante (${ruta})`);
+    topes[k as keyof TopesArchivos] = v as number;
+  }
+  return topes;
 }
 
 function vieneDelProxy(req: IncomingMessage, secreto: string | undefined): boolean {
@@ -138,7 +164,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   const porIp = new Ritmo(topes.depositosPorIpMin, 60_000);
   const creacionesPorIp = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
   const esperas = new Map<string, Set<() => void>>();
-  const enlaces =
+  const enlaces: RutasEnlaces | undefined =
     o.enlaces === undefined
       ? undefined
       : crearRutasEnlaces({
@@ -147,8 +173,18 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
           claveIp: (req) => claveDeIp(ipDe(req, secretoProxy)),
           ...(o.push ? { push: o.push } : {}),
           ...(o.topesEnlaces ? { topes: o.topesEnlaces } : {}),
+          ...(o.archivos === undefined
+            ? {}
+            : {
+                archivos: {
+                  dir: o.archivos,
+                  ...(o.topesArchivos ? { topes: o.topesArchivos } : {}),
+                  // las extensiones se crean despues (necesitan los enlaces): se miran en cada peticion
+                  plan: (ikE, usado) => extensiones?.planArchivos(ikE, usado) ?? null,
+                },
+              }),
         });
-  const extensiones =
+  const extensiones: Extensiones | undefined =
     o.extensiones === undefined || o.extensiones.length === 0
       ? undefined
       : crearExtensiones(o.extensiones, { reloj, ...(enlaces ? { enlaces: enlaces.paraExtensiones() } : {}) });
@@ -244,8 +280,10 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       return servirEstatico(o.dirPwa, '/app/recibir.html', res, metodo === 'HEAD', csp, 'no-store');
     }
 
-    // con extensiones cargadas (el servidor de equipos) se dice, para que la app sepa si ofrecer equipos
-    if (ruta === '/api/salud' && metodo === 'GET') return json(res, 200, extensiones ? { ok: true, equipos: true } : { ok: true });
+    // con extensiones cargadas (el servidor de equipos) se dice, para que la app sepa si ofrecer equipos; igual los archivos
+    if (ruta === '/api/salud' && metodo === 'GET') {
+      return json(res, 200, { ok: true, ...(extensiones ? { equipos: true } : {}), ...(enlaces && o.archivos !== undefined ? { archivos: true } : {}) });
+    }
     if (ruta === '/api/vapid' && metodo === 'GET') {
       return o.vapidPublica ? json(res, 200, { publica: o.vapidPublica }) : json(res, 404, { error: 'No encontrado.' });
     }

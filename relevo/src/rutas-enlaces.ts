@@ -8,9 +8,13 @@ import { ETIQUETA_DELEGACION, leerAprobacionRespaldo, leerDelegacion } from '@sa
 import { b64u, concatenar, deB64u, sha256, verificar } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmados, firmaValida, leerCabecera, Usadas, VENTANA_MS } from './auth.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
-import { Enlaces, ErrorEnlaces, TOPES_ENLACES, type CodigoEnlace, type TopesEnlaces } from './enlaces.js';
+import {
+  Enlaces, ErrorEnlaces, TOPES_ARCHIVOS, TOPES_ENLACES, type CodigoEnlace, type PlanArchivos, type TopesArchivos, type TopesEnlaces,
+} from './enlaces.js';
 import type { EnlacesParaExtensiones } from './extensiones.js';
 import { CARGA_PUSH_ENLACE, suscripcionValida, type EnviarPush } from './push.js';
+import { crearRutasArchivos } from './rutas-archivos.js';
+import { Trozos } from './trozos.js';
 
 export { TOPES_ENLACES, type TopesEnlaces } from './enlaces.js';
 
@@ -142,6 +146,13 @@ export interface OpcionesRutasEnlaces {
   claveIp: (req: IncomingMessage) => string;
   push?: EnviarPush;
   topes?: Partial<TopesEnlaces>;
+  /** Archivos adjuntos: la carpeta de los trozos. Sin esto no hay archivos y sus rutas no existen. */
+  archivos?: {
+    dir: string;
+    topes?: Partial<TopesArchivos>;
+    /** Lo que una extension le concede a ese emisor; `usado` dice los bytes vivos a cargo de una cuenta. */
+    plan?: (ikE: string, usado: (cuenta: string) => number) => PlanArchivos | null;
+  };
 }
 
 export interface RutasEnlaces {
@@ -168,7 +179,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
         // el cambio ya esta guardado: lo que falle en una extension no lo deshace
       }
     }
-  });
+  }, o.archivos && { trozos: new Trozos(o.archivos.dir), ...(o.archivos.topes ? { topes: o.archivos.topes } : {}) });
   const usadas = new Usadas();
   const creaciones = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
   const solicitudes = new Ritmo(topes.solicitudesPorIpMin, 60_000);
@@ -181,6 +192,12 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
     if (!f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida('ed25519', ikE, f, metodo, ruta, cuerpo)) return false;
     return !recordar || usadas.usar(`e:${ikE}`, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora);
   };
+
+  const archivos = o.archivos && crearRutasArchivos({
+    almacen, firmaDeE, claveIp: o.claveIp, reloj,
+    topes: { ...TOPES_ARCHIVOS, ...o.archivos.topes },
+    plan: (ikE) => o.archivos?.plan?.(ikE, (cuenta) => almacen.usoDeCuenta(cuenta)) ?? null,
+  });
 
   /** Lee un mensaje del nucleo y exige que su id sea el de la ruta; lo invalido es `invalido`. */
   const mensajeDe = <T extends { id: string }>(j: () => unknown, leer: (x: unknown) => T, id: string): T => {
@@ -412,6 +429,11 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
       return metodo === 'GET' ? responder(res, 200, almacen.registro(id)) : deEmisor(req, res, metodo, ruta, id, undefined);
     }
     const accion = partes[1]!;
+    if (archivos && id === 'emisor' && partes.length === 3 && partes[2] === 'archivos') {
+      if (metodo !== 'GET') return noPermitido();
+      return esB64De32(accion) ? archivos.topeVigente(req, res, ruta, accion) : fallo(res, 'invalido');
+    }
+    if (archivos && accion === 'archivo') return archivos.manejar(req, res, metodo, ruta, id, partes.slice(2));
     if (partes.length === 2 && ['reto', 'aprobacion', 'rechazo', 'liberar', 'solicitud'].includes(accion)) {
       if (metodo !== 'POST') return noPermitido();
       if (!RE_ID.test(id)) {
@@ -476,6 +498,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
       solicitudes.limpiar(ahora);
       cambiosPush.limpiar(ahora);
       usadas.limpiar(ahora);
+      archivos?.purgar();
       almacen.purgar();
     },
     cerrar() {
