@@ -1,5 +1,5 @@
 // La orden del operador (bin/archivos.mjs), sin proceso: cada orden con lo que dice y el vetos.json que deja.
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -49,6 +49,12 @@ describe('operador', () => {
     expect(lineas[0]).toMatch(/^2 .*2027-01-15 08:01:00 UTC.*JJJJ.*equipo:x/);
     for (const x of ['2027-01-15 08:00:00 UTC', ID, LLAVE, RED, 'sin cuenta', '«es una estafa»']) expect(lineas[1]).toContain(x);
     expect(existsSync(b.ruta)).toBe(false);
+  });
+
+  it('denuncias: si el disco no deja leer el archivo, lo dice y es 1 (no «No hay denuncias.»)', () => {
+    const b = banco();
+    mkdirSync(join(b.dir, 'denuncias.json'));
+    expect(b.correr('denuncias')).toEqual({ codigo: 1, dicho: '', errores: 'No se pudo leer denuncias.json (EISDIR); no se cambió nada.' });
   });
 
   it('vetar emisor: su llave sin vencimiento y su red por 30 dias', () => {

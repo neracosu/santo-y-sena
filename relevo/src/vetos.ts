@@ -90,6 +90,8 @@ export class Denuncias {
   private filas: Denuncia[] = [];
   private siguiente = 1;
   private avisoLleno = -Infinity;
+  /** No se pudo leer el archivo al arrancar: hasta reiniciar no se anota ni se escribe nada, para no pisar lo que tenga. */
+  private sinArchivo = false;
 
   constructor(
     private readonly ruta: string,
@@ -103,16 +105,25 @@ export class Denuncias {
       this.filas = a.denuncias;
       this.siguiente = a.siguiente;
     } catch (e) {
+      // nada de esto impide arrancar: las denuncias no valen tumbar los enlaces ni las aprobaciones
+      const apagar = (que: string, codigo: string | undefined): void => {
+        this.sinArchivo = true;
+        console.error(`relevo: ${basename(ruta)} no se pudo ${que} (${codigo ?? 'error'}); no se toca, y no se guardan denuncias hasta reiniciar`);
+      };
       // si es el disco el que no deja leerlo (permisos, E/S, descriptores), el archivo puede estar bien: no se aparta
-      // ni se empieza otro encima. No arranca, y al volver a intentarlo sigue todo
       const codigo = codigoDe(e);
       if (codigo !== undefined) {
-        console.error(`relevo: ${basename(ruta)} no se pudo leer (${codigo}); no se toca y el relevo no arranca`);
-        throw e;
+        apagar('leer', codigo);
+        return;
       }
-      // leido pero dañado no impide arrancar: se aparta
+      // leido pero dañado: se aparta
       const malo = `${ruta}.malo-${reloj()}`;
-      renameSync(ruta, malo);
+      try {
+        renameSync(ruta, malo);
+      } catch (x) {
+        apagar('apartar, y esta dañado', codigoDe(x));
+        return;
+      }
       console.error(`relevo: el archivo de denuncias no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
       // los numeros que ya se usaron no se saben: se sigue desde uno que no pudo salir, y se guarda ya por si se reinicia
       const desde = Math.floor(reloj() / 1000);
@@ -132,8 +143,9 @@ export class Denuncias {
     this.siguiente = siguiente;
   }
 
-  /** Si no se puede escribir, lanza y no queda anotada. Con el tope alcanzado no la guarda: null. */
+  /** Si no se puede escribir, lanza y no queda anotada. Con el tope alcanzado, o sin archivo, no la guarda: null. */
   anotar(d: Omit<Denuncia, 'n' | 'hora'>): Denuncia | null {
+    if (this.sinArchivo) return null;
     if (this.filas.length >= this.tope) {
       if (this.reloj() - this.avisoLleno >= AVISO_LLENO_MS) {
         this.avisoLleno = this.reloj();

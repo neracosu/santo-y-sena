@@ -2411,8 +2411,9 @@ U+061C). Repetirla da `204` sin anotar otra. Tope: 5 por hora y por IP (`limite`
 declaró el archivo, hora y motivo, durante **90 días**. Los números no se repiten. Caben 10 000 (`MAX_DENUNCIAS`): con el
 registro lleno, S responde `204` igual y no guarda la nueva. El diario del servicio anota el número y el `id`. Si
 `denuncias.json` está dañado al arrancar, S lo aparta como `denuncias.json.malo-*` y empieza otro: el apartado no se
-purga, y lo que contiene dura más de 90 días, hasta que el operador lo retire. Si es el disco el que no deja leerlo, S
-no lo aparta: no arranca.
+purga, y lo que contiene dura más de 90 días, hasta que el operador lo retire. Si es el disco el que no deja leerlo
+(o, dañado, no se puede apartar), S arranca igual y no toca ese archivo: hasta que reinicie y pueda leerlo, responde
+`204` a las denuncias y no las guarda, ni purga las que haya.
 
 **Vetos.** Los pone el operador con `relevo/bin/archivos.mjs`, que los escribe en `vetos.json`; el relevo solo lee ese
 archivo, y lo relee cuando cambia (al declarar un archivo y en cada purga). Las órdenes son `denuncias`,

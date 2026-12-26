@@ -151,7 +151,7 @@ export function crearRutasArchivos(o: OpcionesRutasArchivos): RutasArchivos {
         if (!denunciasPorIp.puede(ip, ahora)) throw new ErrorEnlaces('limite');
         const fila = denuncias.anotar({ id, ik_e: d.ikE, cuenta: d.cuenta, red: d.red, motivo });
         denunciasPorIp.contar(ip, ahora);
-        // sin fila, el registro esta lleno: a R se le responde igual
+        // sin fila, el registro esta lleno o no se pudo leer: a R se le responde igual
         if (fila) console.error('relevo: denuncia', fila.n, id);
       });
       responder(res, 204);

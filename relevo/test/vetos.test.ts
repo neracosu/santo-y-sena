@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { Denuncias, leerDenuncias, leerVetos, Vetos } from '../src/vetos.js';
+import { Denuncias, leerVetos, Vetos } from '../src/vetos.js';
 
 const T0 = 1_800_000_000_000;
 const DIA = 86_400_000;
@@ -69,21 +69,41 @@ describe('Denuncias', () => {
     expect(avisos).toHaveBeenCalledTimes(6);
   });
 
-  it('si es el disco el que no deja leerlo no se aparta: lanza, y al volver a arrancar sigue todo', () => {
+  it('si es el disco el que no deja leerlo, arranca sin denuncias y no toca el archivo; al volver a arrancar sigue todo', () => {
     const dir = carpeta();
     const ruta = join(dir, 'denuncias.json');
-    new Denuncias(ruta, () => T0).anotar(una('a'));
-    for (const code of ['EIO', 'EACCES', 'EMFILE']) {
-      const falla = () => { throw Object.assign(new Error(`${code}: x`), { code }); };
-      expect(() => new Denuncias(ruta, () => T0, undefined, falla), code).toThrow(code);
+    const reloj = { t: T0 };
+    new Denuncias(ruta, () => reloj.t).anotar(una('a'));
+    const antes = readFileSync(ruta);
+    for (const [i, code] of ['EIO', 'EACCES', 'EMFILE'].entries()) {
+      const d = new Denuncias(ruta, () => reloj.t, undefined, () => { throw Object.assign(new Error('x'), { code }); });
+      expect([d.anotar(una('b')), d.anotar(una('c')), d.lista()], code).toEqual([null, null, []]);
+      reloj.t += 91 * DIA;
+      d.purgar();
+      expect(avisos, code).toHaveBeenCalledTimes(i + 1);
+      expect(avisos.mock.lastCall?.[0]).toContain(code);
+      reloj.t = T0;
     }
     expect(readdirSync(dir)).toEqual(['denuncias.json']);
-    expect(new Denuncias(ruta, () => T0, undefined, leerDenuncias).lista().map((x) => x.id)).toEqual(['a']);
-    // con un error de verdad: en su lugar hay una carpeta
-    const otra = join(carpeta(), 'denuncias.json');
-    mkdirSync(otra);
-    expect(() => new Denuncias(otra, () => T0)).toThrow(/EISDIR/);
-    expect(existsSync(otra)).toBe(true);
+    expect(readFileSync(ruta).equals(antes)).toBe(true);
+    const otra = new Denuncias(ruta, () => reloj.t);
+    expect(otra.lista().map((x) => x.id)).toEqual(['a']);
+    expect(otra.anotar(una('d'))?.n).toBe(2);
+  });
+
+  it('un error de lectura de verdad (hay una carpeta en su lugar), o uno dañado que no se puede apartar, tampoco impide arrancar', () => {
+    const ruta = join(carpeta(), 'denuncias.json');
+    mkdirSync(ruta);
+    expect(new Denuncias(ruta, () => T0).anotar(una('a'))).toBeNull();
+    expect(statSync(ruta).isDirectory()).toBe(true);
+
+    const dir = carpeta();
+    const mala = join(dir, 'denuncias.json');
+    writeFileSync(mala, '{');
+    // renombrar un archivo sobre una carpeta falla
+    mkdirSync(`${mala}.malo-${T0}`);
+    expect(new Denuncias(mala, () => T0).anotar(una('a'))).toBeNull();
+    expect(readFileSync(mala, 'utf8')).toBe('{');
   });
 
   it('un numero no se repite aunque se purguen todas, ni tras reiniciar', () => {

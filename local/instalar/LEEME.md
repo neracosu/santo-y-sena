@@ -520,8 +520,9 @@ denuncia: léelo como texto de un desconocido.
 
 Las denuncias se borran solas a los 90 días. La excepción es un `denuncias.json.malo-…`: es un registro que el relevo
 encontró dañado y apartó, y no se borra nunca solo. Bórralo tú cuando ya no te haga falta.
-Si lo que falla es la lectura (permisos o disco), el relevo no lo toca y no arranca: `journalctl -u santo-relevo` dice por
-qué.
+Si lo que falla es la lectura (permisos o disco), el relevo arranca igual y no toca el archivo, pero **no guarda denuncias
+nuevas** hasta que lo arregles y lo reinicies. Lo dice una vez en `journalctl -u santo-relevo`; `denuncias` también
+avisa si sigue sin poder leerse.
 
 **Si aparece `enlaces.json.malo-…`** en `/var/lib/santo-relevo`, el relevo encontró dañado su archivo de enlaces, lo
 apartó y empezó vacío. Mientras ese archivo siga ahí no borra los trozos que quedaron sueltos, para que restaurarlo los

@@ -765,6 +765,19 @@ describe('archivos: denuncia de un enlace que ya no esta', () => {
     expect(readFileSync(ruta, 'utf8')).not.toContain('rastros');
   });
 
+  it('si el disco no deja leer el registro de denuncias, el relevo arranca y responde 204 sin anotarla', async () => {
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const s = await levantar({ antes: (dir) => mkdirSync(join(dir, 'denuncias.json')) });
+      const { id, testigo } = await aprobado(s);
+      expect((await denunciar(s, id, testigo)).status).toBe(204);
+      expect(statSync(join(s.dir, 'denuncias.json')).isDirectory()).toBe(true);
+      expect(errores).toHaveBeenCalledTimes(1);
+    } finally {
+      errores.mockRestore();
+    }
+  });
+
   it('con el registro de denuncias lleno responde 204 igual, sin anotarla', async () => {
     const diario = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
