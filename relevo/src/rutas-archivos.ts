@@ -11,9 +11,14 @@ const TOPE_DECLARACION = 2048;
 /** Decimal, sin ceros a la izquierda, hasta 6 digitos. */
 const RE_N = /^(?:0|[1-9][0-9]{0,5})$/;
 
+/** Firma de E sobre la peticion. `memoria` es donde se recuerda como usada: `t` para los trozos, `e` para lo demas. */
+export type FirmaDeE = (
+  req: IncomingMessage, ikE: string, metodo: string, ruta: string, cuerpo: Buffer, recordar?: boolean, memoria?: 'e' | 't',
+) => boolean;
+
 export interface OpcionesRutasArchivos {
   almacen: Enlaces;
-  firmaDeE(req: IncomingMessage, ikE: string, metodo: string, ruta: string, cuerpo: Buffer, recordar?: boolean): boolean;
+  firmaDeE: FirmaDeE;
   /** Clave de los limites por IP de quien pide. */
   claveIp: (req: IncomingMessage) => string;
   reloj: () => number;
@@ -35,9 +40,9 @@ export function crearRutasArchivos(o: OpcionesRutasArchivos): RutasArchivos {
   const declaraciones = new Ritmo(o.topes.porIpHora, 3_600_000);
 
   /** El IK_E de esa invitacion si firmo esta peticion; si no, `vencida`: igual que un id que no existe. */
-  const duenoDe = (req: IncomingMessage, metodo: string, ruta: string, id: string, cuerpo: Buffer): string => {
+  const duenoDe = (req: IncomingMessage, metodo: string, ruta: string, id: string, cuerpo: Buffer, memoria: 'e' | 't' = 'e'): string => {
     const ikE = almacen.emisorDe(id);
-    if (ikE === undefined || !o.firmaDeE(req, ikE, metodo, ruta, cuerpo)) throw new ErrorEnlaces('vencida');
+    if (ikE === undefined || !o.firmaDeE(req, ikE, metodo, ruta, cuerpo, true, memoria)) throw new ErrorEnlaces('vencida');
     return ikE;
   };
 
@@ -76,7 +81,7 @@ export function crearRutasArchivos(o: OpcionesRutasArchivos): RutasArchivos {
 
   const subir = async (req: IncomingMessage, res: ServerResponse, ruta: string, id: string, n: number): Promise<void> => {
     const datos = await leerCuerpo(req, TOPE_TROZO);
-    duenoDe(req, 'PUT', ruta, id, datos);
+    duenoDe(req, 'PUT', ruta, id, datos, 't');
     responder(res, 200, { version: 1, id, faltan: almacen.guardarTrozo(id, n, datos).faltan });
   };
 

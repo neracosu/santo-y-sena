@@ -13,7 +13,7 @@ import {
 } from './enlaces.js';
 import type { EnlacesParaExtensiones } from './extensiones.js';
 import { CARGA_PUSH_ENLACE, suscripcionValida, type EnviarPush } from './push.js';
-import { crearRutasArchivos } from './rutas-archivos.js';
+import { crearRutasArchivos, type FirmaDeE } from './rutas-archivos.js';
 import { Trozos } from './trozos.js';
 
 export { TOPES_ENLACES, type TopesEnlaces } from './enlaces.js';
@@ -185,12 +185,15 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
   const solicitudes = new Ritmo(topes.solicitudesPorIpMin, 60_000);
   const cambiosPush = new Ritmo(topes.cambiosPushPorHora, 3_600_000);
 
-  /** Firma de E valida, dentro de la ventana y no usada antes. `recordar: false` solo la verifica. */
-  const firmaDeE = (req: IncomingMessage, ikE: string, metodo: string, ruta: string, cuerpo: Buffer, recordar = true): boolean => {
+  /**
+   * Firma de E valida, dentro de la ventana y no usada antes. `recordar: false` solo la verifica. Los trozos de un
+   * archivo son muchos y se recuerdan aparte: si llenan su memoria, E todavia puede aprobar o cancelar.
+   */
+  const firmaDeE: FirmaDeE = (req, ikE, metodo, ruta, cuerpo, recordar = true, memoria = 'e') => {
     const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
     const ahora = reloj();
     if (!f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida('ed25519', ikE, f, metodo, ruta, cuerpo)) return false;
-    return !recordar || usadas.usar(`e:${ikE}`, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora);
+    return !recordar || usadas.usar(`${memoria}:${ikE}`, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora);
   };
 
   const archivos = o.archivos && crearRutasArchivos({

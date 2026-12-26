@@ -108,7 +108,8 @@ export function esRutaDeExtension(ruta: string): boolean {
 }
 
 // Un plan sin forma (un tope que no es numero, una promesa) dejaria pasar cualquier tamano: no cuenta como plan.
-function planValido(p: PlanArchivos | null | undefined): p is PlanArchivos {
+function planValido(x: unknown): x is PlanArchivos {
+  const p = x as Partial<PlanArchivos> | null | undefined;
   const entero = (x: unknown): boolean => Number.isSafeInteger(x) && (x as number) >= 0;
   return typeof p === 'object' && p !== null && typeof p.cuenta === 'string' && entero(p.tope) && entero(p.cupo);
 }
@@ -157,7 +158,12 @@ export function crearExtensiones(lista: Extension[], o: { reloj: () => number; e
     planArchivos(ikE, usado) {
       for (const e of lista) {
         try {
-          const p = e.planArchivos?.(ikE, usado);
+          const p: unknown = e.planArchivos?.(ikE, usado);
+          if (typeof (p as PromiseLike<unknown> | null | undefined)?.then === 'function') {
+            // se descarta, pero atendida: un rechazo suelto terminaria el proceso
+            Promise.resolve(p).catch(() => {});
+            continue;
+          }
           if (planValido(p)) return p;
         } catch {
           // no opina: se pregunta a la siguiente

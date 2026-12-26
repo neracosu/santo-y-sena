@@ -189,6 +189,35 @@ describe('archivos: subir', () => {
   });
 });
 
+describe('archivos: memoria de firmas', () => {
+  it('muchos trozos no le quitan a E aprobar, consultar ni cancelar, y un trozo repetido sigue siendo 404', async () => {
+    const s = await levantar();
+    const { e, id } = await registrar(s);
+    await declarar(s, e, id);
+    const ruta = `/api/enlaces/${id}/archivo/0`;
+    const ts = s.reloj.t + ++cuenta;
+    const cab = { 'x-santo-firma': `${ts}.${b64u(firmar(e.privada, bytesFirmados('PUT', ruta, ts, trozo(1040))))}` };
+    const mandar = () => fetch(`${s.base}${ruta}`, { method: 'PUT', body: new Uint8Array(trozo(1040)), headers: cab });
+    expect((await mandar()).status).toBe(200);
+    expect([(await mandar()).status, await (await mandar()).text()]).toEqual([404, VENCIDA]);
+    // con la subida ya completa responden 409 sin escribir en disco, pero gastan su firma y llenan la memoria (2048)
+    const vistos = new Set<number>();
+    for (let i = 0; i < 66; i++) {
+      for (const r of await Promise.all(Array.from({ length: 32 }, () => subir(s, e, id, 0, trozo(3))))) {
+        vistos.add(r.status);
+        await r.arrayBuffer();
+      }
+    }
+    expect([...vistos].sort()).toEqual([404, 409]); // hay tope: pasado el, un trozo mas no entra
+    const repetido = await mandar();
+    expect([repetido.status, await repetido.text()]).toEqual([404, VENCIDA]);
+    expect((await pedir(s, e, 'GET', `/api/enlaces/emisor/${e.ik}`)).status).toBe(200);
+    expect((await pedir(s, e, 'GET', `/api/enlaces/${id}/archivo`)).status).toBe(200);
+    expect(await codigoDe(await pedir(s, e, 'POST', `/api/enlaces/${id}/aprobacion`, {}))).toBe('400 invalido');
+    expect((await pedir(s, e, 'DELETE', `/api/enlaces/${id}`)).status).toBe(204);
+  }, 120_000);
+});
+
 describe('archivos: topes', () => {
   it('el undecimo archivo de una hora desde la misma conexion es 429; otra conexion u otra hora, no', async () => {
     const s = await levantar();
@@ -285,6 +314,27 @@ describe('archivos: plan de una extension', () => {
     expect(await tope([
       deforme(undefined), deforme(Promise.resolve(PLAN)), deforme({ ...PLAN, tope: NaN }), deforme({ ...PLAN, cupo: undefined }), deforme({ ...PLAN, cuenta: undefined }), lanza,
     ])).toEqual({ version: 1, tope: MIB, con_plan: false });
+  });
+
+  it('una promesa no es un plan aunque lo parezca, y si se rechaza no queda sin atender', async () => {
+    const sueltas: unknown[] = [];
+    const anotar = (e: unknown) => sueltas.push(e);
+    process.on('unhandledRejection', anotar);
+    try {
+      const e = emisorNuevo();
+      const s = await levantar({
+        extensiones: [
+          extension((() => Promise.reject(new Error('tarde'))) as unknown as Extension['planArchivos']),
+          extension(() => Object.assign(Promise.resolve(), PLAN)),
+        ],
+      });
+      const visto = await ver(await pedir(s, e, 'GET', `/api/enlaces/emisor/${e.ik}/archivos`));
+      await new Promise((ok) => setTimeout(ok, 20));
+      expect(sueltas).toEqual([]);
+      expect(visto.j).toEqual({ version: 1, tope: MIB, con_plan: false });
+    } finally {
+      process.off('unhandledRejection', anotar);
+    }
   });
 });
 
