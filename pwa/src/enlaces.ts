@@ -548,6 +548,21 @@ export class Emisor {
     return conPlazo(PLAZO_CON_CANDADO_MS, senal, async (s) => Emisor.leerTope(await this.pedir('GET', ruta, undefined, { senal: s })));
   }
 
+  /**
+   * Lo mismo, para ofrecer adjuntar: primero mira en `/api/salud` si S tiene archivos. Pedirle el tope a uno que no
+   * los ofrece daria un 404 cada vez que se abre el formulario, tambien para mandar solo texto.
+   */
+  async topeSiHay(): Promise<{ tope: number; conPlan: boolean } | null> {
+    const r = await this.pedirCorta('GET', '/api/salud', undefined, { firmada: false });
+    let salud: { archivos?: unknown } | null = null;
+    try {
+      if (r.status === 200) salud = (await r.json()) as { archivos?: unknown } | null;
+    } catch {
+      // no se entiende: que lo diga la ruta del tope
+    }
+    return salud && salud.archivos !== true ? null : this.topeArchivo();
+  }
+
   private static async leerTope(r: Response): Promise<{ tope: number; conPlan: boolean } | null> {
     let j: Partial<Record<'tope' | 'con_plan' | 'codigo', unknown>> | undefined;
     try {

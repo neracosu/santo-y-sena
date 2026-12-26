@@ -991,6 +991,21 @@ describe('E: enviar con archivo', () => {
     }
   });
 
+  it('topeSiHay: a un S sin archivos no se le pide la ruta que no tiene (seria un 404 en cada formulario)', async () => {
+    const sin = await levantarS({ archivos: false });
+    cierres.push(sin.cerrar);
+    const a = await montarA(undefined, { s: sin });
+    expect(await a.e.topeSiHay()).toBeNull();
+    expect(a.red.vistas.map((p) => `${p.metodo} ${p.ruta}`)).toEqual(['GET /api/salud']);
+
+    const con = await montarA();
+    expect(await con.e.topeSiHay()).toEqual({ tope: 1_048_576, conPlan: false });
+    // si la salud no contesta algo que se entienda, decide la ruta de siempre
+    const sinSalud = await montarA((p) => (p.ruta === '/api/salud' ? new Response('<html>', { status: 200 }) : undefined));
+    expect(await sinSalud.e.topeSiHay()).toEqual({ tope: 1_048_576, conPlan: false });
+    await expect((await montarA(sinRed)).e.topeSiHay()).rejects.toThrow(ErrorRelevo);
+  });
+
   it('lo que no se puede enviar se dice antes de registrar nada', async () => {
     const { e, red } = await montarA();
     await expect(e.crearConArchivo(archivo(2_097_152), {})).rejects.toThrow('1 MiB');

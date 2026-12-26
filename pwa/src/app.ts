@@ -872,7 +872,7 @@ async function pintar(): Promise<void> {
       const formulario = PE.pantallaCrearEnlace({
         // la opcion de respaldo solo existe para quien esta en un equipo: los companeros salen de la nomina verificada
         ...(hayEquipos ? { respaldo: await equipos.candidatos() } : {}),
-        tope: emisor.topeArchivo(),
+        tope: emisor.topeSiHay(),
         alCrear: accion(async (f: PE.FormEnlace) => {
           const r = f.archivo ? await enviarArchivo(f, f.archivo, formulario) : await crearDeTexto(f);
           avisosDeEnlacesSiHayPermiso();
