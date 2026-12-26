@@ -9,6 +9,7 @@
     "test:puerta": "vitest run test/puerta.test.ts",
     "test:equipo": "vitest run test/equipo.test.ts",
     "test:enlaces": "vitest run test/enlaces.test.ts",
+    "test:archivos": "vitest run test/archivos.test.ts",
     "tipos": "tsc --noEmit"
   },
   "devDependencies": {

@@ -248,3 +248,52 @@ servidor.
 6. Ni el secreto, ni la nota, ni los nombres salieron por la red; ninguna página tuvo errores de consola ni
    violaciones de la CSP. (Se admite una sola cosa: mientras el compañero espera a que lo incorporen, el servidor le
    contesta 404 a propósito, y Chromium lo anota en la consola.)
+
+# Archivos adjuntos en los enlaces
+
+`test/archivos.test.ts` recorre los archivos adjuntos con el **relevo** real (`relevo/src`, con `enlaces` y `archivos`
+en un directorio temporal) sirviendo la **PWA construida**. Un Chromium sin ventana hace de quien envía (una página
+nueva por caso, con la misma identidad) y de quien recibe (un contexto nuevo por enlace). Los topes de tamaño son los
+de siempre; solo se suben los de ritmo por IP, porque todas las personas salen de `127.0.0.1`.
+
+```
+cd pwa && node construir.mjs          # la prueba usa pwa/dist tal cual
+cd ../e2e && npm ci && npm run test:archivos
+```
+
+El caso 2 necesita el servidor de equipos, que es de código cerrado: solo corre si `SANTO_EQUIPOS` apunta a su
+carpeta (como en `respaldo.test.ts`); sin la variable se salta ese caso y los demás corren igual. Tarda unos 4
+minutos con el servidor cargado. Los contenidos son bytes al azar: no hay archivos de muestra en el repositorio.
+
+## Qué recorre
+
+1. **1 MiB sin cuenta:** se adjunta, sube en 4 trozos, se aprueba con el código y «Guardar archivo» descarga el mismo
+   SHA-256 con su nombre (con espacios y acentos). La nota llega, nada se descarga sin el toque y el relevo queda sin
+   cifrado ni trozos.
+2. **12 MiB con pase:** se crea un equipo, se registra un pase emitido en la prueba, la pantalla dice «plan de tu
+   equipo», el archivo queda a cargo del equipo en el relevo y llega igual.
+3. **Subida cortada:** el `PUT` del trozo 2 falla dos veces; la subida se retoma en ese trozo, sin repetir los que ya
+   habían llegado, y el archivo llega igual.
+4. **Archivo alterado en el servidor:** se cambia un byte de un trozo en disco; quien recibe ve «El archivo no
+   coincide…», no hay descarga ni acuse, y quien envía ve «la descarga no terminó» y con «Cancelar y enviar de nuevo»
+   borra el enlace y vuelve al formulario.
+5. **Un HTML adjunto** se descarga como archivo: no se ejecuta, la página no navega y no se abre ninguna otra.
+6. (Al final, sobre todos los casos.) Nada de lo que mandó el navegador de quien recibe (URL, cuerpo y cabeceras)
+   trae el fragmento de un enlace ni el nombre de un archivo, tampoco codificado.
+7. (Al final.) Ninguna página tuvo errores de consola, de página ni violaciones de la CSP. Solo se admiten, en su
+   caso, los que la prueba provoca: el `PUT` abortado del 3 y los 500 del d.
+
+Y además:
+
+- a. «Cancelar» a media subida: vuelve el formulario con el archivo y las notas, el relevo queda como antes, y desde
+  ahí mismo se envía.
+- b. Salir de la pantalla de avance (abrir un enlace `#…` de la app): corta la subida y no deja nada en el relevo.
+- b2. «Atrás» del navegador a media subida: la página muere sin poder avisar, así que el relevo conserva la subida a
+  medias (la borra a la hora), pero responde 404 a quien pida ese enlace. Al volver, la app la muestra como «Subida
+  incompleta» y «Cancelar» la borra.
+- c. Un archivo que pasa el tope por poco: «Crear el enlace» deshabilitado y un mensaje que no repite la misma cifra.
+- d. Todos los trozos responden 500: tras los reintentos vuelve el formulario con el motivo y no queda nada en el relevo.
+- e. «Denunciar este enlace» con un motivo: se confirma en la página y sale en la lista del operador.
+
+La descarga por `blob:` no choca con la CSP de la página (`default-src 'self'`, sin `sandbox`): guardar con
+`<a download>` no carga ningún recurso, así que no hizo falta cambiarla.
