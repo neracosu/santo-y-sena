@@ -1,6 +1,6 @@
 // Almacen de buzones: JSON en disco (escritura atomica, modo 600), cargado en memoria al arrancar.
 // Los mensajes son opacos: el relevo nunca los interpreta.
-import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { suscripcionValida } from './push.js';
 import { dirname, basename, join } from 'node:path';
 
@@ -292,15 +292,25 @@ export class Buzones {
   guardar(): void {
     const tmp = join(dirname(this.ruta), `.${basename(this.ruta)}.tmp`);
     const datos = JSON.stringify({ version: 1, buzones: Object.fromEntries(this.mapa) });
-    const fd = openSync(tmp, 'w', 0o600);
     try {
-      writeSync(fd, datos);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+      const fd = openSync(tmp, 'w', 0o600);
+      try {
+        // no writeSync: con el disco casi lleno escribe una parte y no lanza
+        writeFileSync(fd, datos);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, this.ruta);
+    } catch (e) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // el proximo guardado lo reescribe
+      }
+      throw e;
     }
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.ruta);
     // el cambio de nombre tambien debe llegar al disco
     try {
       const dir = openSync(dirname(this.ruta), 'r');

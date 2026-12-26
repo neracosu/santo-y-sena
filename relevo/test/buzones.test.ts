@@ -1,9 +1,23 @@
-import { mkdtempSync, statSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, statSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Buzones } from '../src/buzones.js';
 import { TOPES_BUZONES, VENCE_MAX_MS } from '../src/buzones.js';
+
+const fallo = vi.hoisted(() => ({ corta: false }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    // con el disco casi lleno write(2) escribe lo que cabe y devuelve cuanto fue, sin error
+    writeSync: (fd: number, datos: string) => {
+      const b = Buffer.from(datos);
+      return fs.writeSync(fd, b, 0, fallo.corta ? Math.floor(b.length / 2) : b.length);
+    },
+  };
+});
+afterEach(() => { fallo.corta = false; });
 
 function nuevo(reloj: { t: number }, ruta?: string) {
   const r = ruta ?? join(mkdtempSync(join(tmpdir(), 'bz-')), 'b.json');
@@ -129,5 +143,34 @@ describe('buzones', () => {
     const b = new Buzones(ruta, () => rel.t);
     expect(b.obtener('a')?.push).toBeNull();
     expect(b.obtener('b')?.push?.endpoint).toBe('https://fcm.googleapis.com/x');
+  });
+});
+
+describe('buzones: el disco falla al guardar el JSON', () => {
+  it('una escritura corta nunca reemplaza el archivo bueno por uno cortado', () => {
+    const { ruta, b } = nuevo({ t: 1000 });
+    b.crear('a', 'ed25519', 'K');
+    fallo.corta = true;
+    let entro = true;
+    try {
+      b.crear('b', 'ed25519', 'K');
+    } catch {
+      entro = false;
+    }
+    fallo.corta = false;
+    const otro = new Buzones(ruta, () => 1000);
+    expect(otro.obtener('a')).toBeDefined();
+    expect(otro.obtener('b') !== undefined).toBe(entro);
+    expect(readdirSync(dirname(ruta))).toEqual(['b.json']);
+  });
+
+  it.skipIf(!existsSync('/dev/full'))('sin espacio: lanza, no queda temporal y el archivo bueno sigue igual', () => {
+    const { ruta, b } = nuevo({ t: 1000 });
+    b.crear('a', 'ed25519', 'K');
+    const antes = readFileSync(ruta, 'utf8');
+    symlinkSync('/dev/full', join(dirname(ruta), '.b.json.tmp'));
+    expect(() => b.crear('b', 'ed25519', 'K')).toThrow(/ENOSPC/);
+    expect(readFileSync(ruta, 'utf8')).toBe(antes);
+    expect(readdirSync(dirname(ruta))).toEqual(['b.json']);
   });
 });
