@@ -219,10 +219,10 @@ const MAX_EXTENSION = 16;
 const NOMBRE_OMISION = "archivo";
 const RESERVADO_WINDOWS = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)/i;
 
-/** El nombre viene de quien envia: se deja sin rutas, controles, bidi ni caracteres que un sistema no acepte. */
+/** El nombre viene de quien envia: se deja sin rutas, controles, saltos de linea, bidi ni caracteres que un sistema no acepte. */
 export function nombreSeguro(nombre: string): string {
   const base = nombre.normalize("NFC").split(/[/\\]/).pop()!
-    .replace(/[\p{Cc}\p{Cf}<>:"|?*]/gu, "")
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>:"|?*]/gu, "")
     .replace(/^[.\s]+/, "");
   const limpio = recortar(sinFinal(base));
   return limpio === "" || RESERVADO_WINDOWS.test(limpio) ? NOMBRE_OMISION : limpio;

@@ -250,6 +250,7 @@ describe("nombreSeguro", () => {
     ["CONTRATO.txt", "CONTRATO.txt"],
     [" .oculto. ", "oculto"],
     ["a<b>c:d\"e|f?g*h\n\u0000.txt", "abcdefgh.txt"],
+    ["a\u2028b\u2029c.txt", "abc.txt"],
     ["informe an\u0303o.pdf", "informe a\u00F1o.pdf"],
   ])("%j -> %j", (entrada, salida) => {
     expect(nombreSeguro(entrada)).toBe(salida);

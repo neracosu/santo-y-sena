@@ -95,13 +95,22 @@ export class Denuncias {
     private readonly ruta: string,
     private readonly reloj: () => number,
     private readonly tope = MAX_DENUNCIAS,
+    /** Para las pruebas: otra forma de leerlo. */
+    leer: (ruta: string) => ArchivoDenuncias = leerDenuncias,
   ) {
     try {
-      const a = leerDenuncias(ruta);
+      const a = leer(ruta);
       this.filas = a.denuncias;
       this.siguiente = a.siguiente;
-    } catch {
-      // como el de enlaces: dañado no impide arrancar, se aparta
+    } catch (e) {
+      // si es el disco el que no deja leerlo (permisos, E/S, descriptores), el archivo puede estar bien: no se aparta
+      // ni se empieza otro encima. No arranca, y al volver a intentarlo sigue todo
+      const codigo = codigoDe(e);
+      if (codigo !== undefined) {
+        console.error(`relevo: ${basename(ruta)} no se pudo leer (${codigo}); no se toca y el relevo no arranca`);
+        throw e;
+      }
+      // leido pero dañado no impide arrancar: se aparta
       const malo = `${ruta}.malo-${reloj()}`;
       renameSync(ruta, malo);
       console.error(`relevo: el archivo de denuncias no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
