@@ -1281,6 +1281,18 @@ describe('archivos', () => {
     declarar(s, id, declarado(MIB), { plan: { tope: MIB, cuenta: 'c', cupo: 2 * MIB } });
   });
 
+  it('lo que va a cargo de un plan no gasta los topes sin cuenta del mismo emisor ni de la misma IP', () => {
+    const s = abrirAlmacen();
+    const e = emisorNuevo();
+    const plan = { tope: 100 * MIB, cuenta: 'c', cupo: 100 * MIB };
+    declarar(s, invitar(s, e).id, declarado(20 * MIB), { plan });
+    // siguen cabiendo los 8 MiB de siempre: siete de 1 MiB cifrado, y el octavo ya pasa por las etiquetas
+    for (let k = 0; k < 7; k++) declarar(s, invitar(s, e).id, declarado(MIB));
+    const { id } = invitar(s, e);
+    expect(codigo(() => declarar(s, id, declarado(MIB)))).toBe('limite');
+    declarar(s, id, declarado(MIB / 2));
+  });
+
   it('topes por IP, de todos los sin cuenta y del plan', () => {
     const ip = abrirAlmacen({ topes: { vivosPorIp: 1040 } });
     declarar(ip, invitar(ip).id);
@@ -1540,6 +1552,20 @@ describe('archivos', () => {
     const s2 = abrirAlmacen({ dir: s.dir, trozos: (c) => new Ilegible(c) });
     expect(s2.al.registro(id).id).toBe(id);
     expect(s.trozos.presentes(id)).toEqual([0]);
+  });
+
+  it('con el archivo de enlaces dañado se aparta y los trozos se conservan: restaurarlo los recupera', () => {
+    const s = abrirAlmacen();
+    const { id } = conArchivo(s);
+    const bueno = readFileSync(s.ruta, 'utf8');
+    writeFileSync(s.ruta, bueno.slice(0, -5));
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s2 = abrirAlmacen({ dir: s.dir });
+    expect(s2.al.item(id)).toBeUndefined();
+    expect(s2.trozos.presentes(id)).toEqual([0]);
+    expect(errores.mock.calls.filter((c) => /trozos.*se conservan/.test(String(c[0])))).toHaveLength(1);
+    writeFileSync(s.ruta, bueno);
+    expect(abrirAlmacen({ dir: s.dir }).al.archivoDe(id)).toEqual({ ...CHICO, completo: true, tiene: [0] });
   });
 
   it('sin archivo de enlaces, todo lo que haya en la carpeta es huerfano', () => {

@@ -42,7 +42,8 @@ export const TOPES_ENLACES: TopesEnlaces = {
 
 /**
  * Topes de los archivos adjuntos. Salvo `archivo` (bytes de relleno de uno solo), en bytes cifrados declarados de los
- * que siguen vivos. `porIpHora` es de ritmo y lo aplican las rutas.
+ * que siguen vivos. Solo `total` cuenta tambien los que van a cargo de un plan; los demas son de los sin cuenta.
+ * `porIpHora` es de ritmo y lo aplican las rutas.
  */
 export interface TopesArchivos {
   archivo: number;
@@ -306,13 +307,16 @@ export class Enlaces {
     this.topes = { ...TOPES_ENLACES, ...topes };
     this.trozos = archivos?.trozos;
     this.topesArchivos = { ...TOPES_ARCHIVOS, ...archivos?.topes };
-    this.cargar();
-    if (this.trozos) this.cuadrarTrozos(this.trozos);
+    const leido = this.cargar();
+    if (!this.trozos) return;
+    if (leido) this.cuadrarTrozos(this.trozos);
+    else console.error('relevo: los trozos de los archivos adjuntos se conservan, por si se restaura el archivo de enlaces apartado');
   }
 
-  private cargar(): void {
+  /** false si el archivo de enlaces existia pero no se pudo leer (y se aparto). */
+  private cargar(): boolean {
     const ruta = this.ruta;
-    if (!existsSync(ruta)) return;
+    if (!existsSync(ruta)) return true;
     let j: { invitaciones?: Record<string, unknown>; emisores?: Record<string, unknown>; sal?: unknown };
     try {
       const leido: unknown = JSON.parse(readFileSync(ruta, 'utf8'));
@@ -326,7 +330,7 @@ export class Enlaces {
       const malo = `${ruta}.malo-${this.reloj()}`;
       renameSync(ruta, malo);
       console.error(`relevo: el archivo de enlaces no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
-      return;
+      return false;
     }
     // sin la sal de antes las marcas guardadas no coinciden con ninguna IP: solo dejan de contar
     if (typeof j.sal === 'string' && /^[A-Za-z0-9_-]{22}$/.test(j.sal)) this.sal = j.sal;
@@ -353,6 +357,7 @@ export class Enlaces {
     } catch {
       // se reintenta en la purga periodica
     }
+    return true;
   }
 
   // Al arrancar: un archivo completo al que le falta un trozo ya no se puede entregar (se destruye su enlace), y los
@@ -816,7 +821,8 @@ export class Enlaces {
     const pasa = (tope: number, de: (i: Invitacion, a: Archivo) => boolean): boolean => this.bytesArchivos(de) + bytes > tope;
     const limite = plan
       ? pasa(plan.cupo, (_, a) => a.cuenta === plan.cuenta)
-      : pasa(t.vivosPorEmisor, (i) => i.ikE === ikE) || pasa(t.vivosPorIp, (_, a) => a.red === red) ||
+      : pasa(t.vivosPorEmisor, (i, a) => a.cuenta === null && i.ikE === ikE) ||
+        pasa(t.vivosPorIp, (_, a) => a.cuenta === null && a.red === red) ||
         pasa(t.totalSinCuenta, (_, a) => a.cuenta === null);
     if (limite) return 'limite';
     return pasa(t.total, () => true) ? 'lleno' : null;
