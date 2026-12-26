@@ -181,7 +181,7 @@ export function crearRutasEnlaces(o: OpcionesRutasEnlaces): RutasEnlaces {
       }
     }
   }, o.archivos && { trozos: new Trozos(o.archivos.dir), ...(o.archivos.topes ? { topes: o.archivos.topes } : {}) });
-  const usadas = new Usadas();
+  const usadas = new Usadas(topes.firmasPorLlave);
   const creaciones = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
   const solicitudes = new Ritmo(topes.solicitudesPorIpMin, 60_000);
   const cambiosPush = new Ritmo(topes.cambiosPushPorHora, 3_600_000);

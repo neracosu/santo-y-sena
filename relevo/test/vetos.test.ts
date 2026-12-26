@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { Denuncias, Vetos } from '../src/vetos.js';
+import { Denuncias, leerVetos, Vetos } from '../src/vetos.js';
 
 const T0 = 1_800_000_000_000;
 const DIA = 86_400_000;
@@ -29,7 +29,7 @@ describe('Denuncias', () => {
     expect(statSync(ruta).mode & 0o777).toBe(0o600);
     const otra = new Denuncias(ruta, () => reloj.t);
     expect(otra.lista()).toEqual(d.lista());
-    expect(otra.anotar(una('c')).n).toBe(3);
+    expect(otra.anotar(una('c'))?.n).toBe(3);
   });
 
   it('se guardan 90 dias', () => {
@@ -46,7 +46,7 @@ describe('Denuncias', () => {
     d.purgar();
     expect(d.lista().map((x) => [x.n, x.id])).toEqual([[2, 'b']]);
     expect((JSON.parse(readFileSync(ruta, 'utf8')) as { denuncias: unknown[] }).denuncias).toHaveLength(1);
-    expect(d.anotar(una('c')).n).toBe(3);
+    expect(d.anotar(una('c'))?.n).toBe(3);
   });
 
   it('si no se puede escribir lanza y no la da por anotada', () => {
@@ -56,16 +56,46 @@ describe('Denuncias', () => {
   });
 
   it('un archivo dañado se aparta y no impide arrancar', () => {
-    for (const malo of ['{', '[]', 'null', '{"version":1}', '{"version":1,"denuncias":[{"n":1}]}']) {
+    for (const malo of ['{', '[]', 'null', '{"version":1}', '{"version":1,"denuncias":[{"n":1}]}', '{"version":1,"siguiente":0,"denuncias":[]}']) {
       const dir = carpeta();
       const ruta = join(dir, 'denuncias.json');
       writeFileSync(ruta, malo);
       const d = new Denuncias(ruta, () => T0);
       expect(d.lista()).toEqual([]);
-      expect(readdirSync(dir)).toEqual([`denuncias.json.malo-${T0}`]);
-      expect(d.anotar(una('a')).n).toBe(1);
+      expect(readdirSync(dir).filter((x) => x !== 'denuncias.json')).toEqual([`denuncias.json.malo-${T0}`]);
+      // los numeros de antes no se repiten, tampoco si se reinicia antes de la primera denuncia
+      expect(new Denuncias(ruta, () => T0 + 5000).anotar(una('a'))?.n).toBe(T0 / 1000);
     }
-    expect(avisos).toHaveBeenCalledTimes(5);
+    expect(avisos).toHaveBeenCalledTimes(6);
+  });
+
+  it('un numero no se repite aunque se purguen todas, ni tras reiniciar', () => {
+    const ruta = join(carpeta(), 'denuncias.json');
+    const reloj = { t: T0 };
+    const d = new Denuncias(ruta, () => reloj.t);
+    d.anotar(una('a'));
+    d.anotar(una('b'));
+    reloj.t += 90 * DIA;
+    d.purgar();
+    expect(d.lista()).toEqual([]);
+    expect(new Denuncias(ruta, () => reloj.t).anotar(una('c'))?.n).toBe(3);
+  });
+
+  it('con el tope alcanzado no anota, y lo avisa una vez por hora', () => {
+    const reloj = { t: T0 };
+    const d = new Denuncias(join(carpeta(), 'denuncias.json'), () => reloj.t, 2);
+    d.anotar(una('a'));
+    reloj.t += DIA;
+    d.anotar(una('b'));
+    expect([d.anotar(una('c')), d.anotar(una('c'))]).toEqual([null, null]);
+    expect(avisos).toHaveBeenCalledTimes(1);
+    reloj.t += 3_600_000;
+    expect(d.anotar(una('c'))).toBeNull();
+    expect(avisos).toHaveBeenCalledTimes(2);
+    expect(d.lista().map((x) => x.id)).toEqual(['a', 'b']);
+    reloj.t = T0 + 90 * DIA;
+    d.purgar();
+    expect(d.anotar(una('d'))?.n).toBe(3);
   });
 });
 
@@ -114,6 +144,26 @@ describe('Vetos', () => {
     poner(ruta, JSON.stringify({ ...lleno, llaves: {} }));
     v.recargar();
     expect(v.vetado({ ...nadie, ikE: 'k' })).toBe(false);
+  });
+
+  it('si el disco no deja leerlo siguen los vetos de antes, y se reintenta aunque el archivo no cambie', () => {
+    const ruta = join(carpeta(), 'vetos.json');
+    let falla = false;
+    const v = new Vetos(ruta, () => T0, (r) => {
+      if (falla) throw Object.assign(new Error('x'), { code: 'EMFILE' });
+      return leerVetos(r);
+    });
+    poner(ruta, JSON.stringify(lleno));
+    v.recargar();
+    poner(ruta, JSON.stringify({ ...lleno, llaves: { otra: T0 } }));
+    falla = true;
+    v.recargar();
+    v.recargar();
+    expect([v.vetado({ ...nadie, ikE: 'k' }), v.vetado({ ...nadie, ikE: 'otra' }), v.porBorrar()]).toEqual([true, false, ['i1', 'i2']]);
+    expect(avisos).toHaveBeenCalledTimes(1);
+    falla = false;
+    v.recargar();
+    expect([v.vetado({ ...nadie, ikE: 'k' }), v.vetado({ ...nadie, ikE: 'otra' })]).toEqual([false, true]);
   });
 
   it('dañado se ignora entero, con un solo aviso por cada version del archivo', () => {

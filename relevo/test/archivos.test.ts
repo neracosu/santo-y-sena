@@ -9,11 +9,11 @@ import {
   codigoReceptor, crearInvitacion, iniciarApertura, leerRegistroServido, recibirSolicitud,
 } from '@santo-y-sena/nucleo/enlaces';
 import { abrirCustodia, aprobarComoRespaldo, codificarAprobacionRespaldo, crearCustodia } from '@santo-y-sena/nucleo/equipos';
-import { Enlaces, type PlanArchivos, type TopesArchivos } from '../src/enlaces.js';
+import { Enlaces, type PlanArchivos, type TopesArchivos, type TopesEnlaces } from '../src/enlaces.js';
 import type { EnlacesParaExtensiones, Extension } from '../src/extensiones.js';
 import { crearRelevo, leerTopesArchivos } from '../src/servidor.js';
 import { Trozos } from '../src/trozos.js';
-import type { ArchivoVetos, Denuncia } from '../src/vetos.js';
+import { MAX_DENUNCIAS, type ArchivoVetos, type Denuncia } from '../src/vetos.js';
 import { bytesFirmados, enc } from './ayuda.js';
 
 const T0 = 1_800_000_000_000;
@@ -26,13 +26,14 @@ afterEach(async () => {
 });
 
 interface S { base: string; reloj: { t: number }; dir: string }
-interface Opciones { sinArchivos?: boolean; sinEnlaces?: boolean; topes?: Partial<TopesArchivos>; extensiones?: Extension[] }
+interface Opciones { topesEnlaces?: Partial<TopesEnlaces>; antes?: (dir: string) => void; sinArchivos?: boolean; sinEnlaces?: boolean; topes?: Partial<TopesArchivos>; extensiones?: Extension[] }
 
 async function levantar(o: Opciones = {}): Promise<S> {
   const dir = mkdtempSync(join(tmpdir(), 'ra-'));
   const dirPwa = join(dir, 'dist');
   mkdirSync(dirPwa);
   writeFileSync(join(dirPwa, 'index.html'), '<html></html>');
+  o.antes?.(dir);
   const reloj = { t: T0 };
   for (let intento = 0; ; intento++) {
     const puerto = 20000 + Math.floor(Math.random() * 20000);
@@ -41,6 +42,7 @@ async function levantar(o: Opciones = {}): Promise<S> {
       ...(o.sinEnlaces ? {} : { enlaces: join(dir, 'enlaces.json') }),
       ...(o.sinArchivos ? {} : { archivos: join(dir, 'archivos') }),
       ...(o.topes ? { topesArchivos: o.topes } : {}),
+      ...(o.topesEnlaces ? { topesEnlaces: o.topesEnlaces } : {}),
       ...(o.extensiones ? { extensiones: o.extensiones } : {}),
     });
     try {
@@ -74,6 +76,9 @@ async function pedir(s: S, e: Emisor | null, metodo: string, ruta: string, cuerp
 
 async function registrar(s: S, e: Emisor = emisorNuevo(), cab: Record<string, string> = {}): Promise<{ e: Emisor; id: string }> {
   const r = codificarRegistro(crearInvitacion('x', e, s.reloj.t).registro);
+  return registrarEste(s, e, r, cab);
+}
+async function registrarEste(s: S, e: Emisor, r: ReturnType<typeof codificarRegistro>, cab: Record<string, string> = {}): Promise<{ e: Emisor; id: string }> {
   expect((await pedir(s, e, 'POST', '/api/enlaces', r, cab)).status).toBe(201);
   return { e, id: r.id };
 }
@@ -197,7 +202,7 @@ describe('archivos: subir', () => {
 
 describe('archivos: memoria de firmas', () => {
   it('muchos trozos no le quitan a E aprobar, consultar ni cancelar, y un trozo repetido sigue siendo 404', async () => {
-    const s = await levantar();
+    const s = await levantar({ topesEnlaces: { firmasPorLlave: 8 } });
     const { e, id } = await registrar(s);
     await declarar(s, e, id);
     const ruta = `/api/enlaces/${id}/archivo/0`;
@@ -206,22 +211,16 @@ describe('archivos: memoria de firmas', () => {
     const mandar = () => fetch(`${s.base}${ruta}`, { method: 'PUT', body: new Uint8Array(trozo(1040)), headers: cab });
     expect((await mandar()).status).toBe(200);
     expect([(await mandar()).status, await (await mandar()).text()]).toEqual([404, VENCIDA]);
-    // con la subida ya completa responden 409 sin escribir en disco, pero gastan su firma y llenan la memoria (2048)
-    const vistos = new Set<number>();
-    for (let i = 0; i < 66; i++) {
-      for (const r of await Promise.all(Array.from({ length: 32 }, () => subir(s, e, id, 0, trozo(3))))) {
-        vistos.add(r.status);
-        await r.arrayBuffer();
-      }
-    }
-    expect([...vistos].sort()).toEqual([404, 409]); // hay tope: pasado el, un trozo mas no entra
-    const repetido = await mandar();
-    expect([repetido.status, await repetido.text()]).toEqual([404, VENCIDA]);
+    // con la subida ya completa responden 409 sin escribir en disco, pero gastan su firma; pasado el tope, ni eso
+    const vistos: number[] = [];
+    for (let i = 0; i < 9; i++) vistos.push((await subir(s, e, id, 0, trozo(3))).status);
+    expect(vistos).toEqual([409, 409, 409, 409, 409, 409, 409, 404, 404]);
+    expect((await mandar()).status).toBe(404);
     expect((await pedir(s, e, 'GET', `/api/enlaces/emisor/${e.ik}`)).status).toBe(200);
     expect((await pedir(s, e, 'GET', `/api/enlaces/${id}/archivo`)).status).toBe(200);
     expect(await codigoDe(await pedir(s, e, 'POST', `/api/enlaces/${id}/aprobacion`, {}))).toBe('400 invalido');
     expect((await pedir(s, e, 'DELETE', `/api/enlaces/${id}`)).status).toBe(204);
-  }, 120_000);
+  });
 });
 
 describe('archivos: topes', () => {
@@ -604,6 +603,175 @@ describe('archivos: denuncia', () => {
     const ruta = join(s.dir, 'enlaces.json');
     writeFileSync(ruta, readFileSync(ruta, 'utf8').replace(/"acusadaEn":\d+,?/, ''));
     expect(() => abrir().denunciar(id, testigo)).toThrow('vencida');
+  });
+});
+
+describe('archivos: denuncia de un enlace que ya no esta', () => {
+  const HORA = 3_600_000;
+  const cancelar = async (s: S, e: Emisor, id: string) => expect((await pedir(s, e, 'DELETE', `/api/enlaces/${id}`)).status).toBe(204);
+  const enJson = (s: S) => (JSON.parse(readFileSync(join(s.dir, 'enlaces.json'), 'utf8')) as { rastros?: unknown[] }).rastros;
+  const purgar = async (s: S) => {
+    s.reloj.t += 60_000;
+    await pedir(s, null, 'GET', `/api/enlaces/${INEXISTENTE}`);
+  };
+  /** Un enlace aprobado que vence `ms` despues de T0. */
+  const queVence = async (s: S, ms: number) => {
+    const e = emisorNuevo();
+    const r = codificarRegistro(crearInvitacion('x', e, s.reloj.t).registro);
+    const { id } = await registrarEste(s, e, { ...r, vence: Math.floor((T0 + ms) / 1000) });
+    await declarar(s, e, id);
+    await subir(s, e, id, 0, trozo(1040));
+    const testigo = await hastaRevelar(s, e, id);
+    await aprobarE(s, e, id);
+    return { e, id, testigo };
+  };
+
+  it('que E cancele, usado o solo aprobado, no le quita a R la denuncia; lo demas si desaparece', async () => {
+    const s = await levantar();
+    for (const usado of [true, false]) {
+      const { e, id, testigo } = await aprobado(s);
+      const red = redDe(s, id);
+      if (usado) await acusar(s, id, testigo);
+      await cancelar(s, e, id);
+      expect(enDisco(s, id)).toBe(false);
+      expect(await codigoDe(await denunciar(s, id, INEXISTENTE))).toBe('404 vencida');
+      expect(await codigoDe(await denunciar(s, INEXISTENTE, testigo))).toBe('404 vencida');
+      const n = denuncias(s).length;
+      for (let i = 0; i < 2; i++) expect((await denunciar(s, id, testigo, 'malo')).status).toBe(204);
+      expect(denuncias(s).slice(n)).toMatchObject([{ id, ik_e: e.ik, cuenta: null, red, motivo: 'malo' }]);
+      expect(await codigoDe(await pedir(s, null, 'GET', `/api/enlaces/${id}`))).toBe('404 vencida');
+      expect((await deR(s, id, testigo, 'GET', 'archivo/0')).status).toBe(404);
+      expect((await ver(await pedir(s, e, 'GET', `/api/enlaces/emisor/${e.ik}`))).j).toMatchObject({ invitaciones: [] });
+    }
+  });
+
+  it('lo ya denunciado no se anota otra vez al cancelar', async () => {
+    const s = await levantar();
+    const { e, id, testigo } = await aprobado(s);
+    await denunciar(s, id, testigo);
+    await cancelar(s, e, id);
+    expect((await denunciar(s, id, testigo)).status).toBe(204);
+    expect(denuncias(s)).toHaveLength(1);
+  });
+
+  it('tras el acuse, 24 h aunque el enlace venza antes; despues no queda nada', async () => {
+    const s = await levantar();
+    const [a, b] = [await queVence(s, HORA), await queVence(s, HORA)];
+    await acusar(s, a.id, a.testigo);
+    await acusar(s, b.id, b.testigo);
+    s.reloj.t = T0 + 23 * HORA;
+    await purgar(s);
+    expect(enJson(s)).toHaveLength(2);
+    expect((await denunciar(s, a.id, a.testigo)).status).toBe(204);
+    expect(denuncias(s)).toHaveLength(1);
+    s.reloj.t = T0 + 25 * HORA;
+    expect(await codigoDe(await denunciar(s, b.id, b.testigo))).toBe('404 vencida');
+    expect(enJson(s)).toBeUndefined();
+  });
+
+  it('aprobado sin acuse, 24 h desde que se quito; tambien en el rato entre vencer y la purga', async () => {
+    const s = await levantar();
+    const [a, b] = [await queVence(s, HORA), await queVence(s, HORA)];
+    s.reloj.t = T0 + HORA - 30_000;
+    await pedir(s, null, 'GET', `/api/enlaces/${INEXISTENTE}`); // purga: la siguiente no toca hasta dentro de 60 s
+    s.reloj.t += 31_000;
+    expect((await denunciar(s, a.id, a.testigo)).status).toBe(204);
+    await purgar(s);
+    s.reloj.t += DIA - 120_000;
+    expect((await denunciar(s, a.id, a.testigo)).status).toBe(204);
+    expect((await denunciar(s, b.id, b.testigo)).status).toBe(204);
+    expect(denuncias(s).map((d) => d.id)).toEqual([a.id, b.id]);
+    await purgar(s);
+    await purgar(s);
+    expect(enJson(s)).toBeUndefined();
+  });
+
+  it('sin aprobar, o sin archivo, cancelar no deja rastro', async () => {
+    const s = await levantar();
+    const a = await conArchivo(s);
+    const testigo = await hastaRevelar(s, a.e, a.id);
+    await cancelar(s, a.e, a.id);
+    expect(await codigoDe(await denunciar(s, a.id, testigo))).toBe('404 vencida');
+    const b = await registrar(s);
+    await hastaRevelar(s, b.e, b.id);
+    await aprobarE(s, b.e, b.id);
+    await cancelar(s, b.e, b.id);
+    expect(enJson(s)).toBeUndefined();
+  });
+
+  it('registrar otra vez el mismo id no borra el rastro, ni el rastro sirve para el enlace nuevo', async () => {
+    const s = await levantar();
+    const e = emisorNuevo();
+    const r = codificarRegistro(crearInvitacion('x', e, T0).registro);
+    const testigos: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      await registrarEste(s, e, r);
+      await declarar(s, e, r.id);
+      await subir(s, e, r.id, 0, trozo(1040));
+      testigos.push(await hastaRevelar(s, e, r.id));
+      if (i === 1) {
+        expect((await denunciar(s, r.id, testigos[0]!)).status).toBe(204);
+        expect(await codigoDe(await denunciar(s, r.id, testigos[1]!))).toBe('404 vencida');
+        expect(await codigoDe(await bajar(s, r.id, testigos[0]!))).toBe('404 vencida');
+      }
+      await aprobarE(s, e, r.id);
+      await cancelar(s, e, r.id);
+    }
+    expect((await denunciar(s, r.id, testigos[1]!)).status).toBe(204);
+    expect(denuncias(s)).toHaveLength(2);
+  });
+
+  it('en el almacen: el rastro se guarda, no ocupa cupo ni hace conocido al emisor, y uno sin forma se descarta', async () => {
+    const s = await levantar();
+    const { e, id, testigo } = await aprobado(s);
+    await cancelar(s, e, id);
+    const ruta = join(s.dir, 'enlaces.json');
+    let ahora = s.reloj.t;
+    const abrir = () => new Enlaces(ruta, () => ahora, {}, undefined, { trozos: new Trozos(join(s.dir, 'archivos')) });
+    const a = abrir();
+    expect([a.conoce(e.ik), a.item(id), a.emisorDe(id), a.usoDeCuenta('x')]).toEqual([false, undefined, undefined, 0]);
+    expect(() => a.denunciar(id, testigo, () => { throw new Error('disco'); })).toThrow('disco');
+    const filas: unknown[] = [];
+    a.denunciar(id, testigo, (d) => filas.push(d));
+    abrir().denunciar(id, testigo, (d) => filas.push(d));
+    expect(filas).toEqual([{ ikE: e.ik, cuenta: null, red: expect.any(String) }]);
+    const j = JSON.parse(readFileSync(ruta, 'utf8')) as { rastros: Array<Record<string, unknown>> };
+    expect(j.rastros).toEqual([{ id, testigo, ikE: e.ik, cuenta: null, red: expect.any(String), denunciada: true, hasta: T0 + DIA }]);
+    const diario = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const rastros of [[{ ...j.rastros[0], hasta: 'x' }, null, j.rastros[0]], {}]) {
+        writeFileSync(ruta, JSON.stringify({ ...j, rastros }));
+        const x = abrir();
+        if (Array.isArray(rastros)) x.denunciar(id, testigo);
+        else expect(() => x.denunciar(id, testigo)).toThrow('vencida');
+      }
+      expect(diario).toHaveBeenCalledTimes(2);
+    } finally {
+      diario.mockRestore();
+    }
+    writeFileSync(ruta, JSON.stringify(j));
+    ahora = T0 + DIA;
+    expect(() => abrir().denunciar(id, testigo)).toThrow('vencida');
+    expect(readFileSync(ruta, 'utf8')).not.toContain('rastros');
+  });
+
+  it('con el registro de denuncias lleno responde 204 igual, sin anotarla', async () => {
+    const diario = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fila = { id: INEXISTENTE, ik_e: 'k', cuenta: null, red: 'r', hora: T0, motivo: '' };
+      const s = await levantar({
+        antes: (dir) => writeFileSync(join(dir, 'denuncias.json'), JSON.stringify({
+          version: 1, siguiente: MAX_DENUNCIAS + 1, denuncias: Array.from({ length: MAX_DENUNCIAS }, (_, i) => ({ n: i + 1, ...fila })),
+        })),
+      });
+      const { id, testigo } = await aprobado(s);
+      expect((await denunciar(s, id, testigo)).status).toBe(204);
+      expect(denuncias(s)).toHaveLength(10_000);
+      expect(diario).toHaveBeenCalledTimes(1);
+      expect(diario.mock.calls[0]![0]).toContain('lleno');
+    } finally {
+      diario.mockRestore();
+    }
   });
 });
 

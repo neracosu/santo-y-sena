@@ -9,6 +9,7 @@ import {
   type CableRegistro, type MotivoRechazo,
 } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
+import { MAX_USADAS_POR_BUZON } from './auth.js';
 import type { Suscripcion } from './buzones.js';
 import { suscripcionValida } from './push.js';
 import { ErrorDisco, type Trozos } from './trozos.js';
@@ -28,6 +29,8 @@ export interface TopesEnlaces {
   solicitudesPorIpMin: number;
   /** Cambios de la suscripcion push por hora, por IP y por emisor (cada cambio reescribe el archivo). */
   cambiosPushPorHora: number;
+  /** Firmas usadas que se recuerdan por emisor, aparte las de los trozos y las demas; pasado el tope no entra otra. */
+  firmasPorLlave: number;
 }
 export const TOPES_ENLACES: TopesEnlaces = {
   total: 20_000,
@@ -38,6 +41,7 @@ export const TOPES_ENLACES: TopesEnlaces = {
   creacionesPorIpHora: 20,
   solicitudesPorIpMin: 10,
   cambiosPushPorHora: 20,
+  firmasPorLlave: MAX_USADAS_POR_BUZON,
 };
 
 /**
@@ -150,6 +154,22 @@ interface Invitacion {
   archivo?: Archivo;
 }
 
+/**
+ * Lo que queda de una invitacion aprobada con archivo que E cancelo o que vencio: solo para que quien fue aprobado
+ * todavia pueda denunciarla. No cuenta en ningun tope ni se le muestra a nadie.
+ */
+interface Rastro {
+  id: string;
+  /** el de la solicitud aprobada */
+  testigo: string;
+  ikE: string;
+  cuenta: string | null;
+  red: string;
+  denunciada: boolean;
+  /** ms */
+  hasta: number;
+}
+
 interface Emisor {
   v: number;
   push: Suscripcion | null;
@@ -216,6 +236,15 @@ function invitacionValida(x: unknown): x is Invitacion {
     (i.denunciada === undefined || typeof i.denunciada === 'boolean') &&
     (i.ip === undefined || cadena(i.ip, 64)) &&
     (i.archivo === undefined || archivoValido(i.archivo))
+  );
+}
+
+function rastroValido(x: unknown): x is Rastro {
+  if (typeof x !== 'object' || x === null) return false;
+  const r = x as Record<string, unknown>;
+  return (
+    cadena(r.id, 22) && cadena(r.testigo) && cadena(r.ikE) && (r.cuenta === null || typeof r.cuenta === 'string') && cadena(r.red, 64) &&
+    typeof r.denunciada === 'boolean' && Number.isSafeInteger(r.hasta)
   );
 }
 
@@ -291,6 +320,8 @@ function destruir(i: Invitacion): void {
 export class Enlaces {
   private mapa = new Map<string, Invitacion>();
   private emisores = new Map<string, Emisor>();
+  /** Pueden ser varios del mismo id, si E lo volvio a registrar: los distingue el testigo. */
+  private rastros: Rastro[] = [];
   private bytes = 0;
   private readonly topes: TopesEnlaces;
   /** Sal de las marcas de IP: al azar por archivo, se guarda con el. */
@@ -322,7 +353,7 @@ export class Enlaces {
   private cargar(): void {
     const ruta = this.ruta;
     if (!existsSync(ruta)) return;
-    let j: { invitaciones?: Record<string, unknown>; emisores?: Record<string, unknown>; sal?: unknown };
+    let j: { invitaciones?: Record<string, unknown>; emisores?: Record<string, unknown>; sal?: unknown; rastros?: unknown };
     try {
       const leido: unknown = JSON.parse(readFileSync(ruta, 'utf8'));
       if (typeof leido !== 'object' || leido === null) throw new Error('forma');
@@ -349,6 +380,12 @@ export class Enlaces {
       this.bytes += i.c?.length ?? 0;
     }
     if (descartadas > 0) console.error(`relevo: ${descartadas} invitacion(es) con forma invalida en el archivo se descartaron`);
+    if (j.rastros !== undefined) {
+      const leidos: unknown[] = Array.isArray(j.rastros) ? j.rastros : [undefined];
+      this.rastros = leidos.filter(rastroValido);
+      const malos = leidos.length - this.rastros.length;
+      if (malos > 0) console.error(`relevo: ${malos} rastro(s) de enlaces con forma invalida en el archivo se descartaron`);
+    }
     const vivos = new Set([...this.mapa.values()].map((i) => i.ikE));
     for (const ikE of vivos) {
       const e = (j.emisores ?? {})[ikE] as Partial<Emisor> | undefined;
@@ -472,6 +509,18 @@ export class Enlaces {
     return r;
   }
 
+  // Los rastros que quedan al quitar esa invitacion: uno mas si fue aprobada, tenia archivo y aun se puede denunciar.
+  private rastrosSin(id: string, i: Invitacion): Rastro[] {
+    const testigo = i.solicitud?.entrega ? i.solicitud.testigo : i.acusada;
+    if (!i.archivo || testigo === null) return this.rastros;
+    const ahora = this.reloj();
+    // sin `acusadaEn`, un acuse de antes de que se anotara: no hay plazo que contar
+    const hasta = i.solicitud?.entrega ? ahora + PLAZO_DENUNCIA_MS : (i.acusadaEn ?? -PLAZO_DENUNCIA_MS) + PLAZO_DENUNCIA_MS;
+    if (hasta <= ahora) return this.rastros;
+    const { cuenta, red } = i.archivo;
+    return [...this.rastros, { id, testigo, ikE: i.ikE, cuenta, red, denunciada: i.denunciada === true, hasta }];
+  }
+
   private vivasDe(ikE: string): number {
     let n = 0;
     for (const i of this.mapa.values()) if (i.ikE === ikE && i.c !== null && !this.vencida(i)) n++;
@@ -533,6 +582,8 @@ export class Enlaces {
     const emisorAntes = this.emisores.get(r.ik_e);
     const e = emisorAntes ?? { v: this.versionInicial(), push: null };
     const bytesAntes = this.bytes;
+    const rastrosAntes = this.rastros;
+    if (vieja) this.rastros = this.rastrosSin(r.id, vieja);
     this.mapa.set(r.id, {
       ikE: r.ik_e, c: r.c, nonce: r.nonce, creada: r.creada, vence: r.vence,
       fallos: 0, fin: null, filtrada: false, solicitud: null, cerradas: [], acusada: null,
@@ -546,6 +597,7 @@ export class Enlaces {
     } catch (x) {
       if (vieja) this.mapa.set(r.id, vieja);
       else this.mapa.delete(r.id);
+      this.rastros = rastrosAntes;
       this.bytes = bytesAntes;
       e.v -= 1;
       if (!emisorAntes) this.emisores.delete(r.ik_e);
@@ -773,10 +825,12 @@ export class Enlaces {
     });
   }
 
-  /** E cancela: S borra todo lo de esa invitacion. */
+  /** E cancela: S borra todo lo de esa invitacion (si R ya fue aprobado y habia archivo, queda su rastro). */
   cancelar(id: string): void {
     const i = this.viva(id);
     const e = this.emisores.get(i.ikE)!;
+    const rastrosAntes = this.rastros;
+    this.rastros = this.rastrosSin(id, i);
     this.mapa.delete(id);
     this.bytes -= i.c?.length ?? 0;
     e.v += 1;
@@ -784,6 +838,7 @@ export class Enlaces {
       this.guardar(i.archivo ? id : undefined);
     } catch (x) {
       this.mapa.set(id, i);
+      this.rastros = rastrosAntes;
       this.bytes += i.c?.length ?? 0;
       e.v -= 1;
       throw x;
@@ -942,30 +997,44 @@ export class Enlaces {
   }
 
   /**
-   * De quien es el archivo que denuncia ese testigo: solo quien fue aprobado, hasta 24 h despues de su acuse; si no,
-   * `vencida`. Queda marcada, y `anotar` se llama solo la primera vez, antes de guardar la marca: si lanza, la
+   * De quien es el archivo que denuncia ese testigo: solo quien fue aprobado, hasta 24 h despues de su acuse, aunque
+   * E ya la haya cancelado o haya vencido (entonces responde su rastro); si no, `vencida`. Queda marcada, y `anotar` se llama solo la primera vez, antes de guardar la marca: si lanza, la
    * denuncia no cuenta y se puede repetir. No borra nada, ni cambia la version que ve E: no tiene por que enterarse.
    */
   denunciar(
     id: string, testigo: string, anotar: (d: { ikE: string; cuenta: string | null; red: string }) => void = () => {},
   ): { ikE: string; cuenta: string | null; red: string } {
     this.exigirTrozos();
-    const i = this.viva(id);
-    const aprobado = i.solicitud?.entrega !== undefined && igual(i.solicitud.testigo, testigo);
-    const acusado =
-      i.acusada !== null && igual(i.acusada, testigo) && i.acusadaEn !== undefined && this.reloj() - i.acusadaEn < PLAZO_DENUNCIA_MS;
-    if (!i.archivo || (!aprobado && !acusado)) throw new ErrorEnlaces('vencida');
-    const d = { ikE: i.ikE, cuenta: i.archivo.cuenta, red: i.archivo.red };
-    if (i.denunciada) return d;
+    // una vencida que la purga aun no quito vale igual: al quitarla quedaria su rastro
+    const i = this.mapa.get(id);
+    const suya = i !== undefined && this.denunciable(i, testigo);
+    let rastro: Rastro | undefined;
+    if (!suya) for (const r of this.rastros) if (r.id === id && igual(r.testigo, testigo) && this.reloj() < r.hasta) rastro = r;
+    const de = suya ? { ikE: i.ikE, cuenta: i.archivo!.cuenta, red: i.archivo!.red, ya: i.denunciada } : rastro && { ...rastro, ya: rastro.denunciada };
+    if (!de) throw new ErrorEnlaces('vencida');
+    const d = { ikE: de.ikE, cuenta: de.cuenta, red: de.red };
+    if (de.ya) return d;
     anotar(d);
-    this.mapa.set(id, { ...clonar(i), denunciada: true });
+    const rastrosAntes = this.rastros;
+    if (suya) this.mapa.set(id, { ...clonar(i), denunciada: true });
+    else this.rastros = this.rastros.map((r) => (r === rastro ? { ...r, denunciada: true } : r));
     try {
       this.guardar();
     } catch (x) {
-      this.mapa.set(id, i);
+      if (suya) this.mapa.set(id, i);
+      this.rastros = rastrosAntes;
       throw x;
     }
     return d;
+  }
+
+  // Ese testigo fue aprobado en esa invitacion, tenia archivo y, si ya mando el acuse, fue hace menos de 24 h.
+  private denunciable(i: Invitacion, testigo: string): boolean {
+    if (!i.archivo) return false;
+    const aprobado = i.solicitud?.entrega !== undefined && igual(i.solicitud.testigo, testigo);
+    const acusado =
+      i.acusada !== null && igual(i.acusada, testigo) && i.acusadaEn !== undefined && this.reloj() - i.acusadaEn < PLAZO_DENUNCIA_MS;
+    return aprobado || acusado;
   }
 
   /** Orden del operador: destruye el enlace y borra sus trozos. false si no hay un archivo vivo con ese id. */
@@ -986,13 +1055,15 @@ export class Enlaces {
 
   /**
    * Borra las invitaciones vencidas (con su c, su nonce y sus trozos) y las que tienen una subida abandonada, cierra
-   * las solicitudes de 24 h o mas y olvida a los emisores que se quedaron sin invitaciones. Avisa de cada cambio.
+   * las solicitudes de 24 h o mas y olvida a los emisores que se quedaron sin invitaciones y los rastros que ya no
+   * sirven. Avisa de cada cambio.
    */
   purgar(): void {
     const cambios: Array<[string, string]> = [];
     for (const [id, i] of this.mapa) {
       if (this.vencida(i) || this.abandonada(i)) {
         this.mapa.delete(id);
+        this.rastros = this.rastrosSin(id, i);
         if (i.archivo) this.sobrantes.add(id);
         this.bytes -= i.c?.length ?? 0;
         cambios.push([i.ikE, id]);
@@ -1003,6 +1074,9 @@ export class Enlaces {
         cambios.push([i.ikE, id]);
       }
     }
+    const rastros = this.rastros.filter((r) => this.reloj() < r.hasta);
+    const caidos = this.rastros.length - rastros.length;
+    this.rastros = rastros;
     const conInvitaciones = new Set([...this.mapa.values()].map((i) => i.ikE));
     let olvidados = 0;
     for (const ikE of this.emisores.keys()) {
@@ -1016,7 +1090,7 @@ export class Enlaces {
       if (e) e.v += 1;
     }
     // con borrados de trozos pendientes tambien se guarda: es lo que los reintenta
-    if (cambios.length === 0 && olvidados === 0 && this.sobrantes.size === 0) return;
+    if (cambios.length === 0 && olvidados === 0 && caidos === 0 && this.sobrantes.size === 0) return;
     // si guardar falla, lo vencido ya no se sirve (queda fuera de la memoria) y el disco se pone al dia con el proximo cambio
     try {
       this.guardar();
@@ -1045,7 +1119,10 @@ export class Enlaces {
 
   private escribirJson(): void {
     const tmp = join(dirname(this.ruta), `.${basename(this.ruta)}.tmp`);
-    const datos = JSON.stringify({ version: 1, sal: this.sal, invitaciones: Object.fromEntries(this.mapa), emisores: Object.fromEntries(this.emisores) });
+    const datos = JSON.stringify({
+      version: 1, sal: this.sal, invitaciones: Object.fromEntries(this.mapa), emisores: Object.fromEntries(this.emisores),
+      ...(this.rastros.length > 0 ? { rastros: this.rastros } : {}),
+    });
     try {
       const fd = openSync(tmp, 'w', 0o600);
       try {

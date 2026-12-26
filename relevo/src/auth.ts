@@ -65,11 +65,12 @@ export function firmaValida(tipo: Tipo, publica: string, f: Firma, metodo: strin
 }
 
 /** Firmas recordadas por buzon dentro de la ventana (un dueño legitimo usa unas pocas por minuto). */
-const MAX_USADAS_POR_BUZON = 2048;
+export const MAX_USADAS_POR_BUZON = 2048;
 
 /** Memoria de firmas usadas: una sola vez por buzon dentro de la ventana. */
 export class Usadas {
   private porBuzon = new Map<string, Map<string, number>>();
+  constructor(private readonly tope = MAX_USADAS_POR_BUZON) {}
 
   /** true si es la primera vez que se ve; la marca como usada. */
   usar(id: string, clave: string, ahora: number): boolean {
@@ -77,7 +78,7 @@ export class Usadas {
     if (!m) this.porBuzon.set(id, (m = new Map()));
     for (const [k, ts] of m) if (ts < ahora - 2 * VENTANA_MS) m.delete(k);
     // con el tope alcanzado no se acepta ninguna mas hasta que caduquen (el mapa no crece sin limite)
-    if (m.has(clave) || m.size >= MAX_USADAS_POR_BUZON) return false;
+    if (m.has(clave) || m.size >= this.tope) return false;
     m.set(clave, ahora);
     return true;
   }

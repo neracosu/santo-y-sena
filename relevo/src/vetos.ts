@@ -4,9 +4,14 @@ import { chmodSync, closeSync, fsyncSync, openSync, readFileSync, renameSync, rm
 import { basename, dirname, join } from 'node:path';
 
 const GUARDAR_DENUNCIAS_MS = 90 * 86_400_000;
+/** Denuncias guardadas a la vez: el archivo se reescribe entero con cada una. */
+export const MAX_DENUNCIAS = 10_000;
+const AVISO_LLENO_MS = 3_600_000;
 
 /** `cuenta` es la de una extension (null: sin cuenta); `red`, la marca de la IP que declaro el archivo; `hora`, ms. */
 export interface Denuncia { n: number; id: string; ik_e: string; cuenta: string | null; red: string; hora: number; motivo: string }
+/** `siguiente` es el numero de la proxima: no se repite aunque se purguen todas. */
+export interface ArchivoDenuncias { version: 1; siguiente: number; denuncias: Denuncia[] }
 /** Los valores son ms: desde cuando, salvo en `redes`, que es hasta cuando. `borrar` son ids de enlaces por destruir. */
 export interface ArchivoVetos {
   version: 1;
@@ -62,11 +67,14 @@ function denunciaValida(x: unknown): x is Denuncia {
 }
 
 /** Las denuncias guardadas, la mas vieja primero; ninguna si no hay archivo. Lanza si esta dañado. */
-export function leerDenuncias(ruta: string): Denuncia[] {
+export function leerDenuncias(ruta: string): ArchivoDenuncias {
   const j = leerJson(ruta);
-  if (j === undefined) return [];
+  if (j === undefined) return { version: 1, siguiente: 1, denuncias: [] };
   if (!objeto(j) || j.version !== 1 || !Array.isArray(j.denuncias) || !j.denuncias.every(denunciaValida)) throw new Error('forma');
-  return j.denuncias;
+  const minimo = Math.max(0, ...j.denuncias.map((d) => d.n)) + 1;
+  const { siguiente = minimo } = j; // un archivo de antes no lo trae
+  if (!Number.isSafeInteger(siguiente) || (siguiente as number) < minimo) throw new Error('forma');
+  return { version: 1, siguiente: siguiente as number, denuncias: j.denuncias };
 }
 
 /** Los vetos guardados; ninguno si no hay archivo. Lanza si esta dañado. */
@@ -80,32 +88,54 @@ export function leerVetos(ruta: string): ArchivoVetos {
 
 export class Denuncias {
   private filas: Denuncia[] = [];
+  private siguiente = 1;
+  private avisoLleno = -Infinity;
 
   constructor(
     private readonly ruta: string,
     private readonly reloj: () => number,
+    private readonly tope = MAX_DENUNCIAS,
   ) {
     try {
-      this.filas = leerDenuncias(ruta);
+      const a = leerDenuncias(ruta);
+      this.filas = a.denuncias;
+      this.siguiente = a.siguiente;
     } catch {
       // como el de enlaces: dañado no impide arrancar, se aparta
       const malo = `${ruta}.malo-${reloj()}`;
       renameSync(ruta, malo);
       console.error(`relevo: el archivo de denuncias no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
+      // los numeros que ya se usaron no se saben: se sigue desde uno que no pudo salir, y se guarda ya por si se reinicia
+      const desde = Math.floor(reloj() / 1000);
+      this.siguiente = desde;
+      try {
+        this.guardar([], desde);
+      } catch {
+        // se guarda con la primera denuncia
+      }
     }
   }
 
-  private guardar(filas: Denuncia[]): void {
-    escribirAtomico(this.ruta, { version: 1, denuncias: filas });
+  private guardar(filas: Denuncia[], siguiente: number): void {
+    const a: ArchivoDenuncias = { version: 1, siguiente, denuncias: filas };
+    escribirAtomico(this.ruta, a);
     this.filas = filas;
+    this.siguiente = siguiente;
   }
 
-  /** Si no se puede escribir, lanza y no queda anotada. */
-  anotar(d: Omit<Denuncia, 'n' | 'hora'>): Denuncia {
+  /** Si no se puede escribir, lanza y no queda anotada. Con el tope alcanzado no la guarda: null. */
+  anotar(d: Omit<Denuncia, 'n' | 'hora'>): Denuncia | null {
+    if (this.filas.length >= this.tope) {
+      if (this.reloj() - this.avisoLleno >= AVISO_LLENO_MS) {
+        this.avisoLleno = this.reloj();
+        console.error(`relevo: el archivo de denuncias esta lleno (${this.tope}); las nuevas no se guardan`);
+      }
+      return null;
+    }
     const fila: Denuncia = {
-      n: (this.filas.at(-1)?.n ?? 0) + 1, id: d.id, ik_e: d.ik_e, cuenta: d.cuenta, red: d.red, hora: this.reloj(), motivo: d.motivo,
+      n: this.siguiente, id: d.id, ik_e: d.ik_e, cuenta: d.cuenta, red: d.red, hora: this.reloj(), motivo: d.motivo,
     };
-    this.guardar([...this.filas, fila]);
+    this.guardar([...this.filas, fila], this.siguiente + 1);
     return fila;
   }
 
@@ -116,7 +146,7 @@ export class Denuncias {
   /** Quita las de 90 dias o mas. */
   purgar(): void {
     const quedan = this.filas.filter((d) => this.reloj() - d.hora < GUARDAR_DENUNCIAS_MS);
-    if (quedan.length < this.filas.length) this.guardar(quedan);
+    if (quedan.length < this.filas.length) this.guardar(quedan, this.siguiente);
   }
 }
 
@@ -127,10 +157,14 @@ export class Vetos {
   private borrar: string[] = [];
   /** La version del archivo que esta en memoria; '' es que no hay archivo. */
   private marca = '';
+  /** La ultima version que el disco no dejo leer: ya se aviso. */
+  private ilegible: string | undefined;
 
   constructor(
     private readonly ruta: string,
     private readonly reloj: () => number,
+    /** Para las pruebas: otra forma de leerlo. */
+    private readonly leer: (ruta: string) => ArchivoVetos = leerVetos,
   ) {}
 
   // Cambia con cada escritura y tambien si solo cambian los permisos.
@@ -143,17 +177,27 @@ export class Vetos {
     }
   }
 
-  /** Vuelve a leer el archivo si cambio. Dañado se ignora entero: ni veta a nadie ni tumba el servicio. */
+  /**
+   * Vuelve a leer el archivo si cambio. Dañado se ignora entero: ni veta a nadie ni tumba el servicio. Si es el disco
+   * el que no deja leerlo, siguen los vetos de antes y se intenta otra vez en la proxima recarga.
+   */
   recargar(): void {
     const marca = this.marcaActual();
     if (marca === this.marca) return;
-    this.marca = marca;
     let v: ArchivoVetos = { version: 1, llaves: {}, redes: {}, cuentas: {}, borrar: {} };
     try {
-      v = leerVetos(this.ruta);
-    } catch {
+      v = this.leer(this.ruta);
+    } catch (e) {
+      const codigo = codigoDe(e);
+      if (codigo !== undefined) {
+        if (this.ilegible !== marca) console.error(`relevo: ${basename(this.ruta)} no se pudo leer (${codigo}); siguen los vetos de antes y se reintenta`);
+        this.ilegible = marca;
+        return;
+      }
       console.error(`relevo: ${basename(this.ruta)} no se pudo leer; se ignora entero y no hay ningun veto`);
     }
+    this.marca = marca;
+    this.ilegible = undefined;
     this.llaves = new Set(Object.keys(v.llaves));
     this.redes = new Map(Object.entries(v.redes));
     this.cuentas = new Set(Object.keys(v.cuentas));

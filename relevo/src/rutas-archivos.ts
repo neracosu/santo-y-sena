@@ -149,9 +149,10 @@ export function crearRutasArchivos(o: OpcionesRutasArchivos): RutasArchivos {
       almacen.denunciar(id, testigo, (d) => {
         const ahora = reloj();
         if (!denunciasPorIp.puede(ip, ahora)) throw new ErrorEnlaces('limite');
-        const { n } = denuncias.anotar({ id, ik_e: d.ikE, cuenta: d.cuenta, red: d.red, motivo });
+        const fila = denuncias.anotar({ id, ik_e: d.ikE, cuenta: d.cuenta, red: d.red, motivo });
         denunciasPorIp.contar(ip, ahora);
-        console.error('relevo: denuncia', n, id);
+        // sin fila, el registro esta lleno: a R se le responde igual
+        if (fila) console.error('relevo: denuncia', fila.n, id);
       });
       responder(res, 204);
     },

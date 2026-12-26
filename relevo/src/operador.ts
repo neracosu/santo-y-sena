@@ -44,7 +44,7 @@ export function ejecutar(argv: string[], io: EntornoOperador): number {
       throw new Error(`No se pudo leer ${nombre} (${(e as NodeJS.ErrnoException).code ?? 'está dañado'}); no se cambió nada.`);
     }
   };
-  const denuncias = (): Denuncia[] => abrir('denuncias.json', leerDenuncias);
+  const denuncias = (): Denuncia[] => abrir('denuncias.json', leerDenuncias).denuncias;
   const vetos = (): ArchivoVetos => abrir('vetos.json', leerVetos);
   const guardar = (v: ArchivoVetos): void => {
     const ahora = io.ahora();
