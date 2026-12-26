@@ -9,6 +9,8 @@ import {
 import { AlmacenMemoria, type Almacen } from '../src/almacen.js';
 import { Emisor, ErrorEnvio, TEXTO_APROBADA_ARCHIVO, type Avance, type Candado, type EnlaceVisto } from '../src/enlaces.js';
 import { ErrorRelevo } from '../src/relevo.js';
+import { PLAZO_SUBIDA_MS } from '../src/subida.js';
+import { PLAZO_PETICION_MS } from '../../relevo/src/servidor.js';
 import { AlmacenEspia } from './ayuda-tel.js';
 import { firmada, levantarS, ORIGEN, ReceptorDePrueba, sinCifrado, T0, type S } from './ayuda-enlaces.js';
 
@@ -1003,6 +1005,10 @@ describe('E: enviar con archivo', () => {
     // si la salud no contesta algo que se entienda, decide la ruta de siempre
     const sinSalud = await montarA((p) => (p.ruta === '/api/salud' ? new Response('<html>', { status: 200 }) : undefined));
     expect(await sinSalud.e.topeSiHay()).toEqual({ tope: 1_048_576, conPlan: false });
+    // ni una caida de la red al pedirla quita el boton de adjuntar
+    const cortada = await montarA((p) => (p.ruta === '/api/salud' ? sinRed() : undefined));
+    expect(await cortada.e.topeSiHay()).toEqual({ tope: 1_048_576, conPlan: false });
+    expect(cortada.red.vistas.map((p) => p.ruta.split('/').pop())).toEqual(['salud', 'archivos']);
     await expect((await montarA(sinRed)).e.topeSiHay()).rejects.toThrow(ErrorRelevo);
   });
 
@@ -1039,6 +1045,23 @@ describe('E: enviar con archivo', () => {
     expect(red.de('GET', /\/archivo$/)).toHaveLength(2);
     expect(avances.map((x) => x.hechos)).toEqual([0, 1, 2, 3, 4]);
     expect((await visto(e, id)).estado).toBe('abierta');
+  });
+
+  it.each([408, 429])('un %i en un trozo, o al preguntar cuales llegaron, se retoma como un 5xx', async (estado) => {
+    let trozos = 0;
+    let consultas = 0;
+    const { e, red } = await montarA((p) => {
+      if (esTrozo(p, 2) && trozos++ === 0) return contesta(estado, {});
+      if (p.metodo === 'GET' && p.ruta.endsWith('/archivo') && consultas++ === 0) return contesta(estado, {});
+    });
+    const { id } = await e.crearConArchivo(archivo(), {});
+    expect(red.trozos()).toEqual([0, 1, 2, 2, 3]);
+    expect(consultas).toBe(2);
+    expect((await visto(e, id)).estado).toBe('abierta');
+  });
+
+  it('el relevo espera una peticion mas de lo que la app espera por un trozo', () => {
+    expect(PLAZO_PETICION_MS).toBeGreaterThan(PLAZO_SUBIDA_MS);
   });
 
   it('si se pierde la respuesta del ultimo trozo, S dice que ya esta completo y no se repite', async () => {

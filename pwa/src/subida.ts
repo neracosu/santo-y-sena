@@ -23,7 +23,7 @@ export const TEXTO_SUBIDA_CANCELADA = 'Subida cancelada.';
 const RONDAS = 5;
 /** La pausa se duplica en cada ronda hasta 8 veces la primera (1, 2, 4, 8 y 8 s). */
 const MAX_DUPLICADO = 8;
-/** Una peticion colgada cuenta como caida: 256 KiB caben en este plazo hasta por una red muy lenta. */
+/** Una peticion colgada cuenta como caida: 256 KiB caben en este plazo hasta por una red muy lenta. S espera mas (PLAZO_PETICION_MS). */
 export const PLAZO_SUBIDA_MS = 120_000;
 const MAX_TEXTO_S = 200;
 
@@ -107,14 +107,14 @@ export async function subirArchivo(o: OpcionesSubida): Promise<void> {
     return conPlazo(o.plazoMs, senal, async (s) => leer(await o.pedir(metodo, r, cuerpo, s)));
   };
 
-  /** El JSON de un 200; null si fallo de un modo que se puede reintentar (red o 5xx). Con lo demas, lanza. */
+  /** El JSON de un 200; null si fallo de un modo que se puede reintentar (red, 5xx, 408 o 429). Con lo demas, lanza. */
   const intentar = async (metodo: string, r: string, cuerpo?: Bytes): Promise<Record<string, unknown> | null> => {
     motivo = TEXTO_FALLO_SUBIDA;
     try {
       return await pedir(metodo, r, cuerpo, async (res) => {
         if (res.status === 200) return (await res.json()) as Record<string, unknown> | null;
         motivo = await textoDe(res);
-        if (res.status < 500) throw new FalloSubida(motivo);
+        if (res.status < 500 && res.status !== 408 && res.status !== 429) throw new FalloSubida(motivo);
         return null;
       });
     } catch (e) {

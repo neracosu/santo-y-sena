@@ -553,12 +553,12 @@ export class Emisor {
    * los ofrece daria un 404 cada vez que se abre el formulario, tambien para mandar solo texto.
    */
   async topeSiHay(): Promise<{ tope: number; conPlan: boolean } | null> {
-    const r = await this.pedirCorta('GET', '/api/salud', undefined, { firmada: false });
     let salud: { archivos?: unknown } | null = null;
     try {
+      const r = await this.pedirCorta('GET', '/api/salud', undefined, { firmada: false });
       if (r.status === 200) salud = (await r.json()) as { archivos?: unknown } | null;
     } catch {
-      // no se entiende: que lo diga la ruta del tope
+      // no contesto o no se entiende: que lo diga la ruta del tope
     }
     return salud && salud.archivos !== true ? null : this.topeArchivo();
   }

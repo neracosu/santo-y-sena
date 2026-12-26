@@ -26,6 +26,11 @@ export const TOPES_RELEVO: TopesRelevo = { ...TOPES_BUZONES, depositosPorIpMin: 
 
 const ESPERA_MAX_S = 25;
 const PURGA_MS = 60_000;
+/**
+ * Lo que se espera a que llegue una peticion entera. Tiene que ser mas que lo que la app espera por cada trozo de un
+ * archivo (PLAZO_SUBIDA_MS en pwa/src/subida.ts, 120 s): si no, a una red lenta S la corta antes con un 408.
+ */
+export const PLAZO_PETICION_MS = 150_000;
 const TOPE_CUERPO_PETICION = TOPE_MENSAJE + 1024;
 const TOPE_CUERPO_PUSH = 8192;
 const ID_RE = '[A-Za-z0-9_-]{1,64}';
@@ -455,7 +460,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       else res.destroy();
     });
   });
-  servidor.requestTimeout = 60_000;
+  servidor.requestTimeout = PLAZO_PETICION_MS;
   servidor.headersTimeout = 15_000;
 
   let purga: NodeJS.Timeout | undefined;
