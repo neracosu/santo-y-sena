@@ -175,7 +175,7 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
     permisos.append(el('p', { class: 'mut' }, 'Todavía no hay noticias del servidor sobre la bóveda.'));
   } else {
     permisos.append(
-      el('p', {}, 'La bóveda está ', el('span', { class: e.desbloqueada ? 'est ok' : 'est' }, e.desbloqueada ? 'abierta' : 'bloqueada')),
+      el('p', {}, 'La bóveda está ', el('span', { class: e.desbloqueada ? 'est ok' : 'est' }, e.desbloqueada ? 'abierta' : 'cerrada')),
     );
     if (e.permisos.length === 0) permisos.append(el('p', { class: 'mut' }, 'No hay permisos vigentes.'));
     for (const p of e.permisos) {
@@ -187,7 +187,7 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
             'div',
             {},
             el('p', { class: 'a' }, p.alias),
-            el('p', { class: 'v' }, p.vence ? `Hasta las ${hora(Date.parse(p.vence))}` : 'Hasta que la bóveda se bloquee'),
+            el('p', { class: 'v' }, p.vence ? `Hasta las ${hora(Date.parse(p.vence))}` : 'Hasta que la bóveda se cierre'),
           ),
           conHoja(
             {
@@ -244,21 +244,20 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
     generadas,
     el('section', { class: 'botones' }, el('h2', {}, 'Permisos vigentes'), permisos),
     err,
-    // sin noticias del servidor se ofrece igual: cerrar de mas no hace dano
-    e && !e.desbloqueada
-      ? null
-      : conHoja(
-          {
-            abrir: 'Cerrar la bóveda',
-            clase: 'btn btn-b',
-            titulo: '¿Cerrar la bóveda?',
-            texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
-            si: 'Sí, cerrar',
-            no: 'No, dejarla abierta',
-            accion: v.alBloquear,
-          },
-          err,
-        ),
+    // se dibuja siempre: el estado que guarda el telefono es de mejor esfuerzo (puede perderse un aviso tras abrir)
+    // y cerrar de mas no hace dano; la hoja ya protege del toque equivocado
+    conHoja(
+      {
+        abrir: 'Cerrar la bóveda',
+        clase: 'btn btn-b',
+        titulo: '¿Cerrar la bóveda?',
+        texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
+        si: 'Sí, cerrar',
+        no: 'No, dejarla abierta',
+        accion: v.alBloquear,
+      },
+      err,
+    ),
     v.avisos ? boton('Activar avisos', 'btn btn-b', v.alAvisos, err) : null,
     el(
       'footer',

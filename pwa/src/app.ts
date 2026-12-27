@@ -5,7 +5,7 @@ import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
 import { hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar } from './durante-subida.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
@@ -62,7 +62,7 @@ type Vista =
   | { v: 'equipo-nuevo' }
   | { v: 'mi-equipo' }
   | { v: 'invitacion-equipo'; enlace: string; vence: number }
-  | { v: 'auditoria-equipo' }
+  | { v: 'auditoria-equipo'; reintento?: boolean }
   | { v: 'respaldos' }
   | { v: 'aprobar-respaldo'; id: string };
 
@@ -1071,14 +1071,19 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
                 await repintarPropio();
               }),
               // vuelve a pedir y verificar la auditoria, sin aceptar nada
-              alReintentar: accion(() => pintar()),
+              alReintentar: accion(() => {
+                v.reintento = true;
+                return pintar();
+              }),
             },
           });
+          responderReintento(v, true, P.avisar);
           break;
         }
         P.avisar(propio(e).message);
         return ir({ v: 'mi-equipo' });
       }
+      responderReintento(v, false, P.avisar);
       const csv = a.csv;
       n = PQ.pantallaAuditoria({
         filas: a.filas,

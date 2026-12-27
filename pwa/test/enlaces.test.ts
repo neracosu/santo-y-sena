@@ -9,7 +9,7 @@ import {
 import { AlmacenMemoria, type Almacen } from '../src/almacen.js';
 import { Emisor, ErrorEnvio, TEXTO_APROBADA_ARCHIVO, type Avance, type Candado, type EnlaceVisto } from '../src/enlaces.js';
 import { ErrorRelevo } from '../src/relevo.js';
-import { PLAZO_SUBIDA_MS } from '../src/subida.js';
+import { PLAZO_SUBIDA_MS, TEXTO_SUBIDA_CANCELADA, TEXTO_TOPE_ARCHIVOS } from '../src/subida.js';
 import { PLAZO_PETICION_MS } from '../../relevo/src/servidor.js';
 import { AlmacenEspia } from './ayuda-tel.js';
 import { firmada, levantarS, ORIGEN, ReceptorDePrueba, sinCifrado, T0, type S } from './ayuda-enlaces.js';
@@ -1125,7 +1125,7 @@ describe('E: enviar con archivo', () => {
   });
 
   it.each([
-    [429, { error: 'x', codigo: 'limite' }, 'Llegaste al tope de archivos por ahora. Cancela alguno o espera un rato.'],
+    [429, { error: 'x', codigo: 'limite' }, TEXTO_TOPE_ARCHIVOS],
     [507, { error: 'x', codigo: 'lleno' }, 'El servidor no tiene espacio para más archivos por ahora.'],
     [403, { error: 'Desde esta cuenta no se pueden adjuntar archivos.', codigo: 'vetado' }, 'Desde esta cuenta no se pueden adjuntar archivos.'],
     [409, { error: 'x', codigo: 'orden' }, FALLO],
@@ -1151,7 +1151,7 @@ describe('E: enviar con archivo', () => {
     const ctl = new AbortController();
     const { e, s, almacen, red } = await montarA();
     const p = e.crearConArchivo(archivo(), { senal: ctl.signal, alAvanzar: (x) => x.hechos === 2 && ctl.abort() });
-    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(p).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     expect(red.trozos()).toEqual([0, 1]);
     expect(await enS(s, almacen)).toEqual([]);
     expect(await e.lista()).toEqual([]);
@@ -1164,13 +1164,13 @@ describe('E: enviar con archivo', () => {
       return contesta(503, {});
     });
     const e2 = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t, fetch: lento.f, pausaSubidaMs: 3_600_000 });
-    await expect(e2.crearConArchivo(archivo(), { senal: otro.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(e2.crearConArchivo(archivo(), { senal: otro.signal })).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     expect(await e2.lista()).toEqual([]);
     expect(await enS(s, almacen)).toEqual([]);
 
     // abortada de antemano, no sale ninguna peticion
     const antes = red.vistas.length;
-    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     expect(red.vistas.length).toBe(antes);
   });
 
@@ -1178,7 +1178,7 @@ describe('E: enviar con archivo', () => {
     const ctl = new AbortController();
     const { e, s, almacen } = await montarA();
     const p = e.crearConArchivo(archivo(), { senal: ctl.signal, alAvanzar: (x) => x.hechos === 4 && ctl.abort() });
-    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(p).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     expect(await e.lista()).toEqual([]);
     expect(await enS(s, almacen)).toEqual([]);
   });
@@ -1192,7 +1192,7 @@ describe('E: enviar con archivo', () => {
       if (esTrozo(p, 1)) return cancelado!.then(() => undefined);
     });
     const p = e.crearConArchivo(archivo(), { alAvanzar: (x) => { if (x.hechos === 1) cancelado = e.cancelar(id); } });
-    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(p).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     expect(red.trozos()).toEqual([0, 1]);
     expect(await e.lista()).toEqual([]);
     expect(await enS(s, almacen)).toEqual([]);
@@ -1207,7 +1207,7 @@ describe('E: enviar con archivo', () => {
     });
     // la cancelacion entra en la cola antes que el paso final
     const p = e.crearConArchivo(archivo(), { alAvanzar: (x) => { if (x.hechos === 4) cancelado = e.cancelar(id); } });
-    await expect(p).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(p).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     await cancelado;
     expect(red.trozos()).toEqual([0, 1, 2, 3]);
     expect(await e.lista()).toEqual([]);
@@ -1226,7 +1226,7 @@ describe('E: enviar con archivo', () => {
       setTimeout(() => ctl.abort(), 20);
       return colgada(senal);
     });
-    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     expect(red.de('POST', /./)).toEqual([]);
     expect(await e.lista()).toEqual([]);
   });
@@ -1240,7 +1240,7 @@ describe('E: enviar con archivo', () => {
       setTimeout(() => ctl.abort(), 20);
       return colgada(senal);
     });
-    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio('Subida cancelada.'));
+    await expect(e.crearConArchivo(archivo(), { senal: ctl.signal })).rejects.toThrow(new ErrorEnvio(TEXTO_SUBIDA_CANCELADA));
     expect(red.de('POST', /\/archivo$/)).toEqual([]);
     expect(await enS(s, almacen)).toEqual([]);
     expect(await e.lista()).toEqual([]);

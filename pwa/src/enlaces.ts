@@ -47,7 +47,7 @@ export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
   usada: 'Abierto y borrado del servidor',
   destruida: 'Destruido por intentos fallidos',
   vencida: 'Venció',
-  cancelando: 'Cancelado: falta avisarle al servidor',
+  cancelando: 'Anulado: falta avisarle al servidor',
   ausente: 'El servidor ya no lo tiene',
 };
 /** Cuando quien aprobo fue un respaldo (lo dice S; R lo comprueba por su cuenta con la delegacion firmada). */
@@ -516,7 +516,7 @@ export class Emisor {
     const r = await this.pedir('POST', '/api/enlaces', codificarRegistro(inv.registro), senal ? { senal } : {});
     if (r.status !== 201) {
       const codigo = await Emisor.codigoDe(r);
-      if (codigo === 'limite') throw new ErrorEnvio('Llegaste al tope de enlaces por ahora. Cancela alguno o espera un rato.');
+      if (codigo === 'limite') throw new ErrorEnvio('Llegaste al tope de enlaces por ahora. Anula alguno o espera un rato.');
       throw new ErrorRelevo(r.status);
     }
     const nueva: Guardada = {

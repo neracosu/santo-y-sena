@@ -46,9 +46,14 @@ describe('inicio', () => {
     });
   });
 
-  it('«Cerrar la bóveda» no se dibuja si la bóveda está cerrada; sin noticias, sí', () => {
-    expect(botonCon(inicio(false), 'Cerrar la bóveda')).toBeUndefined();
+  it('Cerrar la bóveda se dibuja tambien cuando el telefono cree que esta cerrada', () => {
+    expect(botonCon(inicio(false), 'Cerrar la bóveda')).toBeDefined();
     expect(botonCon(inicio(null), 'Cerrar la bóveda')).toBeDefined();
+  });
+
+  it('dice «cerrada» y «se cierre», no «bloqueada»', () => {
+    expect(inicio(false).textContent).toContain('La bóveda está cerrada');
+    expect(inicio(true).textContent).toContain('Hasta que la bóveda se cierre');
   });
 
   it('«Quitar» un permiso pregunta antes, con su nombre', async () => {

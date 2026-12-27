@@ -14,6 +14,14 @@ export async function detenerOAvisar(cortar: () => Promise<boolean>, avisar: (te
   if (!(await cortar())) avisar(TEXTO_YA_SUBIDA);
 }
 
+export const TEXTO_SIGUE_SIN_COINCIDIR = 'Lo comprobé de nuevo: sigue sin coincidir.';
+
+/** «Volver a comprobar» la auditoria: la pantalla queda igual si sigue mal, asi que se contesta. Gasta la bandera. */
+export function responderReintento(v: { reintento?: boolean }, sigueMal: boolean, avisar: (texto: string) => void): void {
+  if (v.reintento && sigueMal) avisar(TEXTO_SIGUE_SIN_COINCIDIR);
+  v.reintento = false;
+}
+
 /** Salir de una subida, a otra pantalla o a otra subida, la cancela. Si ya habia terminado, no hace nada. */
 export function cortarSubidaAlSalir(antes: ConVista, despues: ConVista): void {
   if (antes.subida !== despues.subida) antes.subida?.ctl.abort();

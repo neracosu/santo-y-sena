@@ -14,7 +14,7 @@ export const TEXTO_CREADO = 'Mándale el enlace. Cuando lo abra te va a aparecer
 export const AVISO_ABIERTO = 'Alguien abrió tu enlace: falta tu aprobación.';
 export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
 /** Los limites de un respaldo, dichos en pantalla (asi lo pide el diseno de la fase 3). */
-export const TEXTO_RESPALDO_PERSONA = 'Un respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes cancelar el enlace.';
+export const TEXTO_RESPALDO_PERSONA = 'Un respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes anular el enlace.';
 export const TEXTO_RESPALDO_INTENTOS = 'Con respaldos, cada teléfono cuenta sus propios 5 intentos y el servidor lleva la cuenta de los intentos de todos juntos. Si el servidor hiciera trampa, podrían probarse más códigos que sin respaldos.';
 
 const textoTope = (n: number): string => `Tu plan permite ${n} ${n === 1 ? 'respaldo' : 'respaldos'} por enlace.`;

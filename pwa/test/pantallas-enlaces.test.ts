@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { etiquetaAviso, opcionesAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
-import { cortarSubidaAlSalir, detenerOAvisar, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
+import { cortarSubidaAlSalir, detenerOAvisar, responderReintento, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
+import { TEXTO_SUBIDA_CANCELADA } from '../src/subida.js';
 import { hojaAbierta, olvidarHojas } from '../src/dom.js';
 import * as E from '../src/pantallas-enlaces.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
@@ -178,7 +179,7 @@ describe('E: crear con archivo', () => {
         const p = crear({
           alCrear: () => {
             veces++;
-            return new Promise<void>((ok, mal) => { termina = () => (falla ? mal(new Error('Subida cancelada.')) : ok()); });
+            return new Promise<void>((ok, mal) => { termina = () => (falla ? mal(new Error(TEXTO_SUBIDA_CANCELADA)) : ok()); });
           },
         });
         const b = botonCon(p, 'Crear el enlace')!;
@@ -318,6 +319,14 @@ describe('E: subiendo', () => {
   }));
 });
 
+describe('E: textos sin «cancelar»', () => {
+  it('el estado y el aviso de respaldo dicen «anular»', () => {
+    expect(TEXTO_ESTADO.cancelando).toBe('Anulado: falta avisarle al servidor');
+    expect(E.TEXTO_RESPALDO_PERSONA).toContain('sí puedes anular el enlace.');
+    expect(TEXTO_SUBIDA_CANCELADA).toBe('Subida detenida.');
+  });
+});
+
 describe('E: detener una subida', () => {
   it('avisa solo si ya habia terminado', async () => {
     const avisos: string[] = [];
@@ -325,6 +334,29 @@ describe('E: detener una subida', () => {
     expect(avisos).toEqual([]);
     await detenerOAvisar(async () => false, (t) => void avisos.push(t));
     expect(avisos).toEqual(['La subida ya había terminado.']);
+  });
+});
+
+describe('auditoria: comprobar de nuevo', () => {
+  it('responde solo si la persona lo pidio y el problema sigue, una sola vez', () => {
+    const avisos: string[] = [];
+    const avisar = (t: string): void => void avisos.push(t);
+    const v: { reintento?: boolean } = {};
+    responderReintento(v, true, avisar);
+    expect(avisos).toEqual([]);
+    v.reintento = true;
+    responderReintento(v, true, avisar);
+    responderReintento(v, true, avisar);
+    expect(avisos).toEqual(['Lo comprobé de nuevo: sigue sin coincidir.']);
+  });
+
+  it('si el reintento sale bien no avisa, ni despues', () => {
+    const avisos: string[] = [];
+    const v = { reintento: true };
+    responderReintento(v, false, (t) => void avisos.push(t));
+    expect(v.reintento).toBe(false);
+    responderReintento(v, true, (t) => void avisos.push(t));
+    expect(avisos).toEqual([]);
   });
 });
 

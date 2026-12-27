@@ -248,6 +248,7 @@ describe('Mi equipo: lo que cambia el equipo pregunta antes', () => {
     equipo: equipo({ salidas: 1, altas: 1, ...x }), altas: [alta], problema: null, ...accionesEquipo,
     alAprobarAlta: async (ik) => void hechos.push(['alta', ik]),
     alDescartarAlta: async (ik) => void hechos.push(['descartar', ik]),
+    alQuitar: async (ik) => void hechos.push(['quitar', ik]),
     alCambiarRol: async (ik, rol) => void hechos.push(['rol', ik, rol]),
     alAplicarSalidas: async () => void hechos.push('salidas'),
   }));
@@ -271,8 +272,21 @@ describe('Mi equipo: lo que cambia el equipo pregunta antes', () => {
 
   it('«Quitar a quienes pidieron salir»', conDom(() => pide({
     abrir: 'Quitar a quienes pidieron salir (1)', titulo: '¿Quitar a quienes pidieron salir?',
-    texto: 'Dejan de respaldar los enlaces del equipo. Para volver tendrás que invitarlos otra vez.', si: 'Sí, quitar', hecho: 'salidas',
+    texto: 'Dejarán de estar en el equipo y no se les podrán encargar más enlaces. Los que ya tienen encargados los pueden aprobar hasta que venzan o se anulen. Para volver tendrás que invitarlos otra vez.', si: 'Sí, quitar', hecho: 'salidas',
   })));
+
+  it('«Quitar del equipo» no promete retirar lo ya encargado', conDom(() => pide({
+    abrir: 'Quitar del equipo', titulo: '¿Quitar del equipo?',
+    texto: 'Beto dejará de estar en el equipo y no se le podrán encargar más enlaces. Los que ya tiene encargados los puede aprobar hasta que venzan o se anulen.',
+    si: 'Sí, quitar', hecho: ['quitar', IK('B')],
+  })));
+
+  it('«Quitar del equipo» con un nombre ilegible dice «Esta persona»', conDom(async () => {
+    const p = montar([], { miembros: [ana, { ...beto, nombre: NOMBRE_ILEGIBLE }] });
+    await botonCon(p, 'Quitar del equipo')!.click();
+    expect(hoja(p)!.textContent).toContain('Esta persona dejará de estar en el equipo y no se le podrán encargar más enlaces.');
+    expect(hoja(p)!.textContent).not.toContain(NOMBRE_ILEGIBLE);
+  }));
 
   it('«Quitar como administrador»', conDom(() => pide({
     abrir: 'Quitar como administrador', titulo: `¿Quitar a ${caro.nombre} como administrador?`, texto: 'Deja de poder invitar y quitar personas.',

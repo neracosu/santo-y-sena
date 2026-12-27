@@ -17,7 +17,8 @@ export class FalloSubida extends Error {
 }
 
 export const TEXTO_FALLO_SUBIDA = 'No se pudo subir el archivo. Inténtalo de nuevo.';
-export const TEXTO_SUBIDA_CANCELADA = 'Subida cancelada.';
+export const TEXTO_SUBIDA_CANCELADA = 'Subida detenida.';
+export const TEXTO_TOPE_ARCHIVOS = 'Llegaste al tope de archivos por ahora. Anula alguno o espera un rato.';
 
 /** Rondas seguidas sin que llegue ningun trozo nuevo antes de rendirse. */
 const RONDAS = 5;
@@ -74,7 +75,7 @@ async function textoDe(r: Response): Promise<string> {
   } catch {
     // sin cuerpo que entender
   }
-  if (j?.codigo === 'limite') return 'Llegaste al tope de archivos por ahora. Cancela alguno o espera un rato.';
+  if (j?.codigo === 'limite') return TEXTO_TOPE_ARCHIVOS;
   if (j?.codigo === 'lleno') return 'El servidor no tiene espacio para más archivos por ahora.';
   if (j?.codigo === 'vetado' && typeof j.error === 'string' && j.error !== '') return neutralizar(j.error).slice(0, MAX_TEXTO_S);
   return TEXTO_FALLO_SUBIDA;
