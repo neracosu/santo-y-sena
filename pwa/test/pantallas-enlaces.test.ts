@@ -569,6 +569,18 @@ describe('E: aprobar', () => {
     expect(hechos).toEqual([]);
   }));
 
+  it('aunque el boton siga encendido, sin 4 digitos al tocarlo no se aprueba ni se vacia el campo', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
+    escribir(conClase(p, 'campo-codigo'), '7305');
+    conClase(p, 'campo-codigo').value = '730';
+    expect(botonCon(p, 'Aprobar')!.disabled).toBe(false);
+    await botonCon(p, 'Aprobar')!.click();
+    expect(hechos).toEqual([]);
+    expect(conClase(p, 'campo-codigo').value).toBe('730');
+    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+  }));
+
   it('escribir mientras se aprueba no vuelve a encender Aprobar', conDom(async () => {
     let soltar = (): void => undefined;
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]), alAprobar: () => new Promise<void>((r) => { soltar = r; }) }));

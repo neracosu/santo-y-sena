@@ -397,6 +397,8 @@ export function pantallaAprobarEnlace(o: {
     'btn',
     async () => {
       const escrito = soloDigitos(codigo.value);
+      // esta pantalla entrega un secreto: la regla se revisa aqui tambien, no solo al encender el boton
+      if (escrito.length !== 4) return;
       codigo.value = '';
       aprobando = true;
       try {
