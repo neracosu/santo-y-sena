@@ -38,6 +38,11 @@ export class Elemento {
     (this.oyentes[t] ??= []).push(f);
   }
   remove(): void {}
+  /** despacha un evento a los oyentes de su tipo (sin burbujeo) */
+  dispatchEvent(e: { type: string }): boolean {
+    for (const f of this.oyentes[e.type] ?? []) f();
+    return true;
+  }
   get textContent(): string {
     return this.hijos.map((h) => h.textContent).join('');
   }

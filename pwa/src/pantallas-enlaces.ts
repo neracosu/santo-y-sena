@@ -362,6 +362,11 @@ export function pantallaEnlaces(o: {
   );
 }
 
+/** El codigo dictado puede llegar pegado con espacios o guiones: solo cuentan los numeros. */
+export function soloDigitos(escrito: string): string {
+  return escrito.replace(/[^0-9]/g, '');
+}
+
 export function pantallaAprobarEnlace(o: {
   e: EnlaceVisto;
   alAprobar: (codigo: string) => Promise<void>;
@@ -380,8 +385,31 @@ export function pantallaAprobarEnlace(o: {
     return el('section', { class: 'botones' }, volver(o.alVolver), el('h1', {}, 'No hay nada que aprobar'), el('p', { class: 'lede' }, o.e.texto));
   }
   const codigo = el('input', {
-    type: 'text', class: 'campo-codigo codigo-escrito', inputmode: 'numeric', autocomplete: 'off', maxlength: '9', placeholder: '0000', 'aria-label': 'Código de 4 dígitos',
+    type: 'text', class: 'campo-codigo codigo-escrito', inputmode: 'numeric', autocomplete: 'off', maxlength: '9', 'aria-label': 'Código de 4 dígitos',
   });
+  let aprobando = false;
+  // «Aprobar» solo se enciende con los 4 digitos, y nunca mientras ya se esta aprobando
+  const alDia = (): void => {
+    aprobar.disabled = aprobando || soloDigitos(codigo.value).length !== 4;
+  };
+  const aprobar = boton(
+    'Aprobar',
+    'btn',
+    async () => {
+      const escrito = soloDigitos(codigo.value);
+      codigo.value = '';
+      aprobando = true;
+      try {
+        await o.alAprobar(escrito);
+      } finally {
+        aprobando = false;
+      }
+    },
+    err,
+    alDia,
+  );
+  codigo.addEventListener('input', alDia);
+  alDia();
   return el(
     'section',
     { class: 'botones' },
@@ -411,18 +439,7 @@ export function pantallaAprobarEnlace(o: {
       : el('p', { class: 'espera' }, 'Esperando al navegador de la otra persona…'),
     o.e.fallos > 0 ? el('p', { class: 'nota' }, `Intentos fallidos: ${o.e.fallos} de 5. Al quinto el enlace se destruye.`) : null,
     err,
-    s.lista
-      ? boton(
-          'Aprobar',
-          'btn',
-          async () => {
-            const escrito = codigo.value;
-            codigo.value = '';
-            await o.alAprobar(escrito);
-          },
-          err,
-        )
-      : null,
+    s.lista ? aprobar : null,
     boton('Rechazar', 'btn btn-r', o.alRechazar, err),
   );
 }

@@ -480,6 +480,7 @@ describe('respaldos: quien aprueba por un companero', () => {
     expect(p.textContent).toContain(E.TEXTO_LLAMADA);
     expect(botonCon(p, 'Anular el enlace')).toBeUndefined();
     conClase(p, 'campo-codigo').value = '1234';
+    conClase(p, 'campo-codigo').dispatchEvent({ type: 'input' });
     await botonCon(p, 'Aprobar')!.click();
     await botonCon(p, 'Rechazar')!.click();
     await botonCon(p, 'Descartar esta solicitud')!.click();

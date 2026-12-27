@@ -170,7 +170,8 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .enlace .s{font:500 13px 'JetBrains Mono',monospace;color:var(--mut)}
 .enlace .est{white-space:normal;border-radius:6px}
 .enlace-creado{overflow-wrap:anywhere}
-.codigo-escrito{font-size:30px;letter-spacing:.3em;text-align:center}
+/* con .campo input delante para ganarle a input[type=text] */
+.campo input.codigo-escrito{font-size:30px;letter-spacing:.3em;text-align:center}
 .secreto-recibido{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;max-height:50vh;overflow:auto}
 .filtrada .btn{background:#0b1813}
 /* equipos y aprobadores de respaldo (fase 3) */

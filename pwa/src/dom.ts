@@ -14,7 +14,14 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 /** Boton que se deshabilita mientras corre su accion y muestra el error, si lo hay, debajo. */
-export function boton(texto: string, clase: string, accion: () => Promise<void> | void, errores?: HTMLElement): HTMLButtonElement {
+export function boton(
+  texto: string,
+  clase: string,
+  accion: () => Promise<void> | void,
+  errores?: HTMLElement,
+  /** corre cuando el boton vuelve a quedar libre: para quien ademas lo apaga por su cuenta */
+  alQuedarLibre?: () => void,
+): HTMLButtonElement {
   const b = el('button', { type: 'button', class: clase }, texto);
   b.addEventListener('click', async () => {
     if (b.disabled) return;
@@ -32,6 +39,7 @@ export function boton(texto: string, clase: string, accion: () => Promise<void> 
       }
     } finally {
       b.disabled = false;
+      alQuedarLibre?.();
     }
   });
   return b;

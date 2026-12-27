@@ -21,6 +21,11 @@ function conDom(f: () => void | Promise<void>): () => Promise<void> {
 }
 const ena = (e: unknown) => e as Elemento;
 const AHORA = 1_800_000_000_000;
+/** la persona escribe (o pega) en un campo */
+const escribir = (campo: Elemento, valor: string): void => {
+  campo.value = valor;
+  campo.dispatchEvent({ type: 'input' });
+};
 const enlace = (x: Partial<EnlaceVisto> = {}): EnlaceVisto => ({
   id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: 'para Santiago', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'abierta', texto: 'Nadie lo ha abierto',
   fallos: 0, viva: true, respaldos: 0, porRespaldo: false, ...x,
@@ -481,7 +486,7 @@ describe('E: aprobar', () => {
     expect(p.textContent).not.toContain('Puede que el enlace se haya filtrado');
     const campo = conClase(p, 'campo-codigo');
     expect(campo.attrs.inputmode).toBe('numeric');
-    campo.value = '0042';
+    escribir(campo, '0042');
     await botonCon(p, 'Aprobar')!.click();
     await botonCon(p, 'Rechazar')!.click();
     expect(hechos).toEqual(['aprobar 0042', 'rechazar']);
@@ -522,10 +527,59 @@ describe('E: aprobar', () => {
 
   it('un fallo al aprobar se lee debajo y el campo se vacia', conDom(async () => {
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]), alAprobar: async () => { throw new Error('El código no coincide. Quedan 4 intentos.'); } }));
-    conClase(p, 'campo-codigo').value = '1111';
+    escribir(conClase(p, 'campo-codigo'), '1111');
     await botonCon(p, 'Aprobar')!.click();
     expect(buscar(p, (x) => x.attrs.role === 'alert')!.textContent).toBe('El código no coincide. Quedan 4 intentos.');
     expect(conClase(p, 'campo-codigo').value).toBe('');
+    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+  }));
+
+  it('soloDigitos quita todo lo que no sea 0-9', () => {
+    expect(E.soloDigitos('7 3-0 5')).toBe('7305');
+    expect(E.soloDigitos('')).toBe('');
+  });
+
+  it('el campo no trae placeholder', conDom(() => {
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]) }));
+    expect(conClase(p, 'campo-codigo').getAttribute('placeholder')).toBeNull();
+  }));
+
+  it('Aprobar nace apagado', conDom(() => {
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]) }));
+    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+  }));
+
+  it('Aprobar se enciende con 4 digitos, aunque se peguen con espacios o guiones, y manda solo los digitos', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
+    escribir(conClase(p, 'campo-codigo'), '7 3-0 5');
+    expect(botonCon(p, 'Aprobar')!.disabled).toBe(false);
+    await botonCon(p, 'Aprobar')!.click();
+    expect(hechos).toEqual(['aprobar 7305']);
+  }));
+
+  it('con 3 o 5 digitos Aprobar sigue apagado', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
+    for (const malo of ['730', '73055', '7 3-0']) {
+      escribir(conClase(p, 'campo-codigo'), malo);
+      expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+      await botonCon(p, 'Aprobar')!.click();
+    }
+    expect(hechos).toEqual([]);
+  }));
+
+  it('escribir mientras se aprueba no vuelve a encender Aprobar', conDom(async () => {
+    let soltar = (): void => undefined;
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]), alAprobar: () => new Promise<void>((r) => { soltar = r; }) }));
+    escribir(conClase(p, 'campo-codigo'), '1111');
+    const toque = botonCon(p, 'Aprobar')!.click();
+    escribir(conClase(p, 'campo-codigo'), '2222');
+    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+    soltar();
+    await toque;
+    // al terminar, lo escrito entretanto cuenta
+    expect(botonCon(p, 'Aprobar')!.disabled).toBe(false);
   }));
 });
 
