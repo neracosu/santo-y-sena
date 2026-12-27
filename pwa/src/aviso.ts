@@ -30,3 +30,8 @@ export function etiquetaAviso(carga: string | null): string {
   const t = tipoDe(carga);
   return t === 'aviso' ? 'santo-aviso' : t === 'enlace' ? 'santo-enlace' : 'santo-aprobar';
 }
+
+/** Opciones de la notificacion. Con renotify, la segunda de una misma etiqueta reemplaza a la primera y vuelve a sonar. */
+export function opcionesAviso(carga: string | null): { body: string; tag: string; renotify: true; icon: string } {
+  return { body: textoAviso(carga), tag: etiquetaAviso(carga), renotify: true, icon: 'icono-192.png' };
+}

@@ -1,6 +1,6 @@
 // Pantallas de los enlaces (quien envia, en la app; quien recibe, en /i/<id>) sobre el DOM de mentira, y el texto del aviso push.
 import { describe, expect, it, vi } from 'vitest';
-import { etiquetaAviso, textoAviso } from '../src/aviso.js';
+import { etiquetaAviso, opcionesAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
 import { cortarSubidaAlSalir, detenerOAvisar, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
 import * as E from '../src/pantallas-enlaces.js';
@@ -39,6 +39,16 @@ describe('aviso push de los enlaces', () => {
     expect(etiquetaAviso('{"t":"enlace"}')).toBe('santo-enlace');
     expect(textoAviso('{"t":"hay-algo"}')).toBe('Hay algo que aprobar');
     expect(etiquetaAviso('{"t":"hay-algo"}')).toBe('santo-aprobar');
+  });
+
+  it('un segundo aviso del mismo tipo vuelve a sonar (renotify), cada clase con su etiqueta', () => {
+    expect(opcionesAviso(null)).toEqual({ body: textoAviso(null), tag: 'santo-aprobar', renotify: true, icon: 'icono-192.png' });
+    for (const [carga, tag] of [
+      ['{"t":"enlace"}', 'santo-enlace'],
+      ['{"t":"aviso"}', 'santo-aviso'],
+    ] as const) {
+      expect(opcionesAviso(carga)).toEqual({ body: textoAviso(carga), tag, renotify: true, icon: 'icono-192.png' });
+    }
   });
 });
 
