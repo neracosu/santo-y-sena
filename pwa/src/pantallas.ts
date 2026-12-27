@@ -244,7 +244,7 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
           abrir: 'Olvidar este teléfono',
           clase: 'btn btn-b',
           titulo: '¿Desconectar este teléfono?',
-          texto: 'Dejará de aprobar. Para volver a usarlo tendrás que conectarlo otra vez desde tu servidor.',
+          texto: 'Dejará de aprobar. Para volver a usarlo tendrás que conectarlo otra vez desde tu servidor. La llave guardada en el Gestor de contraseñas de Google se borra aparte.',
           si: 'Sí, desconectar',
           no: 'No',
           accion: v.alOlvidar,

@@ -43,13 +43,40 @@ export function cajaError(): HTMLElement {
   return e;
 }
 
+// Las hojas abiertas y lo que espera a que se cierren: un repintado de fondo se las llevaria.
+const hojas = new Set<HTMLElement>();
+const enEspera = new Set<() => void>();
+
+export function hojaAbierta(): boolean {
+  return hojas.size > 0;
+}
+
+/** true si hay que esperar: `f` queda guardada y corre una vez cuando se cierre la ultima hoja. */
+export function trasLaHoja(f: () => void): boolean {
+  if (!hojaAbierta()) return false;
+  enEspera.add(f);
+  return true;
+}
+
+/** La pantalla se cambia por una navegacion: sus hojas ya no existen y lo que esperaba sobra. */
+export function olvidarHojas(): void {
+  hojas.clear();
+  enEspera.clear();
+}
+
 /** La unica forma de confirmar: el boton se convierte en una hoja con la pregunta, el «No» primero y el «Si» debajo. */
 export function conHoja(
   o: { abrir: string; clase: string; titulo: string; texto: string; si: string; no: string; accion: () => Promise<void> | void },
   errores?: HTMLElement,
 ): HTMLElement {
   const caja = el('div', { class: 'con-hoja' });
-  const cerrar = (): void => caja.replaceChildren(abrir);
+  const cerrar = (): void => {
+    caja.replaceChildren(abrir);
+    if (!hojas.delete(caja) || hojaAbierta()) return;
+    const pendientes = [...enEspera];
+    enEspera.clear();
+    for (const f of pendientes) f();
+  };
   const abrir = boton(
     o.abrir,
     o.clase,
@@ -71,6 +98,7 @@ export function conHoja(
         },
         fallo,
       );
+      hojas.add(caja);
       caja.replaceChildren(
         el('div', { class: 'hoja', role: 'alertdialog', 'aria-label': o.titulo }, el('h2', {}, o.titulo), el('p', {}, o.texto), fallo, no, si),
       );

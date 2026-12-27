@@ -636,6 +636,7 @@ describe('pantallas del panel', () => {
       {
         raiz: ena(M.seccionMiembro({ dominio: 'acceso.ejemplo.test', alEntrar: async () => undefined, alOlvidar: async () => void hechos.push('equipo') })),
         abrir: 'Olvidar mi equipo en este teléfono', titulo: '¿Olvidar tu equipo en este teléfono?', si: 'Sí, olvidar',
+        texto: 'Para volver tendrás que pedir otra invitación.',
       },
       {
         raiz: ena(P.pantallaInicio({
@@ -643,11 +644,13 @@ describe('pantallas del panel', () => {
           alBloquear: async () => undefined, alAvisos: async () => undefined, alVerGenerada: () => undefined, alOlvidar: async () => void hechos.push('telefono'),
         })),
         abrir: 'Olvidar este teléfono', titulo: '¿Desconectar este teléfono?', si: 'Sí, desconectar',
+        texto: 'La llave guardada en el Gestor de contraseñas de Google se borra aparte.',
       },
     ];
     for (const c of casos) {
       await botonCon(c.raiz, c.abrir)!.click();
       expect(buscar(c.raiz, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain(c.titulo);
+      expect(buscar(c.raiz, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain(c.texto);
       await botonCon(c.raiz, 'No')!.click();
       expect(buscar(c.raiz, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
     }

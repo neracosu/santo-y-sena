@@ -1,9 +1,12 @@
 // La hoja de confirmacion (conHoja) sobre el DOM de mentira.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cajaError, conHoja } from '../src/dom.js';
+import { cajaError, conHoja, hojaAbierta, olvidarHojas, trasLaHoja } from '../src/dom.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
 
-beforeEach(() => void vi.stubGlobal('document', documentoFalso));
+beforeEach(() => {
+  vi.stubGlobal('document', documentoFalso);
+  olvidarHojas();
+});
 afterEach(() => void vi.unstubAllGlobals());
 
 const O = { abrir: 'Cerrar la bóveda', clase: 'btn btn-r', titulo: '¿Cerrar la bóveda?', texto: 'Habrá que abrirla de nuevo.', si: 'Sí, cerrar', no: 'No, dejarla abierta' };
@@ -94,5 +97,76 @@ describe('conHoja', () => {
     fuera.hidden = false;
     await abrir(armar(vi.fn(), fuera as unknown as HTMLElement));
     expect([fuera.hidden, fuera.textContent]).toEqual([true, '']);
+  });
+});
+
+describe('una hoja abierta frena el repintado de fondo', () => {
+  /** como app.ts: repintar cambia la pantalla, salvo que haya una hoja abierta */
+  const montar = (accion: () => Promise<void> | void = () => undefined) => {
+    const r = armar(accion);
+    let pintadas = 0;
+    const repintar = (): void => {
+      if (trasLaHoja(repintar)) return;
+      pintadas++;
+    };
+    return { r, repintar, pintadas: () => pintadas };
+  };
+
+  it('sin hoja se repinta en el acto', () => {
+    const x = montar();
+    expect(hojaAbierta()).toBe(false);
+    x.repintar();
+    expect(x.pintadas()).toBe(1);
+  });
+
+  it('con la hoja abierta no se repinta; al tocar No se repinta lo pendiente, una sola vez', async () => {
+    const x = montar();
+    await abrir(x.r);
+    expect(hojaAbierta()).toBe(true);
+    x.repintar();
+    x.repintar();
+    expect(x.pintadas()).toBe(0);
+    expect(hoja(x.r)).toBeDefined();
+    await botonCon(x.r, O.no)!.click();
+    expect(hojaAbierta()).toBe(false);
+    expect(x.pintadas()).toBe(1);
+  });
+
+  it('lo pendiente corre cuando la accion del Si termina bien, no si falla', async () => {
+    let fallar = true;
+    const x = montar(() => {
+      if (fallar) throw new Error('Sin conexión');
+    });
+    await abrir(x.r);
+    x.repintar();
+    await botonCon(x.r, O.si)!.click();
+    expect([hojaAbierta(), x.pintadas()]).toEqual([true, 0]);
+    fallar = false;
+    await botonCon(x.r, O.si)!.click();
+    expect([hojaAbierta(), x.pintadas()]).toEqual([false, 1]);
+  });
+
+  it('con dos hojas espera a que se cierren las dos', async () => {
+    const x = montar();
+    const otra = armar(() => undefined);
+    await abrir(x.r);
+    await abrir(otra);
+    x.repintar();
+    await botonCon(x.r, O.no)!.click();
+    expect([hojaAbierta(), x.pintadas()]).toEqual([true, 0]);
+    await botonCon(otra, O.no)!.click();
+    expect([hojaAbierta(), x.pintadas()]).toEqual([false, 1]);
+  });
+
+  it('navegar (olvidarHojas) baja la marca y descarta lo pendiente, tambien si la hoja vieja se cierra despues', async () => {
+    const x = montar();
+    await abrir(x.r);
+    x.repintar();
+    olvidarHojas();
+    expect(hojaAbierta()).toBe(false);
+    await botonCon(x.r, O.no)!.click();
+    expect(x.pintadas()).toBe(0);
+    x.repintar();
+    expect(x.pintadas()).toBe(1);
   });
 });

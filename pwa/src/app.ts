@@ -4,6 +4,7 @@ import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
+import { hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
 import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
@@ -438,7 +439,7 @@ function agregarEnSegundoPlano(trabajo: () => Promise<{ nombre: string }>): () =
       } catch (e) {
         fallaAgregar = { texto: propio(e).message, sistema: e instanceof ErrorAMedias ? e.sistema : null };
         // el motivo se lee en el formulario, fijo: si nadie esta en otra cosa, se vuelve a el
-        if ((vista.v === 'inicio' || vista.v === 'sistemas') && !edicion.editado()) ir({ v: 'sistema-nuevo' });
+        if ((vista.v === 'inicio' || vista.v === 'sistemas') && !edicion.editado() && !hojaAbierta()) ir({ v: 'sistema-nuevo' });
         throw e;
       }
     },
@@ -490,6 +491,7 @@ async function sondearAlta(): Promise<void> {
           P.avisar('Listo. Ya puedes entrar a los sistemas de tu equipo.');
           // salir cortaria la subida, y no hace falta aplazarlo: al volver al inicio ya sale como miembro
           if (vista.v === 'subiendo') return;
+          if (trasLaHoja(() => void inicioSegunFase())) return;
           return await inicioSegunFase();
         }
         if (e === 'vencida') {
@@ -511,11 +513,13 @@ const aplazada = new NavegacionAplazada<Vista>();
 
 /** Para las pantallas que se abren por un evento, sin que nadie toque nada: si sube un archivo, salen al volver al inicio. */
 function irSolo(v: Vista): void {
+  if (trasLaHoja(() => irSolo(v))) return;
   if (!aplazada.aplazar(vista, v)) ir(v);
 }
 
 function ir(v: Vista): void {
   cortarSubidaAlSalir(vista, v);
+  olvidarHojas();
   vista = v;
   edicion.limpiar();
   void pintar();
@@ -525,11 +529,18 @@ function ir(v: Vista): void {
 function repintarSiLibre(): void {
   // el selector de archivos del telefono tapa la app: al volver, otro formulario perderia lo elegido
   if (vista.v === 'enviar') return;
+  // una pregunta a la vista no se quita: se repinta cuando se cierre
+  if (trasLaHoja(repintarSiLibre)) return;
   if (!edicion.editado()) void pintar();
 }
 
+/** La vista que esta en la pantalla: distingue repintarla de navegar a otra. */
+let pintada: Vista | null = null;
+const repintar = (): void => void pintar();
+
 async function pintar(): Promise<void> {
   const v = vista;
+  if (pintada === v && trasLaHoja(repintar)) return;
   let n: Node;
   switch (v.v) {
     case 'sin-enlace':
@@ -1112,6 +1123,10 @@ async function pintar(): Promise<void> {
     }
   }
   if (vista === v) {
+    // la hoja pudo abrirse mientras se leia lo que habia que repintar
+    if (pintada === v && trasLaHoja(repintar)) return;
+    olvidarHojas();
+    pintada = v;
     edicion.limpiar();
     raiz.replaceChildren(n);
   }
