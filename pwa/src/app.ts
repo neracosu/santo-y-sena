@@ -5,7 +5,7 @@ import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
 import { hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario } from './durante-subida.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
@@ -269,8 +269,17 @@ async function enviarArchivo(f: PE.FormEnlace, archivo: File, formulario: HTMLEl
   }
 }
 
+/** Aborta la subida en curso si es la de ese enlace; false si ya no lo es. Nunca anula nada. */
+async function cortarSubida(id: string): Promise<boolean> {
+  if (!subida || subidaEnCurso(await emisor.lista()) !== id) return false;
+  subida?.ctl.abort();
+  return true;
+}
+
+const detenerSubida = accion(async (id: string) => void (await cortarSubida(id)));
+
 const cancelarEnlace = accion(async (id: string, reenviar = false) => {
-  if (subida && subidaEnCurso(await emisor.lista()) === id) return subida?.ctl.abort();
+  if (await cortarSubida(id)) return;
   await emisor.cancelar(id);
   ir({ v: reenviar ? 'enviar' : 'enlaces' });
 });
@@ -513,8 +522,10 @@ const aplazada = new NavegacionAplazada<Vista>();
 
 /** Para las pantallas que se abren por un evento, sin que nadie toque nada: si sube un archivo, salen al volver al inicio. */
 function irSolo(v: Vista): void {
+  // mientras sube se guarda aqui: una hoja no la retiene, porque terminar la subida olvida lo que las hojas esperaban
+  if (aplazada.aplazar(vista, v)) return;
   if (trasLaHoja(() => irSolo(v))) return;
-  if (!aplazada.aplazar(vista, v)) ir(v);
+  ir(v);
 }
 
 function ir(v: Vista): void {
@@ -525,22 +536,15 @@ function ir(v: Vista): void {
   void pintar();
 }
 
-/** Repinta por algo que paso fuera de la pantalla (un evento, el fin de una operacion), salvo que haya un formulario a medio escribir. */
-function repintarSiLibre(): void {
-  // el selector de archivos del telefono tapa la app: al volver, otro formulario perderia lo elegido
-  if (vista.v === 'enviar') return;
-  // una pregunta a la vista no se quita: se repinta cuando se cierre
-  if (trasLaHoja(repintarSiLibre)) return;
-  if (!edicion.editado()) void pintar();
-}
+/** Repinta por algo que paso fuera de la pantalla, sin llevarse por delante lo que la persona tiene a la vista. */
+const repintarSiLibre = repintadoLibre({ vista: () => vista.v, editado: () => edicion.editado(), pintar: () => void pintar() });
 
 /** La vista que esta en la pantalla: distingue repintarla de navegar a otra. */
 let pintada: Vista | null = null;
-const repintar = (): void => void pintar();
 
 async function pintar(): Promise<void> {
   const v = vista;
-  if (pintada === v && trasLaHoja(repintar)) return;
+  if (pintada === v && trasLaHoja(repintarSiLibre)) return;
   let n: Node;
   switch (v.v) {
     case 'sin-enlace':
@@ -598,11 +602,11 @@ async function pintar(): Promise<void> {
         alAbrir: (id) => ir({ v: 'detalle', id }),
         alRevocar: accion(async (alias: string) => {
           await tel.revocar(alias);
-          P.avisar(`Pedí revocar «${alias}».`);
+          P.avisar(`Pedí quitar «${alias}».`);
         }),
         alBloquear: accion(async () => {
           await tel.bloquear();
-          P.avisar('Pedí bloquear la bóveda.');
+          P.avisar('Pedí cerrar la bóveda.');
         }),
         alAvisos: activarAvisos,
         alVerGenerada: (id) => ir({ v: 'generada', id }),
@@ -921,6 +925,7 @@ async function pintar(): Promise<void> {
         avisos: avisosPosibles(),
         alAbrir: (id) => ir({ v: 'aprobar-enlace', id }),
         alCancelar: cancelarEnlace,
+        alDetener: detenerSubida,
         alQuitar: accion(async (id: string) => {
           await emisor.quitar(id);
           await pintar();
@@ -1124,7 +1129,7 @@ async function pintar(): Promise<void> {
   }
   if (vista === v) {
     // la hoja pudo abrirse mientras se leia lo que habia que repintar
-    if (pintada === v && trasLaHoja(repintar)) return;
+    if (pintada === v && trasLaHoja(repintarSiLibre)) return;
     olvidarHojas();
     pintada = v;
     edicion.limpiar();

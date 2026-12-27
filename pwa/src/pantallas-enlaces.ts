@@ -238,7 +238,7 @@ export function pantallaCrearEnlace(o: {
   );
 }
 
-/** Mientras sube el archivo. `alMontar` recibe la funcion que mueve la barra: asi «Cancelar» no se vuelve a crear con cada trozo. */
+/** Mientras sube el archivo. `alMontar` recibe la funcion que mueve la barra: asi «Detener la subida» no se vuelve a crear con cada trozo. */
 export function pantallaSubiendo(o: {
   nombre: string;
   avance: Avance;
@@ -259,7 +259,7 @@ export function pantallaSubiendo(o: {
     el('h1', {}, `Subiendo ${o.nombre}`),
     barra,
     el('p', { class: 'aviso' }, 'No cierres la app hasta que termine.'),
-    boton('Cancelar', 'btn btn-r', o.alCancelar),
+    detenerConHoja('btn btn-r', o.alCancelar),
   );
 }
 
@@ -300,6 +300,11 @@ export function pantallaEnlaceCreado(o: {
   );
 }
 
+/** La hoja de detener la subida: la misma en la pantalla de avance y en la lista. */
+function detenerConHoja(clase: string, accion: () => Promise<void> | void, err?: HTMLElement): HTMLElement {
+  return conHoja({ abrir: 'Detener la subida', clase, titulo: '¿Detener la subida?', texto: 'Se pierde lo que ya subió.', si: 'Sí, detener', no: 'No, seguir', accion }, err);
+}
+
 /** La hoja de anular un enlace: la misma en la lista y en la pantalla de aprobar. */
 function anularConHoja(abrir: string, clase: string, accion: () => Promise<void>, err: HTMLElement): HTMLElement {
   return conHoja({ abrir, clase, titulo: '¿Anular este enlace?', texto: 'Ya nadie podrá abrirlo.', si: 'Sí, anular', no: 'No, dejarlo', accion }, err);
@@ -313,6 +318,8 @@ export function pantallaEnlaces(o: {
   alAbrir: (id: string) => void;
   /** `reenviar`: anularlo y pasar a enviar otro */
   alCancelar: (id: string, reenviar?: boolean) => Promise<void>;
+  /** cortar la subida en curso, sin anular ningun enlace: si ya termino, no hace nada */
+  alDetener: (id: string) => Promise<void>;
   alQuitar: (id: string) => Promise<void>;
   alCrear: () => void;
   alAvisos: () => Promise<void>;
@@ -335,8 +342,8 @@ export function pantallaEnlaces(o: {
       e.estado === 'aprobada' && e.texto === TEXTO_APROBADA_ARCHIVO
         ? anularConHoja('Anular y enviar de nuevo', 'btn btn-r btn-chico', () => o.alCancelar(e.id, true), err)
         : e.estado === 'subiendo' && e.id === o.subidaEnCurso
-          ? // la subida en curso se aborta sin preguntar
-            boton('Anular el enlace', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
+          ? // nunca anula: la subida pudo terminar entre que se dibujo la fila y el toque
+            detenerConHoja('btn btn-r btn-chico', () => o.alDetener(e.id), err)
           : e.viva || e.estado === 'cancelando'
             ? anularConHoja('Anular el enlace', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
             : boton('Quitar de la lista', 'btn btn-b btn-chico', () => o.alQuitar(e.id), err),

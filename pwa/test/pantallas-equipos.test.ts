@@ -129,9 +129,15 @@ describe('Mi equipo', () => {
     expect(botonCon(filas[0]!, 'Quitar del equipo')).toBeUndefined();
     await botonCon(filas[1]!, 'Hacer administrador')!.click();
     await botonCon(filas[2]!, 'Quitar como administrador')!.click();
-    // quitar pide confirmar con un segundo toque
+    // quitar pide confirmar en la hoja
+    const soloRoles = [['rol', IK('B'), 'admin'], ['rol', IK('C'), 'miembro']];
     await botonCon(filas[1]!, 'Quitar del equipo')!.click();
-    expect(hechos).toEqual([['rol', IK('B'), 'admin'], ['rol', IK('C'), 'miembro']]);
+    expect(hechos).toEqual(soloRoles);
+    expect(buscar(filas[1]!, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain('¿Quitar del equipo?');
+    await botonCon(filas[1]!, 'No')!.click();
+    expect(buscar(filas[1]!, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
+    expect(hechos).toEqual(soloRoles);
+    await botonCon(filas[1]!, 'Quitar del equipo')!.click();
     await botonCon(filas[1]!, 'Sí, quitar')!.click();
     // el plan: lo que dijo el servidor
     const plan = conClase(p, 'plan').textContent;
@@ -154,6 +160,12 @@ describe('Mi equipo', () => {
     await botonCon(p, 'Registrar el pase')!.click();
     expect(conClase(p, 'campo-pase').value).toBe('');
     await botonCon(p, 'Ver la auditoría')!.click();
+    await botonCon(p, 'Salir del equipo')!.click();
+    expect(hechos).not.toContain('salir');
+    expect(buscar(p, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain('¿Salir del equipo?');
+    await botonCon(p, 'No')!.click();
+    expect(buscar(p, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
+    expect(hechos).not.toContain('salir');
     await botonCon(p, 'Salir del equipo')!.click();
     await botonCon(p, 'Sí, salir')!.click();
     expect(hechos.slice(2)).toEqual([
@@ -214,6 +226,13 @@ describe('Mi equipo', () => {
     expect(fuera.textContent).toContain('Ya no perteneces a este equipo');
     expect(botonCon(fuera, 'Invitar a alguien')).toBeUndefined();
     await botonCon(fuera, 'Olvidar este equipo')!.click();
+    expect(hechos).toEqual(['repetir', 'olvidar']);
+    expect(buscar(fuera, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain('¿Olvidar este equipo?');
+    expect(buscar(fuera, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain('Este teléfono borra lo que guarda de este equipo.');
+    await botonCon(fuera, 'No')!.click();
+    expect(buscar(fuera, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
+    await botonCon(fuera, 'Olvidar este equipo')!.click();
+    await botonCon(fuera, 'Sí, olvidar')!.click();
     expect(hechos).toEqual(['repetir', 'olvidar', 'olvidar']);
   }));
 });
@@ -338,7 +357,7 @@ describe('respaldos: al crear el enlace', () => {
         enlace({ estado: 'abierta', texto: 'Nadie lo ha abierto', respaldos: 2, solicitud: undefined }),
         enlace({ id: 'B'.repeat(22), estado: 'respaldo', texto: 'Alguien lo abrió: lo está atendiendo un respaldo', respaldos: 1, solicitud: undefined }),
       ],
-      avisos: false, alAbrir: () => undefined, alCancelar: nada, alQuitar: nada, alCrear: () => undefined, alAvisos: nada, alVolver: () => undefined,
+      avisos: false, alAbrir: () => undefined, alDetener: nada, alCancelar: nada, alQuitar: nada, alCrear: () => undefined, alAvisos: nada, alVolver: () => undefined,
     }));
     const filas = todos(p).filter((e) => (e.attrs.class ?? '').split(' ').includes('enlace'));
     expect(filas[0]!.textContent).toContain('Pueden aprobarlo 2 compañeros de respaldo');

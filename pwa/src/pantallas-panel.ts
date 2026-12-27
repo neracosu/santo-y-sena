@@ -56,7 +56,18 @@ export function seccionAvisos(o: { avisos: AvisoGuardado[]; alDescartar: () => P
       ),
     ),
     err,
-    boton('Descartar los avisos', 'btn btn-b', o.alDescartar, err),
+    conHoja(
+      {
+        abrir: 'Descartar los avisos',
+        clase: 'btn btn-b',
+        titulo: '¿Descartar estos avisos?',
+        texto: 'No se pueden volver a ver.',
+        si: 'Sí, descartar',
+        no: 'No',
+        accion: o.alDescartar,
+      },
+      err,
+    ),
   );
 }
 

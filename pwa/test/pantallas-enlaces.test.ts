@@ -277,7 +277,7 @@ describe('E: crear con archivo', () => {
 });
 
 describe('E: subiendo', () => {
-  it('el nombre, la barra que avanza en su sitio, el aviso y «Cancelar»', conDom(async () => {
+  it('el nombre, la barra que avanza en su sitio, el aviso y «Detener la subida», que pregunta antes', conDom(async () => {
     let cancelado = 0;
     let mover!: (a: { hechos: number; total: number }) => void;
     const p = ena(E.pantallaSubiendo({ nombre: 'contrato.pdf', avance: { hechos: 1, total: 4 }, alCancelar: () => void cancelado++, alMontar: (f) => { mover = f; } }));
@@ -285,11 +285,19 @@ describe('E: subiendo', () => {
     expect(p.textContent).toContain('No cierres la app hasta que termine.');
     const barra = buscar(p, (x) => x.tag === 'progress')!;
     expect([barra.attrs.value, barra.attrs.max]).toEqual(['1', '4']);
-    const cancelar = botonCon(p, 'Cancelar')!;
+    const detener = botonCon(p, 'Detener la subida')!;
     mover({ hechos: 3, total: 4 });
     expect([barra.attrs.value, barra.attrs.max]).toEqual(['3', '4']);
-    expect(botonCon(p, 'Cancelar')).toBe(cancelar);
-    await cancelar.click();
+    expect(botonCon(p, 'Detener la subida')).toBe(detener);
+    await detener.click();
+    expect(cancelado).toBe(0);
+    expect(hoja(p)!.textContent).toContain('¿Detener la subida?');
+    expect(hoja(p)!.textContent).toContain('Se pierde lo que ya subió.');
+    await botonCon(p, 'No, seguir')!.click();
+    expect(hoja(p)).toBeUndefined();
+    expect(cancelado).toBe(0);
+    await botonCon(p, 'Detener la subida')!.click();
+    await botonCon(p, 'Sí, detener')!.click();
     expect(cancelado).toBe(1);
   }));
 });
@@ -334,6 +342,7 @@ describe('E: la lista con archivos', () => {
     conClase(ena(E.pantallaEnlaces({
       enlaces: [e], avisos: false, ...(subidaEnCurso ? { subidaEnCurso } : {}),
       alAbrir: () => undefined, alCancelar: async (id, reenviar) => void hechos.push(`cancelar ${id}${reenviar ? ' y reenviar' : ''}`),
+      alDetener: async (id) => void hechos.push(`detener ${id}`),
       alQuitar: async () => undefined, alCrear: () => undefined, alAvisos: async () => undefined, alVolver: () => undefined,
     })), 'enlace');
   const botones = (f: Elemento): string[] => todos(f).filter((x) => x.tag === 'button').map((x) => x.textContent);
@@ -357,15 +366,22 @@ describe('E: la lista con archivos', () => {
     expect(hechos).toEqual([`cancelar ${ID}`]);
   }));
 
-  it('la que sube ahora en esta app: «Subiendo…» y «Anular el enlace» sin preguntar', conDom(async () => {
+  it('la que sube ahora en esta app: «Subiendo…» y «Detener la subida», que pregunta antes y nunca anula', conDom(async () => {
     const hechos: string[] = [];
     const f = lista(enlace({ id: ID, estado: 'subiendo', texto: TEXTO_ESTADO.subiendo, archivo: adjunto }), hechos, ID);
     expect(f.textContent).toContain('Subiendo…');
     expect(f.textContent).not.toContain('Subida incompleta');
-    expect(botones(f)).toEqual(['Anular el enlace']);
-    await botonCon(f, 'Anular el enlace')!.click();
+    expect(botones(f)).toEqual(['Detener la subida']);
+    await botonCon(f, 'Detener la subida')!.click();
+    expect(hechos).toEqual([]);
+    expect(hoja(f)!.textContent).toContain('¿Detener la subida?');
+    expect(hoja(f)!.textContent).toContain('Se pierde lo que ya subió.');
+    await botonCon(f, 'No, seguir')!.click();
     expect(hoja(f)).toBeUndefined();
-    expect(hechos).toEqual([`cancelar ${ID}`]);
+    expect(hechos).toEqual([]);
+    await botonCon(f, 'Detener la subida')!.click();
+    await botonCon(f, 'Sí, detener')!.click();
+    expect(hechos).toEqual([`detener ${ID}`]);
   }));
 
   it('aprobado sin terminar la descarga: «Anular y enviar de nuevo»; uno de texto sigue con «Anular el enlace»', conDom(async () => {
@@ -411,7 +427,7 @@ describe('E: la lista', () => {
     ];
     const p = ena(E.pantallaEnlaces({
       enlaces: lista, avisos: true,
-      alAbrir: (id) => void hechos.push(`abrir ${id}`), alCancelar: async (id) => void hechos.push(`cancelar ${id}`), alQuitar: async (id) => void hechos.push(`quitar ${id}`),
+      alAbrir: (id) => void hechos.push(`abrir ${id}`), alDetener: async () => undefined, alCancelar: async (id) => void hechos.push(`cancelar ${id}`), alQuitar: async (id) => void hechos.push(`quitar ${id}`),
       alCrear: () => void hechos.push('crear'), alAvisos: async () => void hechos.push('avisos'), alVolver: () => void hechos.push('volver'),
     }));
     const filas = todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('enlace'));
@@ -432,7 +448,7 @@ describe('E: la lista', () => {
     await botonCon(p, 'Activar avisos')!.click();
     expect(hechos).toEqual(['abrir AAAAAAAAAAAAAAAAAAAAAA', 'cancelar BBBBBBBBBBBBBBBBBBBBBB', 'quitar CCCCCCCCCCCCCCCCCCCCCC', 'crear', 'avisos']);
     const vacia = ena(E.pantallaEnlaces({
-      enlaces: [], avisos: false, alAbrir: () => undefined, alCancelar: async () => undefined, alQuitar: async () => undefined, alCrear: () => undefined,
+      enlaces: [], avisos: false, alAbrir: () => undefined, alDetener: async () => undefined, alCancelar: async () => undefined, alQuitar: async () => undefined, alCrear: () => undefined,
       alAvisos: async () => undefined, alVolver: () => undefined,
     }));
     expect(vacia.textContent).toContain('Todavía no has enviado ninguna clave.');

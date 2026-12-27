@@ -1,4 +1,6 @@
-// Lo que decide la navegacion de app.ts mientras sube un archivo. Aparte y sin DOM para poder probarlo.
+// Lo que decide la navegacion de app.ts mientras sube un archivo, y cuando se puede repintar. Aparte, para poder probarlo.
+import { trasLaHoja } from './dom.js';
+
 interface ConVista {
   v: string;
   subida?: { ctl: AbortController };
@@ -31,4 +33,18 @@ export class NavegacionAplazada<V> {
     this.pendiente = null;
     return p;
   }
+}
+
+/**
+ * El repintado que nadie pidio (un evento, el fin de una operacion, o el que espero a que se cerrara una hoja): no toca
+ * el formulario de enviar ni uno a medio escribir, y con una pregunta a la vista espera a que se cierre.
+ */
+export function repintadoLibre(o: { vista: () => string; editado: () => boolean; pintar: () => void }): () => void {
+  const repintar = (): void => {
+    // el selector de archivos del telefono tapa la app: al volver, otro formulario perderia lo elegido
+    if (o.vista() === 'enviar') return;
+    if (trasLaHoja(repintar)) return;
+    if (!o.editado()) o.pintar();
+  };
+  return repintar;
 }

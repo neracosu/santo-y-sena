@@ -189,7 +189,18 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
             el('p', { class: 'a' }, p.alias),
             el('p', { class: 'v' }, p.vence ? `Hasta las ${hora(Date.parse(p.vence))}` : 'Hasta que la bóveda se bloquee'),
           ),
-          boton('Revocar', 'btn btn-r btn-chico', () => v.alRevocar(p.alias), err),
+          conHoja(
+            {
+              abrir: 'Quitar',
+              clase: 'btn btn-r btn-chico',
+              titulo: `¿Quitar el permiso de «${p.alias}»?`,
+              texto: 'Lo que la esté usando deja de poder hacerlo.',
+              si: 'Sí, quitar',
+              no: 'No',
+              accion: () => v.alRevocar(p.alias),
+            },
+            err,
+          ),
         ),
       );
     }
@@ -233,12 +244,26 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
     generadas,
     el('section', { class: 'botones' }, el('h2', {}, 'Permisos vigentes'), permisos),
     err,
-    boton('Bloquear bóveda', 'btn btn-b', v.alBloquear, err),
+    // sin noticias del servidor se ofrece igual: cerrar de mas no hace dano
+    e && !e.desbloqueada
+      ? null
+      : conHoja(
+          {
+            abrir: 'Cerrar la bóveda',
+            clase: 'btn btn-b',
+            titulo: '¿Cerrar la bóveda?',
+            texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
+            si: 'Sí, cerrar',
+            no: 'No, dejarla abierta',
+            accion: v.alBloquear,
+          },
+          err,
+        ),
     v.avisos ? boton('Activar avisos', 'btn btn-b', v.alAvisos, err) : null,
     el(
       'footer',
       { class: 'pie' },
-      el('p', {}, 'Bloquear y revocar no piden huella: solo quitan permisos, nunca los dan.'),
+      el('p', {}, 'Cerrar la bóveda y quitar un permiso no piden huella: solo quitan permisos, nunca los dan.'),
       conHoja(
         {
           abrir: 'Olvidar este teléfono',
@@ -341,7 +366,18 @@ export function pantallaGenerada(o: {
     err,
     lugar,
     mostrar,
-    boton('Borrarla de este teléfono', 'btn btn-r', o.alOlvidar, err),
+    conHoja(
+      {
+        abrir: 'Borrarla de este teléfono',
+        clase: 'btn btn-r',
+        titulo: '¿Borrar esta clave del teléfono?',
+        texto: 'No se puede volver a ver. Cópiala antes si la necesitas.',
+        si: 'Sí, borrar',
+        no: 'No',
+        accion: o.alOlvidar,
+      },
+      err,
+    ),
   );
 }
 

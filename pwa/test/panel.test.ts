@@ -662,6 +662,22 @@ describe('pantallas del panel', () => {
     expect(hechos).toEqual(['equipo', 'telefono']);
   }));
 
+  it('«Descartar los avisos» pregunta antes', conDom(async () => {
+    let descartados = 0;
+    const av = ena(PP.seccionAvisos({ avisos: [{ clase: 'ritmo', persona: 'Ana', sistema: 'Panel', hora: new Date().toISOString(), recibido: 1 }], alDescartar: async () => void descartados++ })!);
+    const hoja = () => buscar(av, (x) => x.attrs.role === 'alertdialog');
+    await botonCon(av, 'Descartar los avisos')!.click();
+    expect(descartados).toBe(0);
+    expect(hoja()!.textContent).toContain('¿Descartar estos avisos?');
+    expect(hoja()!.textContent).toContain('No se pueden volver a ver.');
+    await botonCon(av, 'No')!.click();
+    expect(hoja()).toBeUndefined();
+    expect(descartados).toBe(0);
+    await botonCon(av, 'Descartar los avisos')!.click();
+    await botonCon(av, 'Sí, descartar')!.click();
+    expect(descartados).toBe(1);
+  }));
+
   it('invitar: muestra el enlace y «Compartir» (navigator.share) o, si no hay, «Copiar»', conDom(async () => {
     const enlace = 'https://app.santoysena.app/app/#m=abc';
     const compartidos: unknown[] = [];

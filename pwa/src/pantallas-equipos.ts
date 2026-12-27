@@ -157,7 +157,20 @@ export function pantallaMiEquipo(
     );
   }
   if (eq.fase === 'fuera') {
-    return el('section', { class: 'botones' }, ...cabeza, el('p', { class: 'alerta' }, TEXTO_FUERA), err, boton('Olvidar este equipo', 'btn', o.alOlvidar, err));
+    return el('section', { class: 'botones' }, ...cabeza, el('p', { class: 'alerta' }, TEXTO_FUERA), err,
+      conHoja(
+        {
+          abrir: 'Olvidar este equipo',
+          clase: 'btn',
+          titulo: '¿Olvidar este equipo?',
+          texto: 'Este teléfono borra lo que guarda de este equipo.',
+          si: 'Sí, olvidar',
+          no: 'No',
+          accion: o.alOlvidar,
+        },
+        err,
+      ),
+    );
   }
   const admin = eq.rol === 'admin' && o.problema === null;
   const fila = (m: MiembroVisto): HTMLElement =>

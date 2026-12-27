@@ -1,5 +1,6 @@
 // La hoja de confirmacion (conHoja) sobre el DOM de mentira.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { repintadoLibre } from '../src/durante-subida.js';
 import { cajaError, conHoja, hojaAbierta, olvidarHojas, trasLaHoja } from '../src/dom.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
 
@@ -168,5 +169,44 @@ describe('una hoja abierta frena el repintado de fondo', () => {
     expect(x.pintadas()).toBe(0);
     x.repintar();
     expect(x.pintadas()).toBe(1);
+  });
+});
+
+describe('repintadoLibre: el repintado que espero a una hoja tambien respeta lo escrito', () => {
+  const montar = () => {
+    const x = { vista: 'inicio', editado: false, pintadas: 0 };
+    return { x, repintar: repintadoLibre({ vista: () => x.vista, editado: () => x.editado, pintar: () => void x.pintadas++ }) };
+  };
+
+  it('pinta si no hay nada escrito; con algo escrito, o en el formulario de enviar, no', () => {
+    const { x, repintar } = montar();
+    repintar();
+    x.editado = true;
+    repintar();
+    x.editado = false;
+    x.vista = 'enviar';
+    repintar();
+    expect(x.pintadas).toBe(1);
+  });
+
+  it('quien escribio con la hoja abierta no pierde lo escrito al cerrarla', async () => {
+    const { x, repintar } = montar();
+    const r = armar(() => undefined);
+    await abrir(r);
+    repintar();
+    x.editado = true;
+    await botonCon(r, O.no)!.click();
+    expect(x.pintadas).toBe(0);
+  });
+
+  it('sin nada escrito, lo pendiente se pinta una sola vez al cerrar la hoja', async () => {
+    const { x, repintar } = montar();
+    const r = armar(() => undefined);
+    await abrir(r);
+    repintar();
+    repintar();
+    expect(x.pintadas).toBe(0);
+    await botonCon(r, O.no)!.click();
+    expect(x.pintadas).toBe(1);
   });
 });
