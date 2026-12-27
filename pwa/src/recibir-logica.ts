@@ -39,6 +39,11 @@ export type PasoR =
    */
   | { t: 'fallo'; motivo: 'archivo' | 'memoria' | 'inesperado' };
 
+/** Con lo recibido bajando o a la vista, cerrar la pagina lo pierde: el enlace no se puede volver a abrir. */
+export function debeAvisarAlSalir(paso: PasoR): boolean {
+  return paso.t === 'abierto' || paso.t === 'bajando' || paso.t === 'archivo';
+}
+
 /**
  * Lee la direccion completa (con el fragmento) y quita el fragmento de la barra y del historial. El fragmento
  * solo queda en memoria; nunca viaja a ningun sitio.

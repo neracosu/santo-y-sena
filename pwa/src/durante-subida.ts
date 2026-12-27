@@ -44,12 +44,13 @@ export class NavegacionAplazada<V> {
 
 /**
  * El repintado que nadie pidio (un evento, el fin de una operacion, o el que espero a que se cerrara una hoja): no toca
- * el formulario de enviar ni uno a medio escribir, y con una pregunta a la vista espera a que se cierre.
+ * el formulario de enviar ni uno a medio escribir, y con una pregunta a la vista espera a que se cierre. El enlace recien
+ * creado tampoco: nada de afuera lo cambia, y al volver de mandarlo por otra app olvidaria que ya se copio o compartio.
  */
 export function repintadoLibre(o: { vista: () => string; editado: () => boolean; pintar: () => void }): () => void {
   const repintar = (): void => {
     // el selector de archivos del telefono tapa la app: al volver, otro formulario perderia lo elegido
-    if (o.vista() === 'enviar') return;
+    if (['enviar', 'enlace-creado', 'invitacion-equipo'].includes(o.vista())) return;
     if (trasLaHoja(repintar)) return;
     if (!o.editado()) o.pintar();
   };

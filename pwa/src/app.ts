@@ -177,12 +177,13 @@ async function copiarEnlace(texto: string): Promise<void> {
   }
 }
 
-async function compartirEnlace(texto: string): Promise<void> {
+async function compartirEnlace(texto: string): Promise<boolean> {
   try {
     await navigator.share({ text: texto });
+    return true;
   } catch (e) {
-    // quien cierra la hoja de compartir no hizo nada malo
-    if ((e as { name?: string } | null)?.name === 'AbortError') return;
+    // quien cierra la hoja de compartir no hizo nada malo, pero tampoco lo mando
+    if ((e as { name?: string } | null)?.name === 'AbortError') return false;
     throw new ErrorEnvio('No se pudo compartir. Usa «Copiar».');
   }
 }

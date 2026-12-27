@@ -1,8 +1,9 @@
 // Pantallas de los enlaces (quien envia, en la app; quien recibe, en /i/<id>) sobre el DOM de mentira, y el texto del aviso push.
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { etiquetaAviso, opcionesAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
 import { cortarSubidaAlSalir, detenerOAvisar, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
+import { hojaAbierta, olvidarHojas } from '../src/dom.js';
 import * as E from '../src/pantallas-enlaces.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
@@ -439,6 +440,84 @@ describe('E: enlace creado', () => {
     expect(usados).toEqual([`compartir ${url}`, `copiar ${url}`, 'listo']);
     const sin = ena(E.pantallaEnlaceCreado({ enlace: url, vence: 0, alCompartir: null, alCopiar: async () => undefined, alListo: () => undefined }));
     expect(botonCon(sin, 'Compartir')).toBeUndefined();
+  }));
+});
+
+describe('E: salir de «Enlace creado» sin haber mandado el enlace', () => {
+  const url = 'https://app.example/i/AAAAAAAAAAAAAAAAAAAAAA#k.h';
+  const montar = (x: Partial<Parameters<typeof E.pantallaEnlaceCreado>[0]> = {}) => {
+    const alListo = vi.fn();
+    const p = ena(E.pantallaEnlaceCreado({ enlace: url, vence: 0, alCompartir: async () => undefined, alCopiar: async () => undefined, alListo, ...x }));
+    return { p, alListo };
+  };
+  const tocar = (p: Elemento, texto: string) => botonCon(p, texto)!.click();
+  const saleDirecto = async (p: Elemento, alListo: () => void, texto = 'Ir a mis enlaces') => {
+    await tocar(p, texto);
+    expect(hoja(p)).toBeUndefined();
+    expect(alListo).toHaveBeenCalledTimes(1);
+  };
+
+  beforeEach(olvidarHojas);
+
+  it('Ir a mis enlaces sin copiar abre la hoja y alListo no se llama hasta el Si', conDom(async () => {
+    const { p, alListo } = montar();
+    await tocar(p, 'Ir a mis enlaces');
+    expect(hoja(p)!.textContent).toContain('¿Salir sin enviar el enlace?');
+    expect(hoja(p)!.textContent).toContain('El enlace solo se muestra ahora. Si sales, se pierde y tendrás que crear otro.');
+    expect(todos(hoja(p)!).filter((x) => x.tag === 'button').map((x) => x.textContent)).toEqual(['No, volver', 'Sí, salir']);
+    await tocar(p, 'No, volver');
+    expect(hoja(p)).toBeUndefined();
+    expect(alListo).not.toHaveBeenCalled();
+    await tocar(p, 'Ir a mis enlaces');
+    await tocar(p, 'Sí, salir');
+    expect(alListo).toHaveBeenCalledTimes(1);
+  }));
+
+  it('despues de copiar, Ir a mis enlaces sale directo y el resto de la pantalla no se redibuja', conDom(async () => {
+    const { p, alListo } = montar();
+    const copiar = botonCon(p, 'Copiar')!;
+    await copiar.click();
+    expect(botonCon(p, 'Copiado')).toBe(copiar);
+    expect(botonCon(p, 'Ir a mis enlaces')!.attrs.class).toBe('btn btn-b');
+    await saleDirecto(p, alListo);
+  }));
+
+  it('despues de compartir, sale directo', conDom(async () => {
+    const { p, alListo } = montar();
+    await tocar(p, 'Compartir');
+    await saleDirecto(p, alListo);
+  }));
+
+  it('tambien en la invitacion, con su propio rotulo', conDom(async () => {
+    const { p, alListo } = montar({ textos: { eti: 'Equipo', titulo: 'Invitación creada', lede: 'x', listo: 'Volver' } });
+    await tocar(p, 'Volver');
+    expect(hoja(p)).toBeDefined();
+    await tocar(p, 'No, volver');
+    await tocar(p, 'Copiar');
+    await saleDirecto(p, alListo, 'Volver');
+  }));
+
+  it('si copiar o compartir fallan, o se cancela compartir, sigue preguntando', conDom(async () => {
+    const falla = async () => {
+      throw new Error('no se pudo');
+    };
+    for (const x of [{ alCopiar: falla }, { alCompartir: falla }, { alCompartir: async () => false }]) {
+      olvidarHojas();
+      const { p, alListo } = montar(x);
+      await tocar(p, 'alCopiar' in x ? 'Copiar' : 'Compartir');
+      await tocar(p, 'Ir a mis enlaces');
+      expect(hoja(p)).toBeDefined();
+      expect(alListo).not.toHaveBeenCalled();
+    }
+  }));
+
+  it('copiar con la hoja abierta la cierra: no queda reteniendo nada', conDom(async () => {
+    const { p, alListo } = montar();
+    await tocar(p, 'Ir a mis enlaces');
+    await tocar(p, 'Copiar');
+    expect(hoja(p)).toBeUndefined();
+    expect(hojaAbierta()).toBe(false);
+    await saleDirecto(p, alListo);
   }));
 });
 

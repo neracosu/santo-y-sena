@@ -54,6 +54,7 @@ export function cajaError(): HTMLElement {
 // Las hojas abiertas y lo que espera a que se cierren: un repintado de fondo se las llevaria.
 const hojas = new Set<HTMLElement>();
 const enEspera = new Set<() => void>();
+const cierres = new WeakMap<HTMLElement, () => void>();
 
 export function hojaAbierta(): boolean {
   return hojas.size > 0;
@@ -70,6 +71,11 @@ export function trasLaHoja(f: () => void): boolean {
 export function olvidarHojas(): void {
   hojas.clear();
   enEspera.clear();
+}
+
+/** Cierra la hoja de un `conHoja`, si la tiene abierta: antes de cambiar su boton, para que no quede contando como abierta. */
+export function cerrarHoja(caja: HTMLElement): void {
+  cierres.get(caja)?.();
 }
 
 /** La unica forma de confirmar: el boton se convierte en una hoja con la pregunta, el «No» primero y el «Si» debajo. */
@@ -113,6 +119,7 @@ export function conHoja(
     },
     errores,
   );
+  cierres.set(caja, cerrar);
   cerrar();
   return caja;
 }

@@ -1,7 +1,7 @@
 // Pantallas de quien envia una clave por un enlace (fase 2). Solo DOM con textContent y clases de estilo.css.
 // El secreto solo vive en el campo mientras se escribe: nunca en un atributo, y el campo se vacia al crear.
 import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
-import { boton, cajaError, conHoja, el } from './dom.js';
+import { boton, cajaError, cerrarHoja, conHoja, el } from './dom.js';
 import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 import type { Avance } from './subida.js';
@@ -268,19 +268,34 @@ export function pantallaEnlaceCreado(o: {
   /** segundos Unix */
   vence: number;
   /** null si el navegador no sabe compartir */
-  alCompartir: ((enlace: string) => Promise<void>) | null;
+  /** false: la persona cerro la hoja de compartir sin mandarlo */
+  alCompartir: ((enlace: string) => Promise<boolean | void>) | null;
   alCopiar: (enlace: string) => Promise<void>;
   alListo: () => void;
   /** Para la invitacion a un equipo, que viaja por un enlace igual que cualquier clave. */
   textos?: { eti: string; titulo: string; lede: string; listo: string };
 }): HTMLElement {
   const err = cajaError();
+  // el enlace no queda guardado: mientras no se haya copiado ni compartido, salir pregunta antes
+  const listo = o.textos?.listo ?? 'Ir a mis enlaces';
+  const salida = conHoja(
+    { abrir: listo, clase: 'btn btn-b', titulo: '¿Salir sin enviar el enlace?', texto: 'El enlace solo se muestra ahora. Si sales, se pierde y tendrás que crear otro.', si: 'Sí, salir', no: 'No, volver', accion: o.alListo },
+    err,
+  );
+  let enviado = false;
+  const marcarEnviado = (): void => {
+    if (enviado) return;
+    enviado = true;
+    cerrarHoja(salida);
+    salida.replaceChildren(boton(listo, 'btn btn-b', o.alListo, err));
+  };
   const copiar = boton(
     'Copiar',
     o.alCompartir ? 'btn btn-b' : 'btn',
     async () => {
       await o.alCopiar(o.enlace);
       copiar.textContent = 'Copiado';
+      marcarEnviado();
     },
     err,
   );
@@ -294,9 +309,18 @@ export function pantallaEnlaceCreado(o: {
     el('p', { class: 'secreto enlace-creado enlace-invitacion' }, o.enlace),
     el('p', { class: 'nota' }, `Vence el ${fechaHora(o.vence * 1000)}. El enlace solo se muestra ahora: no queda guardado en este teléfono.`),
     err,
-    compartir ? boton('Compartir', 'btn', () => compartir(o.enlace), err) : null,
+    compartir
+      ? boton(
+          'Compartir',
+          'btn',
+          async () => {
+            if ((await compartir(o.enlace)) !== false) marcarEnviado();
+          },
+          err,
+        )
+      : null,
     copiar,
-    boton(o.textos?.listo ?? 'Ir a mis enlaces', 'btn btn-b', o.alListo),
+    salida,
   );
 }
 

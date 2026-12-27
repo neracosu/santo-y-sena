@@ -7,7 +7,7 @@ import { codificarReto, formatearEnlace, leerEnlace, nombreSeguro, recibirSolici
 import { abrirCustodia, aprobarComoRespaldo, codificarAprobacionRespaldo, crearCustodia } from '@santo-y-sena/nucleo/equipos';
 import { AlmacenMemoria } from '../src/almacen.js';
 import { Emisor } from '../src/enlaces.js';
-import { Receptor, tomarEnlace, type PasoR } from '../src/recibir-logica.js';
+import { debeAvisarAlSalir, Receptor, tomarEnlace, type PasoR } from '../src/recibir-logica.js';
 import { guardarArchivo, pantallaReceptor, pintorReceptor, TEXTO_BORRADO, TEXTO_POR_RESPALDO, type AccionesReceptor } from '../src/pantallas-recibir.js';
 import type { Extension } from '../../relevo/src/extensiones.js';
 import { firmada, levantarS, ORIGEN, ReceptorDePrueba, sinCifrado, type S } from './ayuda-enlaces.js';
@@ -987,4 +987,76 @@ describe('R: pantallas de un archivo', () => {
       vi.useRealTimers();
     }
   }));
+});
+
+describe('salir de la pagina de quien recibe', () => {
+  const datos = { nombre: 'a.txt', tamano: 1, tipo: 'text/plain', nota: '', porRespaldo: false };
+  // un caso por variante de PasoR: si aparece otra, el tipo obliga a decidirla aqui
+  const casos: { [T in PasoR['t']]: Array<[Extract<PasoR, { t: T }>, boolean]> } = {
+    cargando: [[{ t: 'cargando' }, false]],
+    invalido: [[{ t: 'invalido' }, false]],
+    'no-disponible': [[{ t: 'no-disponible' }, false]],
+    ajeno: [[{ t: 'ajeno' }, false]],
+    ocupado: [[{ t: 'ocupado' }, false]],
+    esperando: [[{ t: 'esperando' }, false]],
+    codigo: [[{ t: 'codigo', codigo: '1234' }, false]],
+    abierto: [[{ t: 'abierto', secreto: 'x', borrado: true, porRespaldo: false }, true]],
+    bajando: [[{ t: 'bajando', ...datos, hechos: 0, total: 1 }, true]],
+    archivo: [[{ t: 'archivo', ...datos, datos: new Uint8Array(1), borrado: true }, true]],
+    rechazado: [[{ t: 'rechazado' }, false]],
+    fallo: (['limite', 'servidor', 'aprobacion', 'archivo', 'memoria', 'inesperado'] as const).map(
+      (motivo) => [{ t: 'fallo', motivo } as Extract<PasoR, { t: 'fallo' }>, false],
+    ),
+  };
+
+  it('debeAvisarAlSalir: solo con lo recibido a la vista o bajando', () => {
+    for (const [paso, esperado] of Object.values(casos).flat()) expect(debeAvisarAlSalir(paso), JSON.stringify(paso)).toBe(esperado);
+  });
+
+  it('la pagina escucha beforeunload una sola vez y frena la salida segun el paso del momento', async () => {
+    let alCambiar: (p: PasoR) => void = () => undefined;
+    const oyentes: Array<[string, (e: unknown) => void]> = [];
+    const pintados: string[] = [];
+    vi.resetModules();
+    vi.doMock('../src/recibir-logica.js', () => ({
+      debeAvisarAlSalir,
+      tomarEnlace: () => '',
+      Receptor: class {
+        constructor(o: { alCambiar: (p: PasoR) => void }) {
+          alCambiar = o.alCambiar;
+        }
+        async abrir() {}
+        soltar() {
+          return false;
+        }
+      },
+    }));
+    vi.doMock('../src/pantallas-recibir.js', () => ({ guardarArchivo, pintorReceptor: () => (p: PasoR) => void pintados.push(p.t) }));
+    vi.stubGlobal('document', { getElementById: () => ({}) });
+    vi.stubGlobal('location', {});
+    vi.stubGlobal('history', {});
+    vi.stubGlobal('window', { addEventListener: (t: string, f: (e: unknown) => void) => void oyentes.push([t, f]) });
+    try {
+      await import('../src/recibir.js');
+      const antes = oyentes.filter(([t]) => t === 'beforeunload');
+      expect(antes).toHaveLength(1);
+      const salir = (): number => {
+        const preventDefault = vi.fn();
+        antes[0]![1]({ preventDefault });
+        return preventDefault.mock.calls.length;
+      };
+      expect(salir()).toBe(0);
+      alCambiar({ t: 'abierto', secreto: 'x', borrado: true, porRespaldo: false });
+      expect(salir()).toBe(1);
+      alCambiar({ t: 'no-disponible' });
+      expect(salir()).toBe(0);
+      expect(pintados).toEqual(['abierto', 'no-disponible']);
+      expect(oyentes.filter(([t]) => t === 'beforeunload')).toHaveLength(1);
+    } finally {
+      vi.doUnmock('../src/recibir-logica.js');
+      vi.doUnmock('../src/pantallas-recibir.js');
+      vi.resetModules();
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -189,6 +189,15 @@ describe('repintadoLibre: el repintado que espero a una hoja tambien respeta lo 
     expect(x.pintadas).toBe(1);
   });
 
+  it('el enlace recien creado no se repinta: se perderia el aviso de que ya se mando', () => {
+    const { x, repintar } = montar();
+    for (const v of ['enlace-creado', 'invitacion-equipo']) {
+      x.vista = v;
+      repintar();
+    }
+    expect(x.pintadas).toBe(0);
+  });
+
   it('quien escribio con la hoja abierta no pierde lo escrito al cerrarla', async () => {
     const { x, repintar } = montar();
     const r = armar(() => undefined);
