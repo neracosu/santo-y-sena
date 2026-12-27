@@ -193,3 +193,6 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .ficha-archivo .s{margin:0;font:500 13px 'JetBrains Mono',monospace;color:var(--mut);overflow-wrap:anywhere}
 .nota-archivo{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
 .denuncia,.denuncia-formulario{display:grid;gap:12px}
+/* la hoja de confirmacion */
+.hoja{background:var(--pan2);border:1.5px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:10px}
+.hoja .btn{width:100%;min-height:48px}
