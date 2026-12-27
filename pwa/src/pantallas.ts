@@ -3,7 +3,7 @@
 import type { Estado } from './logica.js';
 import { hora, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN, AVISO_VENCIDA } from './logica.js';
 import type { Pendiente } from './telefono.js';
-import { boton, cajaError, el } from './dom.js';
+import { boton, cajaError, conHoja, el } from './dom.js';
 
 export { boton, el } from './dom.js';
 
@@ -239,7 +239,18 @@ export function pantallaInicio(v: VistaInicio): HTMLElement {
       'footer',
       { class: 'pie' },
       el('p', {}, 'Bloquear y revocar no piden huella: solo quitan permisos, nunca los dan.'),
-      boton('Olvidar este teléfono', 'volver', v.alOlvidar, err),
+      conHoja(
+        {
+          abrir: 'Olvidar este teléfono',
+          clase: 'btn btn-b',
+          titulo: '¿Desconectar este teléfono?',
+          texto: 'Dejará de aprobar. Para volver a usarlo tendrás que conectarlo otra vez desde tu servidor.',
+          si: 'Sí, desconectar',
+          no: 'No',
+          accion: v.alOlvidar,
+        },
+        err,
+      ),
     ),
   );
 }

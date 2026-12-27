@@ -607,25 +607,56 @@ describe('pantallas del panel', () => {
     await botonCon(raiz, 'Cortar ahora')!.click();
     expect(cortes).toEqual([]);
     expect(raiz.textContent).toContain('¿Cortar a Ana ahora?');
-    await botonCon(raiz, 'Cortar')!.click();
+    await botonCon(raiz, 'Sí, cortar')!.click();
     expect(cortes).toEqual(['AAAAAAAAAAA']);
     expect(botonCon(raiz, 'Invitar a alguien')).toBeUndefined();
   }));
 
-  it('«Cortar ahora» pide una confirmacion de un toque (Cortar / Cancelar), sin huella, tambien en la persona', conDom(async () => {
+  it('«Cortar ahora» abre la hoja (No / Si, cortar), sin huella, tambien en la persona', conDom(async () => {
     const resumen = PN.leerResumen(RESUMEN)!;
     const cortes: number[] = [];
     const raiz = ena(PP.pantallaPersona({ p: resumen.personas[0]!, sistemas: resumen.sistemas, alGuardar: async () => undefined, alCortar: async () => void cortes.push(1), alQuitar: async () => undefined, alVolver: () => undefined }));
     await botonCon(raiz, 'Cortar ahora')!.click();
     expect(cortes).toEqual([]);
-    expect(raiz.textContent).toContain('¿Cortar a Ana ahora?');
+    const hoja = buscar(raiz, (x) => x.attrs.role === 'alertdialog')!;
+    expect(hoja.textContent).toContain('¿Cortar a Ana ahora?');
+    expect(hoja.textContent).toContain('Pierde el acceso en su siguiente clic. Se lo puedes devolver con tu huella.');
     expect(botonCon(raiz, 'Cortar ahora')).toBeUndefined();
-    await botonCon(raiz, 'Cancelar')!.click();
+    await botonCon(raiz, 'No')!.click();
     expect(cortes).toEqual([]);
     expect(raiz.textContent).not.toContain('¿Cortar a');
     await botonCon(raiz, 'Cortar ahora')!.click();
-    await botonCon(raiz, 'Cortar')!.click();
+    await botonCon(raiz, 'Sí, cortar')!.click();
     expect(cortes).toEqual([1]);
+  }));
+
+  it('olvidar el equipo del miembro y desconectar el telefono piden la hoja antes de hacer nada', conDom(async () => {
+    const hechos: string[] = [];
+    const casos = [
+      {
+        raiz: ena(M.seccionMiembro({ dominio: 'acceso.ejemplo.test', alEntrar: async () => undefined, alOlvidar: async () => void hechos.push('equipo') })),
+        abrir: 'Olvidar mi equipo en este teléfono', titulo: '¿Olvidar tu equipo en este teléfono?', si: 'Sí, olvidar',
+      },
+      {
+        raiz: ena(P.pantallaInicio({
+          pendientes: [], estado: null, generadas: [], ahora: 0, avisos: false, alAbrir: () => undefined, alRevocar: async () => undefined,
+          alBloquear: async () => undefined, alAvisos: async () => undefined, alVerGenerada: () => undefined, alOlvidar: async () => void hechos.push('telefono'),
+        })),
+        abrir: 'Olvidar este teléfono', titulo: '¿Desconectar este teléfono?', si: 'Sí, desconectar',
+      },
+    ];
+    for (const c of casos) {
+      await botonCon(c.raiz, c.abrir)!.click();
+      expect(buscar(c.raiz, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain(c.titulo);
+      await botonCon(c.raiz, 'No')!.click();
+      expect(buscar(c.raiz, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
+    }
+    expect(hechos).toEqual([]);
+    for (const c of casos) {
+      await botonCon(c.raiz, c.abrir)!.click();
+      await botonCon(c.raiz, c.si)!.click();
+    }
+    expect(hechos).toEqual(['equipo', 'telefono']);
   }));
 
   it('invitar: muestra el enlace y «Compartir» (navigator.share) o, si no hay, «Copiar»', conDom(async () => {

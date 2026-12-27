@@ -182,7 +182,6 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .miembro .t,.alta .t,.custodia .t,.registro .t{margin:0;font-weight:700;overflow-wrap:anywhere}
 .miembro .s,.alta .s,.custodia .s,.registro .s{margin:0;font-size:14px;color:var(--mut);overflow-wrap:anywhere}
 .custodia .est{white-space:normal;border-radius:6px}
-.confirmar{display:grid;gap:8px}
 .campo-invitacion,.campo-pase{overflow-wrap:anywhere}
 /* enviar un archivo */
 .enlace .s,.subiendo h1{overflow-wrap:anywhere}
@@ -194,5 +193,8 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .nota-archivo{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
 .denuncia,.denuncia-formulario{display:grid;gap:12px}
 /* la hoja de confirmacion */
-.hoja{background:var(--pan2);border:1.5px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:10px}
+.hoja{background:var(--pan2);border:1.5px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:10px;color:var(--ink);font:17px/1.55 'Inter Tight',system-ui,sans-serif}
 .hoja .btn{width:100%;min-height:48px}
+/* en una fila estrecha la hoja abierta toma todo el ancho */
+.permiso:has(.hoja){flex-wrap:wrap}
+.permiso>.con-hoja:has(.hoja){flex-basis:100%}

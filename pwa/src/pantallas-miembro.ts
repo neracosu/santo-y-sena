@@ -1,6 +1,7 @@
 // Pantallas del modo miembro (spec 13.4 y 13.5). Solo DOM con textContent: el nombre del sistema, el "desde" y cualquier
 // texto que venga de la puerta se muestran como texto, nunca como HTML. Sin estilos en linea.
 import { neutralizar } from './logica.js';
+import { conHoja } from './dom.js';
 import { boton, el } from './pantallas.js';
 import type { ParaTelefono } from './puerta.js';
 
@@ -79,7 +80,18 @@ export function seccionMiembro(o: { dominio: string; alEntrar: () => Promise<voi
     el('p', { class: 'lede' }, `Para entrar desde una computadora, abre ${o.dominio} y escanea el código.`),
     err,
     boton('Entrar desde este teléfono', 'btn', o.alEntrar, err),
-    boton('Olvidar mi equipo en este teléfono', 'btn btn-r', o.alOlvidar, err),
+    conHoja(
+      {
+        abrir: 'Olvidar mi equipo en este teléfono',
+        clase: 'btn btn-r',
+        titulo: '¿Olvidar tu equipo en este teléfono?',
+        texto: 'Dejarás de entrar a sus sistemas con esta huella. Para volver tendrás que pedir otra invitación.',
+        si: 'Sí, olvidar',
+        no: 'No',
+        accion: o.alOlvidar,
+      },
+      err,
+    ),
   );
 }
 

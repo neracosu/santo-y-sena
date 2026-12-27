@@ -1,7 +1,7 @@
 // Pantallas de quien envia una clave por un enlace (fase 2). Solo DOM con textContent y clases de estilo.css.
 // El secreto solo vive en el campo mientras se escribe: nunca en un atributo, y el campo se vacia al crear.
 import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
-import { boton, cajaError, el } from './dom.js';
+import { boton, cajaError, conHoja, el } from './dom.js';
 import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 import type { Avance } from './subida.js';
@@ -300,13 +300,18 @@ export function pantallaEnlaceCreado(o: {
   );
 }
 
+/** La hoja de anular un enlace: la misma en la lista y en la pantalla de aprobar. */
+function anularConHoja(abrir: string, clase: string, accion: () => Promise<void>, err: HTMLElement): HTMLElement {
+  return conHoja({ abrir, clase, titulo: '¿Anular este enlace?', texto: 'Ya nadie podrá abrirlo.', si: 'Sí, anular', no: 'No, dejarlo', accion }, err);
+}
+
 export function pantallaEnlaces(o: {
   enlaces: EnlaceVisto[];
   avisos: boolean;
   /** el id del enlace cuyo archivo esta subiendo esta misma app; los demas 'subiendo' quedaron a medias */
   subidaEnCurso?: string;
   alAbrir: (id: string) => void;
-  /** `reenviar`: cancelarlo y pasar a enviar otro */
+  /** `reenviar`: anularlo y pasar a enviar otro */
   alCancelar: (id: string, reenviar?: boolean) => Promise<void>;
   alQuitar: (id: string) => Promise<void>;
   alCrear: () => void;
@@ -328,10 +333,13 @@ export function pantallaEnlaces(o: {
         : null,
       esperaAprobacion(e) ? boton('Revisar y aprobar', 'btn', () => o.alAbrir(e.id)) : null,
       e.estado === 'aprobada' && e.texto === TEXTO_APROBADA_ARCHIVO
-        ? boton('Cancelar y enviar de nuevo', 'btn btn-r btn-chico', () => o.alCancelar(e.id, true), err)
-        : e.viva || e.estado === 'cancelando'
-          ? boton('Cancelar', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
-          : boton('Quitar de la lista', 'btn btn-b btn-chico', () => o.alQuitar(e.id), err),
+        ? anularConHoja('Anular y enviar de nuevo', 'btn btn-r btn-chico', () => o.alCancelar(e.id, true), err)
+        : e.estado === 'subiendo' && e.id === o.subidaEnCurso
+          ? // la subida en curso se aborta sin preguntar
+            boton('Anular el enlace', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
+          : e.viva || e.estado === 'cancelando'
+            ? anularConHoja('Anular el enlace', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
+            : boton('Quitar de la lista', 'btn btn-b btn-chico', () => o.alQuitar(e.id), err),
     );
   return el(
     'section',
@@ -352,7 +360,7 @@ export function pantallaAprobarEnlace(o: {
   alAprobar: (codigo: string) => Promise<void>;
   alRechazar: () => Promise<void>;
   alDescartar: () => Promise<void>;
-  /** null para un respaldo: el enlace no es suyo y no lo puede cancelar */
+  /** null para un respaldo: el enlace no es suyo y no lo puede anular */
   alCancelar: (() => Promise<void>) | null;
   alVolver: () => void;
   /** Cuando aprueba un respaldo: el nombre (de la nomina verificada) de quien envio el enlace, y la huella de su llave. */
@@ -387,7 +395,7 @@ export function pantallaAprobarEnlace(o: {
           { class: 'alerta botones filtrada' },
           el('p', {}, TEXTO_FILTRADA),
           boton('Descartar esta solicitud', 'btn btn-b', o.alDescartar, err),
-          o.alCancelar ? boton('Cancelar el enlace', 'btn btn-r', o.alCancelar, err) : null,
+          o.alCancelar ? anularConHoja('Anular el enlace', 'btn btn-r', o.alCancelar, err) : null,
         )
       : null,
     el('p', { class: 'aviso' }, TEXTO_LLAMADA),

@@ -1,7 +1,7 @@
 // Pantallas de equipos (fase 3): «Mi equipo», la auditoria y los enlaces de los companeros de los que esta persona
 // es respaldo. Solo DOM con textContent y clases de estilo.css. Los nombres del equipo los escribio otra persona:
 // se muestran como texto y nada mas. Los numeros del plan son los que dijo el servidor: aqui no hay ninguno.
-import { boton, cajaError, el } from './dom.js';
+import { boton, cajaError, conHoja, el } from './dom.js';
 import { TEXTO_FUERA, TEXTO_MISMO_NOMBRE, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto, type PlanVisto } from './equipos.js';
 import { AVISO_RESPALDO, type SolicitudRespaldo } from './respaldos.js';
 import type { Rol } from '@santo-y-sena/nucleo/equipos';
@@ -25,16 +25,6 @@ function volver(alVolver: () => void): HTMLButtonElement {
 
 function fechaHora(ms: number): string {
   return new Date(ms).toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-}
-
-/** Un boton que pide un segundo toque antes de hacer algo que no tiene vuelta atras. */
-function conConfirmacion(texto: string, confirmar: string, clase: string, accion: () => Promise<void>, err: HTMLElement): HTMLElement {
-  const caja = el('span', { class: 'confirmar' });
-  const primero = boton(texto, clase, () => {
-    caja.replaceChildren(boton(confirmar, clase, accion, err), boton('No', 'btn btn-b btn-chico', () => caja.replaceChildren(primero)));
-  });
-  caja.append(primero);
-  return caja;
 }
 
 const atencion = (s: SolicitudRespaldo): boolean => s.estado === 'por-atender' || s.estado === 'mia';
@@ -149,7 +139,21 @@ export function pantallaMiEquipo(
       err,
       boton('Volver a comprobar', 'btn', o.alActualizar, err),
       eq.fase === 'pendiente' ? boton('Volver a mandar mi solicitud', 'btn btn-b', o.alRepetirAlta, err) : null,
-      conConfirmacion('Olvidar este equipo', 'Sí, olvidar', 'btn btn-r btn-chico', o.alOlvidar, err),
+      conHoja(
+        {
+          abrir: 'Olvidar este equipo',
+          clase: 'btn btn-r btn-chico',
+          titulo: '¿Olvidar este equipo?',
+          texto:
+            eq.fase === 'pendiente'
+              ? 'Se pierde tu solicitud para entrar. Para volver a pedirlo tendrás que usar una invitación.'
+              : 'Este teléfono borra lo que guarda de este equipo.',
+          si: 'Sí, olvidar',
+          no: 'No',
+          accion: o.alOlvidar,
+        },
+        err,
+      ),
     );
   }
   if (eq.fase === 'fuera') {
@@ -169,7 +173,20 @@ export function pantallaMiEquipo(
           ? boton('Quitar como administrador', 'btn btn-b btn-chico', () => o.alCambiarRol(m.ik, 'miembro'), err)
           : boton('Hacer administrador', 'btn btn-b btn-chico', () => o.alCambiarRol(m.ik, 'admin'), err)
         : null,
-      admin && !m.yo ? conConfirmacion('Quitar del equipo', 'Sí, quitar', 'btn btn-r btn-chico', () => o.alQuitar(m.ik), err) : null,
+      admin && !m.yo
+        ? conHoja(
+            {
+              abrir: 'Quitar del equipo',
+              clase: 'btn btn-r btn-chico',
+              titulo: '¿Quitar del equipo?',
+              texto: `${m.nombre} dejará de estar en el equipo y ya no podrá aprobar enlaces por sus compañeros.`,
+              si: 'Sí, quitar',
+              no: 'No',
+              accion: () => o.alQuitar(m.ik),
+            },
+            err,
+          )
+        : null,
     );
   const alta = (a: AltaVista): HTMLElement =>
     el(
@@ -220,7 +237,18 @@ export function pantallaMiEquipo(
           err,
         )
       : null,
-    conConfirmacion('Salir del equipo', 'Sí, salir', 'btn btn-r btn-chico', o.alSalir, err),
+    conHoja(
+      {
+        abrir: 'Salir del equipo',
+        clase: 'btn btn-r btn-chico',
+        titulo: '¿Salir del equipo?',
+        texto: 'Este teléfono olvida el equipo. Para volver tendrás que usar otra invitación.',
+        si: 'Sí, salir',
+        no: 'No',
+        accion: o.alSalir,
+      },
+      err,
+    ),
   );
 }
 
@@ -250,7 +278,18 @@ export function pantallaAuditoria(o: {
       ),
       el('p', { class: 'nota' }, 'Si sabes por qué pasó (por ejemplo, el servidor perdió datos y te lo avisaron), puedes aceptar el registro como viene. Lo que habías visto antes ya no se podrá comprobar.'),
       err,
-      conConfirmacion('Aceptar el registro como lo da ahora el servidor', 'Sí, aceptar', 'btn btn-r btn-chico', o.problema.alAceptar, err),
+      conHoja(
+        {
+          abrir: 'Aceptar el registro como lo da ahora el servidor',
+          clase: 'btn btn-r btn-chico',
+          titulo: '¿Aceptar el registro como lo da ahora el servidor?',
+          texto: 'Lo que habías visto antes ya no se podrá comprobar.',
+          si: 'Sí, aceptar',
+          no: 'No',
+          accion: o.problema.alAceptar,
+        },
+        err,
+      ),
     );
   }
   const fila = (f: FilaAuditoria): HTMLElement =>

@@ -4,6 +4,7 @@
 import { hora, neutralizar, textoDuracion, textoHorario } from './logica.js';
 import type { CampoVisto, FilaVista, FormSistema, Horario, PersonaVista, Receta, Resumen, SistemaVista } from './panel.js';
 import { textoDeAviso, textoSalud, type AvisoGuardado, type EquipoCache } from './panel.js';
+import { conHoja } from './dom.js';
 import { boton, el } from './pantallas.js';
 
 const n = neutralizar;
@@ -77,21 +78,20 @@ export function seccionPanel(o: { alIr: (d: DestinoPanel) => void }): HTMLElemen
 
 // ---------- equipo ----------
 
-/**
- * "Cortar ahora" con una confirmacion de un toque ("Cortar a {nombre} ahora?": Cortar / Cancelar), sin huella:
- * cortar es bajar privilegios y devolver el acceso si cuesta huella, asi que un toque accidental no debe bastar.
- */
-function botonCortar(nombre: string, clase: string, alCortar: () => Promise<void>, err: HTMLElement): HTMLElement {
-  const caja = el('div', { class: 'cortar' });
-  const inicial = (): void => caja.replaceChildren(boton('Cortar ahora', clase, preguntar));
-  const preguntar = (): void =>
-    caja.replaceChildren(
-      el('p', { class: 'alerta', role: 'alert' }, `¿Cortar a ${n(nombre)} ahora?`),
-      boton('Cortar', clase, alCortar, err),
-      boton('Cancelar', 'btn btn-b', inicial),
-    );
-  inicial();
-  return caja;
+/** "Cortar ahora" pide la hoja, sin huella: cortar es bajar privilegios, pero un toque accidental no debe bastar. */
+function cortarConHoja(nombre: string, clase: string, alCortar: () => Promise<void>, err: HTMLElement): HTMLElement {
+  return conHoja(
+    {
+      abrir: 'Cortar ahora',
+      clase,
+      titulo: `¿Cortar a ${n(nombre)} ahora?`,
+      texto: 'Pierde el acceso en su siguiente clic. Se lo puedes devolver con tu huella.',
+      si: 'Sí, cortar',
+      no: 'No',
+      accion: alCortar,
+    },
+    err,
+  );
 }
 
 export function pantallaEquipo(o: {
@@ -105,7 +105,7 @@ export function pantallaEquipo(o: {
   alVolver: () => void;
 }): HTMLElement {
   const err = cajaError();
-  const cortar = (id: string, nombre: string) => botonCortar(nombre, 'btn btn-r btn-chico', () => o.alCortar(id, nombre), err);
+  const cortar = (id: string, nombre: string) => cortarConHoja(nombre, 'btn btn-r btn-chico', () => o.alCortar(id, nombre), err);
   const partes: Array<HTMLElement | null> = [volverA(o.alVolver), el('p', { class: 'eti' }, 'Equipo'), el('h1', {}, 'Tu equipo')];
 
   if (o.resumen === null) {
@@ -277,7 +277,7 @@ export function pantallaPersona(o: {
     el('p', { class: 'nota' }, `Ahora: ${textoHorario(p.horario)}. ${textoDuracion(p.maxMinutos)}.`),
     err,
     boton(p.cortada ? 'Devolver el acceso' : 'Guardar los cambios', 'btn', () => o.alGuardar(leer()), err),
-    p.cortada ? null : botonCortar(p.nombre, 'btn btn-r', o.alCortar, err),
+    p.cortada ? null : cortarConHoja(p.nombre, 'btn btn-r', o.alCortar, err),
     boton('Quitar', 'btn btn-r', o.alQuitar, err),
   );
 }

@@ -270,7 +270,6 @@ async function enviarArchivo(f: PE.FormEnlace, archivo: File, formulario: HTMLEl
 
 const cancelarEnlace = accion(async (id: string, reenviar = false) => {
   if (subida && subidaEnCurso(await emisor.lista()) === id) return subida?.ctl.abort();
-  if (!window.confirm('¿Cancelar este enlace? Se borra del servidor y ya nadie podrá abrirlo.')) return;
   await emisor.cancelar(id);
   ir({ v: reenviar ? 'enviar' : 'enlaces' });
 });
@@ -389,7 +388,6 @@ const entrarAqui = accion(async () => {
 });
 
 const olvidarMiembro = accion(async () => {
-  if (!window.confirm('¿Olvidar tu equipo en este teléfono? Dejarás de entrar a sus sistemas con esta huella. Para volver tendrás que pedir otra invitación.')) return;
   await miembro.olvidar();
   await inicioSegunFase();
 });
@@ -598,10 +596,6 @@ async function pintar(): Promise<void> {
         alAvisos: activarAvisos,
         alVerGenerada: (id) => ir({ v: 'generada', id }),
         alOlvidar: accion(async () => {
-          const ok = window.confirm(
-            '¿Olvidar este teléfono? Dejará de aprobar. Para volver a usarlo tendrás que correr santo emparejar con tu frase. La llave del Gestor de contraseñas de Google se borra aparte.',
-          );
-          if (!ok) return;
           await tel.olvidar();
           ir({ v: (await miembro.fase()) === 'listo' ? 'miembro' : 'sin-enlace' });
         }),

@@ -7,6 +7,8 @@ import * as E from '../src/pantallas-enlaces.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
 
+const hoja = (r: Elemento): Elemento | undefined => buscar(r, (x) => x.attrs.role === 'alertdialog');
+
 function conDom(f: () => void | Promise<void>): () => Promise<void> {
   return async () => {
     vi.stubGlobal('document', documentoFalso);
@@ -337,31 +339,45 @@ describe('E: la lista con archivos', () => {
   const botones = (f: Elemento): string[] => todos(f).filter((x) => x.tag === 'button').map((x) => x.textContent);
   const adjunto = { nombre: 'contrato.pdf', tamano: 812 * 1024 };
 
-  it('una subida que quedo a medias: «Subida incompleta» y solo «Cancelar»', conDom(async () => {
+  it('una subida que quedo a medias: «Subida incompleta» y solo «Anular el enlace»', conDom(async () => {
     const hechos: string[] = [];
     const f = lista(enlace({ id: ID, estado: 'subiendo', texto: TEXTO_ESTADO.subiendo, archivo: adjunto }), hechos);
     expect(f.textContent).toContain('Subida incompleta');
     expect(f.textContent).toContain('contrato.pdf · 812 KiB');
-    expect(botones(f)).toEqual(['Cancelar']);
-    await botonCon(f, 'Cancelar')!.click();
+    expect(botones(f)).toEqual(['Anular el enlace']);
+    await botonCon(f, 'Anular el enlace')!.click();
+    expect(hechos).toEqual([]);
+    expect(hoja(f)!.textContent).toContain('¿Anular este enlace?');
+    expect(hoja(f)!.textContent).toContain('Ya nadie podrá abrirlo.');
+    await botonCon(f, 'No, dejarlo')!.click();
+    expect(hoja(f)).toBeUndefined();
+    expect(hechos).toEqual([]);
+    await botonCon(f, 'Anular el enlace')!.click();
+    await botonCon(f, 'Sí, anular')!.click();
     expect(hechos).toEqual([`cancelar ${ID}`]);
   }));
 
-  it('la que sube ahora en esta app: «Subiendo…» y solo «Cancelar»', conDom(() => {
-    const f = lista(enlace({ id: ID, estado: 'subiendo', texto: TEXTO_ESTADO.subiendo, archivo: adjunto }), [], ID);
+  it('la que sube ahora en esta app: «Subiendo…» y «Anular el enlace» sin preguntar', conDom(async () => {
+    const hechos: string[] = [];
+    const f = lista(enlace({ id: ID, estado: 'subiendo', texto: TEXTO_ESTADO.subiendo, archivo: adjunto }), hechos, ID);
     expect(f.textContent).toContain('Subiendo…');
     expect(f.textContent).not.toContain('Subida incompleta');
-    expect(botones(f)).toEqual(['Cancelar']);
+    expect(botones(f)).toEqual(['Anular el enlace']);
+    await botonCon(f, 'Anular el enlace')!.click();
+    expect(hoja(f)).toBeUndefined();
+    expect(hechos).toEqual([`cancelar ${ID}`]);
   }));
 
-  it('aprobado sin terminar la descarga: «Cancelar y enviar de nuevo»; uno de texto sigue con «Cancelar»', conDom(async () => {
+  it('aprobado sin terminar la descarga: «Anular y enviar de nuevo»; uno de texto sigue con «Anular el enlace»', conDom(async () => {
     const hechos: string[] = [];
     const f = lista(enlace({ id: ID, estado: 'aprobada', texto: TEXTO_APROBADA_ARCHIVO, archivo: adjunto }), hechos);
     expect(f.textContent).toContain('Aprobado: la descarga no terminó');
-    expect(botones(f)).toEqual(['Cancelar y enviar de nuevo']);
-    await botonCon(f, 'Cancelar y enviar de nuevo')!.click();
+    expect(botones(f)).toEqual(['Anular y enviar de nuevo']);
+    await botonCon(f, 'Anular y enviar de nuevo')!.click();
+    expect(hechos).toEqual([]);
+    await botonCon(f, 'Sí, anular')!.click();
     expect(hechos).toEqual([`cancelar ${ID} y reenviar`]);
-    expect(botones(lista(enlace({ id: ID, estado: 'aprobada', texto: TEXTO_ESTADO.aprobada }), []))).toEqual(['Cancelar']);
+    expect(botones(lista(enlace({ id: ID, estado: 'aprobada', texto: TEXTO_ESTADO.aprobada }), []))).toEqual(['Anular el enlace']);
   }));
 });
 
@@ -408,8 +424,9 @@ describe('E: la lista', () => {
     expect(filas[2]!.textContent).toContain('Abierto y borrado del servidor');
     await botonCon(filas[0]!, 'Revisar y aprobar')!.click();
     expect(botonCon(filas[1]!, 'Revisar y aprobar')).toBeUndefined();
-    await botonCon(filas[1]!, 'Cancelar')!.click();
-    expect(botonCon(filas[2]!, 'Cancelar')).toBeUndefined();
+    await botonCon(filas[1]!, 'Anular el enlace')!.click();
+    await botonCon(filas[1]!, 'Sí, anular')!.click();
+    expect(botonCon(filas[2]!, 'Anular el enlace')).toBeUndefined();
     await botonCon(filas[2]!, 'Quitar de la lista')!.click();
     await botonCon(p, 'Enviar otra clave')!.click();
     await botonCon(p, 'Activar avisos')!.click();
@@ -458,8 +475,23 @@ describe('E: aprobar', () => {
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones(hechos) }));
     expect(p.textContent).toContain('Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.');
     await botonCon(p, 'Descartar esta solicitud')!.click();
-    await botonCon(p, 'Cancelar el enlace')!.click();
+    await botonCon(p, 'Anular el enlace')!.click();
+    await botonCon(p, 'Sí, anular')!.click();
     expect(hechos).toEqual(['descartar', 'cancelar']);
+  }));
+
+  it('Anular el enlace abre la hoja y alCancelar no se llama hasta el Si', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones(hechos) }));
+    await botonCon(p, 'Anular el enlace')!.click();
+    expect(hoja(p)!.textContent).toContain('¿Anular este enlace?');
+    expect(hechos).toEqual([]);
+    await botonCon(p, 'No, dejarlo')!.click();
+    expect(hoja(p)).toBeUndefined();
+    expect(hechos).toEqual([]);
+    await botonCon(p, 'Anular el enlace')!.click();
+    await botonCon(p, 'Sí, anular')!.click();
+    expect(hechos).toEqual(['cancelar']);
   }));
 
   it('un fallo al aprobar se lee debajo y el campo se vacia', conDom(async () => {

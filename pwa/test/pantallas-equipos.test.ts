@@ -204,7 +204,11 @@ describe('Mi equipo', () => {
     expect(pend.textContent).toContain('Falta que un administrador del equipo te incorpore');
     await botonCon(pend, 'Volver a mandar mi solicitud')!.click();
     await botonCon(pend, 'Olvidar este equipo')!.click();
-    expect(hechos).toEqual(['repetir']); // olvidar pide un segundo toque: se pierde la solicitud
+    expect(hechos).toEqual(['repetir']); // olvidar abre la hoja: se pierde la solicitud
+    expect(buscar(pend, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain('¿Olvidar este equipo?');
+    await botonCon(pend, 'No')!.click();
+    expect(buscar(pend, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
+    await botonCon(pend, 'Olvidar este equipo')!.click();
     await botonCon(pend, 'Sí, olvidar')!.click();
     const fuera = ena(Q.pantallaMiEquipo({ equipo: equipo({ fase: 'fuera' }), altas: [], problema: null, ...o }));
     expect(fuera.textContent).toContain('Ya no perteneces a este equipo');
@@ -255,6 +259,10 @@ describe('auditoria que no coincide con lo ya visto', () => {
     expect(p.textContent).not.toContain('Todavía no hay nada anotado');
     await botonCon(p, 'Aceptar el registro como lo da ahora el servidor')!.click();
     expect(aceptado).toBe(0);
+    expect(buscar(p, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain('¿Aceptar el registro como lo da ahora el servidor?');
+    await botonCon(p, 'No')!.click();
+    expect(buscar(p, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
+    await botonCon(p, 'Aceptar el registro como lo da ahora el servidor')!.click();
     await botonCon(p, 'Sí, aceptar')!.click();
     expect(aceptado).toBe(1);
   }));
@@ -338,7 +346,7 @@ describe('respaldos: al crear el enlace', () => {
     expect(filas[1]!.textContent).toContain('lo está atendiendo un respaldo');
     // lo atiende otro: aqui no se ofrece aprobar
     expect(botonCon(filas[1]!, 'Revisar y aprobar')).toBeUndefined();
-    expect(botonCon(filas[1]!, 'Cancelar')).toBeDefined();
+    expect(botonCon(filas[1]!, 'Anular el enlace')).toBeDefined();
   }));
 });
 
@@ -373,7 +381,7 @@ describe('respaldos: quien aprueba por un companero', () => {
     sinEstilos(p);
   }));
 
-  it('la MISMA pantalla de aprobar de quien envia, diciendo por quien se aprueba y sin «Cancelar el enlace»', conDom(async () => {
+  it('la MISMA pantalla de aprobar de quien envia, diciendo por quien se aprueba y sin «Anular el enlace»', conDom(async () => {
     const hechos: unknown[] = [];
     const o = {
       alAprobar: async (c: string) => void hechos.push(['aprobar', c]), alRechazar: async () => void hechos.push('rechazar'),
@@ -384,7 +392,7 @@ describe('respaldos: quien aprueba por un companero', () => {
     expect(p.textContent).toContain('Alguien abrió un enlace de Ana');
     expect(p.textContent).not.toContain('Alguien abrió tu enlace');
     expect(p.textContent).toContain(E.TEXTO_LLAMADA);
-    expect(botonCon(p, 'Cancelar el enlace')).toBeUndefined();
+    expect(botonCon(p, 'Anular el enlace')).toBeUndefined();
     conClase(p, 'campo-codigo').value = '1234';
     await botonCon(p, 'Aprobar')!.click();
     await botonCon(p, 'Rechazar')!.click();
