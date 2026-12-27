@@ -122,7 +122,11 @@ function ficha(p: PasoBajando | PasoArchivo): HTMLElement {
   );
 }
 
-const notaDe = (nota: string): HTMLElement | null => (nota === '' ? null : el('p', { class: 'aviso nota-archivo' }, nota));
+/** La nota la escribe quien envia: va como cita rotulada para que no pase por un aviso de la pagina. */
+const notaDe = (nota: string): HTMLElement | null =>
+  nota === ''
+    ? null
+    : el('figure', { class: 'mensaje-remitente' }, el('figcaption', {}, 'Mensaje de quien te lo envió'), el('blockquote', { class: 'nota-archivo' }, nota));
 
 function moverBarra(barra: HTMLProgressElement, p: PasoBajando): void {
   barra.setAttribute('max', String(p.total));

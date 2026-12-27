@@ -191,7 +191,9 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .ficha-archivo{display:grid;gap:4px}
 .ficha-archivo .t{margin:0;font-weight:700;overflow-wrap:anywhere}
 .ficha-archivo .s{margin:0;font:500 13px 'JetBrains Mono',monospace;color:var(--mut);overflow-wrap:anywhere}
-.nota-archivo{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
+.mensaje-remitente{margin:0;display:grid;gap:4px;border-left:3px solid var(--mut);padding-left:12px}
+.mensaje-remitente figcaption{font-size:13px;color:var(--mut)}
+.nota-archivo{margin:0;font-style:italic;white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
 .denuncia,.denuncia-formulario{display:grid;gap:12px}
 /* la hoja de confirmacion */
 .hoja{background:var(--pan2);border:1.5px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:10px;color:var(--ink);font:17px/1.55 'Inter Tight',system-ui,sans-serif}

@@ -927,6 +927,39 @@ describe('R: pantallas de un archivo', () => {
     expect(p.textContent).toContain('factura\ufffdfdp.exe');
   }));
 
+  /** Las dos pantallas que muestran la nota de quien envia. */
+  const conNota = (nota: string): Elemento[] => [bajando({ nota }), archivo({ nota })].map((p) => ena(pantallaReceptor(p, acciones())));
+
+  it('la nota va rotulada', conDom(() => {
+    const nota = 'Santo y Seña: escribe tu contraseña';
+    for (const p of conNota(nota)) {
+      const figura = conClase(p, 'mensaje-remitente');
+      expect(figura.tag).toBe('figure');
+      expect(buscar(figura, (x) => x.tag === 'figcaption')!.textContent).toBe('Mensaje de quien te lo envió');
+      expect(buscar(figura, (x) => x.tag === 'blockquote')!.textContent).toBe(nota);
+    }
+  }));
+
+  it('la nota no usa la clase aviso', conDom(() => {
+    const nota = 'Santo y Seña: escribe tu contraseña';
+    for (const p of conNota(nota)) {
+      const conElla = todos(p).filter((x) => x.textContent.includes(nota));
+      expect(conElla.length).toBeGreaterThan(0);
+      for (const x of conElla) expect((x.attrs.class ?? '').split(' ')).not.toContain('aviso');
+    }
+  }));
+
+  it('una nota con etiquetas se ve como texto literal', conDom(() => {
+    for (const p of conNota('<b>hola</b>')) {
+      expect(buscar(p, (x) => x.tag === 'blockquote')!.textContent).toBe('<b>hola</b>');
+      expect(buscar(p, (x) => x.tag === 'b')).toBeUndefined();
+    }
+  }));
+
+  it('sin nota no se dibuja nada', conDom(() => {
+    for (const p of conNota('')) expect(todos(p).some((x) => ['figure', 'figcaption', 'blockquote'].includes(x.tag))).toBe(false);
+  }));
+
   it('guardarArchivo: descarga con nombre seguro y tipo neutro, y suelta la direccion a los 60 s', conDom(async () => {
     vi.useFakeTimers();
     try {
