@@ -267,8 +267,7 @@ export function pantallaEnlaceCreado(o: {
   enlace: string;
   /** segundos Unix */
   vence: number;
-  /** null si el navegador no sabe compartir */
-  /** false: la persona cerro la hoja de compartir sin mandarlo */
+  /** null si el navegador no sabe compartir; resuelve false si la persona cerro la hoja de compartir sin mandarlo */
   alCompartir: ((enlace: string) => Promise<boolean | void>) | null;
   alCopiar: (enlace: string) => Promise<void>;
   alListo: () => void;
