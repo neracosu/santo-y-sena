@@ -5,7 +5,7 @@ import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
 import { hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, detenerOAvisar } from './durante-subida.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
@@ -374,7 +374,7 @@ const enEquipo = <A extends unknown[]>(f: (...a: A) => Promise<unknown>, listo: 
   accion(async (...a: A) => {
     await f(...a);
     P.avisar(listo);
-    await pintar();
+    await repintarPropio();
   });
 
 const olvidarEquipo = accion(async () => {
@@ -540,12 +540,16 @@ function ir(v: Vista): void {
 /** Repinta por algo que paso fuera de la pantalla, sin llevarse por delante lo que la persona tiene a la vista. */
 const repintarSiLibre = repintadoLibre({ vista: () => vista.v, editado: () => edicion.editado(), pintar: () => void pintar() });
 
+/** Repinta por algo que la persona confirmo: la hoja lo demora, lo escrito no lo frena. */
+const repintarPropio = repintadoPropio((alEsperar) => pintar(alEsperar));
+
 /** La vista que esta en la pantalla: distingue repintarla de navegar a otra. */
 let pintada: Vista | null = null;
 
-async function pintar(): Promise<void> {
+/** `alEsperar`: el repintado que queda encargado si hay una hoja a la vista. */
+async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
   const v = vista;
-  if (pintada === v && trasLaHoja(repintarSiLibre)) return;
+  if (pintada === v && trasLaHoja(alEsperar)) return;
   let n: Node;
   switch (v.v) {
     case 'sin-enlace':
@@ -1064,8 +1068,10 @@ async function pintar(): Promise<void> {
               alAceptar: accion(async () => {
                 await equipos.auditoria({ aceptar: true });
                 P.avisar('Registro aceptado como viene.');
-                await pintar();
+                await repintarPropio();
               }),
+              // vuelve a pedir y verificar la auditoria, sin aceptar nada
+              alReintentar: accion(() => pintar()),
             },
           });
           break;
@@ -1130,7 +1136,7 @@ async function pintar(): Promise<void> {
   }
   if (vista === v) {
     // la hoja pudo abrirse mientras se leia lo que habia que repintar
-    if (pintada === v && trasLaHoja(repintarSiLibre)) return;
+    if (pintada === v && trasLaHoja(alEsperar)) return;
     olvidarHojas();
     pintada = v;
     edicion.limpiar();

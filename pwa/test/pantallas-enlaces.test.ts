@@ -521,6 +521,32 @@ describe('E: salir de «Enlace creado» sin haber mandado el enlace', () => {
   }));
 });
 
+describe('E: enlace creado, textos y errores', () => {
+  const url = 'https://app.example/i/AAAAAAAAAAAAAAAAAAAAAA#k.h';
+  const acciones = { enlace: url, alCompartir: null, alCopiar: async () => undefined, alListo: () => undefined };
+
+  beforeEach(olvidarHojas);
+
+  it('la fecha de vencimiento no termina en doble punto', conDom(() => {
+    // una fecha de la tarde: en es-VE termina en «p. m.»
+    const vence = new Date(2027, 0, 15, 16, 30).getTime() / 1000;
+    const p = ena(E.pantallaEnlaceCreado({ ...acciones, vence }));
+    const nota = conClase(p, 'nota').textContent;
+    expect(nota).toMatch(/^El enlace solo se muestra ahora: no queda guardado en este teléfono\. Vence el .*m\.$/);
+    expect(nota).not.toContain('..');
+  }));
+
+  it('el fallo de «Copiar» sigue a la vista despues de abrir la hoja de salir y decir que no', conDom(async () => {
+    const texto = 'No se pudo copiar. Mantén pulsado el enlace para copiarlo a mano.';
+    const p = ena(E.pantallaEnlaceCreado({ ...acciones, vence: 0, alCopiar: async () => { throw new Error(texto); } }));
+    await botonCon(p, 'Copiar')!.click();
+    await botonCon(p, 'Ir a mis enlaces')!.click();
+    await botonCon(p, 'No, volver')!.click();
+    const alerta = conClase(p, 'alerta');
+    expect([alerta.hidden, alerta.textContent]).toEqual([false, texto]);
+  }));
+});
+
 describe('E: la lista', () => {
   it('cada enlace con su estado en palabras; los vivos se cancelan, los terminados se quitan', conDom(async () => {
     const hechos: string[] = [];

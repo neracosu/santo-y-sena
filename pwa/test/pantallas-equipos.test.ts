@@ -338,19 +338,53 @@ describe('auditoria que no coincide con lo ya visto', () => {
   it('se dice con el texto exacto, no se muestra ninguna fila y aceptar el registro nuevo pide confirmar', conDom(async () => {
     let aceptado = 0;
     const p = ena(Q.pantallaAuditoria({
-      filas: [], dias: 11, alExportar: null, alVolver: () => undefined, problema: { texto: TEXTO_AUDITORIA_CABEZA, alAceptar: async () => void aceptado++ },
+      filas: [], dias: 11, alExportar: null, alVolver: () => undefined,
+      problema: { texto: TEXTO_AUDITORIA_CABEZA, alAceptar: async () => void aceptado++, alReintentar: nada },
     }));
     expect(conClase(p, 'alerta').textContent).toBe('El registro que da el servidor no coincide con el que ya habías visto.');
     expect(todos(p).filter((e) => (e.attrs.class ?? '').split(' ').includes('registro'))).toEqual([]);
     expect(p.textContent).not.toContain('Todavía no hay nada anotado');
     await botonCon(p, 'Aceptar el registro como lo da ahora el servidor')!.click();
     expect(aceptado).toBe(0);
-    expect(buscar(p, (x) => x.attrs.role === 'alertdialog')!.textContent).toContain('¿Aceptar el registro como lo da ahora el servidor?');
+    const hoja = buscar(p, (x) => x.attrs.role === 'alertdialog')!;
+    expect(todos(hoja).find((x) => x.tag === 'h2')!.textContent).toBe('¿Aceptar el registro como está?');
+    expect(todos(hoja).find((x) => x.tag === 'p')!.textContent).toBe('Lo que habías visto antes ya no se podrá comprobar.');
     await botonCon(p, 'No')!.click();
     expect(buscar(p, (x) => x.attrs.role === 'alertdialog')).toBeUndefined();
     await botonCon(p, 'Aceptar el registro como lo da ahora el servidor')!.click();
     await botonCon(p, 'Sí, aceptar')!.click();
     expect(aceptado).toBe(1);
+  }));
+
+  it('el boton destacado es «Volver a comprobar»; aceptar es secundario y va al final', conDom(async () => {
+    const hechos: string[] = [];
+    let fallar = true;
+    const p = ena(Q.pantallaAuditoria({
+      filas: [], dias: 11, alExportar: null, alVolver: () => undefined,
+      problema: {
+        texto: TEXTO_AUDITORIA_CABEZA,
+        alAceptar: async () => void hechos.push('aceptar'),
+        alReintentar: async () => {
+          if (fallar) throw new Error('Sin conexión');
+          hechos.push('reintentar');
+        },
+      },
+    }));
+    const botones = todos(p).filter((e) => e.tag === 'button');
+    const destacado = botones.find((e) => e.attrs.class === 'btn')!;
+    expect(destacado.textContent).toBe('Volver a comprobar');
+    expect(botones.filter((e) => e.attrs.class === 'btn')).toHaveLength(1);
+    expect(botones.at(-1)!.textContent).toBe('Aceptar el registro como lo da ahora el servidor');
+    expect(botones.at(-1)!.attrs.class).toBe('btn btn-b');
+    expect(p.textContent).toContain(
+      'Si sabes por qué pasó (por ejemplo, el servidor perdió datos y te lo avisaron), más abajo puedes aceptar el registro como viene. Si no lo sabes, no lo aceptes y avisa a quien administra el servidor.',
+    );
+    await destacado.click();
+    expect(conClase(p, 'alerta').textContent).toBe(TEXTO_AUDITORIA_CABEZA);
+    expect(p.textContent).toContain('Sin conexión');
+    fallar = false;
+    await destacado.click();
+    expect(hechos).toEqual(['reintentar']);
   }));
 });
 
@@ -467,6 +501,14 @@ describe('respaldos: quien aprueba por un companero', () => {
     sinEstilos(p);
   }));
 
+  it('quien aprueba por otro no lee «donde mandaste el enlace»', conDom(() => {
+    const o = { e: enlace(), alAprobar: nada, alRechazar: nada, alDescartar: nada, alCancelar: null, alVolver: () => undefined };
+    const respaldo = ena(E.pantallaAprobarEnlace({ ...o, porQuien: 'Ana' }));
+    expect(respaldo.textContent).toContain('El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por chat.');
+    expect(respaldo.textContent).not.toContain('donde mandaste el enlace');
+    expect(ena(E.pantallaAprobarEnlace(o)).textContent).toContain(E.TEXTO_LLAMADA);
+  }));
+
   it('la MISMA pantalla de aprobar de quien envia, diciendo por quien se aprueba y sin «Anular el enlace»', conDom(async () => {
     const hechos: unknown[] = [];
     const o = {
@@ -478,7 +520,6 @@ describe('respaldos: quien aprueba por un companero', () => {
     expect(p.textContent).toContain('Vas a aprobar por Ana (llave AAAA 0001)');
     expect(p.textContent).toContain('Alguien abrió un enlace de Ana');
     expect(p.textContent).not.toContain('Alguien abrió tu enlace');
-    expect(p.textContent).toContain(E.TEXTO_LLAMADA);
     expect(botonCon(p, 'Anular el enlace')).toBeUndefined();
     const escribir = (valor: string): void => {
       conClase(p, 'campo-codigo').value = valor;

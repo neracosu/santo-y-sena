@@ -1,6 +1,6 @@
 // La hoja de confirmacion (conHoja) sobre el DOM de mentira.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { repintadoLibre } from '../src/durante-subida.js';
+import { repintadoLibre, repintadoPropio } from '../src/durante-subida.js';
 import { cajaError, conHoja, hojaAbierta, olvidarHojas, trasLaHoja } from '../src/dom.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
 
@@ -216,6 +216,36 @@ describe('repintadoLibre: el repintado que espero a una hoja tambien respeta lo 
     repintar();
     expect(x.pintadas).toBe(0);
     await botonCon(r, O.no)!.click();
+    expect(x.pintadas).toBe(1);
+  });
+});
+
+describe('repintadoPropio: lo que la persona confirmo se ve aunque haya algo escrito', () => {
+  /** como `pintar` de app.ts: con una hoja a la vista deja encargado el repintado y no toca la pantalla */
+  const montar = () => {
+    const x = { pintadas: 0 };
+    const repintar = repintadoPropio(async (alEsperar) => {
+      if (trasLaHoja(alEsperar)) return;
+      x.pintadas++;
+    });
+    return { x, repintar };
+  };
+
+  it('pedido con la hoja abierta, pinta al cerrarse, sin mirar lo escrito', async () => {
+    const { x, repintar } = montar();
+    const r: Elemento = armar(() => repintar());
+    await abrir(r);
+    await botonCon(r, O.si)!.click();
+    expect([hojaAbierta(), x.pintadas]).toEqual([false, 1]);
+  });
+
+  it('si mientras tanto se abre otra hoja, espera a esa y sigue sin mirar lo escrito', async () => {
+    const { x, repintar } = montar();
+    const otra = armar(() => undefined);
+    await abrir(otra);
+    await repintar();
+    expect(x.pintadas).toBe(0);
+    await botonCon(otra, O.no)!.click();
     expect(x.pintadas).toBe(1);
   });
 });

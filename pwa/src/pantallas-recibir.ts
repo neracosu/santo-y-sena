@@ -26,7 +26,7 @@ const TEXTO_FALLO: Record<Extract<PasoR, { t: 'fallo' }>['motivo'], [string, str
   servidor: ['No se pudo abrir el enlace', 'El servidor respondió algo que no se entiende. Vuelve a intentar más tarde.'],
   aprobacion: ['No se pudo abrir el enlace', 'La aprobación que llegó no es válida, así que no se abrió nada. Pídele a quien te lo envió un enlace nuevo.'],
   archivo: ['No se pudo abrir el archivo', 'El archivo no coincide con el que te enviaron. No se guardó nada. Pídele a quien te lo envió que lo mande de nuevo.'],
-  memoria: ['No se pudo abrir el archivo', 'Este teléfono no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.'],
+  memoria: ['No se pudo abrir el archivo', 'Este aparato no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.'],
   inesperado: ['No se pudo abrir el archivo', 'No se pudo abrir el archivo en este dispositivo. Pídele a quien te lo envió que lo mande de nuevo.'],
 };
 

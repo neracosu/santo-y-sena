@@ -56,3 +56,13 @@ export function repintadoLibre(o: { vista: () => string; editado: () => boolean;
   };
   return repintar;
 }
+
+/**
+ * El repintado que sigue a algo que la persona confirmo: se hace aunque haya algo a medio escribir, porque si no la
+ * lista quedaria vieja. `pintar` no toca la pantalla con una hoja a la vista y llama a `alEsperar` cuando se cierra.
+ */
+export function repintadoPropio(pintar: (alEsperar: () => void) => Promise<void>): () => Promise<void> {
+  const repintar = (): Promise<void> => pintar(alEsperar);
+  const alEsperar = (): void => void repintar();
+  return repintar;
+}

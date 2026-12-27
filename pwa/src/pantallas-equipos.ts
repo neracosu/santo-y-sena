@@ -333,7 +333,7 @@ export function pantallaAuditoria(o: {
   alExportar: (() => void) | null;
   alVolver: () => void;
   /** Si lo que da el servidor no coincide con lo que este telefono ya habia visto: no se muestra ninguna fila. */
-  problema?: { texto: string; alAceptar: () => Promise<void> } | null;
+  problema?: { texto: string; alAceptar: () => Promise<void>; alReintentar: () => Promise<void> } | null;
 }): HTMLElement {
   if (o.problema) {
     const err = cajaError();
@@ -344,25 +344,25 @@ export function pantallaAuditoria(o: {
       el('p', { class: 'eti' }, 'Equipo'),
       el('h1', {}, 'Auditoría'),
       el('p', { class: 'alerta' }, o.problema.texto),
+      // lo destacado es comprobar otra vez: aceptar lo nuevo salta una comprobacion y queda al final, sin destacar
+      boton('Volver a comprobar', 'btn', o.problema.alReintentar, err),
+      err,
       el(
         'p',
         { class: 'nota' },
         'Este teléfono recuerda lo último que comprobó del registro, y lo que el servidor entrega ahora no lo contiene: falta algo que ya habías visto, o cambió. Puede ser una falla del servidor o una manipulación. No se muestra nada.',
       ),
-      el('p', { class: 'nota' }, 'Si sabes por qué pasó (por ejemplo, el servidor perdió datos y te lo avisaron), puedes aceptar el registro como viene. Lo que habías visto antes ya no se podrá comprobar.'),
-      err,
-      conHoja(
-        {
-          abrir: 'Aceptar el registro como lo da ahora el servidor',
-          clase: 'btn btn-r btn-chico',
-          titulo: '¿Aceptar el registro como lo da ahora el servidor?',
-          texto: 'Lo que habías visto antes ya no se podrá comprobar.',
-          si: 'Sí, aceptar',
-          no: 'No',
-          accion: o.problema.alAceptar,
-        },
-        err,
-      ),
+      el('p', { class: 'nota' }, 'Si sabes por qué pasó (por ejemplo, el servidor perdió datos y te lo avisaron), más abajo puedes aceptar el registro como viene. Si no lo sabes, no lo aceptes y avisa a quien administra el servidor.'),
+      // sin la caja de errores de arriba: abrir la hoja la vaciaria, y la hoja muestra los suyos
+      conHoja({
+        abrir: 'Aceptar el registro como lo da ahora el servidor',
+        clase: 'btn btn-b',
+        titulo: '¿Aceptar el registro como está?',
+        texto: 'Lo que habías visto antes ya no se podrá comprobar.',
+        si: 'Sí, aceptar',
+        no: 'No',
+        accion: o.problema.alAceptar,
+      }),
     );
   }
   const fila = (f: FilaAuditoria): HTMLElement =>

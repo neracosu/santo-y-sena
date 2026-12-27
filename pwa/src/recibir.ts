@@ -33,7 +33,10 @@ void receptor.abrir();
 
 // Con lo recibido a la vista, el navegador pregunta antes de cerrar o recargar.
 window.addEventListener('beforeunload', (e) => {
-  if (debeAvisarAlSalir(paso)) e.preventDefault();
+  if (!debeAvisarAlSalir(paso)) return;
+  e.preventDefault();
+  // los Chromium viejos solo preguntan con esto
+  e.returnValue = '';
 });
 
 // Si la pagina se va (se cierra, se recarga o se navega a otra) antes de mostrar el secreto, suelta su solicitud:

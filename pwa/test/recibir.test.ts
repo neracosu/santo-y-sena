@@ -839,12 +839,18 @@ describe('R: pantallas de un archivo', () => {
     expect(p.textContent).not.toContain('allocation');
   }));
 
+  it('el error de memoria no dice «Este teléfono»: esta pagina tambien se abre en computadoras', conDom(() => {
+    const memoria = ena(pantallaReceptor({ t: 'fallo', motivo: 'memoria' }, acciones()));
+    expect(memoria.textContent).toContain('Este aparato no tiene memoria suficiente');
+    expect(memoria.textContent).not.toContain('Este teléfono');
+  }));
+
   it('los fallos de un archivo: ni guardar ni reintentar', conDom(() => {
     const mal = ena(pantallaReceptor({ t: 'fallo', motivo: 'archivo' }, acciones()));
     expect(mal.textContent).toContain('El archivo no coincide con el que te enviaron. No se guardó nada. Pídele a quien te lo envió que lo mande de nuevo.');
     expect(botonCon(mal, DENUNCIAR)).toBeDefined();
     const memoria = ena(pantallaReceptor({ t: 'fallo', motivo: 'memoria' }, acciones()));
-    expect(memoria.textContent).toContain('Este teléfono no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.');
+    expect(memoria.textContent).toContain('Este aparato no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.');
     const inesperado = ena(pantallaReceptor({ t: 'fallo', motivo: 'inesperado' }, acciones()));
     expect(inesperado.textContent).toContain('No se pudo abrir el archivo en este dispositivo. Pídele a quien te lo envió que lo mande de nuevo.');
     expect(botonCon(inesperado, DENUNCIAR)).toBeDefined();
@@ -1040,16 +1046,22 @@ describe('salir de la pagina de quien recibe', () => {
       await import('../src/recibir.js');
       const antes = oyentes.filter(([t]) => t === 'beforeunload');
       expect(antes).toHaveLength(1);
+      // los Chromium viejos solo preguntan si ademas se llena returnValue
+      let devuelto: string | undefined;
       const salir = (): number => {
         const preventDefault = vi.fn();
-        antes[0]![1]({ preventDefault });
+        const e: { preventDefault(): void; returnValue?: string } = { preventDefault };
+        antes[0]![1](e);
+        devuelto = e.returnValue;
         return preventDefault.mock.calls.length;
       };
       expect(salir()).toBe(0);
       alCambiar({ t: 'abierto', secreto: 'x', borrado: true, porRespaldo: false });
       expect(salir()).toBe(1);
+      expect(devuelto).toBe('');
       alCambiar({ t: 'no-disponible' });
       expect(salir()).toBe(0);
+      expect(devuelto).toBeUndefined();
       expect(pintados).toEqual(['abierto', 'no-disponible']);
       expect(oyentes.filter(([t]) => t === 'beforeunload')).toHaveLength(1);
     } finally {

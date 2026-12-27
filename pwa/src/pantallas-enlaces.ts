@@ -8,6 +8,8 @@ import type { Avance } from './subida.js';
 
 export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
 export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
+/** Lo mismo para quien aprueba por otro: el enlace no lo mando el. */
+export const TEXTO_LLAMADA_RESPALDO = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por chat.';
 export const TEXTO_CREADO = 'Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.';
 export const AVISO_ABIERTO = 'Alguien abrió tu enlace: falta tu aprobación.';
 export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
@@ -277,10 +279,10 @@ export function pantallaEnlaceCreado(o: {
   const err = cajaError();
   // el enlace no queda guardado: mientras no se haya copiado ni compartido, salir pregunta antes
   const listo = o.textos?.listo ?? 'Ir a mis enlaces';
-  const salida = conHoja(
-    { abrir: listo, clase: 'btn btn-b', titulo: '¿Salir sin enviar el enlace?', texto: 'El enlace solo se muestra ahora. Si sales, se pierde y tendrás que crear otro.', si: 'Sí, salir', no: 'No, volver', accion: o.alListo },
-    err,
-  );
+  // sin la caja de errores de «Copiar»: abrir la hoja la vaciaria, y con ella el «copialo a mano»
+  const salida = conHoja({
+    abrir: listo, clase: 'btn btn-b', titulo: '¿Salir sin enviar el enlace?', texto: 'El enlace solo se muestra ahora. Si sales, se pierde y tendrás que crear otro.', si: 'Sí, salir', no: 'No, volver', accion: o.alListo,
+  });
   let enviado = false;
   const marcarEnviado = (): void => {
     if (enviado) return;
@@ -306,7 +308,7 @@ export function pantallaEnlaceCreado(o: {
     el('h1', {}, o.textos?.titulo ?? 'Enlace creado'),
     el('p', { class: 'lede' }, o.textos?.lede ?? TEXTO_CREADO),
     el('p', { class: 'secreto enlace-creado enlace-invitacion' }, o.enlace),
-    el('p', { class: 'nota' }, `Vence el ${fechaHora(o.vence * 1000)}. El enlace solo se muestra ahora: no queda guardado en este teléfono.`),
+    el('p', { class: 'nota' }, `El enlace solo se muestra ahora: no queda guardado en este teléfono. Vence el ${fechaHora(o.vence * 1000)}`),
     err,
     compartir
       ? boton(
@@ -458,7 +460,7 @@ export function pantallaAprobarEnlace(o: {
           o.alCancelar ? anularConHoja('Anular el enlace', 'btn btn-r', o.alCancelar, err) : null,
         )
       : null,
-    el('p', { class: 'aviso' }, TEXTO_LLAMADA),
+    el('p', { class: 'aviso' }, o.porQuien === undefined ? TEXTO_LLAMADA : TEXTO_LLAMADA_RESPALDO),
     s.lista
       ? el('label', { class: 'campo' }, el('span', {}, 'El código que te dictó'), codigo)
       : el('p', { class: 'espera' }, 'Esperando al navegador de la otra persona…'),
