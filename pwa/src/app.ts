@@ -5,7 +5,7 @@ import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
 import { hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre } from './durante-subida.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, detenerOAvisar } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
@@ -276,7 +276,7 @@ async function cortarSubida(id: string): Promise<boolean> {
   return true;
 }
 
-const detenerSubida = accion(async (id: string) => void (await cortarSubida(id)));
+const detenerSubida = accion((id: string) => detenerOAvisar(() => cortarSubida(id), P.avisar));
 
 const cancelarEnlace = accion(async (id: string, reenviar = false) => {
   if (await cortarSubida(id)) return;

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { etiquetaAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
+import { cortarSubidaAlSalir, detenerOAvisar, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
 import * as E from '../src/pantallas-enlaces.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
@@ -300,6 +300,16 @@ describe('E: subiendo', () => {
     await botonCon(p, 'Sí, detener')!.click();
     expect(cancelado).toBe(1);
   }));
+});
+
+describe('E: detener una subida', () => {
+  it('avisa solo si ya habia terminado', async () => {
+    const avisos: string[] = [];
+    await detenerOAvisar(async () => true, (t) => void avisos.push(t));
+    expect(avisos).toEqual([]);
+    await detenerOAvisar(async () => false, (t) => void avisos.push(t));
+    expect(avisos).toEqual(['La subida ya había terminado.']);
+  });
 });
 
 describe('E: la navegacion mientras sube', () => {

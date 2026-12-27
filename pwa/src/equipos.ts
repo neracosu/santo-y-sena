@@ -80,6 +80,8 @@ export interface PlanVisto {
   /** segundos Unix desde los que rige un pase ya registrado que todavia no entra en vigor; null si no hay */
   siguienteDesde: number | null;
 }
+/** Lo que se muestra de un miembro cuyo nombre no abre con la llave del equipo. */
+export const NOMBRE_ILEGIBLE = 'Nombre ilegible';
 export interface MiembroVisto {
   ik: string; nombre: string; rol: Rol; yo: boolean;
   /** huella corta de su llave (huellaCorta) */
@@ -356,7 +358,7 @@ export class Equipos {
       try {
         nombre = neutralizar(abrirNombre(g.kEquipo, g.equipo, m));
       } catch {
-        nombre = 'Nombre ilegible';
+        nombre = NOMBRE_ILEGIBLE;
       }
       return { ik: b64u(m.ik), nombre, rol: m.rol, yo: iguales(m.ik, yo.publica), huella: huellaCorta(m.ik), repetido: false };
     });

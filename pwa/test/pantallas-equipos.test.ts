@@ -1,7 +1,7 @@
 // Pantallas de equipos y de aprobadores de respaldo, sobre el DOM de mentira (innerHTML lanza).
 import { describe, expect, it, vi } from 'vitest';
 import type { EnlaceVisto } from '../src/enlaces.js';
-import { TEXTO_AUDITORIA_CABEZA, TEXTO_MISMO_NOMBRE, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto } from '../src/equipos.js';
+import { NOMBRE_ILEGIBLE, TEXTO_AUDITORIA_CABEZA, TEXTO_MISMO_NOMBRE, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto } from '../src/equipos.js';
 import * as E from '../src/pantallas-enlaces.js';
 import * as Q from '../src/pantallas-equipos.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
@@ -128,7 +128,9 @@ describe('Mi equipo', () => {
     // a uno mismo no se le ofrece quitarse ni cambiarse el rol
     expect(botonCon(filas[0]!, 'Quitar del equipo')).toBeUndefined();
     await botonCon(filas[1]!, 'Hacer administrador')!.click();
+    await botonCon(filas[1]!, 'Sí, hacerlo')!.click();
     await botonCon(filas[2]!, 'Quitar como administrador')!.click();
+    await botonCon(filas[2]!, 'Sí, quitar')!.click();
     // quitar pide confirmar en la hoja
     const soloRoles = [['rol', IK('B'), 'admin'], ['rol', IK('C'), 'miembro']];
     await botonCon(filas[1]!, 'Quitar del equipo')!.click();
@@ -151,11 +153,14 @@ describe('Mi equipo', () => {
     expect(pend.length).toBe(2);
     expect(pend[0]!.textContent).toContain('Dani');
     await botonCon(pend[0]!, 'Incorporar')!.click();
+    await botonCon(pend[0]!, 'Sí, incorporar')!.click();
     expect(botonCon(pend[1]!, 'Incorporar')).toBeUndefined();
     expect(pend[1]!.textContent).toContain('No viene de una invitación de este equipo');
     await botonCon(pend[1]!, 'Descartar')!.click();
+    await botonCon(pend[1]!, 'Sí, descartar')!.click();
     await botonCon(p, 'Invitar a alguien')!.click();
     await botonCon(p, 'Quitar a quienes pidieron salir (1)')!.click();
+    await botonCon(p, 'Sí, quitar')!.click();
     conClase(p, 'campo-pase').value = 'PASE';
     await botonCon(p, 'Registrar el pase')!.click();
     expect(conClase(p, 'campo-pase').value).toBe('');
@@ -234,6 +239,68 @@ describe('Mi equipo', () => {
     await botonCon(fuera, 'Olvidar este equipo')!.click();
     await botonCon(fuera, 'Sí, olvidar')!.click();
     expect(hechos).toEqual(['repetir', 'olvidar', 'olvidar']);
+  }));
+});
+
+describe('Mi equipo: lo que cambia el equipo pregunta antes', () => {
+  const alta: AltaVista = { ik: IK('D'), nombre: 'Dani', desde: AHORA, huella: 'DDDD 0004', repetido: false };
+  const montar = (hechos: unknown[], x: Partial<EquipoVisto> = {}) => ena(Q.pantallaMiEquipo({
+    equipo: equipo({ salidas: 1, altas: 1, ...x }), altas: [alta], problema: null, ...accionesEquipo,
+    alAprobarAlta: async (ik) => void hechos.push(['alta', ik]),
+    alDescartarAlta: async (ik) => void hechos.push(['descartar', ik]),
+    alCambiarRol: async (ik, rol) => void hechos.push(['rol', ik, rol]),
+    alAplicarSalidas: async () => void hechos.push('salidas'),
+  }));
+  const hoja = (r: Elemento) => buscar(r, (x) => x.attrs.role === 'alertdialog');
+
+  async function pide(o: { abrir: string; titulo: string; texto: string; si: string; hecho: unknown; equipo?: Partial<EquipoVisto> }): Promise<void> {
+    const hechos: unknown[] = [];
+    const p = montar(hechos, o.equipo);
+    await botonCon(p, o.abrir)!.click();
+    expect(hechos).toEqual([]);
+    expect(buscar(hoja(p)!, (x) => x.tag === 'h2')!.textContent).toBe(o.titulo);
+    expect(hoja(p)!.textContent).toContain(o.texto);
+    expect(todos(hoja(p)!).filter((x) => x.tag === 'button').map((x) => x.attrs.class)).toEqual(['btn btn-b', 'btn btn-r']);
+    await botonCon(p, 'No')!.click();
+    expect(hoja(p)).toBeUndefined();
+    expect(hechos).toEqual([]);
+    await botonCon(p, o.abrir)!.click();
+    await botonCon(p, o.si)!.click();
+    expect(hechos).toEqual([o.hecho]);
+  }
+
+  it('«Quitar a quienes pidieron salir»', conDom(() => pide({
+    abrir: 'Quitar a quienes pidieron salir (1)', titulo: '¿Quitar a quienes pidieron salir?',
+    texto: 'Dejan de respaldar los enlaces del equipo. Para volver tendrás que invitarlos otra vez.', si: 'Sí, quitar', hecho: 'salidas',
+  })));
+
+  it('«Quitar como administrador»', conDom(() => pide({
+    abrir: 'Quitar como administrador', titulo: `¿Quitar a ${caro.nombre} como administrador?`, texto: 'Deja de poder invitar y quitar personas.',
+    si: 'Sí, quitar', hecho: ['rol', IK('C'), 'miembro'], equipo: { miembros: [ana, caro] },
+  })));
+
+  it('«Hacer administrador»', conDom(() => pide({
+    abrir: 'Hacer administrador', titulo: '¿Hacer administrador a Beto?', texto: 'Podrá invitar y quitar personas del equipo.',
+    si: 'Sí, hacerlo', hecho: ['rol', IK('B'), 'admin'],
+  })));
+
+  it('«Descartar» una solicitud de alta', conDom(() => pide({
+    abrir: 'Descartar', titulo: '¿Descartar esta solicitud?', texto: 'La persona tendrá que pedir entrar otra vez.',
+    si: 'Sí, descartar', hecho: ['descartar', IK('D')],
+  })));
+
+  it('«Incorporar»', conDom(() => pide({
+    abrir: 'Incorporar', titulo: '¿Incorporar a Dani al equipo?', texto: 'Podrá aprobar enlaces de sus compañeros como respaldo.',
+    si: 'Sí, incorporar', hecho: ['alta', IK('D')],
+  })));
+
+  it('con un nombre que no se puede leer, el título no lo nombra', conDom(async () => {
+    for (const [rol, abrir, titulo] of [['miembro', 'Hacer administrador', '¿Hacer administrador?'], ['admin', 'Quitar como administrador', '¿Quitar como administrador?']] as const) {
+      const p = montar([], { miembros: [ana, { ...beto, rol, nombre: NOMBRE_ILEGIBLE }] });
+      await botonCon(p, abrir)!.click();
+      expect(buscar(hoja(p)!, (x) => x.tag === 'h2')!.textContent).toBe(titulo);
+      await botonCon(p, 'No')!.click();
+    }
   }));
 });
 

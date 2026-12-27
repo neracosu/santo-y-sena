@@ -7,6 +7,13 @@ interface ConVista {
   formulario?: object;
 }
 
+export const TEXTO_YA_SUBIDA = 'La subida ya había terminado.';
+
+/** «Si, detener» en la lista: si ya no habia nada que cortar, se dice en vez de cerrar la hoja sin mas. */
+export async function detenerOAvisar(cortar: () => Promise<boolean>, avisar: (texto: string) => void): Promise<void> {
+  if (!(await cortar())) avisar(TEXTO_YA_SUBIDA);
+}
+
 /** Salir de una subida, a otra pantalla o a otra subida, la cancela. Si ya habia terminado, no hace nada. */
 export function cortarSubidaAlSalir(antes: ConVista, despues: ConVista): void {
   if (antes.subida !== despues.subida) antes.subida?.ctl.abort();

@@ -2,7 +2,7 @@
 // es respaldo. Solo DOM con textContent y clases de estilo.css. Los nombres del equipo los escribio otra persona:
 // se muestran como texto y nada mas. Los numeros del plan son los que dijo el servidor: aqui no hay ninguno.
 import { boton, cajaError, conHoja, el } from './dom.js';
-import { TEXTO_FUERA, TEXTO_MISMO_NOMBRE, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto, type PlanVisto } from './equipos.js';
+import { NOMBRE_ILEGIBLE, TEXTO_FUERA, TEXTO_MISMO_NOMBRE, type AltaVista, type EquipoVisto, type FilaAuditoria, type MiembroVisto, type PlanVisto } from './equipos.js';
 import { AVISO_RESPALDO, type SolicitudRespaldo } from './respaldos.js';
 import type { Rol } from '@santo-y-sena/nucleo/equipos';
 
@@ -183,8 +183,30 @@ export function pantallaMiEquipo(
       mismoNombre(m.repetido),
       admin && !m.yo
         ? m.rol === 'admin'
-          ? boton('Quitar como administrador', 'btn btn-b btn-chico', () => o.alCambiarRol(m.ik, 'miembro'), err)
-          : boton('Hacer administrador', 'btn btn-b btn-chico', () => o.alCambiarRol(m.ik, 'admin'), err)
+          ? conHoja(
+              {
+                abrir: 'Quitar como administrador',
+                clase: 'btn btn-b btn-chico',
+                titulo: m.nombre === NOMBRE_ILEGIBLE ? '¿Quitar como administrador?' : `¿Quitar a ${m.nombre} como administrador?`,
+                texto: 'Deja de poder invitar y quitar personas.',
+                si: 'Sí, quitar',
+                no: 'No',
+                accion: () => o.alCambiarRol(m.ik, 'miembro'),
+              },
+              err,
+            )
+          : conHoja(
+              {
+                abrir: 'Hacer administrador',
+                clase: 'btn btn-b btn-chico',
+                titulo: m.nombre === NOMBRE_ILEGIBLE ? '¿Hacer administrador?' : `¿Hacer administrador a ${m.nombre}?`,
+                texto: 'Podrá invitar y quitar personas del equipo.',
+                si: 'Sí, hacerlo',
+                no: 'No',
+                accion: () => o.alCambiarRol(m.ik, 'admin'),
+              },
+              err,
+            )
         : null,
       admin && !m.yo
         ? conHoja(
@@ -209,8 +231,33 @@ export function pantallaMiEquipo(
       llave(a.huella),
       mismoNombre(a.repetido),
       a.nombre === null ? el('p', { class: 's' }, 'No viene de una invitación de este equipo: no se puede incorporar.') : el('p', { class: 's' }, 'Confirma con esa persona que fue ella quien pidió entrar.'),
-      a.nombre === null ? null : boton('Incorporar', 'btn btn-chico', () => o.alAprobarAlta(a.ik), err),
-      boton('Descartar', 'btn btn-b btn-chico', () => o.alDescartarAlta(a.ik), err),
+      // sin nombre legible no se puede incorporar: el titulo siempre tiene a quien nombrar
+      a.nombre === null
+        ? null
+        : conHoja(
+            {
+              abrir: 'Incorporar',
+              clase: 'btn btn-chico',
+              titulo: `¿Incorporar a ${a.nombre} al equipo?`,
+              texto: 'Podrá aprobar enlaces de sus compañeros como respaldo.',
+              si: 'Sí, incorporar',
+              no: 'No',
+              accion: () => o.alAprobarAlta(a.ik),
+            },
+            err,
+          ),
+      conHoja(
+        {
+          abrir: 'Descartar',
+          clase: 'btn btn-b btn-chico',
+          titulo: '¿Descartar esta solicitud?',
+          texto: 'La persona tendrá que pedir entrar otra vez.',
+          si: 'Sí, descartar',
+          no: 'No',
+          accion: () => o.alDescartarAlta(a.ik),
+        },
+        err,
+      ),
     );
   const pase = el('textarea', { class: 'campo-pase', rows: '3', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
   return el(
@@ -233,7 +280,20 @@ export function pantallaMiEquipo(
     admin && o.altas.length > 0 ? el('h2', {}, 'Quieren entrar') : null,
     admin && o.altas.length > 0 ? el('ul', { class: 'lista' }, ...o.altas.map(alta)) : null,
     admin ? boton('Invitar a alguien', 'btn', o.alInvitar, err) : null,
-    admin && eq.salidas > 0 ? boton(`Quitar a quienes pidieron salir (${eq.salidas})`, 'btn btn-b', o.alAplicarSalidas, err) : null,
+    admin && eq.salidas > 0
+      ? conHoja(
+          {
+            abrir: `Quitar a quienes pidieron salir (${eq.salidas})`,
+            clase: 'btn btn-b',
+            titulo: '¿Quitar a quienes pidieron salir?',
+            texto: 'Dejan de respaldar los enlaces del equipo. Para volver tendrás que invitarlos otra vez.',
+            si: 'Sí, quitar',
+            no: 'No',
+            accion: o.alAplicarSalidas,
+          },
+          err,
+        )
+      : null,
     admin ? boton('Ver la auditoría', 'btn btn-b', o.alAuditoria) : null,
     eq.plan ? el('h2', {}, 'Plan y topes') : null,
     eq.plan ? cajaPlan(eq.plan) : null,
