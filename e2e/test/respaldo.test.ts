@@ -133,6 +133,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     const enlace = (await pagA.locator('.enlace-creado').textContent()) ?? '';
     expect(enlace).toMatch(/^https:\/\/app\.santoysena\.app\/i\/[A-Za-z0-9_-]{22}#/);
     await pagA.getByRole('button', { name: 'Ir a mis enlaces' }).click();
+    await pagA.getByRole('button', { name: 'Sí, salir' }).click();
 
     // Beto abre el enlace en su navegador; Ana aprueba con el codigo, como cualquier enlace
     const inv = await ctxB.newPage();
@@ -162,6 +163,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     await pagA.getByRole('button', { name: 'Mi equipo (1)' }).click();
     const alta = pagA.locator('li.alta', { hasText: 'Beto' });
     await alta.getByRole('button', { name: 'Incorporar' }).click({ timeout: ESPERA });
+    await pagA.getByRole('button', { name: 'Sí, incorporar' }).click();
     await pagA.locator('li.miembro', { hasText: 'Beto' }).getByText('Miembro').waitFor({ timeout: ESPERA });
 
     await pagB.getByRole('button', { name: 'Volver a comprobar' }).click();
@@ -188,6 +190,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     await caja.waitFor({ timeout: ESPERA });
     enlaceClave = (await caja.textContent()) ?? '';
     await pagA.getByRole('button', { name: 'Ir a mis enlaces' }).click();
+    await pagA.getByRole('button', { name: 'Sí, salir' }).click();
     await pagA.locator('li.enlace', { hasText: 'para el contador' }).getByText('Puede aprobarlo 1 compañero de respaldo').waitFor({ timeout: ESPERA });
     // Ana no esta disponible: cierra la app
     await pagA.close();

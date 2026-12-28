@@ -443,7 +443,7 @@ describe('el equipo entra por la puerta de punta a punta', () => {
 
     // abrir la boveda: bloqueada, `santo desbloquear` sin frase y el telefono aprueba
     expect((await op({ op: 'bloquear' })).ok).toBe(true);
-    await dueno.locator('span.est', { hasText: 'bloqueada' }).waitFor({ timeout: ESPERA });
+    await dueno.locator('span.est', { hasText: 'cerrada' }).waitFor({ timeout: ESPERA });
     const preguntas: string[] = [];
     const d = io({ leerOculto: async (p) => (preguntas.push(p), FRASE) });
     const abre = principal(['desbloquear'], d);
@@ -597,8 +597,8 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     await irAlPanel('Equipo', 'Tu equipo');
     const fila = dueno.locator('li.fila-persona', { hasText: 'Ana' });
     await fila.getByRole('button', { name: 'Cortar ahora' }).click();
-    await fila.getByText('¿Cortar a Ana ahora?').waitFor({ timeout: ESPERA });
-    await fila.getByRole('button', { name: 'Cortar', exact: true }).click();
+    await dueno.getByRole('alertdialog', { name: '¿Cortar a Ana ahora?' }).waitFor({ timeout: ESPERA });
+    await dueno.getByRole('button', { name: 'Sí, cortar' }).click();
     await dueno.getByText('Corté el acceso de Ana.').waitFor({ timeout: ESPERA });
 
     const antes = panel!.vistos.length;

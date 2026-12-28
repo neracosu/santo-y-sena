@@ -346,7 +346,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
   it('desbloquear: santo desbloquear sin frase, aprobado con la huella', async () => {
     expect((await op({ op: 'bloquear' })).ok).toBe(true);
     // la pantalla muestra la boveda bloqueada en cuanto llega el estado
-    await pagina.locator('span.est', { hasText: 'bloqueada' }).waitFor({ timeout: ESPERA });
+    await pagina.locator('span.est', { hasText: 'cerrada' }).waitFor({ timeout: ESPERA });
 
     const preguntas: string[] = [];
     const x = io({ leerOculto: async (p) => (preguntas.push(p), FRASE) });
@@ -405,7 +405,8 @@ describe('telefono en Chromium con autenticador virtual', () => {
   });
 
   it('revocar desde el telefono quita el permiso de «api»', async () => {
-    await pagina.locator('div.permiso', { hasText: 'api' }).getByRole('button', { name: 'Revocar' }).click();
+    await pagina.locator('div.permiso', { hasText: 'api' }).getByRole('button', { name: 'Quitar' }).click();
+    await pagina.getByRole('button', { name: 'Sí, quitar' }).click();
     await hasta(async () => (await estado()).permisos.length === 0);
     expect(registro().filter((f) => f.uso === 'revocar' && f.resultado === 'ok')).toMatchObject([{ alias: 'api', origen: 'tel' }]);
     await pagina.getByText('No hay permisos vigentes.').waitFor({ timeout: ESPERA });
@@ -430,10 +431,11 @@ describe('telefono en Chromium con autenticador virtual', () => {
   });
 
   it('bloquear desde el telefono cierra la boveda', async () => {
-    await pagina.getByRole('button', { name: 'Bloquear bóveda' }).click();
+    await pagina.getByRole('button', { name: 'Cerrar la bóveda' }).click();
+    await pagina.getByRole('button', { name: 'Sí, cerrar' }).click();
     await hasta(async () => (await estado()).desbloqueada === false);
     expect(registro().some((f) => f.uso === 'bloquear' && f.resultado === 'ok')).toBe(true);
-    await pagina.locator('span.est', { hasText: 'bloqueada' }).waitFor({ timeout: ESPERA });
+    await pagina.locator('span.est', { hasText: 'cerrada' }).waitFor({ timeout: ESPERA });
 
     // el efecto se sostiene: con la boveda bloqueada un uso no corre; pide abrirla y, rechazado, falla
     saltarAntifatiga();

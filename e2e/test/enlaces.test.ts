@@ -60,6 +60,8 @@ async function crear(secreto: string, nota: string): Promise<{ enlace: string; i
   const enlace = (await caja.textContent()) ?? '';
   await pagE.getByText('Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.').waitFor();
   await pagE.getByRole('button', { name: 'Ir a mis enlaces' }).click();
+  // no se copio ni se compartio: la app pregunta antes de salir
+  await pagE.getByRole('button', { name: 'Sí, salir' }).click();
   await pagE.getByRole('heading', { name: 'Mis enlaces' }).waitFor({ timeout: ESPERA });
   const m = /^https:\/\/app\.santoysena\.app\/i\/([A-Za-z0-9_-]{22})#[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{22}$/.exec(enlace);
   expect(m, 'la app muestra un enlace con la forma de la especificacion').not.toBeNull();
@@ -227,8 +229,8 @@ describe('enlaces de punta a punta', () => {
     expect(enDisco(id)).toMatchObject({ fallos: 0, fin: null });
 
     // E cancela el enlace: S lo borra entero y quien lo tenga ya no puede pedirlo
-    pagE.once('dialog', (d) => void d.accept());
-    await fila('para Carla').getByRole('button', { name: 'Cancelar' }).click();
+    await fila('para Carla').getByRole('button', { name: 'Anular el enlace' }).click();
+    await pagE.getByRole('button', { name: 'Sí, anular' }).click();
     await fila('para Carla').waitFor({ state: 'detached', timeout: ESPERA });
     expect(enDisco(id)).toBeUndefined();
     await dos.getByRole('button', { name: 'Intentar de nuevo' }).click();

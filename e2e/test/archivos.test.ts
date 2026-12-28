@@ -168,6 +168,8 @@ async function enlaceCreado(p: Page, espera = ESPERA): Promise<{ enlace: string;
   const m = /^https:\/\/app\.santoysena\.app\/i\/([A-Za-z0-9_-]{22})#[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{22}$/.exec(enlace);
   expect(m, 'la app muestra un enlace con la forma de la especificacion').not.toBeNull();
   await p.getByRole('button', { name: 'Ir a mis enlaces' }).click();
+  // no se copio ni se compartio: la app pregunta antes de salir
+  await p.getByRole('button', { name: 'Sí, salir' }).click();
   await p.getByRole('heading', { name: 'Mis enlaces' }).waitFor({ timeout: ESPERA });
   return { enlace, id: m![1]! };
 }
@@ -315,8 +317,8 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     expect(enDisco(s)[id]!.c).not.toBeNull();
 
     // quien envia lo cancela y queda en el formulario para mandarlo otra vez
-    e.once('dialog', (d) => void d.accept());
-    await fila(e, 'caso cuatro').getByRole('button', { name: 'Cancelar y enviar de nuevo' }).click();
+    await fila(e, 'caso cuatro').getByRole('button', { name: 'Anular y enviar de nuevo' }).click();
+    await e.getByRole('button', { name: 'Sí, anular' }).click();
     await e.getByRole('button', { name: 'Adjuntar un archivo' }).waitFor({ timeout: ESPERA });
     expect(enDisco(s)[id]).toBeUndefined();
     expect(trozosEnDisco(s, id)).toEqual([]);
@@ -350,9 +352,10 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     await freno.detenida();
     expect(todoEnS(s).enlaces).toHaveLength(antes.enlaces.length + 1);
     await e.getByRole('heading', { name: 'Subiendo fotos.tar' }).waitFor();
-    await e.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    await e.getByRole('button', { name: 'Detener la subida' }).click();
+    await e.getByRole('button', { name: 'Sí, detener' }).click();
 
-    await e.getByRole('alert').filter({ hasText: 'Subida cancelada.' }).waitFor({ timeout: ESPERA });
+    await e.getByRole('alert').filter({ hasText: 'Subida detenida.' }).waitFor({ timeout: ESPERA });
     expect(await e.locator('.archivo-elegido .t').textContent()).toBe('fotos.tar');
     expect(await e.locator('.campo-secreto').inputValue()).toBe('Son las del viaje');
     expect(await e.locator('.campo-nota').inputValue()).toBe('caso a');
@@ -379,7 +382,7 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
       location.hash = '#otra-cosa';
     });
     await e.locator('section.subiendo').waitFor({ state: 'detached', timeout: ESPERA });
-    await e.locator('.toast', { hasText: 'Subida cancelada.' }).waitFor({ timeout: ESPERA });
+    await e.locator('.toast', { hasText: 'Subida detenida.' }).waitFor({ timeout: ESPERA });
     expect(todoEnS(s)).toEqual(antes);
     await freno.soltar();
   });
@@ -404,8 +407,8 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     await e.goto(`${ORIGEN}/app/`);
     await e.getByRole('button', { name: /^Mis enlaces/ }).click({ timeout: ESPERA });
     await fila(e, 'caso b2').getByText('Subida incompleta').waitFor({ timeout: ESPERA });
-    e.once('dialog', (d) => void d.accept());
-    await fila(e, 'caso b2').getByRole('button', { name: 'Cancelar' }).click();
+    await fila(e, 'caso b2').getByRole('button', { name: 'Anular el enlace' }).click();
+    await e.getByRole('button', { name: 'Sí, anular' }).click();
     await fila(e, 'caso b2').waitFor({ state: 'detached', timeout: ESPERA });
     expect(todoEnS(s)).toEqual(antes);
   });
