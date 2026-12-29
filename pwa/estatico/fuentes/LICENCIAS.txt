@@ -1,0 +1,3 @@
+Red Hat Display (proyecto Red Hat Font): SIL Open Font License 1.1, https://openfontlicense.org
+Red Hat Text (proyecto Red Hat Font): SIL Open Font License 1.1, https://openfontlicense.org
+JetBrains Mono (proyecto JetBrains Mono): SIL Open Font License 1.1, https://openfontlicense.org
