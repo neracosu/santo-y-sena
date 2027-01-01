@@ -66,11 +66,16 @@ export function enlaceRecortado(enlace: string): string {
   return host + partes.join('/');
 }
 
-export const TRES_LINEAS = (vence: number): [string, string, string] => [
+/** `companeros`: cuantos companeros de respaldo se eligieron al crear; con alguno, no solo aprueba quien envia. */
+export const TRES_LINEAS = (vence: number, companeros = 0): [string, string, string] => [
   'Se abre una sola vez',
   `Vence el ${fechaHora(vence * 1000)}`,
-  'Nadie lo abre sin que tú lo apruebes',
+  companeros > 0 ? 'Nadie lo abre sin que lo apruebes tú o un compañero que elegiste' : 'Nadie lo abre sin que tú lo apruebes',
 ];
+
+/** Tras «Pedirle que lo abra de nuevo». Sin los avisos activados no se promete avisar. */
+export const TEXTO_PEDIDA_OTRA = (avisos: boolean): string =>
+  `Listo. Cuando lo abra de nuevo, ${avisos ? 'te avisamos' : 'lo verás en «Mis enlaces»'}.`;
 
 export const TRES_PASOS: [string, string, string] = [
   'Esperas un código de 4 números',

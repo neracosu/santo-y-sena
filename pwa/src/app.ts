@@ -6,7 +6,8 @@ import { AlmacenIndexado } from './almacen.js';
 import { destinoDeAviso, hayTarea, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
 import { AVISO_ENLACE, AVISO_PUERTA, etiquetaDeHash, etiquetaDeMensaje, FRAGMENTO_AVISO } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
-import { AccionesEnMarcha, AccionesPorVista, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, frenoAntesDeEnviar, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
+import { AccionesEnMarcha, AccionesPorVista, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, frenoAntesDeEnviar, AVISO_DEL_FRENO, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
+import { TEXTO_PEDIDA_OTRA } from './textos-enlace.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, mensajeFijo, type Espera } from './inicio.js';
@@ -74,7 +75,7 @@ type Vista =
   // `formulario`: el que se esta viendo; si la subida de su archivo no termina, se vuelve a el con lo escrito
   | { v: 'enviar'; formulario?: HTMLElement }
   | { v: 'subiendo'; subida: Subida }
-  | { v: 'enlace-creado'; enlace: string; vence: number }
+  | { v: 'enlace-creado'; enlace: string; vence: number; companeros: number }
   | { v: 'enlaces' }
   // `sigue`: con dos aparatos, la solicitud (su hora) para la que se toco «Seguir»; al volver a entrar se pregunta otra vez
   | { v: 'aprobar-enlace'; id: string; sigue?: number }
@@ -110,7 +111,6 @@ const edicion = P.vigilarEdicion(raiz);
 const instalador = crearInstalador(window as Parameters<typeof crearInstalador>[0]);
 
 const GENERICO = 'Algo salió mal. Vuelve a intentar.';
-const TEXTO_CAMBIO_LA_SOLICITUD = 'La solicitud cambió. Revísala antes de seguir.';
 
 /** Solo mensajes propios llegan a la pantalla; lo demas (errores del navegador en ingles) se resume. */
 function propio(e: unknown): Error {
@@ -1306,7 +1306,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         alCrear: accion(async (f: PE.FormEnlace) => {
           const r = f.archivo ? await enviarArchivo(f, f.archivo, formulario) : await crearDeTexto(f);
           avisosDeEnlacesSiHayPermiso();
-          ir({ v: 'enlace-creado', enlace: r.enlace, vence: r.vence });
+          ir({ v: 'enlace-creado', enlace: r.enlace, vence: r.vence, companeros: f.respaldos.length });
           void bucleEnlaces();
         }),
         alVolver: () => atras(),
@@ -1336,6 +1336,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         alCopiar: copiarEnlace,
         alCopiarSolo: copiarEnlace,
         alListo: () => ir({ v: 'enlaces' }),
+        companeros: v.companeros,
+        avisos: avisosActivos(),
       });
       break;
     case 'enlaces': {
@@ -1383,7 +1385,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         const ahora = (await emisor.enlace(v.id))?.solicitud;
         const freno = frenoAntesDeEnviar(enPantalla, ahora, { aprobar, ...(v.sigue === undefined ? {} : { sigue: v.sigue }) });
         if (freno === null) return false;
-        if (freno === 'cambio') P.avisar(TEXTO_CAMBIO_LA_SOLICITUD);
+        const aviso = AVISO_DEL_FRENO[freno];
+        if (aviso) P.avisar(aviso);
         if (vista === v) await repintarPropio();
         return true;
       };
@@ -1414,12 +1417,13 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           if (vista === v) ir({ v: 'enlaces' });
         }),
         alPedirOtra: accion(async () => {
+          if (await frenado(false)) return;
           try {
             await emisor.liberar(v.id);
           } catch (err) {
             return oVolver(err);
           }
-          P.avisar('Listo. Cuando lo abra de nuevo, te avisamos.');
+          P.avisar(TEXTO_PEDIDA_OTRA(avisosActivos()));
           if (vista === v) ir({ v: 'enlaces' });
         }),
         alCancelar: () => cancelarEnlace(v.id),
@@ -1574,7 +1578,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         const ahora = (await respaldos.solicitud(v.id))?.e?.solicitud;
         const freno = frenoAntesDeEnviar(solicitud, ahora, { aprobar, ...(v.sigue === undefined ? {} : { sigue: v.sigue }) });
         if (freno === null) return false;
-        if (freno === 'cambio') P.avisar(TEXTO_CAMBIO_LA_SOLICITUD);
+        const aviso = AVISO_DEL_FRENO[freno];
+        if (aviso) P.avisar(aviso);
         if (vista === v) await repintarPropio();
         return true;
       };

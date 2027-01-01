@@ -205,16 +205,25 @@ export function avisarMientrasSube(ventana: VentanaQueAvisa, senal: AbortSignal)
   return quitar;
 }
 
+export type Freno = 'cerrada' | 'cambio' | 'dos-aparatos';
+
+/** Lo que se avisa al frenar. Con dos aparatos no hace falta: al redibujar sale su propia pantalla. */
+export const AVISO_DEL_FRENO: Partial<Record<Freno, string>> = {
+  cerrada: 'Esa solicitud ya se cerró. Pídele que abra el enlace de nuevo.',
+  cambio: 'La solicitud cambió. Revísala antes de seguir.',
+};
+
 /**
  * Antes de mandar lo que la persona decidio sobre un enlace. La pantalla puede estar atrasada (con el codigo a medio
- * escribir no se repinta): si la solicitud abierta ya es otra, o al aprobar aparecio un segundo aparato por el que no
- * se ha preguntado, no se manda nada.
+ * escribir no se repinta): si la solicitud ya no esta o es otra, o al aprobar aparecio un segundo aparato por el que
+ * no se ha preguntado, no se manda nada.
  */
 export function frenoAntesDeEnviar(
   enPantalla: { desde: number },
   ahora: { desde: number; filtrada: boolean } | undefined,
   o: { aprobar: boolean; sigue?: number },
-): 'cambio' | 'dos-aparatos' | null {
-  if (ahora?.desde !== enPantalla.desde) return 'cambio';
+): Freno | null {
+  if (!ahora) return 'cerrada';
+  if (ahora.desde !== enPantalla.desde) return 'cambio';
   return o.aprobar && ahora.filtrada && o.sigue !== ahora.desde ? 'dos-aparatos' : null;
 }

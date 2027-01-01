@@ -217,8 +217,12 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 body.recibir main{padding-bottom:24px}
 /* sin JavaScript (el navegador solo lee el noscript entonces) «Abriendo…» no terminaria nunca */
 main:has(noscript .alerta) .abriendo{display:none}
+main:has(noscript .alerta) .si-tarda{display:none}
+/* la salida si «Abriendo…» no termina: sale sola a los 15 s; hasta entonces tampoco la lee un lector de pantalla */
+body.recibir .si-tarda{visibility:hidden;animation:aparecer 0s 15s forwards}
+@keyframes aparecer{to{visibility:visible}}
 /* el mensaje para pedir otro enlace, cuando no se pudo copiar: de un toque se selecciona entero */
-body.recibir .mensaje-a-mano{user-select:all;-webkit-user-select:all;overflow-wrap:anywhere}
+body.recibir .mensaje-a-mano{user-select:all;-webkit-user-select:all;overflow-wrap:anywhere;background:var(--pan2);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
 body.recibir .pie-recibir{display:flex;flex-wrap:wrap;justify-content:center;column-gap:24px;padding:0 20px 32px;font-size:14px}
 body.recibir .pie-recibir a{display:inline-flex;align-items:center;min-height:48px;color:var(--suave)}
 @media (min-width:720px){body.recibir main#app{max-width:520px;margin:40px auto 16px;padding:32px;background:var(--pan);border:1px solid var(--line);border-radius:12px}}

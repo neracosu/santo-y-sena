@@ -37,6 +37,7 @@ export interface FormEnlace {
 export interface TopeArchivo { tope: number; conPlan: boolean }
 
 const TEXTO_PROMESA = 'Solo lo verá esa persona, y solo cuando tú lo apruebes. Nosotros no podemos leerlo.';
+const TEXTO_PROMESA_RESPALDO = 'Solo lo verá esa persona, y solo cuando lo apruebes tú o un compañero que elijas. Nosotros no podemos leerlo.';
 /** Lo mas que admite el formato para un texto, en bytes: la misma regla del Emisor, dicha aqui sin tecnicismos. */
 const MAX_TEXTO = 65_536;
 const bytesDe = (texto: string): number => new TextEncoder().encode(texto).length;
@@ -77,7 +78,7 @@ function zonaArchivo(alCambiar: (archivo: File | null, sePuede: boolean) => void
             { class: 'caja enlace archivo-elegido' },
             el('p', { class: 't' }, archivo.name),
             el('p', { class: 's' }, textoTamano(archivo.size)),
-            boton('Quitar', 'btn btn-b btn-chico', () => poner(null)),
+            boton('Quitar', 'btn btn-b btn-fila', () => poner(null)),
           ),
           err,
         );
@@ -127,8 +128,10 @@ export function pantallaCrearEnlace(o: {
     casillas.some((c) => c.m.repetido) ? el('p', { class: 'alerta repetido' }, TEXTO_MISMO_NOMBRE) : null,
   );
   zona.hidden = true;
+  const promesa = el('p', { class: 'nota promesa' }, TEXTO_PROMESA);
   interruptor.addEventListener('change', () => {
     zona.hidden = !interruptor.checked;
+    promesa.textContent = interruptor.checked ? TEXTO_PROMESA_RESPALDO : TEXTO_PROMESA;
   });
   const elegidos = (): string[] => {
     if (!r || !interruptor.checked) return [];
@@ -189,6 +192,7 @@ export function pantallaCrearEnlace(o: {
   const formulario = (): FormEnlace => {
     const conArchivo = modo === 'archivo';
     if (conArchivo && !archivo) throw new Error('Elige un archivo.');
+    if (!conArchivo && secreto.value === '') throw new Error('Escribe lo que quieres mandar.');
     if (!conArchivo && bytesDe(secreto.value) > MAX_TEXTO) {
       throw new Error(`El texto es demasiado largo. Acórtalo${pestanas.hidden ? '' : ' o mándalo como archivo'}.`);
     }
@@ -271,7 +275,7 @@ export function pantallaCrearEnlace(o: {
     pestanas,
     secreto,
     archivos,
-    el('p', { class: 'nota promesa' }, TEXTO_PROMESA),
+    promesa,
     mas,
     el('p', { class: 'nota' }, 'Si borras los datos de este navegador pierdes tus enlaces pendientes.'),
     err,
@@ -321,6 +325,10 @@ export function pantallaEnlaceCreado(o: {
   /** el enlace sin mensaje: solo se ofrece cuando no se puede compartir */
   alCopiarSolo: (enlace: string) => Promise<void>;
   alListo: () => void;
+  /** cuantos companeros de respaldo se eligieron al crear */
+  companeros?: number;
+  /** los avisos estan activos: solo entonces se promete avisar cuando lo abran */
+  avisos?: boolean;
   /** Para la invitacion a un equipo: sus propios textos, y sale solo el enlace, sin mensaje que lo acompane. */
   textos?: { eti: string; titulo: string; lede: string; listo: string };
 }): HTMLElement {
@@ -415,8 +423,8 @@ export function pantallaEnlaceCreado(o: {
     botonCompartir('Enviar por WhatsApp u otra app', armar),
     o.alCompartir ? botonCopiar('Copiar enlace', 'btn btn-b', conMensaje) : botonCopiar('Copiar enlace con mensaje', 'btn', conMensaje),
     o.alCompartir ? null : botonCopiar('Copiar solo el enlace', 'btn btn-b', oAMano(() => o.alCopiarSolo(o.enlace))),
-    el('ul', { class: 'tres-lineas' }, ...TRES_LINEAS(o.vence).map((linea) => el('li', {}, linea))),
-    el('p', { class: 'nota' }, 'Qué sigue: cuando lo abra, te avisamos. Te va a llamar para dictarte un código de 4 números.'),
+    el('ul', { class: 'tres-lineas' }, ...TRES_LINEAS(o.vence, o.companeros).map((linea) => el('li', {}, linea))),
+    el('p', { class: 'nota' }, `Qué sigue: cuando lo abra, ${o.avisos ? 'te avisamos' : 'lo verás en «Mis enlaces»'}. Te va a llamar para dictarte un código de 4 números.`),
     el(
       'details',
       { class: 'ver-mensaje' },

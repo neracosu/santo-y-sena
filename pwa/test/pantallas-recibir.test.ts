@@ -170,9 +170,10 @@ describe('esperando y codigo', () => {
     r.disparar();
     // se agrega a la misma seccion: rehacerla haria que el lector de pantalla lo anuncie todo otra vez
     expect(raiz.hijos).toEqual([seccion]);
-    expect(seccion.hijos.slice(0, -1)).toEqual(antes);
-    expect(seccion.children.at(-1)!.attrs.class).toBe('aviso');
-    expect(seccion.children.at(-1)!.textContent).toBe(TARDA);
+    // lo que ya estaba queda igual; lo nuevo va antes de las dos notas de confianza
+    expect(seccion.hijos.filter((h) => antes.includes(h))).toEqual(antes);
+    expect(seccion.children.at(-3)!.attrs.class).toBe('aviso');
+    expect(seccion.children.at(-3)!.textContent).toBe(TARDA);
 
     pintar({ t: 'cargando' });
     pintar({ t: 'esperando' });
@@ -307,7 +308,7 @@ describe('cuando no se pudo', () => {
     [{ t: 'invalido' }, 'Este enlace está incompleto', 'Le falta una parte: suele pasar al copiarlo a medias.', 'Pídele a quien te lo mandó que te lo mande otra vez, completo.', [PEDIR]],
     [{ t: 'no-disponible' }, 'Este enlace ya no sirve', 'Puede que haya vencido, que lo hayan anulado o que ya se haya abierto una vez.', 'Si todavía lo necesitas, pide uno nuevo.', [PEDIR]],
     [{ t: 'ajeno' }, 'Este enlace no se puede abrir', 'No pudimos comprobar que viene de quien lo creó, así que no se pidió ni se mostró nada.', 'Pide uno nuevo.', [PEDIR]],
-    [{ t: 'ocupado' }, 'Este enlace ya se está abriendo en otro lado', 'Solo se puede abrir en un aparato a la vez.', 'Si fuiste tú (por ejemplo, recargaste la página), espera unos segundos y vuelve a intentar. Si no fuiste tú, avísale a quien te lo mandó.', [OTRA_VEZ]],
+    [{ t: 'ocupado' }, 'Este enlace ya se está abriendo en otro lado', 'Solo se puede abrir en un aparato a la vez.', 'Si todavía tienes abierta la primera página, sigue en esa. Si no, llama a quien te lo mandó: desde su teléfono puede dejarte abrirlo otra vez. Después toca «Intentar de nuevo».', [OTRA_VEZ]],
     [{ t: 'rechazado' }, 'No te lo entregaron', 'Quien te lo mandó no aprobó esta vez.', 'Llámalo y vuelve a intentar: saldrá un código nuevo.', [OTRA_VEZ]],
     [fallo('limite'), 'Demasiados intentos', 'Hubo demasiados intentos desde tu conexión.', 'Espera un minuto y vuelve a intentar.', [OTRA_VEZ]],
     [fallo('servidor'), 'No se pudo abrir el enlace', 'Algo falló de nuestro lado.', 'Vuelve a intentar en un rato.', [OTRA_VEZ]],
@@ -365,4 +366,40 @@ describe('cuando no se pudo', () => {
     expect(p.textContent).toContain('Gracias. Recibimos tu reporte.');
     expect(p.textContent).not.toMatch(/denunci/i);
   }));
+});
+
+describe('si «Abriendo…» no termina', () => {
+  const TEXTO = '¿Sigue así? Revisa tu conexión y recarga la página. Si no abre, pídele a quien te lo mandó un enlace nuevo.';
+
+  it('la salida esta en el HTML y en lo que pinta el programa', conDom(() => {
+    expect(HTML).toContain(`<p class="espera abriendo">Abriendo…</p>\n<p class="nota si-tarda">${TEXTO}</p>`);
+    expect(deClase(pinta({ t: 'cargando' }), 'si-tarda')).toEqual([TEXTO]);
+  }));
+
+  it('aparece sola a los 15 s, solo con CSS, y antes tampoco la lee un lector de pantalla', () => {
+    expect(CSS).toContain('body.recibir .si-tarda{visibility:hidden;animation:aparecer 0s 15s forwards}');
+    expect(CSS).toContain('@keyframes aparecer{to{visibility:visible}}');
+    expect(CSS).toContain('main:has(noscript .alerta) .si-tarda{display:none}');
+  });
+});
+
+describe('detalles de la espera', () => {
+  it('«¿Tarda?» entra antes de las notas de confianza, sin rehacer la pantalla', conDom(() => {
+    const raiz = new Elemento('main');
+    let tardo = (): void => undefined;
+    const pintar = pintorReceptor(raiz as unknown as HTMLElement, acciones(), { poner: (f) => ((tardo = f), 1), quitar: () => undefined });
+    pintar({ t: 'esperando' } as PasoR);
+    const seccion = raiz.children[0]!;
+    tardo();
+    expect(raiz.children[0]).toBe(seccion);
+    expect(seccion.children.slice(-3).map((x) => [x.attrs.class, x.textContent])).toEqual([
+      ['aviso', '¿Tarda? Escríbele o llámalo y dile que ya abriste el enlace.'],
+      ['nota', 'No tienes que instalar nada ni crear una cuenta. Nunca te vamos a pedir una contraseña.'],
+      ['nota', '¿No sabes quién te lo mandó? No sigas.'],
+    ]);
+  }));
+
+  it('el mensaje para copiar a mano se distingue con colores de la app', () => {
+    expect(CSS).toMatch(/body\.recibir \.mensaje-a-mano\{[^}]*background:var\(--pan2\);border:1px solid var\(--line\)/);
+  });
 });

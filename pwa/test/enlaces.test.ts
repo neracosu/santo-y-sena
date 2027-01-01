@@ -226,7 +226,7 @@ describe('E: codigo equivocado y quinto fallo', () => {
     const { id, enlace } = await e.crear('secreto', {});
     for (let n = 1; n <= 5; n++) {
       const { codigo } = await hastaElCodigo(s, e, enlace);
-      await expect(e.aprobar(id, otroCodigo(codigo))).rejects.toThrow(n < 5 ? 'El código no coincide.' : 'Se agotaron los intentos');
+      await expect(e.aprobar(id, otroCodigo(codigo))).rejects.toThrow(n < 5 ? 'El código no coincide.' : 'El enlace se anuló solo por demasiados códigos errados. Crea otro.');
       expect((await visto(e, id)).fallos).toBe(n);
     }
     expect(await visto(e, id)).toMatchObject({ estado: 'destruida', texto: 'Se anuló solo por demasiados códigos errados', viva: false });
@@ -553,7 +553,7 @@ describe('E: reintentos de red sin efectos dobles', () => {
       const { r, codigo } = await hastaElCodigo(s, e, enlace);
       ultimo = r;
       cortar = n === 5;
-      await expect(e.aprobar(id, otroCodigo(codigo))).rejects.toThrow('El código no coincide.');
+      await expect(e.aprobar(id, otroCodigo(codigo))).rejects.toThrow(n < 5 ? 'El código no coincide.' : 'El enlace se anuló solo');
     }
     expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(0);
     expect((await visto(e, id)).estado).toBe('destruida');
@@ -660,7 +660,7 @@ describe('E: dos ventanas sobre el mismo almacen', () => {
     // y el tope sigue siendo 5 en total, no 5 por ventana
     for (let n = 2; n <= 5; n++) {
       const otro = await hastaElCodigo(s, n % 2 ? a : b, enlace);
-      await expect((n % 2 ? b : a).sincronizar().then(() => (n % 2 ? b : a).aprobar(id, otroCodigo(otro.codigo)))).rejects.toThrow('El código no coincide.');
+      await expect((n % 2 ? b : a).sincronizar().then(() => (n % 2 ? b : a).aprobar(id, otroCodigo(otro.codigo)))).rejects.toThrow(n < 5 ? 'El código no coincide.' : 'El enlace se anuló solo');
     }
     expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(0);
     expect((await visto(a, id)).estado).toBe('destruida');

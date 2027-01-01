@@ -1,6 +1,6 @@
 // El boton de atras: que hace la app con cada resultado del recorrido y con lo que protege la salida.
 import { describe, expect, it, vi } from 'vitest';
-import { AccionesEnMarcha, AccionesPorVista, avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder, frenoAntesDeEnviar } from '../src/durante-subida.js';
+import { AccionesEnMarcha, AccionesPorVista, avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder, frenoAntesDeEnviar, AVISO_DEL_FRENO } from '../src/durante-subida.js';
 import type { Retroceso } from '../src/navegacion.js';
 
 const montar = (r: Retroceso<string>, x: { guardia?: boolean; hoja?: boolean; entradaDeHoja?: boolean } = {}) => {
@@ -186,12 +186,18 @@ describe('antes de mandar lo decidido sobre un enlace', () => {
   const vista = { desde: 100 };
   const igual = { desde: 100, filtrada: false };
 
-  it('la misma solicitud pasa; otra, o ninguna, frena', () => {
+  it('la misma solicitud pasa; otra, o ninguna, frena y lo distingue', () => {
     for (const aprobar of [true, false]) {
       expect(frenoAntesDeEnviar(vista, igual, { aprobar })).toBeNull();
       expect(frenoAntesDeEnviar(vista, { desde: 101, filtrada: false }, { aprobar })).toBe('cambio');
-      expect(frenoAntesDeEnviar(vista, undefined, { aprobar })).toBe('cambio');
+      expect(frenoAntesDeEnviar(vista, undefined, { aprobar })).toBe('cerrada');
     }
+  });
+
+  it('el aviso de cada freno: cerrada no manda a revisar nada', () => {
+    expect(AVISO_DEL_FRENO.cerrada).toBe('Esa solicitud ya se cerró. Pídele que abra el enlace de nuevo.');
+    expect(AVISO_DEL_FRENO.cambio).toBe('La solicitud cambió. Revísala antes de seguir.');
+    expect(AVISO_DEL_FRENO['dos-aparatos']).toBeUndefined();
   });
 
   it('dos aparatos sin «Seguir» frena aprobar, no rechazar', () => {

@@ -1015,7 +1015,7 @@ export class Emisor {
           const quedan = MAX_INTENTOS - gd.fallos;
           throw new ErrorEnvio(
             quedan <= 0
-              ? 'El código no coincide. Se agotaron los intentos: el enlace quedó destruido y ya nadie puede abrirlo.'
+              ? 'El enlace se anuló solo por demasiados códigos errados. Crea otro.'
               : `El código no coincide. ${quedan === 1 ? 'Queda 1 intento' : `Quedan ${quedan} intentos`}. La otra persona tiene que abrir el enlace de nuevo.`,
           );
         }

@@ -151,6 +151,25 @@ describe('E: «¿Qué quieres mandar?»', () => {
     expect(resumen(p)).toBe('Más opciones');
   }));
 
+  it('la promesa cambia al marcar «Un compañero puede aprobar por mí», y vuelve al desmarcar', conDom(() => {
+    const p = pintar({ respaldo: { candidatos: [{ ik: 'a', nombre: 'Beto', huella: 'BBBB', repetido: false }] as never, tope: null } });
+    const sola = 'Solo lo verá esa persona, y solo cuando tú lo apruebes. Nosotros no podemos leerlo.';
+    const interruptor = conClase(p, 'campo-respaldo');
+    expect(conClase(p, 'promesa').textContent).toBe(sola);
+    cambiar(interruptor, () => { interruptor.checked = true; });
+    expect(conClase(p, 'promesa').textContent).toBe('Solo lo verá esa persona, y solo cuando lo apruebes tú o un compañero que elijas. Nosotros no podemos leerlo.');
+    cambiar(interruptor, () => { interruptor.checked = false; });
+    expect(conClase(p, 'promesa').textContent).toBe(sola);
+  }));
+
+  it('sin texto no se crea nada y se dice en palabras de la pantalla', conDom(async () => {
+    let enviados = 0;
+    const p = pintar({ alCrear: async () => void enviados++ });
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(conClase(p, 'alerta').textContent).toBe('Escribe lo que quieres mandar.');
+    expect(enviados).toBe(0);
+  }));
+
   it('un error de un campo de dentro abre «Mas opciones»; uno de fuera no', conDom(async () => {
     let enviados = 0;
     const p = pintar({ alCrear: async () => void enviados++, respaldo: { candidatos: [{ ik: 'a', nombre: 'Beto', huella: 'BBBB', repetido: false }] as never, tope: 1 } });
@@ -238,6 +257,7 @@ describe('E: crear con archivo', () => {
     let termina!: () => void;
     const p = crear({ tope: new Promise((ok) => { llega = ok; }), alCrear: () => new Promise<void>((ok) => { termina = ok; }) });
     const boton = botonCon(p, 'Crear enlace')!;
+    conClase(p, 'campo-secreto').value = 'clave';
     const envio = boton.click();
     llega({ tope: MIB, conPlan: false });
     await new Promise((ok) => setTimeout(ok, 0));
@@ -311,6 +331,13 @@ describe('E: crear con archivo', () => {
     entrada.addEventListener('click', () => abierto++);
     await botonCon(p, 'Adjuntar un archivo')!.click();
     expect(abierto).toBe(1);
+  }));
+
+  it('«Quitar» el archivo elegido mide 48 px', conDom(async () => {
+    const p = crear();
+    await pestana(p, 'Archivo');
+    conClase(p, 'campo-archivo').elegir(archivo('a.txt', 10));
+    expect(botonCon(p, 'Quitar')!.attrs.class).toBe('btn btn-b btn-fila');
   }));
 
   it('con archivo: nombre, tamano y «Quitar»; el mensaje va aparte y puede ir vacio', conDom(async () => {
@@ -752,13 +779,25 @@ describe('E: «Tu enlace está listo»', () => {
     expect(todos(p).filter((x) => x.tag === 'li').map((x) => x.textContent)).toEqual(TRES_LINEAS(vence));
     const notas = todos(p).filter((x) => x.tag === 'p' && x.attrs.class === 'nota').map((x) => x.textContent);
     expect(notas).toEqual([
-      'Qué sigue: cuando lo abra, te avisamos. Te va a llamar para dictarte un código de 4 números.',
+      'Qué sigue: cuando lo abra, lo verás en «Mis enlaces». Te va a llamar para dictarte un código de 4 números.',
       'El enlace va al final, solo.',
       'Por seguridad no guardamos el enlace. Si lo pierdes, crea otro.',
     ]);
     expect(buscar(p, (x) => x.tag === 'summary')!.textContent).toBe('Ver o cambiar el mensaje');
     expect(campo(p).value).toBe(cuerpoDelMensaje(vence));
     expect(campo(p).attrs.spellcheck).toBeUndefined();
+  }));
+
+  it('«te avisamos» solo con los avisos activos', conDom(() => {
+    const { p } = montar({ avisos: true });
+    expect(p.textContent).toContain('Qué sigue: cuando lo abra, te avisamos. Te va a llamar para dictarte un código de 4 números.');
+    expect(p.textContent).not.toContain('lo verás en «Mis enlaces»');
+  }));
+
+  it('con un companero elegido no se promete que solo tu apruebas', conDom(() => {
+    const lineas = (p: Elemento) => todos(p).filter((x) => x.tag === 'li').map((x) => x.textContent);
+    expect(lineas(montar({ companeros: 2 }).p)).toEqual(TRES_LINEAS(vence, 2));
+    expect(montar({ companeros: 2 }).p.textContent).not.toContain('sin que tú lo apruebes');
   }));
 
   it('los botones: con compartir y sin compartir', conDom(() => {

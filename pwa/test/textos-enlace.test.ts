@@ -53,6 +53,10 @@ describe('las frases que se repiten', () => {
   it('tres lineas y tres pasos', () => {
     const cuando = fecha.toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     expect(T.TRES_LINEAS(VENCE)).toEqual(['Se abre una sola vez', `Vence el ${cuando}`, 'Nadie lo abre sin que tú lo apruebes']);
+    expect(T.TRES_LINEAS(VENCE, 0)[2]).toBe('Nadie lo abre sin que tú lo apruebes');
+    for (const n of [1, 3]) expect(T.TRES_LINEAS(VENCE, n)[2]).toBe('Nadie lo abre sin que lo apruebes tú o un compañero que elegiste');
+    expect(T.TEXTO_PEDIDA_OTRA(true)).toBe('Listo. Cuando lo abra de nuevo, te avisamos.');
+    expect(T.TEXTO_PEDIDA_OTRA(false)).toBe('Listo. Cuando lo abra de nuevo, lo verás en «Mis enlaces».');
     expect(T.TRES_PASOS).toEqual(['Esperas un código de 4 números', 'Llamas a quien te lo mandó y se lo dictas', 'Aparece lo que te mandó']);
   });
 

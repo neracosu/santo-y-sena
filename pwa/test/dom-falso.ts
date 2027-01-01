@@ -35,6 +35,10 @@ export class Elemento {
   prepend(...n: Array<Elemento | NodoTexto | string>): void {
     this.hijos.unshift(...n.map((x) => (typeof x === 'string' ? new NodoTexto(x) : x)));
   }
+  insertBefore(n: Elemento, ref: Elemento | null): void {
+    const i = ref ? this.hijos.indexOf(ref) : -1;
+    this.hijos.splice(i < 0 ? this.hijos.length : i, 0, n);
+  }
   replaceChildren(...n: Array<Elemento | NodoTexto | string>): void {
     this.hijos = [];
     this.append(...n);

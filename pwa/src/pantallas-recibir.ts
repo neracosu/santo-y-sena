@@ -22,11 +22,13 @@ type PasoArchivo = Extract<PasoR, { t: 'archivo' }>;
 type PasoConArchivo = PasoBajando | PasoArchivo | Extract<PasoR, { motivo: 'archivo' | 'memoria' | 'inesperado' }>;
 
 /** Lo que dice cada pantalla de «no se pudo» y que se puede hacer en ella. */
-interface NoSePudo { titulo: string; que: string; hacer: string; pedirOtro: boolean; reintentar: boolean; reportar: boolean }
+type NoSePudo = { titulo: string; que: string; hacer: string } & Salida;
+/** O se pide otro enlace o se reintenta, nunca las dos cosas: el boton destacado es uno solo. */
+type Salida = { pedirOtro: true; reintentar: false; reportar: boolean } | { pedirOtro: false; reintentar: true; reportar: false };
 
-const PEDIR = { pedirOtro: true, reintentar: false, reportar: false };
-const REINTENTAR = { pedirOtro: false, reintentar: true, reportar: false };
-const PEDIR_O_REPORTAR = { pedirOtro: true, reintentar: false, reportar: true };
+const PEDIR = { pedirOtro: true, reintentar: false, reportar: false } as const;
+const REINTENTAR = { pedirOtro: false, reintentar: true, reportar: false } as const;
+const PEDIR_O_REPORTAR = { pedirOtro: true, reintentar: false, reportar: true } as const;
 
 type PasoFallido = Extract<PasoR, { t: 'invalido' | 'no-disponible' | 'ajeno' | 'ocupado' | 'rechazado' }>['t'];
 
@@ -34,7 +36,7 @@ const TEXTO_NO_SE_PUDO: Record<PasoFallido, NoSePudo> = {
   invalido: { titulo: 'Este enlace está incompleto', que: 'Le falta una parte: suele pasar al copiarlo a medias.', hacer: 'Pídele a quien te lo mandó que te lo mande otra vez, completo.', ...PEDIR },
   'no-disponible': { titulo: 'Este enlace ya no sirve', que: 'Puede que haya vencido, que lo hayan anulado o que ya se haya abierto una vez.', hacer: 'Si todavía lo necesitas, pide uno nuevo.', ...PEDIR },
   ajeno: { titulo: 'Este enlace no se puede abrir', que: 'No pudimos comprobar que viene de quien lo creó, así que no se pidió ni se mostró nada.', hacer: 'Pide uno nuevo.', ...PEDIR },
-  ocupado: { titulo: 'Este enlace ya se está abriendo en otro lado', que: 'Solo se puede abrir en un aparato a la vez.', hacer: 'Si fuiste tú (por ejemplo, recargaste la página), espera unos segundos y vuelve a intentar. Si no fuiste tú, avísale a quien te lo mandó.', ...REINTENTAR },
+  ocupado: { titulo: 'Este enlace ya se está abriendo en otro lado', que: 'Solo se puede abrir en un aparato a la vez.', hacer: 'Si todavía tienes abierta la primera página, sigue en esa. Si no, llama a quien te lo mandó: desde su teléfono puede dejarte abrirlo otra vez. Después toca «Intentar de nuevo».', ...REINTENTAR },
   rechazado: { titulo: 'No te lo entregaron', que: 'Quien te lo mandó no aprobó esta vez.', hacer: 'Llámalo y vuelve a intentar: saldrá un código nuevo.', ...REINTENTAR },
 };
 
@@ -58,6 +60,7 @@ const RE_INVITACION = /^sys-equipo\.1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-
 const TEXTO_SIN_INSTALAR = 'No tienes que instalar nada ni crear una cuenta. Nunca te vamos a pedir una contraseña.';
 const TEXTO_NO_CONOCES = '¿No sabes quién te lo mandó? No sigas.';
 const TEXTO_TARDA = '¿Tarda? Escríbele o llámalo y dile que ya abriste el enlace.';
+const TEXTO_SI_TARDA = '¿Sigue así? Revisa tu conexión y recarga la página. Si no abre, pídele a quien te lo mandó un enlace nuevo.';
 const TITULO_RECIBIDO = 'Esto es lo que te mandaron';
 const TEXTO_GUARDALO = 'Guárdalo ahora: al cerrar esta página ya no se puede volver a abrir.';
 export const TEXTO_BORRADO = 'Ya no queda copia en ningún otro lado.';
@@ -107,6 +110,8 @@ const presentacion = (): HTMLElement =>
     el('p', { class: 'nota' }, TEXTO_SIN_INSTALAR),
     el('p', { class: 'aviso' }, TEXTO_NO_CONOCES),
     el('p', { class: 'espera abriendo' }, 'Abriendo…'),
+    // la muestra la hoja de estilos a los 15 s: sirve aunque este programa no llegue a cargar
+    el('p', { class: 'nota si-tarda' }, TEXTO_SI_TARDA),
   );
 
 /** La presentacion se ve un instante: lo que tranquiliza se repite mientras la persona espera. */
@@ -253,7 +258,7 @@ function archivo(p: PasoArchivo, o: AccionesReceptor, denuncia: HTMLElement): HT
     try {
       o.alGuardar(p.nombre, p.datos);
     } catch {
-      throw new Error('No se pudo guardar el archivo en este dispositivo.');
+      throw new Error('No se pudo guardar el archivo en este aparato.');
     }
   };
   return conBorrado(
@@ -299,8 +304,6 @@ function pedirOtro(alCopiar: AccionesReceptor['alCopiar']): HTMLElement[] {
 
 /** Todas las pantallas de error: que paso, por que, que hacer y como. Un solo boton destacado. */
 function noSePudo(s: NoSePudo, o: AccionesTexto, denuncia: () => HTMLElement): HTMLElement {
-  const [copiar, ...resto] = s.pedirOtro ? pedirOtro(o.alCopiar) : [];
-  if (s.reintentar) copiar?.setAttribute('class', 'btn btn-b');
   return el(
     'section',
     { class: 'botones' },
@@ -308,8 +311,7 @@ function noSePudo(s: NoSePudo, o: AccionesTexto, denuncia: () => HTMLElement): H
     el('p', { class: 'lede' }, s.que),
     el('p', {}, s.hacer),
     s.reintentar ? boton('Intentar de nuevo', 'btn', o.alReintentar) : null,
-    copiar,
-    ...resto,
+    ...(s.pedirOtro ? pedirOtro(o.alCopiar) : []),
     s.reportar ? denuncia() : null,
   );
 }
@@ -338,6 +340,12 @@ const RELOJ: Reloj = {
   poner: (f, ms) => setTimeout(f, ms),
   quitar: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
 };
+
+/** Se mete sin rehacer la pantalla (<main> es aria-live y lo anunciaria todo otra vez), antes de las notas de confianza. */
+function avisarQueTarda(seccion: HTMLElement): void {
+  const primeraNota = Array.from(seccion.children).find((h) => h.getAttribute('class') === 'nota') ?? null;
+  seccion.insertBefore(el('p', { class: 'aviso' }, TEXTO_TARDA), primeraNota);
+}
 
 /**
  * Pinta cada paso en `raiz`. Mientras baja el archivo solo mueve la barra; al confirmarse el borrado solo cambia ese
@@ -368,8 +376,7 @@ export function pintorReceptor(raiz: HTMLElement, o: AccionesReceptor, reloj: Re
     const seccion = pantallaReceptor(p, o, denuncia ?? undefined, avance ?? undefined);
     pantalla = seccion;
     raiz.replaceChildren(seccion);
-    // se agrega sin rehacer la pantalla: <main> es aria-live y lo anunciaria todo otra vez
-    if (p.t === 'esperando') espera = { t: reloj.poner(() => seccion.append(el('p', { class: 'aviso' }, TEXTO_TARDA)), PLAZO_TARDA_MS) };
+    if (p.t === 'esperando') espera = { t: reloj.poner(() => avisarQueTarda(seccion), PLAZO_TARDA_MS) };
   };
 }
 

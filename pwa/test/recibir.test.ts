@@ -835,7 +835,7 @@ describe('R: pantallas de un archivo', () => {
   it('si el navegador no puede guardarlo, lo dice con palabras nuestras', conDom(async () => {
     const p = ena(pantallaReceptor(archivo(), acciones({ alGuardar: () => { throw new RangeError('Array buffer allocation failed'); } })));
     await botonCon(p, 'Guardar archivo')!.click();
-    expect(p.textContent).toContain('No se pudo guardar el archivo en este dispositivo.');
+    expect(p.textContent).toContain('No se pudo guardar el archivo en este aparato.');
     expect(p.textContent).not.toContain('allocation');
   }));
 
