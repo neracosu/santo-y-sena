@@ -822,13 +822,13 @@ describe('R: pantallas de un archivo', () => {
       'No podemos revisar este archivo. Ábrelo solo si confías en quien te lo mandó.']) expect(p.textContent).toContain(t);
     expect(p.textContent).not.toContain(TEXTO_POR_RESPALDO);
     await botonCon(p, 'Guardar archivo')!.click();
-    await botonCon(p, 'Copiar')!.click();
+    await botonCon(p, 'Copiar mensaje')!.click();
     expect(hechos).toEqual([['informe.pdf', datos], 'la clave es 123']);
     const roto = ena(pantallaReceptor(archivo({ nota: 'x' }), acciones({ alCopiar: async () => { throw new Error('Toca «Mostrar»'); } })));
-    await botonCon(roto, 'Copiar')!.click();
+    await botonCon(roto, 'Copiar mensaje')!.click();
     expect(roto.textContent).toContain('No se pudo copiar. Selecciona el mensaje y cópialo a mano.');
     const sin = ena(pantallaReceptor(archivo({ borrado: false }), acciones()));
-    expect(botonCon(sin, 'Copiar')).toBeUndefined();
+    expect(botonCon(sin, 'Copiar mensaje')).toBeUndefined();
     expect(sin.textContent).toContain('Todavía estamos borrando la copia');
   }));
 
@@ -847,25 +847,25 @@ describe('R: pantallas de un archivo', () => {
 
   it('los fallos de un archivo: ni guardar ni reintentar', conDom(() => {
     const mal = ena(pantallaReceptor({ t: 'fallo', motivo: 'archivo' }, acciones()));
-    expect(mal.textContent).toContain('El archivo no coincide con el que te enviaron. No se guardó nada. Pídele a quien te lo envió que lo mande de nuevo.');
+    expect(mal.textContent).toContain('El archivo no coincide con el que te mandaron. No se guardó nada.');
     expect(botonCon(mal, DENUNCIAR)).toBeDefined();
     const memoria = ena(pantallaReceptor({ t: 'fallo', motivo: 'memoria' }, acciones()));
-    expect(memoria.textContent).toContain('Este aparato no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.');
+    expect(memoria.textContent).toContain('Pide uno nuevo y ábrelo en una computadora.');
     const inesperado = ena(pantallaReceptor({ t: 'fallo', motivo: 'inesperado' }, acciones()));
-    expect(inesperado.textContent).toContain('No se pudo abrir el archivo en este dispositivo. Pídele a quien te lo envió que lo mande de nuevo.');
+    expect(inesperado.textContent).toContain('Algo falló en este aparato.');
     expect(botonCon(inesperado, DENUNCIAR)).toBeDefined();
     expect(botonCon(memoria, DENUNCIAR)).toBeUndefined();
     for (const p of [mal, memoria, inesperado]) for (const b of ['Guardar archivo', 'Intentar de nuevo']) expect(botonCon(p, b)).toBeUndefined();
   }));
 
-  it('denunciar: motivo opcional, cancelar, enviada y no se pudo', conDom(async () => {
+  it('reportar: motivo opcional, cancelar, recibido y no se pudo', conDom(async () => {
     const motivos: string[] = [];
     let acepta = false;
     const p = ena(pantallaReceptor(archivo(), acciones({ alDenunciar: async (m) => { motivos.push(m); return acepta; } })));
     const campo = buscar(p, (x) => x.tag === 'textarea')!;
     const formulario = conClase(p, 'denuncia-formulario');
     expect(campo.attrs.maxlength).toBe('500');
-    expect(formulario.textContent).toContain('Motivo (opcional)');
+    expect(formulario.textContent).toContain('Cuéntanos qué pasó (opcional)');
     expect(formulario.hidden).toBe(true);
     await botonCon(p, DENUNCIAR)!.click();
     expect(formulario.hidden).toBe(false);
@@ -875,18 +875,18 @@ describe('R: pantallas de un archivo', () => {
 
     await botonCon(p, DENUNCIAR)!.click();
     campo.value = 'es un engaño';
-    await botonCon(p, 'Enviar denuncia')!.click();
+    await botonCon(p, 'Enviar el reporte')!.click();
     const error = buscar(formulario, (x) => x.attrs.role === 'alert')!;
-    expect([error.hidden, error.textContent]).toEqual([false, 'No se pudo enviar la denuncia.']);
+    expect([error.hidden, error.textContent]).toEqual([false, 'No se pudo enviar el reporte. Vuelve a intentar.']);
     expect(campo.value).toBe('es un engaño');
-    expect(p.textContent).not.toContain('Denuncia enviada.');
+    expect(p.textContent).not.toContain('Gracias. Recibimos tu reporte.');
 
     acepta = true;
-    await botonCon(p, 'Enviar denuncia')!.click();
-    expect(p.textContent).toContain('Denuncia enviada.');
+    await botonCon(p, 'Enviar el reporte')!.click();
+    expect(p.textContent).toContain('Gracias. Recibimos tu reporte.');
     expect(motivos).toEqual(['es un engaño', 'es un engaño']);
     expect(botonCon(p, DENUNCIAR)).toBeUndefined();
-    expect(botonCon(p, 'Enviar denuncia')).toBeUndefined();
+    expect(botonCon(p, 'Enviar el reporte')).toBeUndefined();
   }));
 
   it('un trozo mas solo mueve la barra, y lo escrito en la denuncia pasa a la pantalla siguiente', conDom(async () => {

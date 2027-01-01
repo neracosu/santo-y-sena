@@ -4,7 +4,7 @@ import { nombreSeguro } from '@santo-y-sena/nucleo/enlaces';
 import { boton, cajaError, el } from './dom.js';
 import { neutralizar } from './logica.js';
 import type { PasoR } from './recibir-logica.js';
-import { textoTamano, TRES_PASOS } from './textos-enlace.js';
+import { MENSAJE_PEDIR_OTRO, textoTamano, TRES_PASOS } from './textos-enlace.js';
 
 export interface AccionesReceptor {
   alReintentar: () => void;
@@ -21,13 +21,33 @@ type PasoArchivo = Extract<PasoR, { t: 'archivo' }>;
 /** Los pasos en que se sabe que el enlace traia un archivo, o que no se pudo con el. */
 type PasoConArchivo = PasoBajando | PasoArchivo | Extract<PasoR, { motivo: 'archivo' | 'memoria' | 'inesperado' }>;
 
-const TEXTO_FALLO: Record<Extract<PasoR, { t: 'fallo' }>['motivo'], [string, string]> = {
-  limite: ['Demasiados intentos', 'Hubo demasiados intentos desde tu conexión. Espera un minuto y vuelve a intentar.'],
-  servidor: ['No se pudo abrir el enlace', 'El servidor respondió algo que no se entiende. Vuelve a intentar más tarde.'],
-  aprobacion: ['No se pudo abrir el enlace', 'La aprobación que llegó no es válida, así que no se abrió nada. Pídele a quien te lo envió un enlace nuevo.'],
-  archivo: ['No se pudo abrir el archivo', 'El archivo no coincide con el que te enviaron. No se guardó nada. Pídele a quien te lo envió que lo mande de nuevo.'],
-  memoria: ['No se pudo abrir el archivo', 'Este aparato no tiene memoria suficiente para abrir un archivo de este tamaño. Ábrelo en una computadora con un enlace nuevo.'],
-  inesperado: ['No se pudo abrir el archivo', 'No se pudo abrir el archivo en este dispositivo. Pídele a quien te lo envió que lo mande de nuevo.'],
+/** Lo que dice cada pantalla de «no se pudo» y que se puede hacer en ella. */
+interface NoSePudo { titulo: string; que: string; hacer: string; pedirOtro: boolean; reintentar: boolean; reportar: boolean }
+
+const PEDIR = { pedirOtro: true, reintentar: false, reportar: false };
+const REINTENTAR = { pedirOtro: false, reintentar: true, reportar: false };
+const PEDIR_O_REPORTAR = { pedirOtro: true, reintentar: false, reportar: true };
+
+type PasoFallido = Extract<PasoR, { t: 'invalido' | 'no-disponible' | 'ajeno' | 'ocupado' | 'rechazado' }>['t'];
+
+const TEXTO_NO_SE_PUDO: Record<PasoFallido, NoSePudo> = {
+  invalido: { titulo: 'Este enlace está incompleto', que: 'Le falta una parte: suele pasar al copiarlo a medias.', hacer: 'Pídele a quien te lo mandó que te lo mande otra vez, completo.', ...PEDIR },
+  'no-disponible': { titulo: 'Este enlace ya no sirve', que: 'Puede que haya vencido, que lo hayan anulado o que ya se haya abierto una vez.', hacer: 'Si todavía lo necesitas, pide uno nuevo.', ...PEDIR },
+  ajeno: { titulo: 'Este enlace no se puede abrir', que: 'No pudimos comprobar que viene de quien lo creó, así que no se pidió ni se mostró nada.', hacer: 'Pide uno nuevo.', ...PEDIR },
+  ocupado: { titulo: 'Este enlace ya se está abriendo en otro lado', que: 'Solo se puede abrir en un aparato a la vez.', hacer: 'Si fuiste tú (por ejemplo, recargaste la página), espera unos segundos y vuelve a intentar. Si no fuiste tú, avísale a quien te lo mandó.', ...REINTENTAR },
+  rechazado: { titulo: 'No te lo entregaron', que: 'Quien te lo mandó no aprobó esta vez.', hacer: 'Llámalo y vuelve a intentar: saldrá un código nuevo.', ...REINTENTAR },
+};
+
+const NO_ABRIO_ENLACE = 'No se pudo abrir el enlace';
+const NO_ABRIO_ARCHIVO = 'No se pudo abrir el archivo';
+
+const TEXTO_FALLO: Record<Extract<PasoR, { t: 'fallo' }>['motivo'], NoSePudo> = {
+  limite: { titulo: 'Demasiados intentos', que: 'Hubo demasiados intentos desde tu conexión.', hacer: 'Espera un minuto y vuelve a intentar.', ...REINTENTAR },
+  servidor: { titulo: NO_ABRIO_ENLACE, que: 'Algo falló de nuestro lado.', hacer: 'Vuelve a intentar en un rato.', ...REINTENTAR },
+  aprobacion: { titulo: NO_ABRIO_ENLACE, que: 'La aprobación que llegó no era válida, así que no se abrió nada.', hacer: 'Pide uno nuevo.', ...PEDIR },
+  archivo: { titulo: NO_ABRIO_ARCHIVO, que: 'El archivo no coincide con el que te mandaron. No se guardó nada.', hacer: 'Pide que te lo manden de nuevo.', ...PEDIR_O_REPORTAR },
+  memoria: { titulo: NO_ABRIO_ARCHIVO, que: 'Este aparato no tiene memoria suficiente para un archivo de este tamaño.', hacer: 'Pide uno nuevo y ábrelo en una computadora.', ...PEDIR },
+  inesperado: { titulo: NO_ABRIO_ARCHIVO, que: 'Algo falló en este aparato.', hacer: 'Pide que te lo manden de nuevo.', ...PEDIR_O_REPORTAR },
 };
 
 export const TEXTO_POR_RESPALDO = 'Lo aprobó un compañero de quien te lo mandó.';
@@ -35,6 +55,9 @@ export const TEXTO_ES_INVITACION = 'Es una invitación a un equipo de Santo y Se
 /** Como empieza una invitacion a un equipo (especificacion, «Alta de un miembro»). */
 const RE_INVITACION = /^sys-equipo\.1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
+const TEXTO_SIN_INSTALAR = 'No tienes que instalar nada ni crear una cuenta. Nunca te vamos a pedir una contraseña.';
+const TEXTO_NO_CONOCES = '¿No sabes quién te lo mandó? No sigas.';
+const TEXTO_TARDA = '¿Tarda? Escríbele o llámalo y dile que ya abriste el enlace.';
 const TITULO_RECIBIDO = 'Esto es lo que te mandaron';
 const TEXTO_GUARDALO = 'Guárdalo ahora: al cerrar esta página ya no se puede volver a abrir.';
 export const TEXTO_BORRADO = 'Ya no queda copia en ningún otro lado.';
@@ -64,7 +87,8 @@ function indicador(paso: 1 | 2 | 3, texto = `Paso ${paso} de 3`): HTMLElement {
   return el(
     'div',
     { class: 'indicador' },
-    el('ol', { class: 'pasos-recibir', 'aria-label': `Paso ${paso} de 3` }, ...puntos),
+    // los puntos son solo para la vista: al lector de pantalla le basta el texto
+    el('ol', { class: 'pasos-recibir', 'aria-hidden': 'true' }, ...puntos),
     el('p', { class: 'eti paso-texto' }, texto),
   );
 }
@@ -80,10 +104,13 @@ const presentacion = (): HTMLElement =>
     el('h1', {}, 'Alguien te mandó algo privado'),
     el('p', { class: 'lede' }, 'Para que solo tú lo veas, se abre en tres pasos:'),
     el('ol', { class: 'pasos' }, ...TRES_PASOS.map((t) => el('li', {}, t))),
-    el('p', { class: 'nota' }, 'No tienes que instalar nada ni crear una cuenta. Nunca te vamos a pedir una contraseña.'),
-    el('p', { class: 'aviso' }, '¿No sabes quién te lo mandó? No sigas.'),
-    el('p', { class: 'espera' }, 'Abriendo…'),
+    el('p', { class: 'nota' }, TEXTO_SIN_INSTALAR),
+    el('p', { class: 'aviso' }, TEXTO_NO_CONOCES),
+    el('p', { class: 'espera abriendo' }, 'Abriendo…'),
   );
+
+/** La presentacion se ve un instante: lo que tranquiliza se repite mientras la persona espera. */
+const tranquilidad = (): HTMLElement[] => [el('p', { class: 'nota' }, TEXTO_SIN_INSTALAR), el('p', { class: 'nota' }, TEXTO_NO_CONOCES)];
 
 function abierto(secreto: string, borrado: boolean, porRespaldo: boolean, o: AccionesTexto): HTMLElement {
   const err = cajaError();
@@ -136,18 +163,18 @@ function controlDenuncia(alDenunciar: AccionesReceptor['alDenunciar']): HTMLElem
     boton('Reportar este enlace', 'volver', () => abrir(true)),
   );
   const enviar = boton(
-    'Enviar denuncia',
+    'Enviar el reporte',
     'btn btn-r',
     async () => {
-      if (!(await alDenunciar(motivo.value))) throw new Error('No se pudo enviar la denuncia.');
-      caja.replaceChildren(el('p', { class: 'bien', role: 'status' }, 'Denuncia enviada.'));
+      if (!(await alDenunciar(motivo.value))) throw new Error('No se pudo enviar el reporte. Vuelve a intentar.');
+      caja.replaceChildren(el('p', { class: 'bien', role: 'status' }, 'Gracias. Recibimos tu reporte.'));
     },
     err,
   );
   const formulario = el(
     'div',
     { class: 'denuncia-formulario' },
-    el('label', { class: 'campo' }, el('span', {}, 'Motivo (opcional)'), motivo),
+    el('label', { class: 'campo' }, el('span', {}, 'Cuéntanos qué pasó (opcional)'), motivo),
     err,
     enviar,
     boton('Cancelar', 'btn btn-b', () => abrir(false)),
@@ -194,7 +221,7 @@ function bajando(p: PasoBajando, denuncia: HTMLElement, avance: Avance): HTMLEle
   return el(
     'section',
     { class: 'botones' },
-    listo(),
+    indicador(3),
     el('h1', {}, 'Bajando tu archivo…'),
     avisoRespaldo(p.porRespaldo),
     ficha(p),
@@ -209,7 +236,7 @@ function bajando(p: PasoBajando, denuncia: HTMLElement, avance: Avance): HTMLEle
 function archivo(p: PasoArchivo, o: AccionesReceptor, denuncia: HTMLElement): HTMLElement {
   const err = cajaError();
   const copiar = boton(
-    'Copiar',
+    'Copiar mensaje',
     'btn btn-b',
     async () => {
       try {
@@ -248,6 +275,45 @@ function archivo(p: PasoArchivo, o: AccionesReceptor, denuncia: HTMLElement): HT
   );
 }
 
+/** Para pedir otro enlace sin tener que pensar que escribir. Si el navegador no deja copiar, queda a la vista. */
+function pedirOtro(alCopiar: AccionesReceptor['alCopiar']): HTMLElement[] {
+  const err = cajaError();
+  const aMano = el('p', { class: 'mensaje-a-mano' }, MENSAJE_PEDIR_OTRO);
+  aMano.hidden = true;
+  const copiar = boton(
+    'Copiar mensaje para pedir otro enlace',
+    'btn',
+    async () => {
+      try {
+        await alCopiar(MENSAJE_PEDIR_OTRO);
+      } catch {
+        aMano.hidden = false;
+        throw new Error('No se pudo copiar. Selecciona el mensaje y cópialo a mano.');
+      }
+      copiar.textContent = 'Copiado. Pégalo en el chat con quien te lo mandó.';
+    },
+    err,
+  );
+  return [copiar, err, aMano];
+}
+
+/** Todas las pantallas de error: que paso, por que, que hacer y como. Un solo boton destacado. */
+function noSePudo(s: NoSePudo, o: AccionesTexto, denuncia: () => HTMLElement): HTMLElement {
+  const [copiar, ...resto] = s.pedirOtro ? pedirOtro(o.alCopiar) : [];
+  if (s.reintentar) copiar?.setAttribute('class', 'btn btn-b');
+  return el(
+    'section',
+    { class: 'botones' },
+    el('h1', {}, s.titulo),
+    el('p', { class: 'lede' }, s.que),
+    el('p', {}, s.hacer),
+    s.reintentar ? boton('Intentar de nuevo', 'btn', o.alReintentar) : null,
+    copiar,
+    ...resto,
+    s.reportar ? denuncia() : null,
+  );
+}
+
 /** Guarda el archivo con la descarga del navegador. Nunca se navega a el ni se pone en la pagina. */
 export function guardarArchivo(nombre: string, datos: Uint8Array): void {
   // tipo neutro: el que declara quien envia no decide como lo trata el navegador
@@ -283,10 +349,6 @@ export function pintorReceptor(raiz: HTMLElement, o: AccionesReceptor, reloj: Re
   let antes: PasoR | null = null;
   let pantalla: HTMLElement | null = null;
   let espera: { t: unknown } | null = null;
-  const poner = (p: PasoR, tarda = false): void => {
-    pantalla = pantallaReceptor(p, o, denuncia ?? undefined, avance ?? undefined, tarda);
-    raiz.replaceChildren(pantalla);
-  };
   return (p) => {
     const previo = antes;
     antes = p;
@@ -303,50 +365,30 @@ export function pintorReceptor(raiz: HTMLElement, o: AccionesReceptor, reloj: Re
     avance = p.t === 'bajando' ? avanceNuevo() : null;
     if (p.t === 'cargando') denuncia = null;
     else denuncia ??= controlDenuncia(o.alDenunciar);
-    poner(p);
-    if (p.t === 'esperando') espera = { t: reloj.poner(() => poner(p, true), PLAZO_TARDA_MS) };
+    const seccion = pantallaReceptor(p, o, denuncia ?? undefined, avance ?? undefined);
+    pantalla = seccion;
+    raiz.replaceChildren(seccion);
+    // se agrega sin rehacer la pantalla: <main> es aria-live y lo anunciaria todo otra vez
+    if (p.t === 'esperando') espera = { t: reloj.poner(() => seccion.append(el('p', { class: 'aviso' }, TEXTO_TARDA)), PLAZO_TARDA_MS) };
   };
 }
 
 /** Los pasos de un archivo necesitan todas las acciones; los demas, solo las dos de siempre. */
 export function pantallaReceptor(p: Exclude<PasoR, PasoConArchivo>, o: AccionesTexto): HTMLElement;
-export function pantallaReceptor(p: PasoR, o: AccionesReceptor, denuncia?: HTMLElement, avance?: Avance, tarda?: boolean): HTMLElement;
-export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, denuncia?: HTMLElement, avance?: Avance, tarda?: boolean): HTMLElement {
+export function pantallaReceptor(p: PasoR, o: AccionesReceptor, denuncia?: HTMLElement, avance?: Avance): HTMLElement;
+export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, denuncia?: HTMLElement, avance?: Avance): HTMLElement {
   // la firma de arriba garantiza que en un paso de archivo estan todas
   const todas = o as AccionesReceptor;
-  const reintentar = (): HTMLButtonElement => boton('Intentar de nuevo', 'btn', o.alReintentar);
+  const reporte = (): HTMLElement => denuncia ?? controlDenuncia(todas.alDenunciar);
   switch (p.t) {
     case 'cargando':
       return presentacion();
     case 'invalido':
-      return el(
-        'section',
-        { class: 'botones' },
-        el('h1', {}, 'Este enlace no es válido o está incompleto'),
-        el('p', { class: 'lede' }, 'Pídele a quien te lo envió que te lo mande de nuevo, completo.'),
-      );
     case 'no-disponible':
-      return el(
-        'section',
-        { class: 'botones' },
-        el('h1', {}, 'Este enlace ya no está disponible'),
-        el('p', { class: 'lede' }, 'Si todavía necesitas lo que traía, pídele a quien te lo envió que cree uno nuevo.'),
-      );
     case 'ajeno':
-      return el(
-        'section',
-        { class: 'botones' },
-        el('h1', {}, 'Este enlace no se puede abrir'),
-        el('p', { class: 'alerta' }, 'Lo que respondió el servidor no corresponde a quien creó este enlace. No se pidió ni se mostró nada. Pídele que te mande un enlace nuevo.'),
-      );
     case 'ocupado':
-      return el(
-        'section',
-        { class: 'botones' },
-        el('h1', {}, 'Este enlace ya se está abriendo en otro lugar'),
-        el('p', { class: 'lede' }, 'Si fuiste tú (por ejemplo, recargaste la página), pídele a quien te lo envió que descarte la solicitud anterior y vuelve a intentar.'),
-        reintentar(),
-      );
+    case 'rechazado':
+      return noSePudo(TEXTO_NO_SE_PUDO[p.t], o, reporte);
     case 'esperando':
       return el(
         'section',
@@ -354,7 +396,7 @@ export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, 
         indicador(1),
         el('h1', {}, 'Estamos avisándole a quien te lo mandó'),
         el('p', { class: 'lede' }, 'En unos segundos te sale un código de 4 números. No cierres esta página.'),
-        tarda ? el('p', { class: 'aviso' }, '¿Tarda? Escríbele o llámalo y dile que ya abriste el enlace.') : null,
+        ...tranquilidad(),
       );
     case 'codigo':
       return el(
@@ -366,32 +408,15 @@ export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, 
         el('p', { class: 'lede' }, 'Así sabe que eres tú quien lo va a abrir. Díctaselo de viva voz: no lo mandes por chat.'),
         el('p', { class: 'espera' }, 'Cuando lo escriba en su teléfono, aquí aparece lo que te mandó.'),
         el('p', { class: 'nota' }, '¿No contesta? Deja esta página abierta e inténtalo más tarde.'),
+        ...tranquilidad(),
       );
     case 'abierto':
       return abierto(p.secreto, p.borrado, p.porRespaldo, o);
     case 'bajando':
-      return bajando(p, denuncia ?? controlDenuncia(todas.alDenunciar), avance ?? avanceNuevo());
+      return bajando(p, reporte(), avance ?? avanceNuevo());
     case 'archivo':
-      return archivo(p, todas, denuncia ?? controlDenuncia(todas.alDenunciar));
-    case 'rechazado':
-      return el(
-        'section',
-        { class: 'botones' },
-        el('h1', {}, 'La aprobación no fue concedida'),
-        el('p', { class: 'lede' }, 'Puedes intentarlo otra vez: saldrá un código nuevo.'),
-        reintentar(),
-      );
-    case 'fallo': {
-      const [titulo, texto] = TEXTO_FALLO[p.motivo];
-      const otraVez = p.motivo === 'limite' || p.motivo === 'servidor';
-      return el(
-        'section',
-        { class: 'botones' },
-        el('h1', {}, titulo),
-        el('p', { class: 'alerta' }, texto),
-        otraVez ? reintentar() : null,
-        p.motivo === 'archivo' || p.motivo === 'inesperado' ? (denuncia ?? controlDenuncia(todas.alDenunciar)) : null,
-      );
-    }
+      return archivo(p, todas, reporte());
+    case 'fallo':
+      return noSePudo(TEXTO_FALLO[p.motivo], o, reporte);
   }
 }

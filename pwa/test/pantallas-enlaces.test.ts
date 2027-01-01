@@ -1224,9 +1224,9 @@ describe('R: la pagina', () => {
   const o = { alReintentar: () => undefined, alCopiar: async () => undefined };
 
   it('los textos de cada paso', conDom(() => {
-    expect(ena(pantallaReceptor({ t: 'invalido' }, o)).textContent).toContain('Este enlace no es válido o está incompleto');
-    expect(ena(pantallaReceptor({ t: 'no-disponible' }, o)).textContent).toContain('Este enlace ya no está disponible');
-    expect(ena(pantallaReceptor({ t: 'rechazado' }, o)).textContent).toContain('La aprobación no fue concedida');
+    expect(ena(pantallaReceptor({ t: 'invalido' }, o)).textContent).toContain('Este enlace está incompleto');
+    expect(ena(pantallaReceptor({ t: 'no-disponible' }, o)).textContent).toContain('Este enlace ya no sirve');
+    expect(ena(pantallaReceptor({ t: 'rechazado' }, o)).textContent).toContain('No te lo entregaron');
     const ajeno = ena(pantallaReceptor({ t: 'ajeno' }, o));
     expect(ajeno.textContent).toContain('Este enlace no se puede abrir');
     expect(buscar(ajeno, (x) => (x.attrs.class ?? '') === 'codigo')).toBeUndefined();
