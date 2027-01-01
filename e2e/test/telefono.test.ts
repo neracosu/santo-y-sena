@@ -550,9 +550,9 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(usos.length).toBe(antes);
     expect((await estado()).desbloqueada).toBe(false);
     await tocarNoFuiYo();
-    // con la boveda cerrada no hay nada que cerrar
-    await pagina.getByText('Si no sabes quién lo pidió, revisa tu servidor. La bóveda está cerrada.', { exact: true }).waitFor({ timeout: ESPERA });
-    expect(await pagina.getByRole('button', { name: 'Cerrar la bóveda' }).count()).toBe(0);
+    // cerrar la boveda se ofrece siempre: el telefono no sabe con certeza si esta abierta
+    await pagina.getByText('Si no sabes quién lo pidió, cierra la bóveda y revisa tu servidor.', { exact: true }).waitFor({ timeout: ESPERA });
+    expect(await pagina.getByRole('button', { name: 'Cerrar la bóveda' }).count()).toBe(1);
     await listo();
     const res = await llamada;
     expect(res.isError).toBe(true);
@@ -732,7 +732,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     const llamada = usarMcp('api', '/v1/r1');
     await abrirSolicitud(TITULO_API);
     await tocarAprobar();
-    await pagina.getByText('Tu servidor ya puede usar la clave «api».', { exact: true }).waitFor({ timeout: ESPERA });
+    await pagina.getByText('Aprobaste usar la clave «api». Ya se lo dijimos a tu servidor.', { exact: true }).waitFor({ timeout: ESPERA });
     expect((await llamada).isError).toBeFalsy();
     // se queda en pantalla hasta que la persona toca «Listo»
     await dormir(1500);
