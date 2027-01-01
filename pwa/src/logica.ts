@@ -227,8 +227,8 @@ export function leerEstado(texto: string): Estado | null {
 
 // ---------- textos ----------
 
-export const AVISO_VENCIDA = 'Venció; vuelve a pedirla';
-export const AVISO_RESUELTA = 'Esa solicitud ya se resolvió';
+/** La solicitud se fue sin que este telefono la contestara: la contesto otro, la cancelo quien la pidio, o vencio. */
+export const AVISO_RESUELTA = 'Esa solicitud ya no está esperando';
 export const AVISO_SIN_PRF =
   'Este teléfono o navegador no sirve para aprobar. Prueba con Chrome en Android o con un iPhone con iOS 18 o más reciente.';
 
@@ -335,8 +335,11 @@ export function sistemaGuardadoOk(x: unknown): x is Record<string, unknown> & {
     (x.entrada === 'puerta' || x.entrada === 'persona') && reglasOk(x.reglas) && recetaOk(x.receta);
 }
 
-const TEXTO_ENTRADA: Record<string, string> = { puerta: 'La puerta escribe la clave', persona: 'La persona pasa el CAPTCHA' };
+const TEXTO_ENTRADA: Record<string, string> = { puerta: 'Tu servidor escribe la clave', persona: 'La persona pasa el CAPTCHA' };
 const TEXTO_DESCARGAS: Record<string, string> = { permitir: 'Permitidas', pedir: 'Piden tu permiso', bloquear: 'Bloqueadas' };
+
+/** Una `ruta-web` cuyo metodo no es solo de lectura. */
+export const enviaCambios = (d: Record<string, unknown>): boolean => d.metodo !== 'GET' && d.metodo !== 'HEAD';
 
 function textoPuerta(tipo: 'persona' | 'sistema' | 'jornada' | 'ruta-web', d: Record<string, unknown>): TextoSolicitud {
   switch (tipo) {
@@ -354,8 +357,8 @@ function textoPuerta(tipo: 'persona' | 'sistema' | 'jornada' | 'ruta-web', d: Re
       if (!esTxt(d.metodo, 1, 16) || !RE_METODO.test(d.metodo) || !esTxt(d.ruta, 1, 2048) || !d.ruta.startsWith('/')) return NO_ENTENDIDA;
       if (d.clase !== 'sensible' && d.clase !== 'descarga') return NO_ENTENDIDA;
       return {
-        titulo: `${neutralizar(d.persona)} quiere ${d.clase === 'descarga' ? 'descargar' : 'abrir'} en ${neutralizar(d.sistema)}`,
-        lineas: [['Método', d.metodo], ['Ruta', neutralizar(d.ruta)]],
+        titulo: `${neutralizar(d.persona)} quiere ${d.clase === 'descarga' ? 'descargar' : enviaCambios(d) ? 'enviar cambios' : 'abrir'} en ${neutralizar(d.sistema)}`,
+        lineas: [['Método', d.metodo], ['Dirección', neutralizar(d.ruta)]],
         nota: 'Si apruebas, esa ruta queda abierta para esa persona durante 10 minutos.',
         entendida: true,
       };
@@ -509,11 +512,15 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
 /** Aviso del detalle: `quien` lo arma quien pide (la IA puede decir que es la terminal). */
 export const AVISO_ORIGEN = 'Esto lo dice quien pide: el teléfono no puede comprobarlo.';
 
+const ORIGENES: Record<string, string> = {
+  cli: 'tu servidor', mcp: 'la IA', panel: 'tu teléfono, desde «Mi negocio»', puerta: 'la entrada de tu negocio',
+};
+
 /** Quien dice ser el que pide. Lo declara quien pide: nunca se muestra como un hecho. */
 export function textoQuien(quien: string): string {
-  const m = /^(cli|mcp)@(.+)$/s.exec(neutralizar(quien));
+  const m = /^(cli|mcp|panel|puerta)@(.+)$/s.exec(neutralizar(quien));
   if (!m) return `Dice ser «${neutralizar(quien)}»`;
-  return m[1] === 'mcp' ? `Dice ser la IA (${m[2]})` : `Dice ser tu servidor (${m[2]})`;
+  return `Dice ser ${ORIGENES[m[1]!]} (${m[2]})`;
 }
 
 /** Lo que le queda a una solicitud, redondeado hacia arriba. */
@@ -529,12 +536,23 @@ export function hace(ms: number): string {
   return m === 1 ? 'Hace 1 minuto' : `Hace ${m} minutos`;
 }
 
-export type Vigencia = { viva: true; restanteMs: number } | { viva: false; aviso: string };
+/**
+ * Lo que de verdad viven en el servidor las que duran menos de lo que dice su `vence`: a los 60 s deja de esperar un
+ * `uso` (18.6) y una `ruta-web` (13.7), y aprobarlas despues no hace nada.
+ */
+const VIDA_CORTA_MS = 60_000;
 
-/** Viva mientras ahora <= vence (reloj del telefono). */
+/** Cuando vence una solicitud para la persona. La unica cuenta: lo que se muestra, lo que se deja contestar y el reloj. */
+export function venceEn(s: Solicitud): number {
+  return s.tipo === 'uso' || s.tipo === 'ruta-web' ? Math.min(s.vence, s.creada + VIDA_CORTA_MS) : s.vence;
+}
+
+export type Vigencia = { viva: true; restanteMs: number } | { viva: false };
+
+/** Viva mientras ahora <= venceEn (reloj del telefono). */
 export function vigencia(s: Solicitud, ahora: number): Vigencia {
-  if (ahora > s.vence) return { viva: false, aviso: AVISO_VENCIDA };
-  return { viva: true, restanteMs: s.vence - ahora };
+  const vence = venceEn(s);
+  return ahora > vence ? { viva: false } : { viva: true, restanteMs: vence - ahora };
 }
 
 /** "14:05" en hora local, para el detalle. */

@@ -8,7 +8,6 @@ import { minutos,
   armarEmparejar,
   armarRespuestaAprobar,
   armarRespuestaRechazar,
-  AVISO_VENCIDA,
   buzonDelAgente,
   bytesControl,
   bytesFirmaRelevo,
@@ -20,6 +19,7 @@ import { minutos,
   leerEstado,
   leerMensajeEntrante,
   textoQuien,
+  venceEn,
   textoSolicitud,
   vigencia,
 } from '../src/logica.js';
@@ -183,6 +183,8 @@ describe('textos de las solicitudes', () => {
     expect(textoQuien('cli@vps1')).toBe('Dice ser tu servidor (vps1)');
     expect(textoQuien('cli@oficina')).toBe('Dice ser tu servidor (oficina)');
     expect(textoQuien('mcp@oficina')).toBe('Dice ser la IA (oficina)');
+    expect(textoQuien('panel@Tel de Neri')).toBe('Dice ser tu teléfono, desde «Mi negocio» (Tel de Neri)');
+    expect(textoQuien('puerta@vps\u202E1')).toBe('Dice ser la entrada de tu negocio (vps\uFFFD1)');
     expect(textoQuien('otro')).toBe('Dice ser «otro»');
     expect(AVISO_ORIGEN).toBe('Esto lo dice quien pide: el teléfono no puede comprobarlo.');
   });
@@ -191,8 +193,20 @@ describe('textos de las solicitudes', () => {
     const s = sol('permiso', { alias: 'a', tipo: 'mysql', destino: 'd' });
     expect(vigencia(s, s.vence)).toEqual({ viva: true, restanteMs: 0 });
     expect(vigencia(s, s.creada + 1000)).toEqual({ viva: true, restanteMs: 299_000 });
-    expect(vigencia(s, s.vence + 1)).toEqual({ viva: false, aviso: 'Venció; vuelve a pedirla' });
-    expect(AVISO_VENCIDA).toBe('Venció; vuelve a pedirla');
+    expect(vigencia(s, s.vence + 1)).toEqual({ viva: false });
+  });
+
+  it('uso y ruta-web vencen al minuto, como en el servidor; las demas, cuando dicen', () => {
+    for (const t of ['uso', 'ruta-web'] as const) {
+      const s = sol(t, {});
+      expect(venceEn(s)).toBe(s.creada + 60_000);
+      expect(vigencia(s, s.creada + 60_000)).toEqual({ viva: true, restanteMs: 0 });
+      expect(vigencia(s, s.creada + 60_001)).toEqual({ viva: false });
+    }
+    for (const t of ['desbloquear', 'permiso', 'tope', 'agregar', 'generar', 'politica', 'persona', 'sistema', 'jornada'] as const) {
+      const s = sol(t, {});
+      expect(venceEn(s)).toBe(s.vence);
+    }
   });
 });
 

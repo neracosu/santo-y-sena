@@ -1,6 +1,6 @@
 // Service worker: solo los avisos Web Push. No guarda nada en cache: cada apertura trae la PWA del relevo.
-// El aviso nunca dice que se pide: solo "Hay algo que aprobar", "Llego una clave nueva" o "Hay un aviso de la
-// puerta" (el relevo tampoco sabe mas).
+// El aviso nunca dice que se pide: solo "Hay algo que aprobar", "Llego una clave nueva" o "Hay un aviso de tu
+// negocio" (el relevo tampoco sabe mas).
 import { atenderToque, opcionesAviso, type VentanaApp } from './aviso.js';
 
 interface EventoExtensible extends Event {

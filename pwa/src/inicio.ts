@@ -1,6 +1,6 @@
 // Que espera respuesta en el inicio, y en que orden. Sin DOM: se prueba en Node.
 import type { EnlaceVisto } from './enlaces.js';
-import { minutos, textoQuien, textoSolicitud, vigencia } from './logica.js';
+import { minutos, textoQuien, textoSolicitud, venceEn, vigencia } from './logica.js';
 import type { SolicitudRespaldo } from './respaldos.js';
 import type { Pendiente } from './telefono.js';
 
@@ -31,7 +31,7 @@ export function esperas(o: {
   altas: number;
   ahora: number;
 }): Espera[] {
-  const porVencimiento = [...o.pendientes].sort((a, b) => a.solicitud.vence - b.solicitud.vence);
+  const porVencimiento = [...o.pendientes].sort((a, b) => venceEn(a.solicitud) - venceEn(b.solicitud));
   const viva = (p: Pendiente): boolean => vigencia(p.solicitud, o.ahora).viva;
   return [
     ...porVencimiento.filter(viva).map((p) => solicitud(p, o.ahora)),

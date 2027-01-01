@@ -351,7 +351,7 @@ describe('resultado', () => {
 
   it('rechazada que ofrece cerrar: «Cerrar la bóveda» aparte, pregunta antes y despues sigue', async () => {
     const hechos: string[] = [];
-    const p = resultado(resultadoRechazar(uso, null), hechos);
+    const p = resultado(resultadoRechazar(uso), hechos);
     expect(botones(p)).toEqual([['Listo', 'btn'], ['Cerrar la bóveda', 'btn btn-b']]);
     expect(botonCon(conClase(p, 'aparte'), 'Cerrar la bóveda')).toBeDefined();
     await botonCon(p, 'Cerrar la bóveda')!.click();
@@ -365,7 +365,7 @@ describe('resultado', () => {
   });
 
   it('sin que hacer o sin ofrecerlo, solo «Listo»', () => {
-    expect(botones(resultado(resultadoRechazar(uso, null), [], false))).toEqual([['Listo', 'btn']]);
-    expect(botones(resultado(resultadoRechazar(uso, { desbloqueada: false }), []))).toEqual([['Listo', 'btn']]);
+    expect(botones(resultado(resultadoRechazar(uso), [], false))).toEqual([['Listo', 'btn']]);
+    expect(botones(resultado(resultadoRechazar(confirmar), []))).toEqual([['Listo', 'btn']]);
   });
 });

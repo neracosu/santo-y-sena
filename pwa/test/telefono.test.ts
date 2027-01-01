@@ -335,6 +335,26 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     }
   });
 
+  it('un uso de hace mas de un minuto ya no se contesta, aunque su mensaje diga 5', async () => {
+    const { agente, tel, j, cred } = await emparejados();
+    await tel.recibir(0);
+    const { s } = await mandarSolicitud(agente, j, 'uso', { alias: 'a', tipo: 'mysql', destino: 'd' }, Date.now() - 60_001);
+    await tel.recibir(0);
+    expect(await tel.aprobar(b64u(s.id))).toBe('vencida');
+    expect(await tel.rechazar(b64u(s.id))).toBe('vencida');
+    expect(cred.registro.gets).toHaveLength(0);
+    expect(await agente.leer()).toEqual([]);
+    expect(await tel.quitarVencida(b64u(s.id))).toBe(true);
+  });
+
+  it('una que no se entiende no se aprueba y dice que tocar', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const { s } = await mandarSolicitud(agente, j, 'tope', { mal: 1 });
+    await tel.recibir(0);
+    await expect(tel.aprobar(b64u(s.id))).rejects.toThrow('Este teléfono no entiende esta solicitud, así que no la puede aprobar. Toca «No fui yo».');
+  });
+
   it('quitarVencida: saca de la lista solo la vencida, y no vuelve aunque el relevo la repita', async () => {
     const { agente, tel, j } = await emparejados();
     await tel.recibir(0);

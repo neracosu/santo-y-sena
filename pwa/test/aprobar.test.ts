@@ -18,63 +18,68 @@ const sistema = {
 };
 const ID = 'AAAAAAAAAAA';
 const confirmar = sol('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '123456' });
-const ruta = (clase: string) =>
-  sol('ruta-web', { persona: 'Ana', idPersona: ID, sistema: 'Panel', idSistema: 'panel', metodo: 'GET', ruta: '/a', clase });
+const ruta = (clase: string, metodo = 'GET') =>
+  sol('ruta-web', { persona: 'Ana', idPersona: ID, sistema: 'Panel', idSistema: 'panel', metodo, ruta: '/a', clase });
 const cambiar = sol('persona', { accion: 'cambiar', id: ID, nombre: 'Ana', sistemas: ['panel'], horario: null, maxMinutos: null });
 const quitarPersona = sol('persona', { accion: 'quitar', id: ID, nombre: 'Ana' });
 
 const HECHO = 'Hecho. Ya se lo dijimos a tu servidor.';
-const USA = 'Tu servidor ya puede usar la clave «x».';
+const USA = 'Aprobaste usar la clave «x». Ya se lo dijimos a tu servidor.';
+const GUARDA = 'Aprobaste guardar la clave «x». Ya se lo dijimos a tu servidor.';
+const GUARDA_PROGRAMA = 'Aprobaste guardar «x» para los programas de tu servidor. Ya se lo dijimos a tu servidor.';
 const CAMBIA =
   'Se cambia «x», que usan los programas de tu servidor. Podrán leer el valor nuevo sin pedirte permiso, también con la bóveda cerrada.';
 
 // solicitud, siApruebas, la pide otra persona, texto al aprobar
 const CASOS: Array<[string, Solicitud, string, boolean, string]> = [
   ['desbloquear', sol('desbloquear', {}),
-    'Tu servidor podrá usar las claves que tú permitas, hasta que cierres la bóveda.', false, 'La bóveda quedó abierta.'],
+    'Tu servidor podrá usar las claves que tú permitas, hasta que la bóveda se cierre.', false, 'Aprobaste abrir la bóveda. Ya se lo dijimos a tu servidor.'],
   ['desbloquear con alias', sol('desbloquear', { alias: 'x' }),
-    'Se abre la bóveda y tu servidor podrá usar la clave «x» hasta que la cierres.', false, 'La bóveda quedó abierta y tu servidor ya puede usar la clave «x».'],
+    'Se abre la bóveda y tu servidor podrá usar la clave «x» hasta que se cierre.', false, 'Aprobaste abrir la bóveda y usar la clave «x». Ya se lo dijimos a tu servidor.'],
   ['desbloquear con jornada', sol('desbloquear', { jornada: ['panel'] }),
-    'Se abre la bóveda y las personas de tu negocio podrán entrar hoy a los sistemas de abajo.', false, 'La bóveda quedó abierta y tu negocio quedó abierto por hoy.'],
+    'Se abre la bóveda y las personas de tu negocio podrán entrar hoy a los sistemas de abajo.', false, 'Aprobaste abrir la bóveda y abrir por hoy tu negocio. Ya se lo dijimos a tu servidor.'],
   ['desbloquear con alias y jornada', sol('desbloquear', { alias: 'x', jornada: ['panel'] }),
-    'Se abre la bóveda, tu servidor podrá usar la clave «x» hasta que la cierres y las personas de tu negocio podrán entrar hoy a los sistemas de abajo.',
-    false, 'La bóveda quedó abierta, tu servidor ya puede usar la clave «x» y tu negocio quedó abierto por hoy.'],
+    'Se abre la bóveda, tu servidor podrá usar la clave «x» hasta que se cierre y las personas de tu negocio podrán entrar hoy a los sistemas de abajo.',
+    false, 'Aprobaste abrir la bóveda, usar la clave «x» y abrir por hoy tu negocio. Ya se lo dijimos a tu servidor.'],
   ['permiso', sol('permiso', { alias: 'x', tipo: 'mysql', destino: 'd' }),
-    'Tu servidor podrá usar la clave «x» hasta que cierres la bóveda.', false, USA],
+    'Tu servidor podrá usar la clave «x» hasta que la bóveda se cierre.', false, USA],
   ['uso', sol('uso', { alias: 'x', tipo: 'mysql', destino: 'd' }), 'Tu servidor usará la clave «x» una sola vez.', false, USA],
   ['tope', sol('tope', { alias: 'x', tipo: 'mysql', destino: 'd', tope: 20, usos: 21 }),
     'La clave «x» podrá usarse otras 20 veces en la próxima hora.', false, USA],
   ['agregar', sol('agregar', { alias: 'x', tipo: 'mysql', destino: 'd' }),
-    'Se guarda una clave nueva en tu bóveda con el nombre «x».', false, 'La clave «x» quedó guardada.'],
+    'Se guarda una clave nueva en tu bóveda con el nombre «x».', false, GUARDA],
   ['agregar que reemplaza', sol('agregar', { alias: 'x', tipo: 'web', destino: 'd', reemplaza: true }),
-    'Se guarda la clave «x» en tu bóveda y reemplaza la que había con ese nombre.', false, 'La clave «x» quedó guardada.'],
+    'Se guarda la clave «x» en tu bóveda y reemplaza la que había con ese nombre.', false, GUARDA],
   ['agregar de programa', sol('agregar', { alias: 'x', tipo: 'programa', destino: 'programas de este usuario' }),
     'Se guarda «x» para los programas de tu servidor. Podrán leerla sin pedirte permiso, también con la bóveda cerrada.',
-    false, '«x» quedó guardada para los programas de tu servidor.'],
+    false, GUARDA_PROGRAMA],
   ['rotar de programa', sol('agregar', { alias: 'x', tipo: 'programa', destino: 'valor nuevo: reemplaza al anterior' }), CAMBIA,
-    false, '«x» quedó guardada para los programas de tu servidor.'],
+    false, GUARDA_PROGRAMA],
   ['programa con reemplaza', sol('agregar', { alias: 'x', tipo: 'programa', destino: 'programas de este usuario', reemplaza: true }), CAMBIA,
-    false, '«x» quedó guardada para los programas de tu servidor.'],
+    false, GUARDA_PROGRAMA],
   // un destino que no es el de agregar no se presenta como nuevo
   ['programa con otro destino', sol('agregar', { alias: 'x', tipo: 'programa', destino: 'otro' }), CAMBIA,
-    false, '«x» quedó guardada para los programas de tu servidor.'],
+    false, GUARDA_PROGRAMA],
   ['generar', sol('generar', { admin: 'a', usuario: 'u', base: 'b', permisos: 'SELECT' }),
-    'Se crea en tu base de datos «b» un usuario con permisos de SELECT, y su clave llega a este teléfono.', false,
-    'El usuario se está creando. Su clave te llega aquí en un momento.'],
+    'Se crea en tu base de datos «b» un usuario con permisos de SELECT. Su clave queda guardada en tu bóveda y también llega a este teléfono.', false,
+    'Aprobaste crear el usuario. Su clave te llega aquí en un momento.'],
   ['politica', sol('politica', { alias: 'x', antes: {}, despues: { tope: 1 } }),
-    'Cambian las reglas para usar la clave «x»: quedan como se ve abajo.', false, 'El cambio quedó hecho.'],
+    'Cambian las reglas para usar la clave «x»: quedan como se ve abajo.', false, 'Aprobaste el cambio. Ya se lo dijimos a tu servidor.'],
   ['jornada', sol('jornada', { sistemas: ['panel'] }),
     'Las personas de tu negocio podrán entrar hoy a los sistemas de abajo, hasta que la bóveda se cierre.', false, HECHO],
   ['sistema guardar', sol('sistema', { accion: 'guardar', sistema }),
-    'Las personas que tú elijas podrán entrar a «Panel» sin conocer su clave.', false, HECHO],
+    'Las personas que tú elijas podrán entrar a «Panel» sin conocer su clave. Si ya tienes un sistema con el Id «panel», este lo reemplaza y quienes entraban a aquel entrarán a este.', false, HECHO],
   ['sistema quitar', sol('sistema', { accion: 'quitar', id: 'panel', nombre: 'Panel' }),
     'Se borra el sistema «Panel» y todas las personas pierden el acceso a él. Su clave guardada también se borra si ningún otro sistema la usa.', false, HECHO],
   ['persona confirmar', confirmar,
-    'Ana podrá entrar a los sistemas que le asignes. Aprueba solo si te dijo este mismo código.', true, 'Ana ya es parte de tu negocio. Dale acceso a sus sistemas en «Mi negocio».'],
+    'Ana podrá entrar a los sistemas que le asignes. Aprueba solo si te dijo este mismo código.', true, 'Aprobaste a Ana. Dale acceso a sus sistemas en «Mi negocio».'],
   ['persona quitar', quitarPersona, 'Ana pierde el acceso a todos los sistemas.', false, HECHO],
   ['persona cambiar', cambiar, 'El acceso de Ana queda como se ve abajo. Si estaba cortado, lo recupera.', false, HECHO],
-  ['ruta-web sensible', ruta('sensible'), 'Ana podrá abrir esa dirección en «Panel» durante 10 minutos.', true, 'Ana ya puede seguir.'],
-  ['ruta-web descarga', ruta('descarga'), 'Ana podrá descargar de esa dirección en «Panel» durante 10 minutos.', true, 'Ana ya puede seguir.'],
+  ['ruta-web sensible', ruta('sensible'), 'Ana podrá abrir esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
+  ['ruta-web sensible que solo mira', ruta('sensible', 'HEAD'), 'Ana podrá abrir esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
+  ['ruta-web que envia cambios', ruta('sensible', 'POST'), 'Ana podrá enviar cambios a esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
+  ['ruta-web descarga con otro metodo', ruta('descarga', 'POST'), 'Ana podrá descargar de esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
+  ['ruta-web descarga', ruta('descarga'), 'Ana podrá descargar de esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
 ];
 
 describe('lo que se dice de cada solicitud', () => {
@@ -112,7 +117,7 @@ describe('lo que se dice de cada solicitud', () => {
 
   it('neutraliza el nombre del sistema al guardarlo y al quitarlo', () => {
     const g = sol('sistema', { accion: 'guardar', sistema: { ...sistema, nombre: MALO } });
-    expect(siApruebas(g)).toBe(`Las personas que tú elijas podrán entrar a «${LIMPIO}» sin conocer su clave.`);
+    expect(siApruebas(g)).toContain(`podrán entrar a «${LIMPIO}» sin conocer su clave. Si ya tienes un sistema con el Id «panel»,`);
     const q = sol('sistema', { accion: 'quitar', id: 'panel', nombre: MALO });
     expect(siApruebas(q)).toContain(`el sistema «${LIMPIO}» y`);
   });
@@ -120,12 +125,12 @@ describe('lo que se dice de cada solicitud', () => {
   it('neutraliza la persona y el sistema de ruta-web', () => {
     const s = sol('ruta-web', { persona: MALO, idPersona: ID, sistema: MALO, idSistema: 'panel', metodo: 'GET', ruta: '/a', clase: 'sensible' });
     expect(siApruebas(s)).toBe(`${LIMPIO} podrá abrir esa dirección en «${LIMPIO}» durante 10 minutos.`);
-    expect(resultadoAprobar(s).texto).toBe(`${LIMPIO} ya puede seguir.`);
+    expect(resultadoAprobar(s).texto).toBe(`Aprobaste lo que pidió ${LIMPIO}. Ya se lo dijimos a tu servidor.`);
   });
 
   it('neutraliza la base y los permisos de generar', () => {
     const s = sol('generar', { admin: 'a', usuario: 'u', base: MALO, permisos: MALO });
-    expect(siApruebas(s)).toBe(`Se crea en tu base de datos «${LIMPIO}» un usuario con permisos de ${LIMPIO}, y su clave llega a este teléfono.`);
+    expect(siApruebas(s)).toBe(`Se crea en tu base de datos «${LIMPIO}» un usuario con permisos de ${LIMPIO}. Su clave queda guardada en tu bóveda y también llega a este teléfono.`);
   });
 
   it('textos fijos', () => {
@@ -150,6 +155,15 @@ describe('textoCuando', () => {
     expect(textoCuando(s, CREADA + pasado)).toBe(frase);
   });
 
+  it.each([
+    ['uso', sol('uso', { alias: 'x', tipo: 't', destino: 'd' })],
+    ['ruta-web', ruta('sensible')],
+  ])('%s: el servidor la da por vencida al minuto', (_n, corta) => {
+    expect(textoCuando(corta, CREADA)).toBe('Hace un momento · tienes menos de un minuto');
+    expect(textoCuando(corta, CREADA + 60_000)).toBe('Hace 1 minuto · tienes menos de un minuto');
+    expect(textoCuando(corta, CREADA + 60_001)).toBe('Hace 1 minuto · venció');
+  });
+
   it('con el reloj del telefono atrasado no cuenta minutos negativos', () => {
     expect(textoCuando(s, CREADA - 90_000)).toMatch(/^Hace un momento · /);
   });
@@ -157,26 +171,19 @@ describe('textoCuando', () => {
 
 describe('resultadoRechazar', () => {
   const s = sol('permiso', { alias: 'x', tipo: 't', destino: 'd' });
-  const abierta = {
-    t: 'rechazada', titulo: 'No se aprobó nada',
-    texto: 'Si no sabes quién lo pidió, cierra la bóveda y revisa tu servidor.', ofreceCerrar: true,
-  };
 
-  it('ofrece cerrar si la boveda esta abierta o no se sabe', () => {
-    expect(resultadoRechazar(s, null)).toEqual(abierta);
-    expect(resultadoRechazar(s, { desbloqueada: true })).toEqual(abierta);
-  });
-
-  it('con la boveda cerrada no ofrece cerrar', () => {
-    expect(resultadoRechazar(s, { desbloqueada: false })).toEqual({
-      t: 'rechazada', titulo: 'No se aprobó nada',
-      texto: 'Si no sabes quién lo pidió, revisa tu servidor. La bóveda está cerrada.', ofreceCerrar: false,
-    });
+  it('siempre ofrece cerrar la boveda: el telefono no sabe si esta abierta', () => {
+    for (const x of [s, sol('desbloquear', {}), sol('uso', { mal: 1 })]) {
+      expect(resultadoRechazar(x)).toEqual({
+        t: 'rechazada', titulo: 'No se aprobó nada',
+        texto: 'Si no sabes quién lo pidió, cierra la bóveda y revisa tu servidor.', ofreceCerrar: true,
+      });
+    }
   });
 
   it('si la origina otra persona', () => {
     for (const o of [confirmar, ruta('sensible')]) {
-      expect(resultadoRechazar(o, null)).toEqual({
+      expect(resultadoRechazar(o)).toEqual({
         t: 'rechazada', titulo: 'No se aprobó', texto: 'Esa persona tendrá que pedirlo otra vez.', ofreceCerrar: false,
       });
     }

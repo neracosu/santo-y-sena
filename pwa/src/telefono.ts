@@ -739,7 +739,7 @@ export class Telefono {
     const s = p.solicitud;
     if (!vigencia(s, this.reloj()).viva) return 'vencida';
     // lo que el dueno ve es lo que se aplica: una forma que no se entiende no se aprueba
-    if (!textoSolicitud(s).entendida) throw new ErrorTelefono('Este teléfono no entiende esta solicitud, así que no la puede aprobar. Recházala.');
+    if (!textoSolicitud(s).entendida) throw new ErrorTelefono('Este teléfono no entiende esta solicitud, así que no la puede aprobar. Toca «No fui yo».');
     const reto = retoDeCanonica(p.canonica);
     const { asercion, prf } = await afirmar(this.d.credenciales, t.credId, reto);
 

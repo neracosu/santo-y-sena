@@ -49,6 +49,14 @@ describe('esperas', () => {
     ]);
   });
 
+  it('un uso vence al minuto: asi se dice y asi se ordena', () => {
+    const uso = pendiente('uso', AHORA + 290_000);
+    Object.assign(uso.solicitud, { tipo: 'uso', detalle: '{"alias":"x","tipo":"t","destino":"d"}', creada: AHORA - 10_000 });
+    const r = esperas({ ...vacio, pendientes: [pendiente('otra', AHORA + 120_000), uso] });
+    expect(r.map((e) => e.t === 'solicitud' && e.id)).toEqual(['uso', 'otra']);
+    expect(r[0]).toMatchObject({ linea: 'Dice ser la IA (vps1) · vence en menos de 1 minuto', viva: true });
+  });
+
   it('sin nada devuelve []', () => {
     expect(esperas(vacio)).toEqual([]);
   });

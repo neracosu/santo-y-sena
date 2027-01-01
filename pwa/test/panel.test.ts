@@ -286,8 +286,8 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
 });
 
 describe('avisos de la puerta', () => {
-  it('el push dice «Hay un aviso de la puerta» y no pisa a una solicitud', () => {
-    expect(textoAviso('{"t":"aviso"}')).toBe('Hay un aviso de la puerta');
+  it('el push dice «Hay un aviso de tu negocio» y no pisa a una solicitud', () => {
+    expect(textoAviso('{"t":"aviso"}')).toBe('Hay un aviso de tu negocio');
     expect(textoAviso('{"t":"hay-algo"}')).toBe('Hay algo que aprobar');
     expect(textoAviso('{"t":"generada"}')).toBe('Llegó una clave nueva');
     expect(etiquetaAviso('{"t":"aviso"}')).toBe('santo-aviso');
@@ -358,12 +358,13 @@ describe('textos de las solicitudes de la puerta', () => {
     expect(q).toMatchObject({ titulo: 'Quitar a Ana', entendida: true });
   });
 
-  it('jornada lista los sistemas; ruta-web dice abrir o descargar', () => {
+  it('jornada lista los sistemas; ruta-web dice abrir, enviar cambios o descargar', () => {
     const j = textoSolicitud(solicitudDe('jornada', { sistemas: ['panel', 'tienda'] }));
     expect(j.titulo).toBe('Abrir por hoy tu negocio');
     expect(j.lineas).toEqual([['Sistema', 'panel'], ['Sistema', 'tienda']]);
     const r = { persona: 'Ana\u202E', idPersona: 'AAAAAAAAAAA', sistema: 'Panel', idSistema: 'panel', metodo: 'POST', ruta: '/cpsess1/borrar', clase: 'sensible' };
-    expect(textoSolicitud(solicitudDe('ruta-web', r))).toMatchObject({ titulo: 'Ana\uFFFD quiere abrir en Panel', lineas: [['Método', 'POST'], ['Ruta', '/cpsess1/borrar']] });
+    expect(textoSolicitud(solicitudDe('ruta-web', r))).toMatchObject({ titulo: 'Ana\uFFFD quiere enviar cambios en Panel', lineas: [['Método', 'POST'], ['Dirección', '/cpsess1/borrar']] });
+    for (const metodo of ['GET', 'HEAD']) expect(textoSolicitud(solicitudDe('ruta-web', { ...r, metodo })).titulo).toBe('Ana\uFFFD quiere abrir en Panel');
     expect(textoSolicitud(solicitudDe('ruta-web', { ...r, clase: 'descarga', metodo: 'GET' })).titulo).toBe('Ana\uFFFD quiere descargar en Panel');
   });
 

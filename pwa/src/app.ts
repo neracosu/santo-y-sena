@@ -138,7 +138,7 @@ function avisosPosibles(): boolean {
 
 async function suscribir(pedirPermiso: boolean): Promise<void> {
   const clave = await tel.vapid();
-  if (!clave) throw new ErrorTelefono('El servidor todavía no tiene los avisos configurados.');
+  if (!clave) throw new ErrorTelefono('Tu servidor todavía no tiene los avisos configurados.');
   if (pedirPermiso) {
     const permiso = await Notification.requestPermission();
     if (permiso !== 'granted') throw new ErrorTelefono('No diste permiso para los avisos. Puedes activarlos en los ajustes del navegador.');
@@ -1002,7 +1002,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       }
       // la misma solicitud sigue a la vista, aqui o reabierta desde Inicio
       const aLaVistaEsta = (): boolean => vista.v === 'detalle' && vista.id === v.id;
-      const contestar = (enviar: () => Promise<ResultadoRespuesta>, o: { resultado: () => Promise<Resultado>; enviada: string }) =>
+      const contestar = (enviar: () => Promise<ResultadoRespuesta>, o: { resultado: Resultado; enviada: string }) =>
         accion(() => enDetalle.correr(async () => {
           let r: ResultadoRespuesta;
           try {
@@ -1014,13 +1014,12 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
             if (aLaVistaEsta()) void pintar();
             return;
           }
-          const resultado = r === 'ok' ? await o.resultado() : null;
           // se fue a otra parte: no se la mueve de ahi
           if (!aLaVistaEsta()) {
-            if (resultado) P.avisar(o.enviada);
+            if (r === 'ok') P.avisar(o.enviada);
             return;
           }
-          if (resultado) return ir({ v: 'resultado', r: resultado });
+          if (r === 'ok') return ir({ v: 'resultado', r: o.resultado });
           if (r === 'no-esta') {
             P.avisar(AVISO_RESUELTA);
             return ir({ v: 'inicio' });
@@ -1040,8 +1039,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           if (!quitada) return void pintar();
           ir({ v: 'inicio' });
         })),
-        alAprobar: contestar(() => tel.aprobar(v.id), { resultado: async () => resultadoAprobar(s), enviada: 'Tu aprobación se envió.' }),
-        alRechazar: contestar(() => tel.rechazar(v.id), { resultado: async () => resultadoRechazar(s, await tel.estado()), enviada: 'Tu respuesta se envió.' }),
+        alAprobar: contestar(() => tel.aprobar(v.id), { resultado: resultadoAprobar(s), enviada: 'Tu aprobación se envió.' }),
+        alRechazar: contestar(() => tel.rechazar(v.id), { resultado: resultadoRechazar(s), enviada: 'Tu respuesta se envió.' }),
       });
       break;
     }

@@ -4,7 +4,7 @@
 
 export const AVISO_SOLICITUD = 'Hay algo que aprobar';
 export const AVISO_GENERADA = 'Llegó una clave nueva';
-export const AVISO_PUERTA = 'Hay un aviso de la puerta';
+export const AVISO_PUERTA = 'Hay un aviso de tu negocio';
 export const AVISO_ENLACE = 'Alguien abrió tu enlace';
 
 function tipoDe(carga: string | null): string | null {
