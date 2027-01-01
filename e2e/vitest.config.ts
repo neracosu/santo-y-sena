@@ -17,6 +17,7 @@ export default defineConfig({
       { find: /^@santo-y-sena\/nucleo\/equipos$/, replacement: nucleo('equipos') },
       // la politica por credencial (agente y app): sin esto se buscaria nucleo/dist, que solo existe tras construir
       { find: /^@santo-y-sena\/nucleo\/politica$/, replacement: nucleo('politica') },
+      { find: /^@santo-y-sena\/nucleo\/buzon$/, replacement: nucleo('buzon') },
       // solo para respaldo.test.ts: el servidor de equipos (de fuera de este repositorio) importa el relevo asi
       { find: /^@santo-y-sena\/relevo\/src\/([a-z-]+)\.js$/, replacement: fileURLToPath(new URL('../relevo/src/', import.meta.url)) + '$1.ts' },
     ],

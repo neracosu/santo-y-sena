@@ -22,6 +22,8 @@ export const ETIQUETA_PRF = "SyS v1 prf";
 export const ETIQUETA_KTEL = "SyS v1 ktel";
 export const ETIQUETA_RANURA = "SyS v1 ranura";
 export const ETIQUETA_RELEVO = "SyS v1 relevo";
+export const ETIQUETA_BUZON = "SyS v1 buzon";
+export const ETIQUETA_ALTA = "SyS v1 alta";
 
 export const RP_ID = "app.santoysena.app";
 export const ORIGEN = "https://app.santoysena.app";

@@ -15,6 +15,7 @@ export default defineConfig({
       { find: /^@santo-y-sena\/nucleo\/enlaces$/, replacement: nucleo('enlaces') },
       { find: /^@santo-y-sena\/nucleo\/equipos$/, replacement: nucleo('equipos') },
       { find: /^@santo-y-sena\/nucleo\/politica$/, replacement: nucleo('politica') },
+      { find: /^@santo-y-sena\/nucleo\/buzon$/, replacement: nucleo('buzon') },
     ],
   },
 });

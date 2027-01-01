@@ -28,6 +28,10 @@
     "./politica": {
       "types": "./src/politica.ts",
       "default": "./dist/politica.js"
+    },
+    "./buzon": {
+      "types": "./src/buzon.ts",
+      "default": "./dist/buzon.js"
     }
   },
   "scripts": {
@@ -36,7 +40,8 @@
     "construir": "tsc -p tsconfig.build.json",
     "vectores": "node scripts/vectores.mjs",
     "vectores-fase-3": "node scripts/vectores-fase-3.mjs",
-    "vectores-archivo": "node scripts/vectores-archivo.mjs"
+    "vectores-archivo": "node scripts/vectores-archivo.mjs",
+    "vectores-relevo": "node scripts/vectores-relevo.mjs"
   },
   "dependencies": {
     "@hpke/chacha20poly1305": "1.8.1",
