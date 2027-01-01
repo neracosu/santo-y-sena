@@ -1,6 +1,6 @@
 // El boton de atras: que hace la app con cada resultado del recorrido y con lo que protege la salida.
 import { describe, expect, it, vi } from 'vitest';
-import { AccionesEnMarcha, avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder } from '../src/durante-subida.js';
+import { AccionesEnMarcha, AccionesPorVista, avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder } from '../src/durante-subida.js';
 import type { Retroceso } from '../src/navegacion.js';
 
 const montar = (r: Retroceso<string>, x: { guardia?: boolean; hoja?: boolean; entradaDeHoja?: boolean } = {}) => {
@@ -134,5 +134,50 @@ describe('AccionesEnMarcha', () => {
     });
     await expect(hecha).rejects.toBe(fallo);
     expect(f).toHaveBeenCalledWith(fallo);
+  });
+});
+
+describe('AccionesPorVista: volver a la app', () => {
+  const enMarcha = () => {
+    const a = new AccionesPorVista();
+    const v = { v: 'detalle' };
+    let bien!: () => void;
+    let mal!: (e: Error) => void;
+    const hecha = a.correr(v, () => new Promise<void>((ok, no) => ((bien = ok), (mal = no))));
+    return { a, v, hecha, bien, mal };
+  };
+
+  it('sin nada en marcha repinta enseguida', () => {
+    const f = vi.fn();
+    new AccionesPorVista().alVolver({}, f);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('con la huella en marcha espera a que termine', async () => {
+    const { a, v, hecha, bien } = enMarcha();
+    const f = vi.fn();
+    expect(a.ocupada(v)).toBe(true);
+    a.alVolver(v, f);
+    expect(f).not.toHaveBeenCalled();
+    bien();
+    await hecha;
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(a.ocupada(v)).toBe(false);
+  });
+
+  it('si la accion falla no se repinta: el motivo sigue a la vista', async () => {
+    const { a, v, hecha, mal } = enMarcha();
+    const f = vi.fn();
+    a.alVolver(v, f);
+    mal(new Error('x'));
+    await expect(hecha).rejects.toThrow('x');
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it('la accion de otra pantalla no frena a esta', () => {
+    const { a } = enMarcha();
+    const f = vi.fn();
+    a.alVolver({ v: 'inicio' }, f);
+    expect(f).toHaveBeenCalledTimes(1);
   });
 });

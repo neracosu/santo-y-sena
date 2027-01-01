@@ -66,6 +66,35 @@ export class AccionesEnMarcha {
   }
 }
 
+/** Las acciones en marcha de cada pantalla (`v`, su vista): la de una que ya se dejo no frena a la siguiente. */
+export class AccionesPorVista {
+  private readonly acciones = new WeakMap<object, AccionesEnMarcha>();
+
+  private de(v: object): AccionesEnMarcha {
+    let a = this.acciones.get(v);
+    if (!a) this.acciones.set(v, (a = new AccionesEnMarcha()));
+    return a;
+  }
+
+  ocupada(v: object): boolean {
+    return this.de(v).ocupado;
+  }
+
+  correr<R>(v: object, f: () => Promise<R>): Promise<R> {
+    return this.de(v).correr(f);
+  }
+
+  /**
+   * Volver a la app repinta la pantalla; con una accion en marcha (el cuadro de la huella tambien oculta la app), al
+   * terminar. Si la accion falla no se repinta: se llevaria el motivo.
+   */
+  alVolver(v: object, repintar: () => void): void {
+    this.de(v).alQuedarLibre((fallo) => {
+      if (fallo === undefined) repintar();
+    });
+  }
+}
+
 /**
  * Pantallas que nada de afuera interrumpe: la de una subida (salir la cortaria) y la del resultado de aprobar (se
  * queda hasta «Listo»).

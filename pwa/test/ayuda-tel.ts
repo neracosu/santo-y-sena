@@ -13,6 +13,7 @@ import { crearRelevo, type TopesRelevo } from '../../relevo/src/servidor.js';
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import { AlmacenMemoria } from '../src/almacen.js';
 import { buzonDelAgente, infoRelevo, leerEnlace } from '../src/logica.js';
+import type { Lecturas } from '../src/lecturas.js';
 import type { Credenciales } from '../src/passkey.js';
 import { Telefono } from '../src/telefono.js';
 
@@ -120,14 +121,14 @@ export class AlmacenEspia extends AlmacenMemoria {
 }
 
 /** Empareja de punta a punta; el telefono queda `listo`. */
-export async function emparejados(base: string, o: { fetch?: typeof fetch; esperaPanelMs?: number; almacen?: AlmacenMemoria } = {}) {
+export async function emparejados(base: string, o: { fetch?: typeof fetch; esperaPanelMs?: number; almacen?: AlmacenMemoria; lecturas?: Lecturas; aLaVista?: () => boolean } = {}) {
   const agente = await agenteNuevo(base);
   const idSesion = azar(16);
   const secreto = azar(32);
   const enlace = `https://app.santoysena.app/app/#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(secreto)}`;
   const cred = credencialesFalsas();
-  const almacen = o.almacen ?? new AlmacenMemoria();
-  const tel = new Telefono({ almacen, credenciales: cred.c, base, ...(o.fetch ? { fetch: o.fetch } : {}), ...(o.esperaPanelMs ? { esperaPanelMs: o.esperaPanelMs } : {}) });
+  const { almacen = new AlmacenMemoria(), ...resto } = o;
+  const tel = new Telefono({ almacen, credenciales: cred.c, base, ...resto });
   const { codigo } = await tel.emparejar(leerEnlace(enlace), 'Santo y Seña de prueba');
   const [m] = await agente.leer();
   const j = await agente.abrir(m!);

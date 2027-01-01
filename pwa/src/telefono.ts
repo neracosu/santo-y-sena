@@ -15,6 +15,7 @@ import {
   armarControl, armarEmparejar, armarRespuestaAprobar, armarRespuestaRechazar, AVISO_SIN_PRF, buzonDelAgente, bytesControl,
   infoRelevo, leerEstado, neutralizar, leerMensajeEntrante, textoSolicitud, vigencia, type Enlace, type Estado, type MensajeEntrante, type TipoControl,
 } from './logica.js';
+import { Lecturas } from './lecturas.js';
 import { leerAviso, leerRPanel, type AvisoGuardado, type EquipoCache, type RespuestaPanel } from './panel.js';
 import { afirmar, crearPasskey, ErrorPasskey, type Credenciales } from './passkey.js';
 import { ClienteRelevo, ErrorRelevo } from './relevo.js';
@@ -68,6 +69,10 @@ export type Dependencias = {
   fetch?: typeof fetch;
   /** SOLO PARA PRUEBAS: cuanto espera `pedirPanel` el r-panel (20 s) */
   esperaPanelMs?: number;
+  /** las lecturas del buzon en marcha, compartidas con el sondeo de la app: va una a la vez */
+  lecturas?: Lecturas;
+  /** false con la app oculta: no se empiezan lecturas del buzon */
+  aLaVista?: () => boolean;
 };
 
 /** Las claves del almacen que son del telefono aprobador (el dueno). */
@@ -96,6 +101,17 @@ export class ErrorTelefono extends Error {
 
 /** pausa entre lecturas del buzon tras un fallo de red mientras se espera un r-panel */
 const PAUSA_REINTENTO_MS = 500;
+/** cada cuanto mira si la app volvio a la vista */
+const PAUSA_OCULTA_MS = 500;
+/** lo que se le da a una lectura por encima de su espera, para que llegue la respuesta */
+const MARGEN_LECTURA_MS = 2000;
+
+/** Espera a `p`, y a lo sumo `ms`. */
+async function esperar(p: Promise<unknown>, ms: number): Promise<void> {
+  let reloj: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([p, new Promise((ok) => (reloj = setTimeout(ok, ms)))]);
+  clearTimeout(reloj);
+}
 
 export class Telefono {
   private readonly reloj: () => number;
@@ -112,9 +128,11 @@ export class Telefono {
   private readonly esperasPanel = new Map<number, (r: RespuestaPanel) => void>();
   /** quienes pintan la app: reciben los eventos de las lecturas que hace `pedirPanel` por su cuenta */
   private readonly oyentes = new Set<(ev: Evento[]) => void>();
+  private readonly lecturas: Lecturas;
 
   constructor(private readonly d: Dependencias) {
     this.reloj = d.reloj ?? (() => Date.now());
+    this.lecturas = d.lecturas ?? new Lecturas();
   }
 
   private async datos(): Promise<DatosTel | undefined> {
@@ -393,7 +411,7 @@ export class Telefono {
   // ---------- buzon ----------
 
   /** Lee el buzon (sondeo largo de `espera` s) y procesa lo que llegue. */
-  async recibir(espera: number, senal?: AbortSignal): Promise<Evento[]> {
+  async recibir(espera: number): Promise<Evento[]> {
     await this.restaurarSiVencio();
     const t = await this.datosSeguro();
     // la primera lectura de cada apertura vuelve a registrar el buzon (idempotente): el relevo borra los
@@ -404,7 +422,7 @@ export class Telefono {
     }
     let cuerpos: unknown[];
     try {
-      cuerpos = await this.relevo(t).recibir(espera, senal);
+      cuerpos = await this.relevo(t).recibir(espera);
     } catch (e) {
       // 401: el relevo no conoce el buzon (vencio o perdio sus datos); se registra en la proxima vuelta
       if (e instanceof ErrorRelevo && e.estado === 401) this.registrado = false;
@@ -712,23 +730,29 @@ export class Telefono {
     });
     const fin = this.reloj() + esperaMs;
     try {
-      // lee el buzon hasta que llegue el r-panel o venza el plazo; lo demas que caiga en esas lecturas
-      // (solicitud, resuelta, generada, aviso) se reparte a quien pinta la app, igual que en la lectura normal
+      // espera la lectura del buzon que este en marcha (la del sondeo) y, si no hay, empieza una; lo demas que caiga en
+      // las suyas (solicitud, resuelta, generada, aviso) se reparte a quien pinta la app. Ninguna se corta
+      let estuvoOculta = false;
       while (res === undefined) {
+        if (!this.lecturas.hayEnMarcha && this.d.aLaVista?.() === false) {
+          estuvoOculta = true;
+          await esperar(respuesta, PAUSA_OCULTA_MS);
+          continue;
+        }
         const resto = fin - this.reloj();
-        if (resto <= 0) break;
-        const ctl = new AbortController();
-        const lectura = this.recibir(Math.min(25, Math.max(1, Math.ceil(resto / 1000))), ctl.signal).then(
-          (ev) => ({ ev, falla: false }),
-          () => ({ ev: [] as Evento[], falla: true }),
-        );
-        await Promise.race([lectura, respuesta]);
-        // ya no hace falta leer: se cancela la lectura suelta y se espera a que termine
-        if (res !== undefined) ctl.abort();
-        const l = await lectura;
-        if (l.ev.length > 0) this.emitir(l.ev);
+        // la respuesta pudo llegar al buzon con la app oculta: al volver se lee una vez aunque el plazo haya pasado
+        if (resto <= 0 && !estuvoOculta) break;
+        estuvoOculta = false;
+        let falla = false;
+        if (!this.lecturas.hayEnMarcha) {
+          const lectura = this.recibir(Math.min(25, Math.max(1, Math.ceil(resto / 1000)))).then((ev) => {
+            if (ev.length > 0) this.emitir(ev);
+          });
+          this.lecturas.anotar(lectura).catch(() => (falla = true));
+        }
+        await esperar(Promise.race([respuesta, this.lecturas.libre()]), Math.max(1000, resto) + MARGEN_LECTURA_MS);
         // un fallo de red no aborta un pedido que ya se envio: se reintenta hasta el plazo
-        if (l.falla && res === undefined) await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(PAUSA_REINTENTO_MS, fin - this.reloj()))));
+        if (falla && res === undefined) await esperar(respuesta, Math.max(0, Math.min(PAUSA_REINTENTO_MS, fin - this.reloj())));
       }
     } finally {
       this.esperasPanel.delete(ts);

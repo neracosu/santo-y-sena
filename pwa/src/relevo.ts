@@ -48,14 +48,11 @@ export class ClienteRelevo {
   }
 
   private async pedir(ruta: string, init: RequestInit, consulta = ''): Promise<Response> {
-    let r: Response;
     try {
-      r = await this.f(this.o.base + ruta + consulta, { ...init, cache: 'no-store' });
-    } catch (e) {
-      if ((e as { name?: string } | null)?.name === 'AbortError') throw e;
+      return await this.f(this.o.base + ruta + consulta, { ...init, cache: 'no-store' });
+    } catch {
       throw new ErrorRelevo(0);
     }
-    return r;
   }
 
   /**
@@ -73,25 +70,16 @@ export class ClienteRelevo {
     if (r.status !== 201) throw new ErrorRelevo(r.status);
   }
 
-  /** Sondeo largo: hasta `espera` segundos si no hay nada. Devuelve los cuerpos, en orden. */
-  async recibir(espera: number, senal?: AbortSignal): Promise<unknown[]> {
+  /**
+   * Sondeo largo: hasta `espera` segundos si no hay nada. Devuelve los cuerpos, en orden. No se puede cortar: el relevo
+   * vacia el buzon al contestar y una lectura abandonada perderia lo que traia.
+   */
+  async recibir(espera: number): Promise<unknown[]> {
     const ruta = `/api/buzon/${this.o.buzon}/mensajes`;
     const firma = await this.firmado('GET', ruta, new Uint8Array(0));
-    // la lectura entrega y vacia el buzon: cancelarla solo vale mientras no llegaron los encabezados; si ya llegaron,
-    // el cuerpo se termina de leer (cancelarlo a medias perderia mensajes que el relevo ya borro)
-    const interno = new AbortController();
-    const cancelar = (): void => interno.abort();
-    if (senal?.aborted) cancelar();
-    senal?.addEventListener('abort', cancelar);
-    let j: { mensajes?: Array<{ cuerpo?: unknown }> };
-    try {
-      const r = await this.pedir(ruta, { method: 'GET', headers: { 'x-santo-firma': firma }, signal: interno.signal }, `?espera=${espera}`);
-      senal?.removeEventListener('abort', cancelar);
-      if (r.status !== 200) throw new ErrorRelevo(r.status);
-      j = (await r.json()) as { mensajes?: Array<{ cuerpo?: unknown }> };
-    } finally {
-      senal?.removeEventListener('abort', cancelar);
-    }
+    const r = await this.pedir(ruta, { method: 'GET', headers: { 'x-santo-firma': firma } }, `?espera=${espera}`);
+    if (r.status !== 200) throw new ErrorRelevo(r.status);
+    const j = (await r.json()) as { mensajes?: Array<{ cuerpo?: unknown }> };
     return Array.isArray(j.mensajes) ? j.mensajes.map((m) => m.cuerpo) : [];
   }
 

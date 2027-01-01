@@ -1,12 +1,41 @@
 // Las lecturas del buzon en marcha. El relevo vacia el buzon al contestar: una lectura cortada puede perder la
-// solicitud, asi que un aviso tocado espera a la que ya esta y solo empieza otra si no hay ninguna. Sin DOM.
+// solicitud, asi que ninguna se corta y va una a la vez: el sondeo, un aviso tocado y el panel esperan a la que ya esta
+// y solo empiezan otra si no hay ninguna. Sin DOM.
 
 /** Lo que espera un aviso tocado antes de darse por no leido. */
 export const PLAZO_TOQUE_MS = 4000;
 
+/**
+ * Hasta cuando una lectura cuenta como en marcha. El relevo contesta a los 25 s como mucho: pasado esto la conexion se
+ * murio sin avisar (el telefono durmio, cambio de red) y el relevo ya no le entregaria nada. Se deja de esperarla, sin
+ * cortarla: si aun asi llega algo, se guarda.
+ */
+export const PLAZO_LECTURA_MS = 45_000;
+
 export class Lecturas {
-  private enVuelo = new Set<Promise<void>>();
+  /** cada lectura y hasta cuando cuenta */
+  private enVuelo = new Map<Promise<void>, number>();
   private toques = 0;
+
+  private vivas(): Array<[Promise<void>, number]> {
+    const ahora = Date.now();
+    return [...this.enVuelo].filter(([, hasta]) => ahora < hasta);
+  }
+
+  get hayEnMarcha(): boolean {
+    return this.vivas().length > 0;
+  }
+
+  /** Vuelve cuando no queda ninguna en marcha, hayan terminado bien o mal. */
+  async libre(): Promise<void> {
+    for (let vivas = this.vivas(); vivas.length > 0; vivas = this.vivas()) {
+      let reloj: ReturnType<typeof setTimeout> | undefined;
+      const ultimo = Math.max(...vivas.map(([, hasta]) => hasta));
+      const vencidas = new Promise<void>((ok) => (reloj = setTimeout(ok, ultimo - Date.now())));
+      await Promise.race([Promise.allSettled(vivas.map(([p]) => p)), vencidas]);
+      clearTimeout(reloj);
+    }
+  }
 
   /** Con un toque pendiente el sondeo no empieza lecturas: la siguiente es la del toque. */
   get hayToque(): boolean {
@@ -25,7 +54,7 @@ export class Lecturas {
 
   /** Lleva la cuenta de una lectura (con lo que trajo ya procesado) hasta que termina. */
   anotar(lectura: Promise<void>): Promise<void> {
-    this.enVuelo.add(lectura);
+    this.enVuelo.set(lectura, Date.now() + PLAZO_LECTURA_MS);
     const fuera = (): void => void this.enVuelo.delete(lectura);
     lectura.then(fuera, fuera);
     return lectura;
@@ -45,8 +74,10 @@ export class Lecturas {
       }, plazoMs);
     });
     const lectura = (async (): Promise<boolean> => {
-      const antes = await Promise.allSettled([...this.enVuelo]);
-      if (antes.some((r) => r.status === 'fulfilled')) return true;
+      for (let vivas = this.vivas(); vivas.length > 0; vivas = this.vivas()) {
+        const antes = await Promise.allSettled(vivas.map(([p]) => p));
+        if (antes.some((r) => r.status === 'fulfilled')) return true;
+      }
       if (vencido) return false;
       try {
         await this.anotar(leer());
@@ -61,4 +92,45 @@ export class Lecturas {
       clearTimeout(reloj);
     }
   }
+}
+
+/**
+ * El sondeo del buzon: lee una y otra vez mientras la app esta a la vista. Lo devuelto lo arranca; llamarlo otra vez
+ * (al volver a la app) releva al anterior sin cortar su lectura: la espera y sigue desde ahi. Con la app oculta la
+ * lectura en marcha termina sola y no empieza otra.
+ */
+export function crearSondeo(o: {
+  lecturas: Lecturas;
+  aLaVista: () => boolean;
+  hayBuzon: () => Promise<boolean>;
+  /** una lectura, ya anotada en `lecturas` */
+  leer: (espera: number) => Promise<void>;
+}): () => Promise<void> {
+  let actual: object | null = null;
+  return async () => {
+    if (o.lecturas.hayToque) return;
+    const este = {};
+    actual = este;
+    const sigue = (): boolean => actual === este && o.aLaVista() && !o.lecturas.hayToque;
+    let pausa = 0;
+    // la primera no espera: lo que ya este en el buzon llega enseguida, y un aviso tocado puede contar con ella
+    let espera = 0;
+    while (sigue()) {
+      if (!(await o.hayBuzon()) || !sigue()) return;
+      // entre mirar y leer no hay esperas: nunca son dos
+      if (o.lecturas.hayEnMarcha) {
+        await o.lecturas.libre();
+        continue;
+      }
+      try {
+        await o.leer(espera);
+        espera = 25;
+        pausa = 0;
+      } catch {
+        if (!sigue()) return;
+        pausa = Math.min(pausa ? pausa * 2 : 2000, 30_000);
+        await new Promise((ok) => setTimeout(ok, pausa));
+      }
+    }
+  };
 }

@@ -12,6 +12,7 @@ import * as PN from '../src/panel.js';
 import * as PP from '../src/pantallas-panel.js';
 import * as P from '../src/pantallas.js';
 import * as M from '../src/pantallas-miembro.js';
+import { Lecturas } from '../src/lecturas.js';
 import * as PT from '../src/pantallas-pestanas.js';
 import { ErrorTelefono, ESPERA_PANEL_MS, MENSAJE_SIN_RESPUESTA } from '../src/telefono.js';
 import { ErrorPasskey } from '../src/passkey.js';
@@ -125,7 +126,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
     await dejarSolicitud(agente, j);
     await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: RESUMEN });
     expect(await p).toEqual(RESUMEN);
-    expect(eventos.map((e) => e.t).sort()).toEqual(['aviso', 'solicitud']);
+    await vi.waitFor(() => expect(eventos.map((e) => e.t).sort()).toEqual(['aviso', 'solicitud']));
     expect(await tel.avisosPuerta()).toHaveLength(1);
     expect(await tel.solicitudes()).toHaveLength(1);
     // lo que llego despues de resolver lo lee la lectura normal, no se perdio nada
@@ -169,6 +170,79 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
     // y al vencer
     await expect(tel.pedirPanel('resumen')).rejects.toThrow('El servidor no respondió');
     expect(vivas).toBe(0);
+  });
+
+  /** cuenta las lecturas del buzon y anota si alguna lleva con que cortarla */
+  const espiaLecturas = () => {
+    const l = { abiertas: 0, conSenal: 0 };
+    const f: typeof fetch = (url, init) => {
+      if ((init?.method ?? 'GET') === 'GET' && String(url).includes('/mensajes')) {
+        l.abiertas++;
+        if (init?.signal) l.conSenal++;
+      }
+      return fetch(url, init);
+    };
+    return { l, f };
+  };
+
+  it('con una lectura de la app en marcha se une a ella: no abre otra ni la corta, y lo demas que trae se guarda', async () => {
+    const { l, f } = espiaLecturas();
+    const lecturas = new Lecturas();
+    const { agente, tel, j } = await emparejados(base, { fetch: f, lecturas });
+    const ag = panelDelAgente(agente, j);
+    l.abiertas = 0;
+    const dela = tel.recibir(25);
+    void lecturas.anotar(dela.then(() => undefined));
+    await vi.waitFor(() => expect(l.abiertas).toBe(1));
+    const p = tel.pedirPanel('resumen');
+    const m = await ag.esperar();
+    await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: 'bien' });
+    expect(await p).toBe('bien');
+    await dela;
+    expect(l).toEqual({ abiertas: 1, conSenal: 0 });
+  });
+
+  it('la lectura que abre por su cuenta queda anotada y sin nada que la corte', async () => {
+    const { l, f } = espiaLecturas();
+    const lecturas = new Lecturas();
+    const { agente, tel, j } = await emparejados(base, { fetch: f, lecturas });
+    const ag = panelDelAgente(agente, j);
+    const p = tel.pedirPanel('resumen');
+    const m = await ag.esperar();
+    await vi.waitFor(() => expect(lecturas.hayEnMarcha).toBe(true));
+    await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: 1 });
+    await p;
+    expect(l.conSenal).toBe(0);
+  });
+
+  it('lo que llega con la app ya oculta, por la lectura que estaba en marcha, se guarda igual', async () => {
+    const { l, f } = espiaLecturas();
+    let vista = true;
+    const { agente, tel, j } = await emparejados(base, { fetch: f, aLaVista: () => vista });
+    l.abiertas = 0;
+    const enMarcha = tel.recibir(25);
+    await vi.waitFor(() => expect(l.abiertas).toBe(1));
+    vista = false;
+    await dejarSolicitud(agente, j);
+    expect(await enMarcha).toMatchObject([{ t: 'solicitud' }]);
+    expect(await tel.solicitudes()).toHaveLength(1);
+  });
+
+  it('con la app oculta no empieza lecturas; al volver lee aunque el plazo haya pasado', async () => {
+    const { l, f } = espiaLecturas();
+    let vista = true;
+    const { agente, tel, j } = await emparejados(base, { fetch: f, esperaPanelMs: 300, aLaVista: () => vista });
+    const ag = panelDelAgente(agente, j);
+    l.abiertas = 0;
+    vista = false;
+    const p = tel.pedirPanel('resumen');
+    const m = await ag.esperar();
+    await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: 'llego' });
+    await new Promise((ok) => setTimeout(ok, 500));
+    expect(l.abiertas).toBe(0);
+    vista = true;
+    expect(await p).toBe('llego');
+    expect(l.abiertas).toBe(1);
   });
 
   it('un r-panel sin datos o de forma inesperada es un error legible, no una espera hasta el plazo', async () => {

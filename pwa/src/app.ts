@@ -6,12 +6,12 @@ import { AlmacenIndexado } from './almacen.js';
 import { destinoDeAviso, hayTarea, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
 import { AVISO_ENLACE, AVISO_PUERTA, etiquetaDeHash, etiquetaDeMensaje, FRAGMENTO_AVISO } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
-import { AccionesEnMarcha, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
+import { AccionesEnMarcha, AccionesPorVista, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, mensajeFijo, type Espera } from './inicio.js';
 import { crearInstalador } from './instalar.js';
-import { Lecturas, PLAZO_TOQUE_MS } from './lecturas.js';
+import { crearSondeo, Lecturas, PLAZO_TOQUE_MS } from './lecturas.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarTexto, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
@@ -86,7 +86,9 @@ type Vista =
   | { v: 'aprobar-respaldo'; id: string };
 
 const almacen = new AlmacenIndexado();
-const tel = new Telefono({ almacen, credenciales: navigator.credentials });
+const aLaVista = (): boolean => document.visibilityState === 'visible';
+const lecturas = new Lecturas();
+const tel = new Telefono({ almacen, credenciales: navigator.credentials, lecturas, aLaVista });
 // el modo miembro habla directo con la puerta por HTTPS: nunca por el relevo
 const miembro = new Miembro({ almacen, credenciales: navigator.credentials });
 // enviar una clave por un enlace (fase 2): no necesita ni el emparejamiento ni un equipo
@@ -112,10 +114,13 @@ function propio(e: unknown): Error {
   return new Error(GENERICO);
 }
 
+// lo que la persona puso en marcha en cada pantalla (huella, envio): volver a la app no la repinta mientras tanto
+const acciones = new AccionesPorVista();
+
 function accion<A extends unknown[], R>(f: (...a: A) => Promise<R>): (...a: A) => Promise<R> {
   return async (...a) => {
     try {
-      return await f(...a);
+      return await acciones.correr(vista, () => f(...a));
     } catch (e) {
       throw propio(e);
     }
@@ -1234,7 +1239,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = M.pantallaEntrada({
         p: v.p,
         alVolver: () => atras(),
-        alElegir: async (numero) => {
+        alElegir: (numero) => acciones.correr(v, async () => {
           try {
             await miembro.aprobar(v.id, v.p, numero);
             ir({ v: 'resultado-entrada', ok: true, texto: 'Listo. Vuelve a la computadora.' });
@@ -1243,7 +1248,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
             if (sePuedeReintentar(e, v.p, Date.now())) throw new Error(textoDe(e));
             ir({ v: 'resultado-entrada', ok: false, texto: textoDe(e) });
           }
-        },
+        }),
       });
       break;
     case 'resultado-entrada':
@@ -1554,47 +1559,28 @@ tel.alRecibirEventos((ev) => void alEventos(ev));
 
 // ---------- sondeo del buzon ----------
 
-let sondeo: AbortController | null = null;
 const dormir = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-const lecturas = new Lecturas();
-
-function leerBuzon(espera: number, senal?: AbortSignal): Promise<void> {
+function leerBuzon(espera: number): Promise<void> {
   return lecturas.anotar(
     (async () => {
-      const ev = await tel.recibir(espera, senal);
+      const ev = await tel.recibir(espera);
       if (ev.length > 0) await alEventos(ev);
     })(),
   );
 }
 
-async function bucle(): Promise<void> {
-  if (sondeo || lecturas.hayToque) return;
-  const ctl = new AbortController();
-  sondeo = ctl;
-  let pausa = 0;
-  // la primera no espera: lo que ya este en el buzon llega enseguida, y un aviso tocado puede contar con ella
-  let espera = 0;
-  try {
-    while (!ctl.signal.aborted && document.visibilityState === 'visible') {
-      const fase = await tel.fase();
-      // «a medias» se entera si volvio la conexion anterior
-      if (vista.v === 'esperando' && fase !== 'esperando-ktel') repintarSiLibre();
-      if (fase === 'nuevo' || ctl.signal.aborted || lecturas.hayToque) break;
-      try {
-        await leerBuzon(espera, ctl.signal);
-        espera = 25;
-        pausa = 0;
-      } catch {
-        if (ctl.signal.aborted) break;
-        pausa = Math.min(pausa ? pausa * 2 : 2000, 30_000);
-        await dormir(pausa);
-      }
-    }
-  } finally {
-    if (sondeo === ctl) sondeo = null;
-  }
-}
+const bucle = crearSondeo({
+  lecturas,
+  aLaVista,
+  hayBuzon: async () => {
+    const fase = await tel.fase();
+    // «a medias» se entera si volvio la conexion anterior
+    if (vista.v === 'esperando' && fase !== 'esperando-ktel') repintarSiLibre();
+    return fase !== 'nuevo';
+  },
+  leer: leerBuzon,
+});
 
 // ---------- el toque de un aviso ----------
 
@@ -1602,11 +1588,25 @@ async function bucle(): Promise<void> {
 let arrancada: () => void = () => undefined;
 const primeraPantalla = new Promise<void>((ok) => (arrancada = ok));
 
+/** El aviso tocado llega justo antes de que la app pase al frente, y oculta no se empieza a leer. */
+function cuandoEsteALaVista(): Promise<void> {
+  return new Promise((ok) => {
+    const mirar = (): void => {
+      if (!aLaVista()) return;
+      document.removeEventListener('visibilitychange', mirar);
+      ok();
+    };
+    document.addEventListener('visibilitychange', mirar);
+    mirar();
+  });
+}
+
 async function atenderAviso(etiqueta: string, soltar: () => void): Promise<void> {
   let alTocar: Vista;
   let leido = false;
   try {
     await primeraPantalla;
+    await cuandoEsteALaVista();
     alTocar = vista;
     leido = await lecturas.paraUnToque(async () => {
       if ((await tel.fase()) !== 'nuevo') await leerBuzon(0);
@@ -1650,15 +1650,17 @@ const tocado = (etiqueta: string | null): void => {
 };
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
-    repintarSiLibre();
+  if (aLaVista()) {
+    const v = vista;
+    acciones.alVolver(v, () => {
+      if (vista === v) repintarSiLibre();
+    });
     void bucle();
     void sondearAlta();
     void bucleEnlaces();
     void bucleRespaldos();
   } else {
-    sondeo?.abort();
-    sondeo = null;
+    // la lectura del buzon no se corta: termina sola y guarda lo que traiga. Estas dos piden un estado, que S no borra
     sondeoEnlaces?.abort();
     sondeoEnlaces = null;
     sondeoRespaldos?.abort();
