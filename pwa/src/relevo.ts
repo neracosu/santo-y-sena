@@ -9,6 +9,14 @@ export class ErrorRelevo extends Error {
     this.name = 'ErrorRelevo';
     this.estado = estado;
   }
+
+  /**
+   * Al dejar un mensaje, si pudo llegar aunque fallara. Solo un 4xx del relevo prueba que no lo acepto: sin respuesta (0),
+   * con un error de quien esta en medio (5xx) o con algo inesperado, no se sabe.
+   */
+  get quizaLlego(): boolean {
+    return this.estado < 400 || this.estado >= 500;
+  }
 }
 
 export type OpcionesCliente = {

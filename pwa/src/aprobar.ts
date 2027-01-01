@@ -89,8 +89,7 @@ export type Resultado =
 /** Dice lo que la persona aprobo, no lo que hizo el servidor: el telefono solo sabe que la respuesta salio. */
 function textoAprobada(s: Solicitud): string {
   const dicho = 'Ya se lo dijimos a tu servidor.';
-  const generico = `Hecho. ${dicho}`;
-  if (!textoSolicitud(s).entendida) return generico;
+  if (!textoSolicitud(s).entendida) return `Hecho. ${dicho}`;
   const d = detalleDe(s);
   switch (s.tipo) {
     case 'desbloquear': {
@@ -115,12 +114,15 @@ function textoAprobada(s: Solicitud): string {
     case 'persona':
       return d.accion === 'confirmar'
         ? `Aprobaste a ${texto(d, 'nombre')}. Dale acceso a sus sistemas en «Mi negocio».`
-        : generico;
+        : `Aprobaste ${d.accion === 'quitar' ? 'quitar a' : 'el cambio de'} ${texto(d, 'nombre')}. ${dicho}`;
     case 'ruta-web':
       return `Aprobaste lo que pidió ${texto(d, 'persona')}. ${dicho}`;
     case 'jornada':
+      return `Aprobaste abrir por hoy tu negocio. ${dicho}`;
     case 'sistema':
-      return generico;
+      return d.accion === 'quitar'
+        ? `Aprobaste quitar el sistema «${texto(d, 'nombre')}». ${dicho}`
+        : `Aprobaste guardar el sistema «${texto(d.sistema as Record<string, unknown>, 'nombre')}». ${dicho}`;
   }
 }
 

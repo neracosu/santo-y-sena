@@ -68,7 +68,7 @@ const ID = 'AAAAAAAAAAA';
 const uso = sol('uso', { alias: 'x', tipo: 'mysql', destino: 'd' });
 const confirmar = sol('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '123456' });
 
-function detalle(s: Solicitud, hechos: string[] = [], respuesta: 'ninguna' | 'enviando' | 'sin-saber' = 'ninguna'): Elemento {
+function detalle(s: Solicitud, hechos: string[] = [], respuesta: Parameters<typeof P.pantallaDetalle>[0]['respuesta'] = 'ninguna'): Elemento {
   return P.pantallaDetalle({
     p: { id: 'i', canonica: new Uint8Array(), solicitud: s, recibida: AHORA },
     ahora: AHORA,
@@ -299,6 +299,32 @@ describe('con una respuesta en camino', () => {
       expect(r.textContent).not.toContain(FRASE_FIJA);
       expect(r.textContent).not.toContain('venció. Si');
     }
+  });
+
+  it.each([
+    ['repetir-aprobar', uso, 'Aprobar con mi huella', 'aprobar'],
+    ['repetir-rechazar', uso, TEXTO_NO_FUI_YO, 'rechazar'],
+    ['repetir-rechazar', confirmar, TEXTO_NO_APROBAR, 'rechazar'],
+  ] as const)('%s: solo el mismo boton, destacado, con el motivo encima', async (respuesta, s, rotulo, hecho) => {
+    const hechos: string[] = [];
+    const r = detalle(s, hechos, respuesta);
+    expect(botones(r)).toEqual([['‹ Volver', 'volver'], [rotulo, 'btn']]);
+    const motivo = conTexto(r, 'p', 'No sabemos si tu respuesta llegó. Puedes enviarla otra vez.')!;
+    expect(motivo.attrs.class).toBe('alerta');
+    expect(todos(r).indexOf(motivo)).toBeLessThan(todos(r).indexOf(botonCon(r, rotulo)!));
+    // la frase fija manda a un boton que no esta
+    expect(r.textContent).not.toContain(FRASE_FIJA);
+    expect(r.textContent).not.toContain(FRASE_FIJA_OTRA);
+    // antes de poner otra vez la huella se sigue leyendo lo que se aprueba
+    expect(r.textContent.includes('Si apruebas')).toBe(hecho === 'aprobar');
+    await botonCon(r, rotulo)!.click();
+    expect(hechos).toEqual([hecho]);
+  });
+
+  it('vencida con la duda: solo quitarla', () => {
+    const r = detalle(sol('uso', { alias: 'x', tipo: 'mysql', destino: 'd' }, AHORA - 1), [], 'repetir-aprobar');
+    expect(botones(r).map(([t]) => t)).toEqual(['‹ Volver', 'Quitar de la lista']);
+    expect(r.textContent).not.toContain('No sabemos si');
   });
 
   it('si no se sabe en que quedo la respuesta, lo dice y no ofrece contestar', () => {

@@ -1009,10 +1009,14 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           try {
             r = await enviar();
           } catch (e) {
-            if (vista === v) throw e;
-            // la caja de error de esa pantalla ya no se ve
-            P.avisar(`Tu respuesta no se envió. ${propio(e).message}`);
-            if (aLaVistaEsta()) void pintar();
+            const quedo = await tel.respuestaDe(v.id);
+            // nada cambio en lo que se puede contestar: el motivo se lee en la misma pantalla
+            if (vista === v && quedo === respuesta) throw e;
+            // se repinta, o ya no esta a la vista: la caja de error se pierde y se dice aparte
+            if (vista === v) P.avisar(propio(e).message);
+            else P.avisar(quedo === 'ninguna' ? `Tu respuesta no se envió. ${propio(e).message}` : P.TEXTO_REPETIR);
+            // esperandolo, los botones de antes no vuelven a encenderse
+            if (aLaVistaEsta()) await pintar();
             return;
           }
           // se fue a otra parte: no se la mueve de ahi

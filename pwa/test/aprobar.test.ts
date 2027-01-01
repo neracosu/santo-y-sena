@@ -23,7 +23,7 @@ const ruta = (clase: string, metodo = 'GET') =>
 const cambiar = sol('persona', { accion: 'cambiar', id: ID, nombre: 'Ana', sistemas: ['panel'], horario: null, maxMinutos: null });
 const quitarPersona = sol('persona', { accion: 'quitar', id: ID, nombre: 'Ana' });
 
-const HECHO = 'Hecho. Ya se lo dijimos a tu servidor.';
+const aprobaste = (que: string) => `Aprobaste ${que}. Ya se lo dijimos a tu servidor.`;
 const USA = 'Aprobaste usar la clave «x». Ya se lo dijimos a tu servidor.';
 const GUARDA = 'Aprobaste guardar la clave «x». Ya se lo dijimos a tu servidor.';
 const GUARDA_PROGRAMA = 'Aprobaste guardar «x» para los programas de tu servidor. Ya se lo dijimos a tu servidor.';
@@ -66,15 +66,15 @@ const CASOS: Array<[string, Solicitud, string, boolean, string]> = [
   ['politica', sol('politica', { alias: 'x', antes: {}, despues: { tope: 1 } }),
     'Cambian las reglas para usar la clave «x»: quedan como se ve abajo.', false, 'Aprobaste el cambio. Ya se lo dijimos a tu servidor.'],
   ['jornada', sol('jornada', { sistemas: ['panel'] }),
-    'Las personas de tu negocio podrán entrar hoy a los sistemas de abajo, hasta que la bóveda se cierre.', false, HECHO],
+    'Las personas de tu negocio podrán entrar hoy a los sistemas de abajo, hasta que la bóveda se cierre.', false, aprobaste('abrir por hoy tu negocio')],
   ['sistema guardar', sol('sistema', { accion: 'guardar', sistema }),
-    'Las personas que tú elijas podrán entrar a «Panel» sin conocer su clave. Si ya tienes un sistema con el Id «panel», este lo reemplaza y quienes entraban a aquel entrarán a este.', false, HECHO],
+    'Las personas que tú elijas podrán entrar a «Panel» sin conocer su clave. Si ya tienes un sistema con el Id «panel», este lo reemplaza y quienes entraban a aquel entrarán a este.', false, aprobaste('guardar el sistema «Panel»')],
   ['sistema quitar', sol('sistema', { accion: 'quitar', id: 'panel', nombre: 'Panel' }),
-    'Se borra el sistema «Panel» y todas las personas pierden el acceso a él. Su clave guardada también se borra si ningún otro sistema la usa.', false, HECHO],
+    'Se borra el sistema «Panel» y todas las personas pierden el acceso a él. Su clave guardada también se borra si ningún otro sistema la usa.', false, aprobaste('quitar el sistema «Panel»')],
   ['persona confirmar', confirmar,
     'Ana podrá entrar a los sistemas que le asignes. Aprueba solo si te dijo este mismo código.', true, 'Aprobaste a Ana. Dale acceso a sus sistemas en «Mi negocio».'],
-  ['persona quitar', quitarPersona, 'Ana pierde el acceso a todos los sistemas.', false, HECHO],
-  ['persona cambiar', cambiar, 'El acceso de Ana queda como se ve abajo. Si estaba cortado, lo recupera.', false, HECHO],
+  ['persona quitar', quitarPersona, 'Ana pierde el acceso a todos los sistemas.', false, aprobaste('quitar a Ana')],
+  ['persona cambiar', cambiar, 'El acceso de Ana queda como se ve abajo. Si estaba cortado, lo recupera.', false, aprobaste('el cambio de Ana')],
   ['ruta-web sensible', ruta('sensible'), 'Ana podrá abrir esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
   ['ruta-web sensible que solo mira', ruta('sensible', 'HEAD'), 'Ana podrá abrir esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
   ['ruta-web que envia cambios', ruta('sensible', 'POST'), 'Ana podrá enviar cambios a esa dirección en «Panel» durante 10 minutos.', true, 'Aprobaste lo que pidió Ana. Ya se lo dijimos a tu servidor.'],
@@ -120,6 +120,11 @@ describe('lo que se dice de cada solicitud', () => {
     expect(siApruebas(g)).toContain(`podrán entrar a «${LIMPIO}» sin conocer su clave. Si ya tienes un sistema con el Id «panel»,`);
     const q = sol('sistema', { accion: 'quitar', id: 'panel', nombre: MALO });
     expect(siApruebas(q)).toContain(`el sistema «${LIMPIO}» y`);
+    expect(resultadoAprobar(g).texto).toBe(aprobaste(`guardar el sistema «${LIMPIO}»`));
+    expect(resultadoAprobar(q).texto).toBe(aprobaste(`quitar el sistema «${LIMPIO}»`));
+    expect(resultadoAprobar(sol('persona', { accion: 'quitar', id: ID, nombre: MALO })).texto).toBe(aprobaste(`quitar a ${LIMPIO}`));
+    // lo que no se entiende no se describe
+    expect(resultadoAprobar(sol('sistema', { accion: 'otra' })).texto).toBe('Hecho. Ya se lo dijimos a tu servidor.');
   });
 
   it('neutraliza la persona y el sistema de ruta-web', () => {

@@ -900,10 +900,13 @@ describe('la lista de solicitudes', () => {
 describe('una sola respuesta por solicitud', () => {
   /** Retiene los envios al buzon del agente hasta que se decida que pasa con cada uno. */
   function redRetenida() {
-    const envios: Array<{ seguir: () => void; caer: () => void }> = [];
+    const envios: Array<{ seguir: () => void; caer: () => void; contestar: (estado: number) => void }> = [];
     const f: typeof fetch = async (u, init) => {
       if (init?.method === 'POST' && String(u).endsWith('/mensajes')) {
-        await new Promise<void>((ok, mal) => envios.push({ seguir: ok, caer: () => mal(new TypeError('sin red')) }));
+        const estado = await new Promise<number | null>((ok, mal) =>
+          envios.push({ seguir: () => ok(null), caer: () => mal(new TypeError('sin red')), contestar: ok }),
+        );
+        if (estado !== null) return new Response('{}', { status: estado });
       }
       return fetch(u, init);
     };
@@ -990,13 +993,58 @@ describe('una sola respuesta por solicitud', () => {
     expect(await decisiones()).toEqual(['rechazar']);
   });
 
-  it('si el envio falla, se puede contestar otra vez', async () => {
+  /** Manda `decision` y hace fallar ese envio, el ultimo: sin respuesta del relevo (0) o con ese estado HTTP. */
+  async function fallar(tel: Telefono, red: ReturnType<typeof redRetenida>, id: string, decision: 'aprobar' | 'rechazar', estado: number) {
+    const n = red.envios.length;
+    const a = tel[decision](id).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(n + 1));
+    if (estado === 0) red.envios[n]!.caer();
+    else red.envios[n]!.contestar(estado);
+    expect(await a).toMatchObject({ name: 'ErrorRelevo', estado });
+  }
+
+  it.each([
+    ['aprobar', 'rechazar', 0],
+    ['rechazar', 'aprobar', 0],
+    ['aprobar', 'rechazar', 502],
+    ['rechazar', 'aprobar', 500],
+    // un 200 que no es del relevo (el portal de un wifi) tampoco prueba nada
+    ['aprobar', 'rechazar', 200],
+  ] as const)('%s falla sin saberse si llego: %s no se envia y la misma si (%i)', async (una, contraria, estado) => {
+    const { id, red, ventana, decisiones, cred } = await conSolicitud();
+    const tel = ventana();
+    await fallar(tel, red, id, una, estado);
+    expect(await tel.respuestaDe(id)).toBe(`repetir-${una}`);
+    const huellas = cred.registro.gets.length;
+    expect(await tel[contraria](id)).toBe('contestada');
+    expect(cred.registro.gets).toHaveLength(huellas);
+    expect(red.envios).toHaveLength(1);
+    const otra = tel[una](id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(2));
+    expect(await ventana()[una](id)).toBe('contestada');
+    red.envios[1]!.seguir();
+    expect(await otra).toBe('ok');
+    expect(await tel.solicitudes()).toEqual([]);
+    expect(await decisiones()).toEqual([una]);
+  });
+
+  it('la decision se recuerda al recargar la app', async () => {
+    const { id, red, ventana, decisiones } = await conSolicitud();
+    await fallar(ventana(), red, id, 'aprobar', 0);
+    const nueva = ventana();
+    expect(await nueva.respuestaDe(id)).toBe('repetir-aprobar');
+    expect(await nueva.rechazar(id)).toBe('contestada');
+    const a = nueva.aprobar(id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(2));
+    red.envios[1]!.seguir();
+    expect(await a).toBe('ok');
+    expect(await decisiones()).toEqual(['aprobar']);
+  });
+
+  it.each([404, 429])('un %i del relevo prueba que no llego: se puede contestar lo contrario', async (estado) => {
     const { id, red, ventana, decisiones } = await conSolicitud();
     const tel = ventana();
-    const a = tel.aprobar(id).catch((e: unknown) => e);
-    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
-    red.envios[0]!.caer();
-    expect(await a).toMatchObject({ name: 'ErrorRelevo' });
+    await fallar(tel, red, id, 'aprobar', estado);
     expect(await tel.respuestaDe(id)).toBe('ninguna');
     const b = tel.rechazar(id);
     await vi.waitFor(() => expect(red.envios).toHaveLength(2));
@@ -1005,11 +1053,40 @@ describe('una sola respuesta por solicitud', () => {
     expect(await decisiones()).toEqual(['rechazar']);
   });
 
+  it('repetirla y que esa vez seguro no llegue, o cancelar la huella, no borra la duda de la primera', async () => {
+    const { id, red, ventana, cred } = await conSolicitud();
+    const tel = ventana();
+    await fallar(tel, red, id, 'aprobar', 0);
+    await fallar(tel, red, id, 'aprobar', 429);
+    expect(await tel.respuestaDe(id)).toBe('repetir-aprobar');
+    const sinHuella = ventana({ credenciales: { create: (o) => cred.c.create(o), get: async () => Promise.reject(new Error('cancelada')) } });
+    await expect(sinHuella.aprobar(id)).rejects.toThrow();
+    expect(await sinHuella.respuestaDe(id)).toBe('repetir-aprobar');
+    expect(await tel.rechazar(id)).toBe('contestada');
+    expect(red.envios).toHaveLength(2);
+  });
+
+  it('con la duda, al vencer ya no se repite y se puede quitar', async () => {
+    const reloj = { t: Date.now() };
+    const { id, s, red, ventana } = await conSolicitud(() => reloj.t);
+    const tel = ventana();
+    await fallar(tel, red, id, 'aprobar', 0);
+    reloj.t = s.vence + 1;
+    expect(await tel.aprobar(id)).toBe('vencida');
+    expect(await tel.quitarVencida(id)).toBe(true);
+    expect(await tel.respuestaDe(id)).toBe('ninguna');
+  });
+
   it('si la huella se cancela, no queda marcada', async () => {
-    const { id, ventana, cred } = await conSolicitud();
+    const { id, red, ventana, cred } = await conSolicitud();
     const tel = ventana({ credenciales: { create: (o) => cred.c.create(o), get: async () => Promise.reject(new Error('cancelada')) } });
     await expect(tel.aprobar(id)).rejects.toThrow();
     expect(await tel.respuestaDe(id)).toBe('ninguna');
+    expect(red.envios).toHaveLength(0);
+    const b = tel.rechazar(id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    red.envios[0]!.seguir();
+    expect(await b).toBe('ok');
   });
 
   it('la app se recarga con el envio en camino: no se contesta otra vez', async () => {
