@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | **Sitio** | [santoysena.app](https://santoysena.app) |
-| **Estado** | Fases 0, 1a y 1b construidas e instaladas (17/12/2026). «La puerta»: entregas 1 y 2 construidas, revisadas y probadas de punta a punta (18/12/2026) y sus dos fallas arregladas (19/12/2026); sin instalar ni unir a `main` |
+| **Estado** | En servicio (al 1/1/2027): el agente, el relevo y la app del teléfono; los enlaces, también con archivos adjuntos; las claves para programas y sus librerías; las políticas para la IA y la extensión de equipos. Probado en teléfonos Android; falta en iPhone. «La puerta»: construida y probada de punta a punta, **sin instalar** |
 | **Para quién** | Hoy: una persona técnica que trabaja con una IA en su servidor. Mañana: equipos de pymes que se pasan claves por WhatsApp |
 | **Idioma** | Español de Venezuela en todo lo visible |
 | **Repositorio** | Público: [github.com/neracosu/santo-y-sena](https://github.com/neracosu/santo-y-sena) |
@@ -119,8 +119,8 @@ y a tu propia terminal solo les llega el resultado.
 | Importar lo que ya existe (`~/.my.cnf`, `~/.ssh/config`, una llave privada) | `santo agregar --desde` | 1b |
 | Que la IA cree un usuario MySQL sin conocer su clave | `santo generar mysql` | 1b |
 | Revocar un permiso o bloquear la bóveda desde el teléfono | App en `app.santoysena.app/app/` | 1b |
-| Pasarle a otra persona una clave, o un archivo cifrado, con un enlace que solo se abre si lo apruebas | «Enviar una clave» en la app | 2 (archivos: sin instalar) |
-| Que un programa tuyo (PHP, Node) pida su clave por alias en vez de tenerla en un `.env` | `santo agregar programa` · `Secreto::get('alias')` | 4 (sin instalar) |
+| Pasarle a otra persona una clave, o un archivo cifrado, con un enlace que solo se abre si lo apruebas | «Enviar una clave» en la app | 2 |
+| Que un programa tuyo (PHP, Node) pida su clave por alias en vez de tenerla en un `.env` | `santo agregar programa` · `Secreto::get('alias')` | 4 |
 
 ---
 
@@ -317,8 +317,8 @@ flowchart LR
     F1a --> F1b["Fase 1b<br/>Teléfono aprobador"]:::hecho
     F1b --> P["La puerta<br/>entrar sin conocer la clave"]:::curso
     P --> F2["Fase 2<br/>Enlaces persona a persona"]:::curso
-    F2 --> F3["Fase 3<br/>Equipos y respaldos"]:::curso
-    F3 --> F4["Fase 4<br/>Librería para código"]:::curso
+    F2 --> F3["Fase 3<br/>Equipos y respaldos"]:::hecho
+    F3 --> F4["Fase 4<br/>Librería para código"]:::hecho
     classDef hecho fill:#1f7a3a,color:#fff,stroke:#145226
     classDef curso fill:#b7791f,color:#fff,stroke:#7a5114
     classDef pend fill:#4a5568,color:#fff,stroke:#2d3748
@@ -328,12 +328,12 @@ flowchart LR
 |---|---|---|
 | **0 · Protocolo** | «Apertura aprobada» v1: especificación, vectores y modelo formal | ✅ Hecha |
 | **1a · Programa local** | Agente, bóveda, CLI `santo` y servidor MCP (nivel *Blindado*) | ✅ Instalada |
-| **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Falta probarla en los teléfonos reales |
-| **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas, revisadas y probadas de punta a punta. Faltan dos arreglos, instalar, el dominio, la campaña con sistemas reales y los teléfonos reales |
-| **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Texto: construido y probado de punta a punta (servidor, app de quien envía y página de quien recibe). Archivos adjuntos: construidos, sin instalar. Falta lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
-| **3 · Equipos y respaldos** | Varias personas en un equipo y aprobadores de respaldo para los enlaces | 🟡 Construida y probada de punta a punta: protocolo (especificación, vectores y modelo formal), la app y un servidor de equipos de código cerrado. Sin instalar. El cobro, los precios y el alojamiento no están decididos. Ver [Equipos y aprobadores de respaldo (fase 3)](#equipos-y-aprobadores-de-respaldo-fase-3) |
-| **4 · Librería** | Usar Santo y Seña desde el código de una aplicación: `Secreto::get('alias')` | 🟡 Construida y probada (agente, línea de comandos, librerías PHP y Node, instalador). Sin instalar. No depende de la fase 3. Ver [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4) |
-| **Políticas para la IA** | Por credencial: horario permitido, tope de usos por hora y pedir siempre al teléfono (`santo politica`) | 🟡 Construida y probada de punta a punta con el teléfono simulado. Todavía sin instalar ni publicar. Ver la sección 18 de la [especificación](protocolo/ESPECIFICACION.md) |
+| **1b · Teléfono aprobador** | Passkey con PRF, relevo, app del teléfono, `--desde` y `generar` | ✅ Instalada el 17/12/2026. Probada en teléfonos Android; falta en iPhone |
+| **La puerta** | Que una persona use cPanel, WordPress u otro sistema web sin conocer la contraseña | 🟡 Entregas 1 y 2 construidas, revisadas y probadas de punta a punta. Sin instalar: faltan el dominio, la instalación, la campaña con sistemas reales y las pruebas en teléfonos reales |
+| **2 · Enlaces** | Pasar un secreto de persona a persona con aprobación; archivos adjuntos | 🟡 Texto: construido y probado de punta a punta (servidor, app de quien envía y página de quien recibe). Archivos adjuntos: en servicio. Falta lo demás de la segunda entrega. Ver [Enlaces (fase 2)](#enlaces-fase-2) |
+| **3 · Equipos y respaldos** | Varias personas en un equipo y aprobadores de respaldo para los enlaces | ✅ En servicio: protocolo (especificación, vectores y modelo formal), la app y un servidor de equipos de código cerrado, instalado como extensión del relevo. Los equipos usan el plan gratis y no se cobra nada. El cobro, los precios y el alojamiento no están decididos. Ver [Equipos y aprobadores de respaldo (fase 3)](#equipos-y-aprobadores-de-respaldo-fase-3) |
+| **4 · Librería** | Usar Santo y Seña desde el código de una aplicación: `Secreto::get('alias')` | ✅ En servicio (agente, línea de comandos, librerías PHP y Node, instalador). No depende de la fase 3. Ver [Librería para tus programas (fase 4)](#librería-para-tus-programas-fase-4) |
+| **Políticas para la IA** | Por credencial: horario permitido, tope de usos por hora y pedir siempre al teléfono (`santo politica`) | ✅ En servicio. Ver la sección 18 de la [especificación](protocolo/ESPECIFICACION.md) |
 
 Regla del proyecto: **nada nuevo se construye sin un diseño aprobado.**
 
@@ -370,10 +370,10 @@ Se construyó en **dos entregas**:
    escaneando un QR con su propio teléfono y tocando el número que ve. La primera entrada del día le pide al dueño
    el permiso de hoy.
 
-Las dos están construidas en la rama `puerta-entrega-2` y la prueba de punta a punta
+Las dos están construidas (carpeta [`puerta/`](puerta)) y la prueba de punta a punta
 ([`e2e/test/equipo.test.ts`](e2e/test/equipo.test.ts)) recorre todo con el agente, el relevo, la app y la puerta
-reales. Cada tarea pasó su revisión, y al final hubo una revisión de toda la rama con una tanda de arreglos
-(18/12/2026). **Nada de la puerta está instalado ni unido a `main` todavía.**
+reales. Cada tarea pasó su revisión, y al final hubo una revisión de todo el conjunto con una tanda de arreglos
+(18/12/2026). El código está en `main`, pero **nada de la puerta está instalado todavía**.
 
 Las dos fallas que encontró esa revisión se arreglaron el 19/12/2026, con sus pruebas:
 
@@ -386,7 +386,7 @@ Las dos fallas que encontró esa revisión se arreglaron el 19/12/2026, con sus 
   entrar **sigue sin deber usarse con sistemas reales** hasta decidir qué hacer con los sistemas que entregan su
   sesión en una cookie legible o en un token.
 
-Y falta, con Neri:
+Y falta:
 
 - comprar el dominio de la puerta y apuntar el DNS comodín;
 - instalar con root (`instalar.sh --puerta <dominio>`), el include de Apache en el subdominio comodín de cPanel y
@@ -394,7 +394,7 @@ Y falta, con Neri:
   se ha ejecutado;
 - comprobar que Chromium arranca con su sandbox bajo el servicio (nunca se probó en el servidor real);
 - la campaña con sistemas reales (cPanel, WHM, WordPress) en un servidor de pruebas aparte, con su informe;
-- las pruebas en teléfonos reales: emparejar, dar de alta a una persona y entrar desde un iPhone y un Android
+- las pruebas de la puerta en teléfonos reales: dar de alta a una persona y entrar desde un iPhone y un Android
   (las pantallas de la app no tienen prueba automática);
 - decidir si la bóveda se puede abrir desde el teléfono (hoy el panel solo explica que se abre en el servidor).
 
@@ -413,8 +413,8 @@ transporte (§14). El secreto se cifra en el aparato de quien envía; el servido
 abrirlo hacen falta dos mitades de la llave: una va en el enlace y la otra la entrega el aparato de quien envía,
 cifrada para el navegador que aprobó.
 
-**Estado.** Construido y probado de punta a punta con texto de hasta 64 KiB. Los archivos adjuntos están construidos, sin
-instalar; el resto de la segunda entrega no está hecho.
+**Estado.** Construido y probado de punta a punta con texto de hasta 64 KiB. Los archivos adjuntos están en servicio; el resto
+de la segunda entrega no está hecho.
 
 **Archivos adjuntos.** El mismo enlace puede llevar un archivo, con una nota opcional. Se cifra por trozos en el
 aparato de quien envía y el servidor no ve el contenido, el nombre ni el tipo; sí ve que hay un archivo y su tamaño
@@ -461,7 +461,7 @@ estás, ese compañero (tu *respaldo*) recibe la llamada, teclea el código y ap
 ve **«Aprobado por un respaldo de quien te lo envió»**. La opción va apagada y se decide enlace por enlace. Es el
 protocolo de las §16 y §17 de [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md).
 
-**Estado.** Construido y probado de punta a punta. **No está instalado.**
+**Estado.** En servicio, como una extensión del relevo. Todos los equipos usan el plan gratis y no se cobra nada.
 
 **Cómo se usa.**
 
@@ -603,8 +603,8 @@ santo lista                          # las muestra como «programa», activas o 
   [Riesgos que quedan](local/instalar/LEEME.md#riesgos-que-quedan)).
 
 **Estado.** Construida y probada: el agente, la línea de comandos, las dos librerías (PHP 8.2 o superior, y un
-módulo ESM de Node; las dos sin dependencias) y el instalador, que las deja en `/opt/santo/librerias`. **Sin
-instalar.** La guía de uso está en [`librerias/LEEME.md`](librerias/LEEME.md) y lo normativo en
+módulo ESM de Node; las dos sin dependencias) y el instalador, que las deja en `/opt/santo/librerias`. **En
+servicio.** La guía de uso está en [`librerias/LEEME.md`](librerias/LEEME.md) y lo normativo en
 [`protocolo/ESPECIFICACION.md`](protocolo/ESPECIFICACION.md), sección 15.
 
 ---

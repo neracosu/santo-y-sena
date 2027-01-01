@@ -15,7 +15,7 @@ texto (ningún script se ha ejecutado):
 - **`instalar.sh --puerta <dominio>`** (root, desde `/root/santo-instalar`, ver `local/instalar/LEEME.md`): usuario y
   grupo `santo-puerta`, Chromium, la unidad, `RELEVO_PUERTA` en el relevo y las comprobaciones de abajo.
   No toca Apache, DNS ni certificados.
-- **Cada paso con root de esta guía espera el OK de Neri**: el dominio, el DNS comodín, el certificado comodín por
+- **Cada paso con root de esta guía espera el OK de quien administra el servidor**: el dominio, el DNS comodín, el certificado comodín por
   DNS-01, el `include` de Apache y su reinicio. Si el servidor tiene otras cuentas cPanel con sitios en
   vivo, un error en Apache los tumba a todos. Antes de cada paso se explica la causa y se espera el OK; nada de
   `restart` a ciegas.
@@ -33,7 +33,7 @@ Construye `nucleo`, `local`, `relevo`, la PWA y `puerta/` (con su calce: falla s
 instala las dependencias de producción y deja `puerta/chromium.sha256` (la suma del Chromium de Playwright
 `~/.cache/ms-playwright/chromium-1243`). Chromium no se copia aquí. Un build a la vez.
 
-## 2. Instalar (root, con el OK de Neri)
+## 2. Instalar (root, con el OK de quien administra el servidor)
 
 ```bash
 SANTO_USUARIO_IA=micuenta /root/santo-instalar/instalar.sh --puerta <dominio> ~micuenta/.cache/santo-staging
@@ -86,11 +86,11 @@ grupo de su socket (no arrancaría), borraría `/opt/santo/puerta` y `/opt/santo
 relevo, puerta y `/opt/santo`). Si en `desinstalar.sh` se respondió que no a borrar el usuario y el grupo
 `santo-puerta`, queda el grupo sin la unidad y `instalar.sh` sin `--puerta` se niega; hay dos salidas: repetir con
 `--puerta <dominio>`, o borrar ese usuario y ese grupo (`userdel santo-puerta` y `groupdel santo-puerta`, con root y el
-OK de Neri) y repetir sin `--puerta`.
+OK de quien administra el servidor) y repetir sin `--puerta`.
 
-## 3. Pasos con root fuera del script (esperan el OK de Neri)
+## 3. Pasos con root fuera del script (esperan el OK de quien administra el servidor)
 
-Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa explicada antes y el OK de Neri.
+Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa explicada antes y el OK de quien administra el servidor.
 
 1. **Dominio.** Registrar o decidir el dominio de la puerta (recomendado: `puertasantoysena.com`) y dónde vive su DNS.
 2. **DNS comodín.** Registros `A` (y `AAAA` si hay) para `<dominio>` **y** `*.<dominio>` apuntando a este servidor.
@@ -125,12 +125,12 @@ Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa
    5. **Módulos de Apache:** `httpd -M` (o `apachectl -M`) debe listar `headers_module` (las `RequestHeader`),
       `proxy_module` y `proxy_http_module` (el `ProxyPass`; desde Apache 2.4.47 `proxy_http_module` también hace el
       `upgrade=websocket` de la plantilla, sin `proxy_wstunnel_module`). Si falta alguno, no seguir: se instala con
-      EasyApache y el OK de Neri.
+      EasyApache y el OK de quien administra el servidor.
    6. Reconstruir la configuración de Apache con las herramientas de cPanel (`/usr/local/cpanel/scripts/rebuildhttpdconf`)
       y, **antes de recargar**, comprobar con `apachectl -S` qué `VirtualHost` sirve `salud.<dominio>` (debe ser el
       del comodín, con el `include`). No se edita el `httpd.conf` generado.
 
-   Todo esto, como cada paso con root, con el OK de Neri. **No es un `.htaccess`**: este Apache (EA4, 2.4.x)
+   Todo esto, como cada paso con root, con el OK de quien administra el servidor. **No es un `.htaccess`**: este Apache (EA4, 2.4.x)
    prohíbe el `[P]` en `.htaccess`. Los dos archivos `zz-ea4-418-allowperdirproxy.conf` (`RewriteOptions
    AllowPerDirProxy`) no se tocan: son de los demás sitios del VPS y la puerta no depende de ellos.
 5. **Comprobar la sintaxis antes de recargar** (`apachectl configtest`) y recargar con el método de cPanel, nunca `restart` de todo Apache a
@@ -154,7 +154,7 @@ revisarlo: la IP vista sería la suya.
 - La salud no dice `"chromium":true` (`instalar.sh` ya detuvo la puerta): Chromium no arranca bajo la unidad. El
   filtro de llamadas al sistema (que ya deja pasar `chroot` y `seccomp`) o `PrivateDevices` pueden seguir siendo
   demasiado estrictos para su sandbox, que no se ha probado en el servidor real: leer el `journalctl` y relajar
-  **solo** lo que indique, con el OK de Neri. No quitar el sandbox (`PUERTA_SANDBOX=0`) sin decirlo.
+  **solo** lo que indique, con el OK de quien administra el servidor. No quitar el sandbox (`PUERTA_SANDBOX=0`) sin decirlo.
 - Un 403 en todos los sitios Node tras tocar Apache: `grep EA4 /etc/apache2/logs/error_log` (el cambio
   EA4-418 de cPanel).
 
@@ -163,4 +163,4 @@ revisarlo: la IP vista sería la suya.
 No hay forma de quitar solo la puerta: `/root/santo-instalar/desinstalar.sh` quita todo Santo y Seña (agente, relevo,
 puerta y `/opt/santo`). Quita la puerta primero y pregunta aparte antes de borrar `/var/lib/santo-puerta`
 (ahí está el secreto que fija los subdominios: borrarlo los cambia todos). El host virtual de Apache, el DNS y el
-certificado los quita Neri con root.
+certificado los quita con root quien administra el servidor.

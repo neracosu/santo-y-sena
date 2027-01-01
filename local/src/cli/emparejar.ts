@@ -17,7 +17,7 @@ export async function emparejar(args: string[], io: IoCompleta): Promise<number>
   if (args.length > 1) throw new ErrorCli('Sobran argumentos. Uso: santo emparejar [nombre del teléfono]', 2);
   let nombre = args[0];
   if (nombre === undefined) {
-    nombre = (await io.preguntar('Nombre para este teléfono (por ejemplo «Teléfono de Neri»): ')).trim() || 'Teléfono';
+    nombre = (await io.preguntar('Nombre para este teléfono (por ejemplo «Mi teléfono»): ')).trim() || 'Teléfono';
   }
   if (!nombreValido(nombre)) throw new ErrorCli('El nombre del teléfono debe tener de 1 a 64 caracteres, sin caracteres de control ni invisibles.', 2);
   const frase = await io.leerOculto('Frase de la bóveda: ');

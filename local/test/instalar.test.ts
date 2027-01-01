@@ -434,7 +434,7 @@ describe('la puerta: instalar.sh', () => {
     expect(i).toMatch(/EACCES/);
   });
 
-  it('no escribe en /etc/apache2 ni llama a certbot, httpd o apachectl (Apache lo hace Neri con root)', () => {
+  it('no escribe en /etc/apache2 ni llama a certbot, httpd o apachectl (Apache se hace a mano, con root)', () => {
     for (const x of ['/etc/apache2', 'certbot', 'httpd', 'apachectl', 'whmapi', 'uapi', 'acme']) {
       expect(i).not.toContain(x);
     }
@@ -589,7 +589,7 @@ describe('la puerta: plantilla de Apache y guia', () => {
     expect(a).toContain('include');
   });
 
-  it('la guia de Apache explica las dos rutas (std y ssl), el VirtualHost propio del comodin y la recarga con OK de Neri', () => {
+  it('la guia de Apache explica las dos rutas (std y ssl), el VirtualHost propio del comodin y la recarga con OK de quien administra', () => {
     const l = leerPuerta('LEEME.md');
     for (const x of [
       '/etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/',
@@ -614,7 +614,7 @@ describe('la puerta: plantilla de Apache y guia', () => {
       'proxy_http_module',
       'upgrade=websocket',
       'Force HTTPS Redirect',
-      'OK de Neri',
+      'OK de quien administra el servidor',
     ]) {
       expect(l).toContain(x);
     }
@@ -626,10 +626,10 @@ describe('la puerta: plantilla de Apache y guia', () => {
     expect(l).not.toContain('Copiar `apache-puerta.conf.plantilla`, reemplazar `__DOMINIO__`');
   });
 
-  it('el LEEME de la puerta: OK de Neri, otras cuentas en vivo, dominio sin decidir, DNS comodin, DNS-01, RELEVO_PUERTA, NAT', () => {
+  it('el LEEME de la puerta: OK de quien administra, otras cuentas en vivo, dominio sin decidir, DNS comodin, DNS-01, RELEVO_PUERTA, NAT', () => {
     const l = leerPuerta('LEEME.md');
     for (const x of [
-      'OK de Neri',
+      'OK de quien administra el servidor',
       'otras cuentas cPanel',
       'puertasantoysena.com',
       'comodín',

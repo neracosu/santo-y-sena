@@ -1,5 +1,5 @@
-# Plantilla del include de Apache de la puerta de Santo y Sena. NO la instala ningun script: la copia Neri con
-# root, cuando lo autorice (ver LEEME.md de esta carpeta).
+# Plantilla del include de Apache de la puerta de Santo y Sena. NO la instala ningun script: la copia con
+# root quien administra el servidor, cuando lo decida (ver LEEME.md de esta carpeta).
 #
 # Es el CONTENIDO del archivo include del dominio de la puerta, sin bloque <VirtualHost>: en cPanel EA4 los
 # include por dominio los lee Apache DENTRO del VirtualHost que cPanel genera para ese dominio:

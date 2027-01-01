@@ -3,8 +3,8 @@
 Proxy inverso que deja usar un sistema web sin que la contraseña ni la cookie de sesión real lleguen al
 navegador de la persona. Licencia AGPL-3.0-only.
 
-Estado: entregas 1 y 2 construidas y probadas de punta a punta (rama `puerta-entrega-2`, 18/12/2026). **No está
-instalada ni unida a `main`.** Reglas y valores del pase, el vale y los subdominios en
+Estado: entregas 1 y 2 construidas y probadas de punta a punta (18/12/2026). El código está en
+`main`, pero **la puerta no está instalada.** Reglas y valores del pase, el vale y los subdominios en
 `../protocolo/ESPECIFICACION.md` (sección 12); personas, sistemas, entradas y el socket del agente, en la sección 13.
 
 ## De punta a punta, en palabras simples
@@ -482,12 +482,12 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
   la recibiría ahí. Las rutas sensibles (`password`, `security`, ...) siguen pidiendo la aprobación del dueño.
 - El vigía en flujo busca la ficha cruda: escrita con %XX después de los primeros 256 KiB, en un cuerpo comprimido de
   un sistema sin reglas (con reglas, un cuerpo comprimido da 415) o en un mensaje de WebSocket no se ve.
-- **Límite que queda (decisión abierta con Neri):** si el sistema entrega su sesión en una cookie legible (el caso
+- **Límite que queda (decisión abierta del proyecto):** si el sistema entrega su sesión en una cookie legible (el caso
   PHP) o en un token del cuerpo, esa sesión vive también en el navegador de la persona, que puede copiarla y usarla
   directo contra el sistema real, sin reglas ni registro; un corte no la saca del sistema real más allá del intento de
   salida (y sin ruta de salida, ni eso). Un error sin campo de clave cuenta como entrada (la sesión se cae después o la
-  persona vuelve a entrar desde el portal). **El escalón 4 no debe usarse con sistemas reales hasta decidirlo con
-  Neri.**
+  persona vuelve a entrar desde el portal). **El escalón 4 no debe usarse con sistemas reales hasta que esto se
+  decida.**
 - El JavaScript de la página real puede leer la ficha (no la clave): no le sirve a nadie más que a esa persona, una vez.
 
 ## Prueba diaria de salud y campaña de medición (entrega 2, `src/salud.ts`, `campana/`)
@@ -516,12 +516,12 @@ Para sistemas con CAPTCHA o código por SMS (`guardado.entrada === 'persona'`).
   una cookie legible homónima; también permite llenar de cookies a los demás («bomba de cookies»). Es la
   consecuencia aceptada de dejar fuera la Public Suffix List para el dominio de la puerta.
 
-## Lo que falta (con Neri)
+## Lo que falta
 
 - Comprar el dominio de la puerta y apuntar el DNS comodín.
 - Instalar con root (`instalar.sh --puerta <dominio>`), el host virtual de Apache y el certificado comodín
   (`instalar/`; nada de eso se ha corrido).
-- Emparejar el teléfono real, dar de alta a una persona real y entrar desde un iPhone y un Android.
+- Con la puerta instalada: dar de alta a una persona real y entrar desde un iPhone y un Android.
 - La campaña con sistemas reales en un servidor de pruebas aparte (`campana/`), y su informe de medidas.
 
 ## El servicio (`bin/puerta.mjs`, `src/arranque.ts`)

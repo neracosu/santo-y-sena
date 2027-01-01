@@ -10,7 +10,7 @@ sistemas de mentira (`test/campana.test.ts`).
   direcciones internas y usar `http`, existe solo como argumento programático de `correrCampana(cfg, deps, opciones)`,
   que usan las pruebas contra sistemas de mentira en 127.0.0.1. La campaña es para un servidor aparte y nunca debe poder
   apuntar a este VPS.
-- **Solo contra el servidor de pruebas aparte de Neri**, con cuentas desechables.
+- **Solo contra un servidor de pruebas aparte**, con cuentas desechables.
 - **Nunca contra este VPS**: ni cPanel (2083), ni WHM (2087), ni webmail (2096), ni ninguno de los sitios que viven
   aquí. La puerta se niega a apuntar a este servidor, pero la regla es más simple: la campaña no se lanza desde aquí
   contra aquí.
@@ -79,7 +79,7 @@ nunca la subestima. «Cada persona activa ≤ 5 MB más» sale de restar `RSS 1 
 páginas compartidas. «Reentrada por receta» mide la petición que provoca una reentrada: si pasa de unos segundos es que
 no había receta y entró con Chromium otra vez.
 
-## Umbrales propuestos (Neri decide)
+## Umbrales propuestos (decisión abierta del proyecto)
 
 Propuestos en la entrega 1; **no los aplica el código**, solo la tabla los hace comparables:
 

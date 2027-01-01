@@ -158,9 +158,9 @@ el script se niega antes de cambiar nada, porque dejaría al agente sin el grupo
 `desinstalar.sh` quita todo Santo y Seña (agente, relevo, puerta y `/opt/santo`). Si allí se respondió que no a borrar
 el usuario y el grupo `santo-puerta`, queda el grupo sin la unidad y el script sin `--puerta` se niega; hay dos
 salidas: repetir con `--puerta <dominio>`, o borrar ese usuario y ese grupo (`userdel santo-puerta` y
-`groupdel santo-puerta`, con el OK de Neri) y repetir sin `--puerta`.
+`groupdel santo-puerta`, con el OK de quien administra el servidor) y repetir sin `--puerta`.
 
-Todo lo de Apache, el DNS y el certificado de la puerta es aparte, lo hace Neri con root y se explica en
+Todo lo de Apache, el DNS y el certificado de la puerta es aparte, lo hace con root quien administra el servidor y se explica en
 [`puerta/instalar/LEEME.md`](../../puerta/instalar/LEEME.md) (`puerta/instalar/LEEME.md`). El dominio de la
 puerta todavía no está decidido. `desinstalar.sh` (que quita todo, no solo la puerta) quita la puerta primero, y pregunta aparte antes de borrar
 `/var/lib/santo-puerta` (ahí vive el secreto que fija los subdominios).
@@ -254,7 +254,7 @@ con tu huella. Sirve Chrome en Android o Safari en iOS 18 o superior (en el iPho
 pantalla de inicio para recibir avisos). La frase sigue siendo el respaldo de todo.
 
 ```bash
-/usr/local/bin/santo emparejar "Teléfono de Neri"   # frase; muestra un QR: lo abres con el teléfono,
+/usr/local/bin/santo emparejar "Mi teléfono"   # frase; muestra un QR: lo abres con el teléfono,
                                                      # pones la huella y escribes aquí los 6 dígitos que ves
 santo desbloquear              # sin --frase: llega una solicitud al teléfono y la apruebas con la huella
 santo desbloquear --frase      # el respaldo de siempre, con la frase
@@ -547,7 +547,7 @@ Lo que santo **no** cubre en este nivel, dicho sin rodeos:
   te parece raro.
 - **La confianza al instalar.** `preparar.sh` compila y arma el programa como `micuenta`, y root lo
   copia a `/opt/santo` revisando su forma, no su contenido. Si `micuenta` ya estaba comprometido al
-  preparar o al actualizar, el agente instalado también lo está. Neri lo aceptó así para esta fase:
+  preparar o al actualizar, el agente instalado también lo está. Es un riesgo aceptado para esta fase:
   prepara e instala solo cuando confíes en el estado del usuario. Este riesgo desaparece cuando el
   servicio pase a su propio servidor dedicado.
 - **El freno de la frase es uno solo.** Tras una frase mala el agente espera (1 s, 2 s, 4 s... hasta

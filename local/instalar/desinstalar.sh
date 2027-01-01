@@ -4,7 +4,7 @@
 # puerta), /usr/local/bin/santo y las unidades.
 # La boveda (/var/lib/santo), los datos del relevo (/var/lib/santo-relevo), el estado de la puerta
 # (/var/lib/santo-puerta: ahi vive el secreto que fija los subdominios) y los usuarios/grupos se borran solo si
-# se confirma aparte. Apache, DNS y el certificado de la puerta no los toca (los hizo Neri con root).
+# se confirma aparte. Apache, DNS y el certificado de la puerta no los toca (los hizo con root quien administra el servidor).
 set -euo pipefail
 
 USUARIO=santo
@@ -227,7 +227,7 @@ if id "$USUARIO_RELEVO" > /dev/null 2>&1; then
   fi
 fi
 
-echo "Si se instaló la puerta: el host virtual de Apache, el DNS comodín y el certificado de su dominio los quita Neri con root (puerta/instalar/LEEME.md); este script no los toca."
+echo "Si se instaló la puerta: el host virtual de Apache, el DNS comodín y el certificado de su dominio los quita con root quien administra el servidor (puerta/instalar/LEEME.md); este script no los toca."
 echo "Recuerda quitar a mano, con root, los include de Apache de app.santoysena.app (relevo/instalar/LEEME-apache.md)."
 
 if [ -f /etc/cagefs/cagefs.mp ] && grep -qx '/run/santo' /etc/cagefs/cagefs.mp; then
