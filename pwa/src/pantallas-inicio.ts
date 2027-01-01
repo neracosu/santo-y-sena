@@ -75,7 +75,7 @@ function abiertoAhora(permisos: Estado['permisos'], alQuitar: (alias: string) =>
           ),
           conHoja({
             abrir: 'Quitar',
-            clase: 'btn btn-r btn-chico',
+            clase: 'btn btn-r btn-fila',
             titulo: `¿Quitar el permiso de «${p.alias}»?`,
             texto: 'Lo que la esté usando deja de poder hacerlo.',
             si: 'Sí, quitar',
@@ -127,7 +127,9 @@ function miTrabajo(trabajo: NonNullable<DatosInicio['trabajo']>, destacado: bool
 
 export function pantallaInicio(d: DatosInicio): HTMLElement {
   const hay = d.esperas.length > 0;
-  const titulo = hay ? `Te esperan (${d.esperas.length})` : !d.conectado && !d.trabajo ? '¿Qué quieres hacer?' : 'Inicio';
+  // las vencidas se siguen viendo, pero ya no se cuentan
+  const porResponder = d.esperas.filter((e) => !vencida(e)).length;
+  const titulo = porResponder > 0 ? `Te esperan (${porResponder})` : !d.conectado && !d.trabajo ? '¿Qué quieres hacer?' : 'Inicio';
   // un solo boton destacado: la primera espera viva; si no, entrar al trabajo (sin conectar); si no, enviar
   const primera = d.esperas.find((e) => !vencida(e));
   const destacaTrabajo = !primera && d.trabajo !== null && !d.conectado;

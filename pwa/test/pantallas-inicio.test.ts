@@ -85,6 +85,26 @@ describe('lo que espera', () => {
   });
 });
 
+describe('las vencidas no cuentan', () => {
+  it('una viva y una vencida: Te esperan (1)', () => {
+    const r = inicio({ esperas: [viva('a'), vencida] });
+    expect(titulo(r)).toBe('Te esperan (1)');
+    expect(botonCon(r, 'Ver')).toBeDefined();
+  });
+
+  it('solo una vencida: el titulo de sin nada y la tarjeta sigue con su «Ver»', () => {
+    for (const [d, h1] of [
+      [{ conectado: true }, 'Inicio'],
+      [{ conectado: false }, '¿Qué quieres hacer?'],
+    ] as const) {
+      const r = inicio({ ...d, esperas: [vencida] });
+      expect(titulo(r)).toBe(h1);
+      expect(r.textContent).toContain('Abrir v');
+      expect(botonCon(r, 'Ver')).toBeDefined();
+    }
+  });
+});
+
 describe('sin nada esperando', () => {
   it('sin nada y sin conectar pregunta que quieres hacer', async () => {
     const hechos: string[] = [];
@@ -138,6 +158,8 @@ describe('la boveda', () => {
     });
     expect(r.textContent).toContain('Abierto ahora');
     expect(r.textContent).toContain('Hasta que la bóveda se cierre');
+    // btn-chico mide 40 px: aqui el minimo es 48
+    expect(botonCon(r, 'Quitar')!.attrs.class).toBe('btn btn-r btn-fila');
     await pideHoja(r, hechos, {
       abrir: 'Quitar', titulo: '¿Quitar el permiso de «correo»?', texto: 'Lo que la esté usando deja de poder hacerlo.',
       si: 'Sí, quitar', no: 'No', hecho: 'quitar correo',

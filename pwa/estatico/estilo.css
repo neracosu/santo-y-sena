@@ -96,6 +96,8 @@ main{max-width:560px;margin:0 auto;padding:24px 20px 48px;display:grid;gap:22px}
 .btn-b{background:transparent;color:var(--ink);border-color:#4a5f55;font-weight:600}
 .btn-r{background:transparent;color:#ffb3a6;border-color:#7a3a2a;font-weight:600}
 .btn-chico{width:auto;min-height:40px;padding:6px 14px;font-size:15px}
+/* boton al final de una fila: angosto, pero con los 48 px */
+.btn-fila{width:auto;min-height:48px;padding:6px 14px;font-size:15px}
 .botones{display:grid;gap:12px}
 .codigo{font:700 52px/1 'JetBrains Mono',monospace;letter-spacing:.14em;color:var(--acento);text-align:center;padding:22px 0;background:#0b1813;border:1px dashed var(--acento);border-radius:8px}
 .est{display:inline-block;font:600 12px 'Red Hat Text',system-ui,sans-serif;padding:3px 10px;border-radius:99px;background:#0b1813;color:var(--mut)}
