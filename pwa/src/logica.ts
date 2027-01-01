@@ -508,11 +508,11 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
 /** Aviso del detalle: `quien` lo arma quien pide (la IA puede decir que es la terminal). */
 export const AVISO_ORIGEN = 'Este origen lo declara quien pide; si no lo esperabas, rechaza.';
 
-/** De donde dice venir la solicitud. Lo declara quien pide: nunca se muestra como un hecho. */
+/** Quien dice ser el que pide. Lo declara quien pide: nunca se muestra como un hecho. */
 export function textoQuien(quien: string): string {
   const m = /^(cli|mcp)@(.+)$/s.exec(neutralizar(quien));
-  if (!m) return `Dice venir de «${neutralizar(quien)}»`;
-  return m[1] === 'mcp' ? `Dice venir de la IA (${m[2]})` : `Dice venir de la terminal en ${m[2]}`;
+  if (!m) return `Dice ser «${neutralizar(quien)}»`;
+  return m[1] === 'mcp' ? `Dice ser la IA (${m[2]})` : `Dice ser tu servidor (${m[2]})`;
 }
 
 export type Vigencia = { viva: true; restanteMs: number } | { viva: false; aviso: string };
