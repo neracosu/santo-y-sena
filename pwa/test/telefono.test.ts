@@ -19,7 +19,7 @@ import { AlmacenMemoria } from '../src/almacen.js';
 import type { Candado } from '../src/enlaces.js';
 import { buzonDelAgente, bytesControl, infoRelevo, leerEnlace, AVISO_SIN_PRF } from '../src/logica.js';
 import { ENTRADA_PRF, type Credenciales } from '../src/passkey.js';
-import { Telefono } from '../src/telefono.js';
+import { CLAVES_TELEFONO, Telefono } from '../src/telefono.js';
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const vacio = new Uint8Array(0);
@@ -832,6 +832,70 @@ describe('cancelar una conexion a medias', () => {
 });
 
 // ---------- una sola respuesta por solicitud ----------
+
+describe('desconectar y reponer', () => {
+  it('con la red colgada, desconectar termina igual, borra lo local y pide borrar los dos buzones', async () => {
+    const { tel: primero, almacen, cred } = await emparejados();
+    await primero.recibir(0);
+    await almacen.guardar('telAnterior', await almacen.leer('tel'));
+    let borrados = 0;
+    const colgada: typeof fetch = (u, init) => {
+      if (init?.method !== 'DELETE') return fetch(u, init);
+      borrados++;
+      return new Promise(() => undefined);
+    };
+    const tel = new Telefono({ almacen, credenciales: cred.c, base, fetch: colgada });
+    await tel.olvidar();
+    expect(await tel.fase()).toBe('nuevo');
+    for (const k of CLAVES_TELEFONO) expect(await almacen.leer(k), k).toBeUndefined();
+    await vi.waitFor(() => expect(borrados).toBe(2));
+  });
+
+  it('al arrancar, una conexion que quedo apartada y sin nada en su sitio vuelve', async () => {
+    const { tel: primero, almacen, cred, idTel } = await emparejados();
+    await primero.recibir(0);
+    await almacen.guardar('telAnterior', await almacen.leer('tel'));
+    await almacen.borrar('tel');
+    const tel = new Telefono({ almacen, credenciales: cred.c, base });
+    expect(await tel.fase()).toBe('listo');
+    expect((await tel.datosPublicos())?.idTel).toBe(idTel);
+    expect(await almacen.leer('telAnterior')).toBeUndefined();
+  });
+});
+
+describe('la lista de solicitudes', () => {
+  /** La proxima escritura de la lista se demora: lo que llegue mientras tanto no debe perderse. */
+  class AlmacenLento extends AlmacenMemoria {
+    demorar = false;
+    override async guardar(clave: string, valor: unknown): Promise<void> {
+      if (this.demorar && clave === 'solicitudes') {
+        this.demorar = false;
+        await new Promise((ok) => setTimeout(ok, 300));
+      }
+      await super.guardar(clave, valor);
+    }
+  }
+
+  it.each([
+    ['otra se quita', 300_001, (tel: Telefono, id: string) => tel.quitarVencida(id)],
+    ['una muy vieja se olvida sola', 3_600_000, (tel: Telefono) => tel.solicitudes()],
+  ])('una que llega mientras %s no se pierde', async (_n, edad, cambiar) => {
+    const { tel: primero, almacen, cred, agente, j } = await emparejados();
+    await primero.recibir(0);
+    const lento = new AlmacenLento();
+    for (const k of ['tel', 'aparato']) await lento.guardar(k, await almacen.leer(k));
+    const tel = new Telefono({ almacen: lento, credenciales: cred.c, base });
+    const detalle = { alias: 'a', tipo: 'mysql', destino: 'd' };
+    const vieja = await mandarSolicitud(agente, j, 'permiso', detalle, Date.now() - edad);
+    await tel.recibir(0);
+    const nueva = await mandarSolicitud(agente, j, 'permiso', detalle);
+    lento.demorar = true;
+    const cambio = cambiar(tel, b64u(vieja.s.id));
+    await vi.waitFor(() => expect(lento.demorar).toBe(false));
+    await Promise.all([cambio, tel.recibir(0)]);
+    expect((await tel.solicitudes()).map((p) => p.id)).toEqual([b64u(nueva.s.id)]);
+  });
+});
 
 describe('una sola respuesta por solicitud', () => {
   /** Retiene los envios al buzon del agente hasta que se decida que pasa con cada uno. */

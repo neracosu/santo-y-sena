@@ -85,8 +85,11 @@ export type Dependencias = {
   candado?: Candado | null;
 };
 
-/** Las claves del almacen que son del telefono aprobador (el dueno). */
-export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'respuestasEnviadas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache', 'puertaVista'] as const;
+/**
+ * Las claves del almacen que son del telefono aprobador (el dueno), en el orden en que se borran: 'telAnterior' antes
+ * que 'tel', o al morir la app en medio volveria una conexion que se quiso quitar.
+ */
+export const CLAVES_TELEFONO = ['telAnterior', 'tel', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'respuestasEnviadas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache', 'puertaVista'] as const;
 
 const TOPE_PENDIENTES = 20;
 const TOPE_GENERADAS = 10;
@@ -141,7 +144,7 @@ export class Telefono {
   private readonly oyentes = new Set<(ev: Evento[]) => void>();
   private readonly lecturas: Lecturas;
   private readonly candado: Candado;
-  /** turno para reservar y cerrar respuestas (ver `enLista`) */
+  /** turno para lo que cambia las listas de solicitudes y respuestas (ver `enLista`) */
   private colaLista: Promise<unknown> = Promise.resolve();
   /** ids que se estan contestando aqui, desde antes de la huella hasta que el envio termina */
   private readonly contestando = new Set<string>();
@@ -206,7 +209,7 @@ export class Telefono {
 
   /**
    * Borra el buzon de un emparejamiento que ya no se usa (sin relevo, queda y vence solo a los 30 dias). Nunca falla, y
-   * salvo al desconectar nadie lo espera: con la red colgada no contesta.
+   * nadie lo espera: con la red colgada no contesta.
    */
   private async borrarBuzon(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): Promise<void> {
     try {
@@ -244,7 +247,9 @@ export class Telefono {
     const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
     if (!ant) return;
     // los avisos de la puerta y el equipo leido tambien: si quedaran, volverian a probar una puerta que es del anterior
-    for (const k of ['solicitudes', 'resueltas', 'respuestasEnviadas', 'estado', 'generadas', 'avisosPuerta', 'equipoCache', 'puertaVista']) await this.d.almacen.borrar(k);
+    await this.enLista(async () => {
+      for (const k of ['solicitudes', 'resueltas', 'respuestasEnviadas', 'estado', 'generadas', 'avisosPuerta', 'equipoCache', 'puertaVista']) await this.d.almacen.borrar(k);
+    });
     await this.d.almacen.borrar('telAnterior');
     return ant;
   }
@@ -310,11 +315,20 @@ export class Telefono {
 
   async fase(): Promise<Fase> {
     await this.restaurarSiVencio();
-    const t = await this.datos();
+    const t = (await this.datos()) ?? (await this.reponerAnterior());
     if (!t) return 'nuevo';
     if (t.ktel) return 'listo';
     if (await this.d.almacen.leer<KtelGuardado>('ktelPendiente')) return 'falta-huella';
     return 'esperando-ktel';
+  }
+
+  /** Una version anterior podia dejar la conexion apartada y nada en su sitio: vuelve. */
+  private async reponerAnterior(): Promise<DatosTel | undefined> {
+    if (!(await this.d.almacen.leer<DatosTel>('telAnterior'))) return undefined;
+    return this.enTurno(async () => {
+      if (!(await this.datos()) && (await this.d.almacen.leer<DatosTel>('telAnterior'))) await this.deshacerIntento();
+      return this.datos();
+    });
   }
 
   async datosPublicos(): Promise<{ idTel: string | null; buzonTel: string } | null> {
@@ -335,18 +349,20 @@ export class Telefono {
     await this.d.almacen.guardar('puertaVista', true);
   }
 
-  /** Borra todo lo de este telefono (y su buzon en el relevo, si se puede). */
+  /** Borra todo lo de este telefono; su buzon en el relevo, aparte y si se puede. */
   async olvidar(): Promise<void> {
-    // sin relevo igual se borra lo local
-    const t = await this.datos();
-    if (t) await this.borrarBuzon(t);
-    const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
-    if (ant) await this.borrarBuzon(ant);
-    this.prfEmparejo = null;
-    this.cliente = null;
-    this.registrado = false;
-    // solo lo suyo: el modo miembro ('miembro', 'miembroAlta') es de otra parte de la app y queda
-    for (const k of CLAVES_TELEFONO) await this.d.almacen.borrar(k);
+    const buzones = await this.enTurno(async () => {
+      const b = [await this.datos(), await this.d.almacen.leer<DatosTel>('telAnterior')];
+      this.prfEmparejo = null;
+      this.cliente = null;
+      this.registrado = false;
+      // solo lo suyo: el modo miembro ('miembro', 'miembroAlta') es de otra parte de la app y queda
+      await this.enLista(async () => {
+        for (const k of CLAVES_TELEFONO) await this.d.almacen.borrar(k);
+      });
+      return b;
+    });
+    for (const t of buzones) if (t) void this.borrarBuzon(t);
   }
 
   /**
@@ -485,25 +501,28 @@ export class Telefono {
         const canonica = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('solicitud'), vacio, m.ct);
         const solicitud = decodificarSolicitud(canonica);
         const id = b64u(solicitud.id);
-        // una que ya se aprobo, rechazo o resolvio no se vuelve a mostrar (el relevo puede repetirla)
-        if (await this.yaResuelta(id)) return null;
-        const lista = await this.listaCruda();
-        if (lista.some((p) => p.id === id)) return null;
-        lista.push({ id, canonica, recibida: this.reloj() });
-        await this.d.almacen.guardar('solicitudes', lista.slice(-TOPE_PENDIENTES));
-        return { t: 'solicitud', id };
+        return this.enLista(async () => {
+          // una que ya se aprobo, rechazo o resolvio no se vuelve a mostrar (el relevo puede repetirla)
+          if (await this.yaResuelta(id)) return null;
+          const lista = await this.listaCruda();
+          if (lista.some((p) => p.id === id)) return null;
+          await this.d.almacen.guardar('solicitudes', [...lista, { id, canonica, recibida: this.reloj() }].slice(-TOPE_PENDIENTES));
+          return { t: 'solicitud', id };
+        });
       }
       case 'resuelta': {
         const id = b64u(m.id);
-        const p = (await this.listaCruda()).find((x) => x.id === id);
-        let vence = this.reloj() + VIGENCIA_LOCAL_MS;
-        try {
-          if (p) vence = decodificarSolicitud(p.canonica).vence;
-        } catch {
-          // se valido al llegar
-        }
-        await this.anotarResuelta(id, vence);
-        await this.quitar(id);
+        await this.enLista(async () => {
+          const p = (await this.listaCruda()).find((x) => x.id === id);
+          let vence = this.reloj() + VIGENCIA_LOCAL_MS;
+          try {
+            if (p) vence = decodificarSolicitud(p.canonica).vence;
+          } catch {
+            // se valido al llegar
+          }
+          await this.anotarResuelta(id, vence);
+          await this.quitar(id);
+        });
         return { t: 'resuelta', id };
       }
       case 'estado': {
@@ -631,18 +650,21 @@ export class Telefono {
     const ahora = this.reloj();
     const lista = await this.listaCruda();
     const salida: Pendiente[] = [];
-    const vivas: typeof lista = [];
+    const viejas = new Set<string>();
     for (const p of lista) {
       try {
         const s = decodificarSolicitud(p.canonica);
-        if (ahora > s.vence + GRACIA_VENCIDA_MS) continue;
-        vivas.push(p);
-        salida.push({ ...p, solicitud: s });
+        if (ahora > s.vence + GRACIA_VENCIDA_MS) viejas.add(p.id);
+        else salida.push({ ...p, solicitud: s });
       } catch {
         // no deberia pasar: se valido al llegar
+        viejas.add(p.id);
       }
     }
-    if (vivas.length !== lista.length) await this.d.almacen.guardar('solicitudes', vivas);
+    // se vuelve a leer dentro del turno: pudo llegar otra
+    if (viejas.size > 0) {
+      await this.enLista(async () => this.d.almacen.guardar('solicitudes', (await this.listaCruda()).filter((p) => !viejas.has(p.id))));
+    }
     return salida.reverse();
   }
 
