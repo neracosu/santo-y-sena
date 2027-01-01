@@ -541,7 +541,7 @@ export function pantallaAprobarEnlace(o: {
   /** con dos aparatos: ya toco «Seguir» para esta misma solicitud */
   sigue?: boolean;
   alSeguir?: () => void;
-  /** soltar la solicitud sin gastar intentos: se ofrece despues de «Seguir» */
+  /** soltar la solicitud sin gastar intentos: se ofrece despues de «Seguir», y solo a quien envia */
   alPedirOtra?: () => Promise<void>;
   /** milisegundos, para las pruebas */
   ahora?: number;
@@ -558,6 +558,20 @@ export function pantallaAprobarEnlace(o: {
       : el('p', { class: 'aviso por-quien' }, `Vas a aprobar por ${o.porQuien}${o.porQuienHuella ? ` (llave ${o.porQuienHuella})` : ''}. Hazlo solo si la persona que llama es quien ${o.porQuien} esperaba.`);
 
   const normal = (): void => {
+    // la marca la guarda el servidor y solo la quita quien envia: al companero no se le promete nada que no pueda hacer
+    if (o.porQuien !== undefined && s.filtrada && !s.lista) {
+      poner(
+        seccion,
+        volver(o.alVolver),
+        el('p', { class: 'eti' }, 'Paso 2 de 3'),
+        el('h1', {}, `Abrieron un enlace de ${o.porQuien}`),
+        porQuien(),
+        el('p', { class: 'lede' }, `Ese intento quedó a medias. Pídele a la persona que abra el enlace otra vez, y avísale a ${o.porQuien} para que lo revise desde su teléfono.`),
+        err,
+        boton('No aprobar', 'btn', o.alRechazar, err),
+      );
+      return;
+    }
     const codigo = el('input', {
       type: 'text', class: 'campo-codigo codigo-escrito', inputmode: 'numeric', autocomplete: 'off', maxlength: '9', 'aria-label': 'Código de 4 dígitos',
     });
@@ -604,7 +618,7 @@ export function pantallaAprobarEnlace(o: {
     alDia();
     const quedan = 5 - o.e.fallos;
     // despues de «Seguir»: la marca de dos aparatos puede ser una recarga, y sin soltar la solicitud no hay codigo
-    const pedir = s.filtrada ? o.alPedirOtra : undefined;
+    const pedir = s.filtrada && o.porQuien === undefined ? o.alPedirOtra : undefined;
     const aMedias = pedir !== undefined && !s.lista;
     const pedirOtra = (clase: string): HTMLElement[] =>
       pedir

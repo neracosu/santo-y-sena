@@ -1137,39 +1137,51 @@ describe('E: despues de «Seguir», pedir que lo abra de nuevo', () => {
     alAprobar: async () => void hechos.push('aprobar'), alRechazar: async () => void hechos.push('rechazar'), alCancelar: async () => void hechos.push('cancelar'),
     alPedirOtra: async () => void hechos.push('pedir'), alVolver: () => undefined, ahora: AHORA - 5000,
   });
-  const quien = [
-    ['quien envia', {}],
-    ['un compañero', { porQuien: 'Ana', alCancelar: null }],
-  ] as const;
+  it('la de dos aparatos no lo ofrece; con el codigo a la mano, aparte y sin destacar', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ ...o(hechos), e: pendiente(true, true) }));
+    expect(botonCon(p, PEDIR)).toBeUndefined();
+    await botonCon(p, 'Seguir: estoy hablando con la persona correcta')!.click();
+    const aparte = todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('aparte')).find((x) => botonCon(x, PEDIR))!;
+    expect(botonCon(aparte, PEDIR)!.attrs.class).toBe('btn btn-b');
+    expect(aparte.textContent).toContain(NOTA);
+    expect(botonCon(p, 'Aprobar y entregar')!.attrs.class).toBe('btn');
+    await botonCon(p, PEDIR)!.click();
+    expect(hechos).toEqual(['pedir']);
+  }));
 
-  for (const [nombre, extra] of quien) {
-    it(`${nombre}: la de dos aparatos no lo ofrece; con el codigo a la mano, aparte y sin destacar`, conDom(async () => {
-      const hechos: string[] = [];
-      const p = ena(E.pantallaAprobarEnlace({ ...o(hechos), ...extra, e: pendiente(true, true) }));
+  it('si ese intento quedo a medias, lo dice y pedirlo es el destacado', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ ...o(hechos), e: pendiente(false, true), sigue: true }));
+    expect(conClase(p, 'lede').textContent).toBe('Ese intento quedó a medias. Pídele que abra el enlace otra vez.');
+    expect(p.textContent).not.toContain('Preparando');
+    expect(p.textContent).toContain(NOTA);
+    expect(botonCon(p, 'Aprobar y entregar')).toBeUndefined();
+    const destacados = todos(p).filter((x) => x.tag === 'button' && x.attrs.class === 'btn');
+    expect(destacados.map((x) => x.textContent)).toEqual([PEDIR]);
+    expect(botonCon(conClase(p, 'aparte'), 'No es quien yo esperaba')).toBeDefined();
+    await destacados[0]!.click();
+    expect(hechos).toEqual(['pedir']);
+  }));
+
+  it('un compañero no lo tiene en ningun estado: solo quien envia puede quitar la marca', conDom(async () => {
+    for (const lista of [true, false]) {
+      const p = ena(E.pantallaAprobarEnlace({ ...o([]), porQuien: 'Ana', alCancelar: null, e: pendiente(lista, true), sigue: true }));
       expect(botonCon(p, PEDIR)).toBeUndefined();
-      await botonCon(p, 'Seguir: estoy hablando con la persona correcta')!.click();
-      const aparte = todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('aparte')).find((x) => botonCon(x, PEDIR))!;
-      expect(botonCon(aparte, PEDIR)!.attrs.class).toBe('btn btn-b');
-      expect(aparte.textContent).toContain(NOTA);
-      expect(botonCon(p, 'Aprobar y entregar')!.attrs.class).toBe('btn');
-      await botonCon(p, PEDIR)!.click();
-      expect(hechos).toEqual(['pedir']);
-    }));
+      expect(p.textContent).not.toContain('No gasta intentos');
+    }
+  }));
 
-    it(`${nombre}: si ese intento quedo a medias, lo dice y pedirlo es el destacado`, conDom(async () => {
-      const hechos: string[] = [];
-      const p = ena(E.pantallaAprobarEnlace({ ...o(hechos), ...extra, e: pendiente(false, true), sigue: true }));
-      expect(conClase(p, 'lede').textContent).toBe('Ese intento quedó a medias. Pídele que abra el enlace otra vez.');
-      expect(p.textContent).not.toContain('Preparando');
-      expect(p.textContent).toContain(NOTA);
-      expect(botonCon(p, 'Aprobar y entregar')).toBeUndefined();
-      const destacados = todos(p).filter((x) => x.tag === 'button' && x.attrs.class === 'btn');
-      expect(destacados.map((x) => x.textContent)).toEqual([PEDIR]);
-      expect(botonCon(conClase(p, 'aparte'), 'No es quien yo esperaba')).toBeDefined();
-      await destacados[0]!.click();
-      expect(hechos).toEqual(['pedir']);
-    }));
-  }
+  it('compañero con el intento a medias: a quien avisar, y solo «No aprobar»', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ ...o(hechos), porQuien: 'Ana', alCancelar: null, e: pendiente(false, true) }));
+    await botonCon(p, 'Seguir: estoy hablando con la persona correcta')!.click();
+    expect(conClase(p, 'lede').textContent).toBe('Ese intento quedó a medias. Pídele a la persona que abra el enlace otra vez, y avísale a Ana para que lo revise desde su teléfono.');
+    expect(p.textContent).not.toContain('Preparando');
+    expect(todos(p).filter((x) => x.tag === 'button').map((x) => x.textContent)).toEqual(['‹ Volver', 'No aprobar']);
+    await botonCon(p, 'No aprobar')!.click();
+    expect(hechos).toEqual(['rechazar']);
+  }));
 
   it('sin dos aparatos no se ofrece, y «Preparando…» sigue igual', conDom(() => {
     for (const lista of [true, false]) expect(botonCon(ena(E.pantallaAprobarEnlace({ ...o([]), e: pendiente(lista) })), PEDIR)).toBeUndefined();
