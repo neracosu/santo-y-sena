@@ -230,6 +230,7 @@ describe('avisos de la puerta', () => {
     await ag.aviso({ t: 'aviso', clase: 'inventada', persona: null, sistema: null, hora });
     await ag.aviso({ t: 'aviso', clase: 'salud', persona: null, sistema: 'Panel', hora, extra: 1 });
     expect(await tel.recibir(0)).toEqual([]);
+    expect(await tel.puertaVista()).toBe(false);
     await ag.aviso({ t: 'aviso', clase: 'ritmo', persona: 'Ana\u202E', sistema: 'Panel', hora });
     expect(await tel.recibir(0)).toEqual([{ t: 'aviso' }]);
     const [a] = await tel.avisosPuerta();
@@ -237,6 +238,8 @@ describe('avisos de la puerta', () => {
     expect(PN.textoDeAviso(a!)).toBe('Ana\uFFFD va demasiado rápido en «Panel». La puerta lo frenó.');
     await tel.descartarAvisosPuerta();
     expect(await tel.avisosPuerta()).toEqual([]);
+    // el aviso que llego prueba que hay puerta, aunque ya se haya descartado
+    expect(await tel.puertaVista()).toBe(true);
   });
 
   it('el relevo entrega r-panel y aviso con la forma de un mensaje sellado', () => {

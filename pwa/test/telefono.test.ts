@@ -498,4 +498,13 @@ describe('la puerta vista', () => {
     await tel.olvidar();
     expect(await tel.puertaVista()).toBe(false);
   });
+
+  it('un aviso de la puerta ya guardado prueba que hay puerta, aunque luego se descarte', async () => {
+    const almacen = new AlmacenMemoria();
+    const tel = new Telefono({ almacen, credenciales: credencialesFalsas().c });
+    await almacen.guardar('avisosPuerta', [{ clase: 'ritmo', persona: 'Ana', sistema: 'Panel', hora: new Date().toISOString(), recibido: 1 }]);
+    expect(await tel.puertaVista()).toBe(true);
+    await tel.descartarAvisosPuerta();
+    expect(await tel.puertaVista()).toBe(true);
+  });
 });

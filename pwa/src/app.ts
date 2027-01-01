@@ -438,7 +438,7 @@ function agregarEnSegundoPlano(trabajo: () => Promise<{ nombre: string }>): () =
       } catch (e) {
         fallaAgregar = { texto: propio(e).message, sistema: e instanceof ErrorAMedias ? e.sistema : null };
         // el motivo se lee en el formulario, fijo: si nadie esta en otra cosa, se vuelve a el
-        if ((vista.v === 'inicio' || vista.v === 'sistemas') && !edicion.editado() && !hojaAbierta()) ir({ v: 'sistema-nuevo' });
+        if ((vista.v === 'inicio' || vista.v === 'negocio' || vista.v === 'sistemas') && !edicion.editado() && !hojaAbierta()) ir({ v: 'sistema-nuevo' });
         throw e;
       }
     },
@@ -638,8 +638,8 @@ async function armarBarra(v: Vista): Promise<HTMLElement | null> {
     pestanas,
     activa: pestanaDe(v.v),
     esperan: (await reunirEsperas()).filter((e) => e.t !== 'solicitud' || e.viva).length,
-    // RAIZ solo nombra vistas sin datos
-    alIr: (p) => ir({ v: RAIZ[p] } as Vista),
+    // volver a Inicio saca lo que esperaba (una subida lo aplaza). RAIZ solo nombra vistas sin datos
+    alIr: (p) => (p === 'inicio' ? void inicioSegunFase() : ir({ v: RAIZ[p] } as Vista)),
   });
 }
 
@@ -773,6 +773,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     case 'persona': {
       raiz.replaceChildren(P.el('p', { class: 'espera' }, 'Leyendo…'));
       const { resumen, mensaje } = await leerPanel();
+      // mientras se leia, la barra deja irse: una lectura vieja no saca a nadie de donde esta
+      if (vista !== v) return;
       const p = resumen?.personas.find((x) => x.id === v.id);
       if (!resumen || !p) {
         P.avisar(mensaje ?? 'Esa persona ya no está.');
@@ -829,6 +831,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     }
     case 'ensenar': {
       const { resumen } = await leerPanel();
+      if (vista !== v) return;
       const s = resumen?.sistemas.find((x) => x.id === v.id);
       if (!s) {
         P.avisar('Ese sistema ya no está.');
@@ -1126,6 +1129,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       try {
         a = await equipos.auditoria();
       } catch (e) {
+        if (vista !== v) return;
         if (e instanceof ErrorEquipos && e.codigo === 'auditoria-cabeza') {
           // lo que da S no contiene lo que este telefono ya habia visto: se dice, y aceptar lo nuevo lo decide la persona
           n = PQ.pantallaAuditoria({

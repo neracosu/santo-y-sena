@@ -216,7 +216,11 @@ export class Telefono {
 
   /** Si este telefono ya vio la puerta configurada: entonces «Mi negocio» tiene su pestana. */
   async puertaVista(): Promise<boolean> {
-    return (await this.d.almacen.leer<boolean>('puertaVista')) === true;
+    if ((await this.d.almacen.leer<boolean>('puertaVista')) === true) return true;
+    // un aviso guardado de antes tambien prueba que hay puerta
+    if ((await this.avisosPuerta()).length === 0) return false;
+    await this.anotarPuerta();
+    return true;
   }
 
   async anotarPuerta(): Promise<void> {
@@ -429,6 +433,7 @@ export class Telefono {
         const lista = (await this.d.almacen.leer<AvisoGuardado[]>('avisosPuerta')) ?? [];
         lista.push({ ...a, recibido: this.reloj() });
         await this.d.almacen.guardar('avisosPuerta', lista.slice(-TOPE_AVISOS));
+        await this.anotarPuerta();
         return { t: 'aviso' };
       }
       case 'generada': {
