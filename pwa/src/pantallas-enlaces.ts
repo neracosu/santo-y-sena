@@ -5,7 +5,7 @@ import { boton, cajaError, cerrarHoja, conHoja, el } from './dom.js';
 import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 import type { Avance } from './subida.js';
-import { fechaHora, textoMaximo } from './textos-enlace.js';
+import { cuerpoDelMensaje, enlaceRecortado, fechaHora, mensajeConEnlace, textoMaximo, TRES_LINEAS } from './textos-enlace.js';
 
 export { textoMaximo };
 
@@ -13,7 +13,6 @@ export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras 
 export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
 /** Lo mismo para quien aprueba por otro: el enlace no lo mando el. */
 export const TEXTO_LLAMADA_RESPALDO = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por chat.';
-export const TEXTO_CREADO = 'Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.';
 export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
 /** Los limites de un respaldo, dichos en pantalla (asi lo pide el diseno de la fase 3). */
 export const TEXTO_RESPALDO_PERSONA = 'Un compañero de respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes anular el enlace.';
@@ -156,7 +155,8 @@ export function pantallaCrearEnlace(o: {
     class: 'campo-secreto', rows: '6', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
     placeholder: 'Escribe aquí la clave o el mensaje', 'aria-label': 'La clave o el mensaje',
   });
-  const mensaje = el('textarea', { class: 'campo-mensaje', rows: '3', autocomplete: 'off' });
+  // aqui puede ir la clave del archivo: sin correccion ni mayusculas automaticas
+  const mensaje = el('textarea', { class: 'campo-mensaje', rows: '3', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
   const campoMensaje = el('label', { class: 'campo campo-del-mensaje' }, el('span', {}, 'Mensaje para quien lo recibe (opcional)'), mensaje);
   const nota = el('input', { type: 'text', class: 'campo-nota', maxlength: '80', autocomplete: 'off' });
   const vigencia = el('select', { class: 'campo-vigencia' }, ...VIGENCIAS.map(([value, texto]) => el('option', { value }, texto)));
@@ -325,16 +325,22 @@ export function pantallaEnlaceCreado(o: {
   enlace: string;
   /** segundos Unix */
   vence: number;
-  /** null si el navegador no sabe compartir; resuelve false si la persona cerro la hoja de compartir sin mandarlo */
-  alCompartir: ((enlace: string) => Promise<boolean | void>) | null;
-  alCopiar: (enlace: string) => Promise<void>;
+  /**
+   * Recibe el texto completo que se manda. null si el navegador no sabe compartir; resuelve false si la persona
+   * cerro la hoja de compartir sin mandarlo.
+   */
+  alCompartir: ((texto: string) => Promise<boolean | void>) | null;
+  /** recibe el texto completo que se manda */
+  alCopiar: (texto: string) => Promise<void>;
+  /** el enlace sin mensaje: solo se ofrece cuando no se puede compartir */
+  alCopiarSolo: (enlace: string) => Promise<void>;
   alListo: () => void;
-  /** Para la invitacion a un equipo, que viaja por un enlace igual que cualquier clave. */
+  /** Para la invitacion a un equipo: sus propios textos, y sale solo el enlace, sin mensaje que lo acompane. */
   textos?: { eti: string; titulo: string; lede: string; listo: string };
 }): HTMLElement {
   const err = cajaError();
   // el enlace no queda guardado: mientras no se haya copiado ni compartido, salir pregunta antes
-  const listo = o.textos?.listo ?? 'Ir a mis enlaces';
+  const listo = o.textos?.listo ?? 'Listo, ya lo mandé';
   // sin la caja de errores de «Copiar»: abrir la hoja la vaciaria, y con ella el «copialo a mano»
   const salida = conHoja({
     abrir: listo, clase: 'btn btn-b', alSalir: true, titulo: '¿Salir sin enviar el enlace?', texto: 'El enlace solo se muestra ahora. Si sales, se pierde y tendrás que crear otro.', si: 'Sí, salir', no: 'No, volver', accion: o.alListo,
@@ -346,37 +352,92 @@ export function pantallaEnlaceCreado(o: {
     cerrarHoja(salida);
     salida.replaceChildren(boton(listo, 'btn btn-b', o.alListo, err));
   };
-  const copiar = boton(
-    'Copiar',
-    o.alCompartir ? 'btn btn-b' : 'btn',
-    async () => {
-      await o.alCopiar(o.enlace);
-      copiar.textContent = 'Copiado';
-      marcarEnviado();
-    },
-    err,
-  );
-  const compartir = o.alCompartir;
+  const botonCopiar = (texto: string, clase: string, copiar: () => Promise<void>): HTMLButtonElement => {
+    const b = boton(
+      texto,
+      clase,
+      async () => {
+        await copiar();
+        b.textContent = 'Copiado';
+        marcarEnviado();
+      },
+      err,
+    );
+    return b;
+  };
+  const botonCompartir = (texto: string, armar: () => string): HTMLButtonElement | null => {
+    const compartir = o.alCompartir;
+    if (!compartir) return null;
+    return boton(
+      texto,
+      'btn',
+      async () => {
+        if ((await compartir(armar())) !== false) marcarEnviado();
+      },
+      err,
+    );
+  };
+
+  if (o.textos) {
+    return el(
+      'section',
+      { class: 'botones' },
+      el('p', { class: 'eti' }, o.textos.eti),
+      el('h1', {}, o.textos.titulo),
+      el('p', { class: 'lede' }, o.textos.lede),
+      el('p', { class: 'secreto enlace-creado enlace-invitacion' }, o.enlace),
+      el('p', { class: 'nota' }, `El enlace solo se muestra ahora: no queda guardado en este teléfono. Vence el ${fechaHora(o.vence * 1000)}`),
+      err,
+      botonCompartir('Compartir', () => o.enlace),
+      botonCopiar('Copiar', o.alCompartir ? 'btn btn-b' : 'btn', () => o.alCopiar(o.enlace)),
+      salida,
+    );
+  }
+
+  const cuerpo = el('textarea', { class: 'campo-acompanante', rows: '7', 'aria-label': 'El mensaje' });
+  cuerpo.value = cuerpoDelMensaje(o.vence);
+  const armar = (): string => mensajeConEnlace({ enlace: o.enlace, vence: o.vence, cuerpo: cuerpo.value });
+  // el enlace entero lleva el secreto: solo como texto, nunca en un atributo
+  const ruta = el('p', { class: 'ruta' });
+  let completo = false;
+  const verCompleto = (si: boolean): void => {
+    completo = si;
+    ruta.textContent = si ? o.enlace : enlaceRecortado(o.enlace);
+    ver.textContent = si ? 'Ver menos' : 'Ver completo';
+  };
+  const ver = el('button', { type: 'button', class: 'btn btn-b btn-fila' });
+  ver.addEventListener('click', () => verCompleto(!completo));
+  verCompleto(false);
+  // si no se pudo copiar, queda la direccion entera para hacerlo a mano
+  const oAMano = (copiar: () => Promise<void>) => async (): Promise<void> => {
+    try {
+      await copiar();
+    } catch (e) {
+      verCompleto(true);
+      throw e;
+    }
+  };
+  const conMensaje = oAMano(() => o.alCopiar(armar()));
   return el(
     'section',
     { class: 'botones' },
-    el('p', { class: 'eti' }, o.textos?.eti ?? 'Enviar una clave'),
-    el('h1', {}, o.textos?.titulo ?? 'Enlace creado'),
-    el('p', { class: 'lede' }, o.textos?.lede ?? TEXTO_CREADO),
-    el('p', { class: 'secreto enlace-creado enlace-invitacion' }, o.enlace),
-    el('p', { class: 'nota' }, `El enlace solo se muestra ahora: no queda guardado en este teléfono. Vence el ${fechaHora(o.vence * 1000)}`),
+    el('h1', {}, 'Tu enlace está listo'),
+    el('p', { class: 'lede' }, 'Mándaselo a la persona.'),
     err,
-    compartir
-      ? boton(
-          'Compartir',
-          'btn',
-          async () => {
-            if ((await compartir(o.enlace)) !== false) marcarEnviado();
-          },
-          err,
-        )
-      : null,
-    copiar,
+    botonCompartir('Enviar por WhatsApp u otra app', armar),
+    o.alCompartir ? botonCopiar('Copiar enlace', 'btn btn-b', conMensaje) : botonCopiar('Copiar enlace con mensaje', 'btn', conMensaje),
+    o.alCompartir ? null : botonCopiar('Copiar solo el enlace', 'btn btn-b', oAMano(() => o.alCopiarSolo(o.enlace))),
+    el('ul', { class: 'tres-lineas' }, ...TRES_LINEAS(o.vence).map((linea) => el('li', {}, linea))),
+    el('p', { class: 'nota' }, 'Qué sigue: cuando lo abra, te avisamos. Te va a llamar para dictarte un código de 4 números.'),
+    el(
+      'details',
+      { class: 'ver-mensaje' },
+      el('summary', {}, 'Ver o cambiar el mensaje'),
+      el('div', { class: 'botones' }, cuerpo, el('p', { class: 'nota' }, 'El enlace va al final, solo.')),
+    ),
+    ruta,
+    ver,
+    el('p', { class: 'nota' }, 'Por seguridad no guardamos el enlace. Si lo pierdes, crea otro.'),
     salida,
   );
 }

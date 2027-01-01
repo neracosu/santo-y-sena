@@ -6,6 +6,7 @@ import { cortarSubidaAlSalir, detenerOAvisar, responderReintento, NavegacionApla
 import { TEXTO_SUBIDA_CANCELADA } from '../src/subida.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from '../src/dom.js';
 import * as E from '../src/pantallas-enlaces.js';
+import { cuerpoDelMensaje, enlaceRecortado, mensajeConEnlace, TRES_LINEAS } from '../src/textos-enlace.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
 
@@ -23,6 +24,8 @@ function conDom(f: () => void | Promise<void>): () => Promise<void> {
 }
 const ena = (e: unknown) => e as Elemento;
 const AHORA = 1_800_000_000_000;
+/** los textos propios de quien usa la pantalla del enlace creado para otra cosa (la invitacion a un equipo) */
+const INVITACION = { eti: 'Equipo', titulo: 'Invitación creada', lede: 'Mándale este enlace a tu compañero.', listo: 'Ir a mis enlaces' };
 /** la persona escribe (o pega) en un campo */
 const escribir = (campo: Elemento, valor: string): void => {
   campo.value = valor;
@@ -584,22 +587,33 @@ describe('E: la lista con archivos', () => {
   }));
 });
 
-describe('E: enlace creado', () => {
-  it('muestra el enlace con Compartir (si el navegador sabe) y Copiar, y el texto fijo', conDom(async () => {
+describe('E: el mensaje para quien lo recibe puede llevar la clave del archivo', () => {
+  it('no se corrige ni se pone en mayusculas solo', conDom(() => {
+    const p = ena(E.pantallaCrearEnlace({ alCrear: async () => undefined, alVolver: () => undefined }));
+    const campo = conClase(p, 'campo-mensaje');
+    expect([campo.attrs.spellcheck, campo.attrs.autocapitalize]).toEqual(['false', 'off']);
+  }));
+});
+
+describe('E: la invitacion, en la pantalla del enlace creado', () => {
+  it('muestra el enlace con Compartir (si el navegador sabe) y Copiar, y manda solo el enlace', conDom(async () => {
     const usados: string[] = [];
     const url = 'https://app.example/i/AAAAAAAAAAAAAAAAAAAAAA#k.h';
     const p = ena(E.pantallaEnlaceCreado({
       enlace: url, vence: AHORA / 1000 + 3600,
-      alCompartir: async (x) => void usados.push(`compartir ${x}`), alCopiar: async (x) => void usados.push(`copiar ${x}`), alListo: () => void usados.push('listo'),
+      alCompartir: async (x) => void usados.push(`compartir ${x}`), alCopiar: async (x) => void usados.push(`copiar ${x}`),
+      alCopiarSolo: async () => void usados.push('solo'), alListo: () => void usados.push('listo'), textos: INVITACION,
     }));
     expect(conClase(p, 'enlace-creado').textContent).toBe(url);
-    expect(p.textContent).toContain('Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.');
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('Invitación creada');
+    expect(p.textContent).toContain('Mándale este enlace a tu compañero.');
+    expect(buscar(p, (x) => x.tag === 'textarea' || x.tag === 'details' || x.tag === 'ul')).toBeUndefined();
     await botonCon(p, 'Compartir')!.click();
     await botonCon(p, 'Copiar')!.click();
     expect(botonCon(p, 'Copiado')).toBeDefined();
     await botonCon(p, 'Ir a mis enlaces')!.click();
     expect(usados).toEqual([`compartir ${url}`, `copiar ${url}`, 'listo']);
-    const sin = ena(E.pantallaEnlaceCreado({ enlace: url, vence: 0, alCompartir: null, alCopiar: async () => undefined, alListo: () => undefined }));
+    const sin = ena(E.pantallaEnlaceCreado({ enlace: url, vence: 0, alCompartir: null, alCopiar: async () => undefined, alCopiarSolo: async () => undefined, alListo: () => undefined, textos: INVITACION }));
     expect(botonCon(sin, 'Compartir')).toBeUndefined();
   }));
 });
@@ -608,7 +622,7 @@ describe('E: salir de «Enlace creado» sin haber mandado el enlace', () => {
   const url = 'https://app.example/i/AAAAAAAAAAAAAAAAAAAAAA#k.h';
   const montar = (x: Partial<Parameters<typeof E.pantallaEnlaceCreado>[0]> = {}) => {
     const alListo = vi.fn();
-    const p = ena(E.pantallaEnlaceCreado({ enlace: url, vence: 0, alCompartir: async () => undefined, alCopiar: async () => undefined, alListo, ...x }));
+    const p = ena(E.pantallaEnlaceCreado({ enlace: url, vence: 0, alCompartir: async () => undefined, alCopiar: async () => undefined, alCopiarSolo: async () => undefined, alListo, textos: INVITACION, ...x }));
     return { p, alListo };
   };
   const tocar = (p: Elemento, texto: string) => botonCon(p, texto)!.click();
@@ -649,7 +663,7 @@ describe('E: salir de «Enlace creado» sin haber mandado el enlace', () => {
     await saleDirecto(p, alListo);
   }));
 
-  it('tambien en la invitacion, con su propio rotulo', conDom(async () => {
+  it('con otro rotulo para salir', conDom(async () => {
     const { p, alListo } = montar({ textos: { eti: 'Equipo', titulo: 'Invitación creada', lede: 'x', listo: 'Volver' } });
     await tocar(p, 'Volver');
     expect(hoja(p)).toBeDefined();
@@ -684,7 +698,7 @@ describe('E: salir de «Enlace creado» sin haber mandado el enlace', () => {
 
 describe('E: enlace creado, textos y errores', () => {
   const url = 'https://app.example/i/AAAAAAAAAAAAAAAAAAAAAA#k.h';
-  const acciones = { enlace: url, alCompartir: null, alCopiar: async () => undefined, alListo: () => undefined };
+  const acciones = { enlace: url, alCompartir: null, alCopiar: async () => undefined, alCopiarSolo: async () => undefined, alListo: () => undefined, textos: INVITACION };
 
   beforeEach(olvidarHojas);
 
@@ -705,6 +719,122 @@ describe('E: enlace creado, textos y errores', () => {
     await botonCon(p, 'No, volver')!.click();
     const alerta = conClase(p, 'alerta');
     expect([alerta.hidden, alerta.textContent]).toEqual([false, texto]);
+  }));
+});
+
+describe('E: «Tu enlace está listo»', () => {
+  const url = 'https://app.example/i/QLxFabcdefghijklmnndK3#llave-secreta.huella';
+  const vence = AHORA / 1000 + 3600;
+  const LISTO = 'Listo, ya lo mandé';
+  const montar = (x: Partial<Parameters<typeof E.pantallaEnlaceCreado>[0]> = {}) => {
+    const sale: string[] = [];
+    const alListo = vi.fn();
+    const p = ena(E.pantallaEnlaceCreado({
+      enlace: url, vence, alListo,
+      alCompartir: async (t) => void sale.push(`compartir|${t}`),
+      alCopiar: async (t) => void sale.push(`copiar|${t}`),
+      alCopiarSolo: async (t) => void sale.push(`solo|${t}`),
+      ...x,
+    }));
+    return { p, sale, alListo };
+  };
+  const tocar = (p: Elemento, texto: string) => botonCon(p, texto)!.click();
+  const botones = (p: Elemento) => todos(p).filter((x) => x.tag === 'button').map((x) => [x.textContent, x.attrs.class]);
+  const campo = (p: Elemento) => buscar(p, (x) => x.tag === 'textarea')!;
+  const ruta = (p: Elemento) => conClase(p, 'ruta').textContent;
+
+  beforeEach(olvidarHojas);
+
+  it('titulo, lede, las tres lineas, que sigue y que no se guarda', conDom(() => {
+    const { p } = montar();
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('Tu enlace está listo');
+    expect(conClase(p, 'lede').textContent).toBe('Mándaselo a la persona.');
+    expect(todos(p).filter((x) => x.tag === 'li').map((x) => x.textContent)).toEqual(TRES_LINEAS(vence));
+    const notas = todos(p).filter((x) => x.tag === 'p' && x.attrs.class === 'nota').map((x) => x.textContent);
+    expect(notas).toEqual([
+      'Qué sigue: cuando lo abra, te avisamos. Te va a llamar para dictarte un código de 4 números.',
+      'El enlace va al final, solo.',
+      'Por seguridad no guardamos el enlace. Si lo pierdes, crea otro.',
+    ]);
+    expect(buscar(p, (x) => x.tag === 'summary')!.textContent).toBe('Ver o cambiar el mensaje');
+    expect(campo(p).value).toBe(cuerpoDelMensaje(vence));
+    expect(campo(p).attrs.spellcheck).toBeUndefined();
+  }));
+
+  it('los botones: con compartir y sin compartir', conDom(() => {
+    expect(botones(montar().p)).toEqual([
+      ['Enviar por WhatsApp u otra app', 'btn'], ['Copiar enlace', 'btn btn-b'], ['Ver completo', 'btn btn-b btn-fila'], [LISTO, 'btn btn-b'],
+    ]);
+    expect(botones(montar({ alCompartir: null }).p)).toEqual([
+      ['Copiar enlace con mensaje', 'btn'], ['Copiar solo el enlace', 'btn btn-b'], ['Ver completo', 'btn btn-b btn-fila'], [LISTO, 'btn btn-b'],
+    ]);
+  }));
+
+  it('compartir y copiar mandan el mensaje que haya en el campo, con el enlace entero', conDom(async () => {
+    const { p, sale } = montar();
+    await tocar(p, 'Enviar por WhatsApp u otra app');
+    campo(p).value = 'Hola, aquí va.';
+    await tocar(p, 'Copiar enlace');
+    expect(sale).toEqual([
+      `compartir|${mensajeConEnlace({ enlace: url, vence })}`,
+      `copiar|${mensajeConEnlace({ enlace: url, vence, cuerpo: 'Hola, aquí va.' })}`,
+    ]);
+    expect(sale[1]).toBe(`copiar|Hola, aquí va.\n\n${url}`);
+  }));
+
+  it('sin compartir: con mensaje, o el enlace solo y entero', conDom(async () => {
+    const { p, sale } = montar({ alCompartir: null });
+    campo(p).value = 'Va.';
+    await tocar(p, 'Copiar enlace con mensaje');
+    await tocar(p, 'Copiar solo el enlace');
+    expect(sale).toEqual([`copiar|Va.\n\n${url}`, `solo|${url}`]);
+  }));
+
+  it('la direccion sale recortada, se ve completa al pedirlo y nunca va en un atributo', conDom(async () => {
+    const { p } = montar();
+    expect(ruta(p)).toBe(enlaceRecortado(url));
+    expect(p.textContent).not.toContain('llave-secreta');
+    const ver = botonCon(p, 'Ver completo')!;
+    await ver.click();
+    expect([ruta(p), ver.textContent]).toEqual([url, 'Ver menos']);
+    for (const e of todos(p)) expect(Object.values(e.attrs).join(' ')).not.toContain('llave-secreta');
+    await ver.click();
+    expect([ruta(p), ver.textContent]).toEqual([enlaceRecortado(url), 'Ver completo']);
+  }));
+
+  it('sin mandarlo, salir pregunta; cerrar la hoja de compartir no cuenta', conDom(async () => {
+    const { p, alListo } = montar({ alCompartir: async () => false });
+    await tocar(p, 'Enviar por WhatsApp u otra app');
+    await tocar(p, LISTO);
+    expect(hoja(p)!.textContent).toContain('¿Salir sin enviar el enlace?');
+    expect(alListo).not.toHaveBeenCalled();
+  }));
+
+  it('tras compartir o copiar, sale sin preguntar', conDom(async () => {
+    for (const [con, texto] of [[true, 'Enviar por WhatsApp u otra app'], [true, 'Copiar enlace'], [false, 'Copiar enlace con mensaje'], [false, 'Copiar solo el enlace']] as const) {
+      const { p, alListo } = montar(con ? {} : { alCompartir: null });
+      await tocar(p, texto);
+      await tocar(p, LISTO);
+      expect(hoja(p)).toBeUndefined();
+      expect(alListo).toHaveBeenCalledTimes(1);
+    }
+  }));
+
+  it('si copiar falla, sale el error, la direccion entera queda a la vista y sigue preguntando', conDom(async () => {
+    const falla = async () => {
+      throw new Error('No se pudo copiar.');
+    };
+    for (const [x, texto] of [[{ alCopiar: falla }, 'Copiar enlace'], [{ alCompartir: null, alCopiarSolo: falla }, 'Copiar solo el enlace']] as const) {
+      olvidarHojas();
+      const { p, alListo } = montar(x);
+      await tocar(p, texto);
+      expect(conClase(p, 'alerta').textContent).toBe('No se pudo copiar.');
+      expect(ruta(p)).toBe(url);
+      expect(botonCon(p, 'Ver menos')).toBeDefined();
+      await tocar(p, LISTO);
+      expect(hoja(p)).toBeDefined();
+      expect(alListo).not.toHaveBeenCalled();
+    }
   }));
 });
 
@@ -951,7 +1081,7 @@ describe('E: el boton de atras', () => {
   }));
 
   it('Enlace creado: Ir a mis enlaces lleva data-al-salir hasta que se copia; despues no', conDom(async () => {
-    const p = ena(E.pantallaEnlaceCreado({ enlace: 'https://ejemplo.test/i/x#y', vence: 0, alCompartir: null, alCopiar: async () => undefined, alListo: () => undefined }));
+    const p = ena(E.pantallaEnlaceCreado({ enlace: 'https://ejemplo.test/i/x#y', vence: 0, alCompartir: null, alCopiar: async () => undefined, alCopiarSolo: async () => undefined, alListo: () => undefined, textos: INVITACION }));
     expect(protegido(p)?.textContent).toBe('Ir a mis enlaces');
     await protegido(p)!.click();
     await botonCon(p, 'No, volver')!.click();

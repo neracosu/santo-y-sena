@@ -1316,6 +1316,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         vence: v.vence,
         alCompartir: typeof navigator.share === 'function' ? compartirEnlace : null,
         alCopiar: copiarEnlace,
+        alCopiarSolo: copiarEnlace,
         alListo: () => ir({ v: 'enlaces' }),
       });
       break;
@@ -1449,6 +1450,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         vence: v.vence,
         alCompartir: typeof navigator.share === 'function' ? compartirEnlace : null,
         alCopiar: copiarEnlace,
+        alCopiarSolo: copiarEnlace,
         alListo: () => ir({ v: 'enlaces' }),
         textos: {
           eti: 'Equipo',
