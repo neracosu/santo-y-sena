@@ -801,11 +801,11 @@ describe('R: pantallas de un archivo', () => {
   const comun = { nombre: 'informe.pdf', tamano: 819_200, tipo: 'application/pdf', nota: '', porRespaldo: false };
   const bajando = (x: Partial<PasoBajando> = {}): PasoBajando => ({ t: 'bajando', ...comun, hechos: 1, total: 4, ...x });
   const archivo = (x: Partial<PasoArchivo> = {}): PasoArchivo => ({ t: 'archivo', ...comun, datos: Uint8Array.of(1, 2), borrado: true, ...x });
-  const DENUNCIAR = 'Denunciar este enlace';
+  const DENUNCIAR = 'Reportar este enlace';
 
   it('bajando: que es, cuanto falta y que no se cierre la pagina', conDom(() => {
     const p = ena(pantallaReceptor(bajando({ nota: 'para ti', porRespaldo: true }), acciones()));
-    for (const t of ['informe.pdf', 'menos de 1 MB', 'para ti', 'No cierres esta página hasta guardar el archivo.', TEXTO_POR_RESPALDO]) expect(p.textContent).toContain(t);
+    for (const t of ['informe.pdf', 'menos de 1 MB', 'para ti', 'No cierres esta página.', TEXTO_POR_RESPALDO]) expect(p.textContent).toContain(t);
     expect(buscar(p, (x) => x.tag === 'progress')!.attrs).toMatchObject({ max: '4', value: '1' });
     expect(botonCon(p, 'Guardar archivo')).toBeUndefined();
     expect(botonCon(p, DENUNCIAR)).toBeDefined();
@@ -819,17 +819,17 @@ describe('R: pantallas de un archivo', () => {
       alGuardar: (...a) => void hechos.push(a), alCopiar: async (t) => void hechos.push(t),
     })));
     for (const t of ['informe.pdf', 'menos de 1 MB', 'application/pdf', 'la clave es 123', TEXTO_BORRADO,
-      'Santo y Seña no puede revisar este archivo. Ábrelo solo si confías en quien te lo envió.']) expect(p.textContent).toContain(t);
+      'No podemos revisar este archivo. Ábrelo solo si confías en quien te lo mandó.']) expect(p.textContent).toContain(t);
     expect(p.textContent).not.toContain(TEXTO_POR_RESPALDO);
     await botonCon(p, 'Guardar archivo')!.click();
     await botonCon(p, 'Copiar')!.click();
     expect(hechos).toEqual([['informe.pdf', datos], 'la clave es 123']);
     const roto = ena(pantallaReceptor(archivo({ nota: 'x' }), acciones({ alCopiar: async () => { throw new Error('Toca «Mostrar»'); } })));
     await botonCon(roto, 'Copiar')!.click();
-    expect(roto.textContent).toContain('No se pudo copiar. Selecciona la nota y cópiala a mano.');
+    expect(roto.textContent).toContain('No se pudo copiar. Selecciona el mensaje y cópialo a mano.');
     const sin = ena(pantallaReceptor(archivo({ borrado: false }), acciones()));
     expect(botonCon(sin, 'Copiar')).toBeUndefined();
-    expect(sin.textContent).toContain('Todavía no se pudo confirmar el borrado en el servidor');
+    expect(sin.textContent).toContain('Todavía estamos borrando la copia');
   }));
 
   it('si el navegador no puede guardarlo, lo dice con palabras nuestras', conDom(async () => {
@@ -941,7 +941,7 @@ describe('R: pantallas de un archivo', () => {
     for (const p of conNota(nota)) {
       const figura = conClase(p, 'mensaje-remitente');
       expect(figura.tag).toBe('figure');
-      expect(buscar(figura, (x) => x.tag === 'figcaption')!.textContent).toBe('Mensaje de quien te lo envió');
+      expect(buscar(figura, (x) => x.tag === 'figcaption')!.textContent).toBe('Mensaje de quien te lo mandó');
       expect(buscar(figura, (x) => x.tag === 'blockquote')!.textContent).toBe(nota);
     }
   }));

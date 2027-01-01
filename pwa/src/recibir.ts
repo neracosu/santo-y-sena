@@ -12,7 +12,7 @@ const pintar = pintorReceptor(raiz, {
     try {
       await navigator.clipboard.writeText(texto);
     } catch {
-      throw new Error('No se pudo copiar. Toca «Mostrar» y cópialo a mano.');
+      throw new Error('No se pudo copiar. Toca «Ver» y cópialo a mano.');
     }
   },
   alGuardar: guardarArchivo,

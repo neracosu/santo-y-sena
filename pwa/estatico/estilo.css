@@ -207,6 +207,17 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .mensaje-remitente figcaption{font-size:13px;color:var(--mut)}
 .nota-archivo{margin:0;font-style:italic;white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
 .denuncia,.denuncia-formulario{display:grid;gap:12px}
+.denuncia-entrada{display:grid;justify-items:start}
+/* los tres pasos de quien recibe */
+.indicador{display:flex;align-items:center;gap:10px}
+.pasos-recibir{list-style:none;margin:0;padding:0;display:flex;gap:6px}
+.pasos-recibir li{width:10px;height:10px;border-radius:50%;border:1px solid var(--acento)}
+.pasos-recibir li.hecho{background:var(--acento)}
+/* la pagina de quien recibe: el pie y, en pantalla ancha, una tarjeta centrada */
+body.recibir main{padding-bottom:24px}
+body.recibir .pie-recibir{display:flex;flex-wrap:wrap;justify-content:center;column-gap:24px;padding:0 20px 32px;font-size:14px}
+body.recibir .pie-recibir a{display:inline-flex;align-items:center;min-height:48px;color:var(--suave)}
+@media (min-width:720px){body.recibir main#app{max-width:520px;margin:40px auto 16px;padding:32px;background:var(--pan);border:1px solid var(--line);border-radius:12px}}
 /* la hoja de confirmacion */
 .hoja{background:var(--pan2);border:1.5px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:10px;color:var(--ink);font:400 17px/1.55 'Red Hat Text',system-ui,sans-serif}
 .hoja .btn{width:100%;min-height:48px}

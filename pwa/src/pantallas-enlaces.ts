@@ -5,9 +5,9 @@ import { boton, cajaError, cerrarHoja, conHoja, el } from './dom.js';
 import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 import type { Avance } from './subida.js';
-import { cuerpoDelMensaje, enlaceRecortado, fechaHora, FRASE_ENVIA, mensajeConEnlace, textoMaximo, TRES_LINEAS } from './textos-enlace.js';
+import { cuerpoDelMensaje, enlaceRecortado, fechaHora, FRASE_ENVIA, mensajeConEnlace, textoMaximo, textoTamano, TRES_LINEAS } from './textos-enlace.js';
 
-export { textoMaximo };
+export { textoMaximo, textoTamano };
 
 export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
 /** Los limites de un respaldo, dichos en pantalla (asi lo pide el diseno de la fase 3). */
@@ -20,16 +20,6 @@ function volver(alVolver: () => void): HTMLButtonElement {
   const b = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
   b.addEventListener('click', alVolver);
   return b;
-}
-
-const MB = 1_000_000;
-
-/** 'menos de 1 MB', '3,6 MB', '25 MB'. Con coma puesta a mano: no depende de los idiomas que traiga el navegador. */
-export function textoTamano(bytes: number): string {
-  if (bytes < MB) return 'menos de 1 MB';
-  const n = bytes / MB;
-  const redondeado = n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
-  return `${String(redondeado).replace('.', ',')} MB`;
 }
 
 const esperaAprobacion = (e: EnlaceVisto): boolean => e.estado === 'pendiente' || e.estado === 'filtrada';

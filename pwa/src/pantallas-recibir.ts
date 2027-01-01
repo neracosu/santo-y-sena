@@ -3,8 +3,8 @@
 import { nombreSeguro } from '@santo-y-sena/nucleo/enlaces';
 import { boton, cajaError, el } from './dom.js';
 import { neutralizar } from './logica.js';
-import { textoTamano } from './pantallas-enlaces.js';
 import type { PasoR } from './recibir-logica.js';
+import { textoTamano, TRES_PASOS } from './textos-enlace.js';
 
 export interface AccionesReceptor {
   alReintentar: () => void;
@@ -30,33 +30,72 @@ const TEXTO_FALLO: Record<Extract<PasoR, { t: 'fallo' }>['motivo'], [string, str
   inesperado: ['No se pudo abrir el archivo', 'No se pudo abrir el archivo en este dispositivo. Pídele a quien te lo envió que lo mande de nuevo.'],
 };
 
-export const TEXTO_POR_RESPALDO = 'Aprobado por un respaldo de quien te lo envió';
+export const TEXTO_POR_RESPALDO = 'Lo aprobó un compañero de quien te lo mandó.';
 export const TEXTO_ES_INVITACION = 'Es una invitación a un equipo de Santo y Seña. Cópiala, abre la app en tu teléfono, entra en «Más», toca «Crear un equipo o unirme a uno» y pégala en «La invitación».';
 /** Como empieza una invitacion a un equipo (especificacion, «Alta de un miembro»). */
 const RE_INVITACION = /^sys-equipo\.1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
-export const TEXTO_BORRADO = 'Ya se borró del servidor. Si cierras esta página no podrás volver a verlo.';
-export const TEXTO_NO_CERRAR = 'No cierres esta página hasta guardar el archivo.';
-export const TEXTO_SIN_REVISAR = 'Santo y Seña no puede revisar este archivo. Ábrelo solo si confías en quien te lo envió.';
+const TITULO_RECIBIDO = 'Esto es lo que te mandaron';
+const TEXTO_GUARDALO = 'Guárdalo ahora: al cerrar esta página ya no se puede volver a abrir.';
+export const TEXTO_BORRADO = 'Ya no queda copia en ningún otro lado.';
+export const TEXTO_NO_CERRAR = 'No cierres esta página.';
+export const TEXTO_SIN_REVISAR = 'No podemos revisar este archivo. Ábrelo solo si confías en quien te lo mandó.';
 
 const avisoBorrado = (borrado: boolean): HTMLElement =>
   borrado
     ? el('p', { class: 'bien' }, TEXTO_BORRADO)
-    : el('p', { class: 'aviso' }, 'Todavía no se pudo confirmar el borrado en el servidor; se sigue intentando. Si cierras esta página no podrás volver a verlo.');
+    : el('p', { class: 'aviso' }, 'Todavía estamos borrando la copia. Si cierras esta página no podrás volver a verlo.');
 
 const avisoRespaldo = (porRespaldo: boolean): HTMLElement | null => (porRespaldo ? el('p', { class: 'aviso por-respaldo' }, TEXTO_POR_RESPALDO) : null);
+
+/** Donde va el aviso del borrado en cada pantalla: al confirmarse se cambia solo eso, sin repintar lo destapado. */
+const lugaresBorrado = new WeakMap<HTMLElement, HTMLElement>();
+
+function conBorrado(borrado: boolean, antes: Array<HTMLElement | null>, despues: HTMLElement | null = null): HTMLElement {
+  const lugar = el('div', {}, avisoBorrado(borrado));
+  const seccion = el('section', { class: 'botones' }, ...antes, lugar, despues);
+  lugaresBorrado.set(seccion, lugar);
+  return seccion;
+}
+
+/** Los tres puntos de arriba: en cual de los tres pasos va la persona. */
+function indicador(paso: 1 | 2 | 3, texto = `Paso ${paso} de 3`): HTMLElement {
+  const puntos = [1, 2, 3].map((n) => el('li', n <= paso ? { class: 'hecho' } : {}));
+  return el(
+    'div',
+    { class: 'indicador' },
+    el('ol', { class: 'pasos-recibir', 'aria-label': `Paso ${paso} de 3` }, ...puntos),
+    el('p', { class: 'eti paso-texto' }, texto),
+  );
+}
+
+const listo = (): HTMLElement => indicador(3, 'Listo');
+const guardalo = (): HTMLElement => el('p', { class: 'alerta' }, TEXTO_GUARDALO);
+
+/** La misma que trae escrita recibir.html: al arrancar el programa no salta nada. */
+const presentacion = (): HTMLElement =>
+  el(
+    'section',
+    { class: 'botones' },
+    el('h1', {}, 'Alguien te mandó algo privado'),
+    el('p', { class: 'lede' }, 'Para que solo tú lo veas, se abre en tres pasos:'),
+    el('ol', { class: 'pasos' }, ...TRES_PASOS.map((t) => el('li', {}, t))),
+    el('p', { class: 'nota' }, 'No tienes que instalar nada ni crear una cuenta. Nunca te vamos a pedir una contraseña.'),
+    el('p', { class: 'aviso' }, '¿No sabes quién te lo mandó? No sigas.'),
+    el('p', { class: 'espera' }, 'Abriendo…'),
+  );
 
 function abierto(secreto: string, borrado: boolean, porRespaldo: boolean, o: AccionesTexto): HTMLElement {
   const err = cajaError();
   const lugar = el('p', { class: 'secreto secreto-recibido', 'aria-live': 'polite' }, '••••••••');
   let visible = false;
-  const mostrar = boton('Mostrar', 'btn btn-b', () => {
+  const ver = boton('Ver', 'btn btn-b', () => {
     visible = !visible;
     lugar.textContent = visible ? secreto : '••••••••';
-    mostrar.textContent = visible ? 'Ocultar' : 'Mostrar';
+    ver.textContent = visible ? 'Ocultar' : 'Ver';
   });
   const copiar = boton(
-    'Copiar',
+    'Copiar clave',
     'btn',
     async () => {
       await o.alCopiar(secreto);
@@ -64,31 +103,38 @@ function abierto(secreto: string, borrado: boolean, porRespaldo: boolean, o: Acc
     },
     err,
   );
-  return el(
-    'section',
-    { class: 'botones' },
-    el('p', { class: 'eti' }, 'Aprobado'),
-    el('h1', {}, 'Esto es lo que te enviaron'),
-    avisoRespaldo(porRespaldo),
-    RE_INVITACION.test(secreto.trim()) ? el('p', { class: 'aviso es-invitacion' }, TEXTO_ES_INVITACION) : null,
-    lugar,
-    err,
-    copiar,
-    mostrar,
-    avisoBorrado(borrado),
+  // sin «Reportar este enlace»: S solo admite reportar los que traen un archivo (especificacion, 19.8)
+  return conBorrado(
+    borrado,
+    [
+      listo(),
+      el('h1', {}, TITULO_RECIBIDO),
+      guardalo(),
+      avisoRespaldo(porRespaldo),
+      RE_INVITACION.test(secreto.trim()) ? el('p', { class: 'aviso es-invitacion' }, TEXTO_ES_INVITACION) : null,
+      lugar,
+      ver,
+      copiar,
+      err,
+    ],
   );
 }
 
-/** «Denunciar este enlace»: abre un campo de motivo; al enviarse queda solo el resultado. */
+/** «Reportar este enlace»: abre un campo de motivo; al enviarse queda solo el resultado. */
 function controlDenuncia(alDenunciar: AccionesReceptor['alDenunciar']): HTMLElement {
   const err = cajaError();
   const motivo = el('textarea', { maxlength: '500' });
-  const caja = el('div', { class: 'denuncia' });
+  const caja = el('div', { class: 'denuncia aparte' });
   const abrir = (si: boolean): void => {
     formulario.hidden = !si;
-    denunciar.hidden = si;
+    entrada.hidden = si;
   };
-  const denunciar = boton('Denunciar este enlace', 'volver', () => abrir(true));
+  const entrada = el(
+    'div',
+    { class: 'denuncia-entrada' },
+    el('p', { class: 'mut' }, '¿No esperabas esto?'),
+    boton('Reportar este enlace', 'volver', () => abrir(true)),
+  );
   const enviar = boton(
     'Enviar denuncia',
     'btn btn-r',
@@ -107,7 +153,7 @@ function controlDenuncia(alDenunciar: AccionesReceptor['alDenunciar']): HTMLElem
     boton('Cancelar', 'btn btn-b', () => abrir(false)),
   );
   abrir(false);
-  caja.append(denunciar, formulario);
+  caja.append(entrada, formulario);
   return caja;
 }
 
@@ -126,23 +172,34 @@ function ficha(p: PasoBajando | PasoArchivo): HTMLElement {
 const notaDe = (nota: string): HTMLElement | null =>
   nota === ''
     ? null
-    : el('figure', { class: 'mensaje-remitente' }, el('figcaption', {}, 'Mensaje de quien te lo envió'), el('blockquote', { class: 'nota-archivo' }, nota));
+    : el('figure', { class: 'mensaje-remitente' }, el('figcaption', {}, 'Mensaje de quien te lo mandó'), el('blockquote', { class: 'nota-archivo' }, nota));
 
-function moverBarra(barra: HTMLProgressElement, p: PasoBajando): void {
-  barra.setAttribute('max', String(p.total));
-  barra.setAttribute('value', String(p.hechos));
+/** La barra de la descarga y su porcentaje, que se mueven juntos sin repintar la pantalla. */
+interface Avance { barra: HTMLProgressElement; porcentaje: HTMLElement }
+
+const avanceNuevo = (): Avance => ({
+  barra: el('progress', { class: 'avance', 'aria-label': 'Avance de la descarga' }),
+  // la barra ya lo dice a los lectores de pantalla: sin esto, cada trozo se anunciaria dos veces
+  porcentaje: el('p', { class: 'porcentaje', 'aria-hidden': 'true' }),
+});
+
+function moverAvance(a: Avance, p: PasoBajando): void {
+  a.barra.setAttribute('max', String(p.total));
+  a.barra.setAttribute('value', String(p.hechos));
+  a.porcentaje.textContent = `${p.total > 0 ? Math.floor((p.hechos * 100) / p.total) : 0} %`;
 }
 
-function bajando(p: PasoBajando, denuncia: HTMLElement, barra: HTMLProgressElement): HTMLElement {
-  moverBarra(barra, p);
+function bajando(p: PasoBajando, denuncia: HTMLElement, avance: Avance): HTMLElement {
+  moverAvance(avance, p);
   return el(
     'section',
     { class: 'botones' },
-    el('p', { class: 'eti' }, 'Aprobado'),
-    el('h1', {}, 'Bajando el archivo que te enviaron'),
+    listo(),
+    el('h1', {}, 'Bajando tu archivo…'),
     avisoRespaldo(p.porRespaldo),
     ficha(p),
-    barra,
+    avance.barra,
+    avance.porcentaje,
     el('p', { class: 'aviso' }, TEXTO_NO_CERRAR),
     notaDe(p.nota),
     denuncia,
@@ -158,7 +215,7 @@ function archivo(p: PasoArchivo, o: AccionesReceptor, denuncia: HTMLElement): HT
       try {
         await o.alCopiar(p.nota);
       } catch {
-        throw new Error('No se pudo copiar. Selecciona la nota y cópiala a mano.');
+        throw new Error('No se pudo copiar. Selecciona el mensaje y cópialo a mano.');
       }
       copiar.textContent = 'Copiado';
     },
@@ -172,20 +229,21 @@ function archivo(p: PasoArchivo, o: AccionesReceptor, denuncia: HTMLElement): HT
       throw new Error('No se pudo guardar el archivo en este dispositivo.');
     }
   };
-  return el(
-    'section',
-    { class: 'botones' },
-    el('p', { class: 'eti' }, 'Aprobado'),
-    el('h1', {}, 'Este es el archivo que te enviaron'),
-    avisoRespaldo(p.porRespaldo),
-    ficha(p),
-    boton('Guardar archivo', 'btn', guardar, errGuardar),
-    errGuardar,
-    el('p', { class: 'aviso' }, TEXTO_SIN_REVISAR),
-    notaDe(p.nota),
-    p.nota === '' ? null : copiar,
-    err,
-    avisoBorrado(p.borrado),
+  return conBorrado(
+    p.borrado,
+    [
+      listo(),
+      el('h1', {}, TITULO_RECIBIDO),
+      guardalo(),
+      avisoRespaldo(p.porRespaldo),
+      ficha(p),
+      el('p', { class: 'aviso' }, TEXTO_SIN_REVISAR),
+      boton('Guardar archivo', 'btn', guardar, errGuardar),
+      errGuardar,
+      notaDe(p.nota),
+      p.nota === '' ? null : copiar,
+      err,
+    ],
     denuncia,
   );
 }
@@ -201,34 +259,65 @@ export function guardarArchivo(nombre: string, datos: Uint8Array): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+/** Lo que se espera el reto antes de sugerir que se le escriba a quien envia. */
+const PLAZO_TARDA_MS = 30_000;
+
+export interface Reloj {
+  poner: (f: () => void, ms: number) => unknown;
+  quitar: (t: unknown) => void;
+}
+
+// envueltos: llamados como metodos de otro objeto, el navegador los rechaza
+const RELOJ: Reloj = {
+  poner: (f, ms) => setTimeout(f, ms),
+  quitar: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+};
+
 /**
- * Pinta cada paso en `raiz`. Mientras baja el archivo solo mueve la barra, y la denuncia a medio escribir pasa de una
- * pantalla a la siguiente.
+ * Pinta cada paso en `raiz`. Mientras baja el archivo solo mueve la barra; al confirmarse el borrado solo cambia ese
+ * aviso (lo destapado sigue a la vista), y el reporte a medio escribir pasa de una pantalla a la siguiente.
  */
-export function pintorReceptor(raiz: HTMLElement, o: AccionesReceptor): (p: PasoR) => void {
+export function pintorReceptor(raiz: HTMLElement, o: AccionesReceptor, reloj: Reloj = RELOJ): (p: PasoR) => void {
   let denuncia: HTMLElement | null = null;
-  let barra: HTMLProgressElement | null = null;
+  let avance: Avance | null = null;
+  let antes: PasoR | null = null;
+  let pantalla: HTMLElement | null = null;
+  let espera: { t: unknown } | null = null;
+  const poner = (p: PasoR, tarda = false): void => {
+    pantalla = pantallaReceptor(p, o, denuncia ?? undefined, avance ?? undefined, tarda);
+    raiz.replaceChildren(pantalla);
+  };
   return (p) => {
-    if (p.t === 'bajando' && barra) return moverBarra(barra, p);
-    barra = p.t === 'bajando' ? barraNueva() : null;
+    const previo = antes;
+    antes = p;
+    if (p.t === 'bajando' && avance) return moverAvance(avance, p);
+    if (p.t === 'esperando' && espera) return;
+    if (espera) {
+      reloj.quitar(espera.t);
+      espera = null;
+    }
+    const mismo =
+      (p.t === 'abierto' && previo?.t === 'abierto' && previo.secreto === p.secreto) || (p.t === 'archivo' && previo?.t === 'archivo');
+    const lugar = mismo && pantalla ? lugaresBorrado.get(pantalla) : undefined;
+    if (lugar) return lugar.replaceChildren(avisoBorrado((p as { borrado: boolean }).borrado));
+    avance = p.t === 'bajando' ? avanceNuevo() : null;
     if (p.t === 'cargando') denuncia = null;
     else denuncia ??= controlDenuncia(o.alDenunciar);
-    raiz.replaceChildren(pantallaReceptor(p, o, denuncia ?? undefined, barra ?? undefined));
+    poner(p);
+    if (p.t === 'esperando') espera = { t: reloj.poner(() => poner(p, true), PLAZO_TARDA_MS) };
   };
 }
 
-const barraNueva = (): HTMLProgressElement => el('progress', { class: 'avance', 'aria-label': 'Avance de la descarga' });
-
 /** Los pasos de un archivo necesitan todas las acciones; los demas, solo las dos de siempre. */
 export function pantallaReceptor(p: Exclude<PasoR, PasoConArchivo>, o: AccionesTexto): HTMLElement;
-export function pantallaReceptor(p: PasoR, o: AccionesReceptor, denuncia?: HTMLElement, barra?: HTMLProgressElement): HTMLElement;
-export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, denuncia?: HTMLElement, barra?: HTMLProgressElement): HTMLElement {
+export function pantallaReceptor(p: PasoR, o: AccionesReceptor, denuncia?: HTMLElement, avance?: Avance, tarda?: boolean): HTMLElement;
+export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, denuncia?: HTMLElement, avance?: Avance, tarda?: boolean): HTMLElement {
   // la firma de arriba garantiza que en un paso de archivo estan todas
   const todas = o as AccionesReceptor;
   const reintentar = (): HTMLButtonElement => boton('Intentar de nuevo', 'btn', o.alReintentar);
   switch (p.t) {
     case 'cargando':
-      return el('section', { class: 'botones' }, el('p', { class: 'espera' }, 'Abriendo el enlace…'));
+      return presentacion();
     case 'invalido':
       return el(
         'section',
@@ -262,25 +351,26 @@ export function pantallaReceptor(p: PasoR, o: AccionesTexto | AccionesReceptor, 
       return el(
         'section',
         { class: 'botones' },
-        el('p', { class: 'eti' }, 'Recibir una clave'),
-        el('h1', {}, 'Avísale a quien te lo envió que ya abriste el enlace'),
-        el('p', { class: 'lede' }, 'Su teléfono tiene que responder antes de que aparezca tu código. Deja esta página abierta.'),
-        el('p', { class: 'espera' }, 'Esperando su teléfono…'),
+        indicador(1),
+        el('h1', {}, 'Estamos avisándole a quien te lo mandó'),
+        el('p', { class: 'lede' }, 'En unos segundos te sale un código de 4 números. No cierres esta página.'),
+        tarda ? el('p', { class: 'aviso' }, '¿Tarda? Escríbele o llámalo y dile que ya abriste el enlace.') : null,
       );
     case 'codigo':
       return el(
         'section',
         { class: 'botones' },
-        el('p', { class: 'eti' }, 'Recibir una clave'),
-        el('h1', {}, 'Llama a quien te lo envió y díctale este código'),
+        indicador(2),
+        el('h1', {}, 'Llama a quien te lo mandó y díctale este código'),
         el('p', { class: 'codigo', 'aria-label': `Código ${p.codigo.split('').join(' ')}` }, p.codigo),
-        el('p', { class: 'aviso' }, 'No lo escribas en el mismo chat donde recibiste el enlace.'),
-        el('p', { class: 'espera' }, 'Esperando su aprobación…'),
+        el('p', { class: 'lede' }, 'Así sabe que eres tú quien lo va a abrir. Díctaselo de viva voz: no lo mandes por chat.'),
+        el('p', { class: 'espera' }, 'Cuando lo escriba en su teléfono, aquí aparece lo que te mandó.'),
+        el('p', { class: 'nota' }, '¿No contesta? Deja esta página abierta e inténtalo más tarde.'),
       );
     case 'abierto':
       return abierto(p.secreto, p.borrado, p.porRespaldo, o);
     case 'bajando':
-      return bajando(p, denuncia ?? controlDenuncia(todas.alDenunciar), barra ?? barraNueva());
+      return bajando(p, denuncia ?? controlDenuncia(todas.alDenunciar), avance ?? avanceNuevo());
     case 'archivo':
       return archivo(p, todas, denuncia ?? controlDenuncia(todas.alDenunciar));
     case 'rechazado':

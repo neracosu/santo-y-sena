@@ -1,9 +1,18 @@
 // Los textos que viajan con un enlace y los que se repiten en las pantallas de quien envia y de quien recibe.
 // Puro: sin DOM, sin red y sin estado.
 
+const MB = 1_000_000;
+
+/** 'menos de 1 MB', '3,6 MB', '25 MB'. Con coma puesta a mano: no depende de los idiomas que traiga el navegador. */
+export function textoTamano(bytes: number): string {
+  if (bytes < MB) return 'menos de 1 MB';
+  const n = bytes / MB;
+  const redondeado = n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
+  return `${String(redondeado).replace('.', ',')} MB`;
+}
+
 /** El maximo permitido: siempre hacia abajo, para no anunciar uno que no existe. Bajo 1 MB, en KB. */
 export function textoMaximo(bytes: number): string {
-  const MB = 1_000_000;
   if (bytes < MB) return `${Math.floor(bytes / 1000)} KB`;
   const n = bytes < 10 * MB ? Math.floor(bytes / (MB / 10)) / 10 : Math.floor(bytes / MB);
   return `${String(n).replace('.', ',')} MB`;

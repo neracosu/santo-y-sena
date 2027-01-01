@@ -1235,13 +1235,6 @@ describe('R: la pagina', () => {
     }
   }));
 
-  it('el codigo, grande, con a quien dictarselo y por donde no', conDom(() => {
-    const p = ena(pantallaReceptor({ t: 'codigo', codigo: '0042' }, o));
-    expect(conClase(p, 'codigo').textContent).toBe('0042');
-    expect(p.textContent).toContain('Llama a quien te lo envió y díctale este código');
-    expect(p.textContent).toContain('No lo escribas en el mismo chat donde recibiste el enlace.');
-  }));
-
   it('rechazado y ocupado dejan intentar de nuevo', conDom(async () => {
     let n = 0;
     for (const paso of [{ t: 'rechazado' }, { t: 'ocupado' }, { t: 'fallo', motivo: 'limite' }] as const) {
@@ -1251,21 +1244,21 @@ describe('R: la pagina', () => {
     expect(botonCon(ena(pantallaReceptor({ t: 'fallo', motivo: 'aprobacion' }, o)), 'Intentar de nuevo')).toBeUndefined();
   }));
 
-  it('el secreto: oculto al llegar, Mostrar/Ocultar, Copiar, y el aviso de que ya se borro', conDom(async () => {
+  it('el secreto: oculto al llegar, Ver/Ocultar, Copiar clave, y el aviso de que ya se borro', conDom(async () => {
     const copiados: string[] = [];
     const secreto = 'clave\ncon dos líneas';
     const p = ena(pantallaReceptor({ t: 'abierto', secreto, borrado: true, porRespaldo: false }, { ...o, alCopiar: async (x) => void copiados.push(x) }));
     expect(p.textContent).not.toContain(secreto);
-    expect(p.textContent).toContain('Ya se borró del servidor. Si cierras esta página no podrás volver a verlo.');
-    await botonCon(p, 'Mostrar')!.click();
+    expect(p.textContent).toContain('Ya no queda copia en ningún otro lado.');
+    await botonCon(p, 'Ver')!.click();
     expect(conClase(p, 'secreto').textContent).toBe(secreto);
     await botonCon(p, 'Ocultar')!.click();
     expect(p.textContent).not.toContain(secreto);
-    await botonCon(p, 'Copiar')!.click();
+    await botonCon(p, 'Copiar clave')!.click();
     expect(copiados).toEqual([secreto]);
     expect(JSON.stringify(todos(p).map((x) => x.attrs))).not.toContain('dos líneas');
     const sin = ena(pantallaReceptor({ t: 'abierto', secreto, borrado: false, porRespaldo: false }, o));
-    expect(sin.textContent).not.toContain('Ya se borró del servidor.');
+    expect(sin.textContent).not.toContain('Ya no queda copia');
     expect(sin.textContent).toContain('Si cierras esta página no podrás volver a verlo.');
   }));
 });

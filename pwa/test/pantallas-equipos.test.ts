@@ -564,9 +564,9 @@ describe('quien recibe', () => {
   const o = { alReintentar: () => undefined, alCopiar: nada };
   it('si lo aprobo un respaldo, lo dice; si lo aprobo quien envia, no cambia nada', conDom(() => {
     const por = ena(pantallaReceptor({ t: 'abierto', secreto: 'x', borrado: true, porRespaldo: true }, o));
-    expect(conClase(por, 'por-respaldo').textContent).toBe('Aprobado por un respaldo de quien te lo envió');
+    expect(conClase(por, 'por-respaldo').textContent).toBe('Lo aprobó un compañero de quien te lo mandó.');
     const normal = ena(pantallaReceptor({ t: 'abierto', secreto: 'x', borrado: true, porRespaldo: false }, o));
-    expect(normal.textContent).not.toContain('respaldo');
+    expect(normal.textContent).not.toContain('compañero');
   }));
 
   it('si lo recibido es una invitacion a un equipo, explica que hacer con ella (sin mostrarla de mas)', conDom(() => {
