@@ -35,7 +35,8 @@ import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
 type Vista =
   | { v: 'invalido' }
   | { v: 'emparejar'; enlace: Enlace }
-  | { v: 'codigo'; codigo: string }
+  // `buzon`: el del intento, para saber si fue ese el que termino de conectarse
+  | { v: 'codigo'; codigo: string; buzon: string | undefined }
   | { v: 'esperando' }
   | { v: 'falta-huella' }
   | { v: 'dejar-avisar' }
@@ -120,7 +121,8 @@ function esIphone(): boolean {
 }
 
 function avisosPosibles(): boolean {
-  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && Notification.permission !== 'granted';
+  // con el permiso ya negado el navegador no vuelve a preguntar: no se ofrece un boton que no puede funcionar
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && Notification.permission === 'default';
 }
 
 async function suscribir(pedirPermiso: boolean): Promise<void> {
@@ -138,14 +140,54 @@ async function suscribir(pedirPermiso: boolean): Promise<void> {
 }
 
 const activarAvisos = accion(async () => {
+  const v = vista;
   await suscribir(true);
   P.avisar('Avisos activados.');
-  await pintar();
+  // no se repinta una pantalla que la persona ya dejo; el paso 4 va directo al final
+  if (vista === v && v.v !== 'dejar-avisar') await pintar();
 });
 
 /** Lo que sigue a quedar conectado: pedir los avisos si todavia se puede (paso 4), o el final. */
 function trasConectar(): Vista {
   return avisosPosibles() ? { v: 'dejar-avisar' } : { v: 'emparejado' };
+}
+
+/** El buzon de lo que este guardado ahora: distingue un intento de conexion de otro. */
+async function buzonActual(): Promise<string | undefined> {
+  return (await tel.datosPublicos())?.buzonTel;
+}
+
+/**
+ * La persona cancelo desde la vista `v` el intento cuyo buzon es `buzon`. Si el servidor gano (quedo conectado), sigue
+ * como cualquier conexion; si no, corre `despues`.
+ */
+async function cancelarIntento(v: Vista, buzon: string | undefined, despues: () => unknown): Promise<void> {
+  let conectado: boolean;
+  cancelando = true;
+  try {
+    await tel.cancelarConexion();
+    conectado = (await tel.fase()) === 'listo' && (await buzonActual()) === buzon;
+  } finally {
+    cancelando = false;
+  }
+  if (vista !== v) return;
+  if (conectado) {
+    P.avisar('Tu servidor ya había aceptado el código: este teléfono quedó conectado.');
+    return ir(trasConectar());
+  }
+  await despues();
+}
+
+// mientras se cancela, «a medias» no se va sola: a donde ir lo decide quien cancelo
+let cancelando = false;
+
+// los toques de «Crear mi llave»: solo el ultimo puede deshacer lo suyo
+let intentos = 0;
+
+/** Un intento de conexion se deshizo sin que la persona estuviera mirandolo: lo que lo mostraba se pone al dia. */
+function trasDeshacer(): void {
+  if (vista.v === 'esperando' || VISTAS_PORTADA.includes(vista.v)) repintarSiLibre();
+  void repintarBarra();
 }
 
 // ---------- enviar una clave por un enlace (fase 2) ----------
@@ -773,14 +815,34 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       break;
     case 'emparejar':
       n = PC.pantallaCrearLlave({
-        yaConectado: (await tel.fase()) !== 'nuevo',
+        yaConectado: await tel.hayConexion(),
         iphone: esIphone(),
         alCrear: accion(async () => {
           const fecha = new Date().toLocaleDateString('es-VE');
-          const { codigo } = await tel.emparejar(v.enlace, `Santo y Seña (${fecha})`);
+          const intento = ++intentos;
+          const antes = await buzonActual();
+          let codigo: string;
+          try {
+            ({ codigo } = await tel.emparejar(v.enlace, `Santo y Seña (${fecha})`));
+          } catch (e) {
+            // si fallo despues de guardar el intento (no salio el envio al servidor), no se deja a medias
+            if (intento === intentos && (await buzonActual()) !== antes) {
+              await tel.cancelarConexion();
+              trasDeshacer();
+            }
+            throw e;
+          }
+          // se fue mientras se creaba la llave: nadie vio el codigo, asi que se deshace
+          if (vista !== v) {
+            if (intento === intentos) {
+              await tel.cancelarConexion();
+              trasDeshacer();
+            }
+            return;
+          }
+          const buzon = await buzonActual();
           void bucle();
-          // si mientras tanto se fue de la pantalla, no se le trae de vuelta
-          if (vista === v) ir({ v: 'codigo', codigo });
+          if (vista === v) ir({ v: 'codigo', codigo, buzon });
         }),
         alCancelar: () => void inicioSegunFase(),
       });
@@ -788,30 +850,44 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     case 'codigo':
       n = PC.pantallaCodigo({
         codigo: v.codigo,
-        // Telefono no ofrece deshacer solo este intento (olvidar() borraria tambien la conexion anterior): se sale al
-        // inicio y lo que quedo a medias se reemplaza al conectar otra vez
         alCancelar: accion(async () => {
-          const fase = await tel.fase();
-          const esMiembro = (await miembro.fase()) === 'listo';
-          if (vista !== v) return;
-          // el servidor ya habia contestado: a lo que corresponda. Si no, a la portada y no a «a medias»
-          if (fase !== 'esperando-ktel') return inicioSegunFase();
-          ir({ v: esMiembro ? 'miembro' : 'sin-enlace' });
+          // el servidor ya contesto y solo falta la huella: se termina (el paso 3 deja empezar de nuevo)
+          if ((await tel.fase()) === 'falta-huella') {
+            if (vista === v) ir({ v: 'falta-huella' });
+            return;
+          }
+          await cancelarIntento(v, v.buzon, inicioSegunFase);
         }),
       });
       break;
-    case 'esperando':
-      n = PC.pantallaConexionAMedias({ alEmpezarDeNuevo: () => ir({ v: 'conectar' }) });
+    case 'esperando': {
+      // ya no hay nada a medias (volvio la conexion anterior, o se completo): se va a lo que toque
+      if ((await tel.fase()) !== 'esperando-ktel') {
+        if (cancelando) return;
+        const toca = await vistaDeFase();
+        if (vista === v) redirigir(toca);
+        return;
+      }
+      const buzon = await buzonActual();
+      n = PC.pantallaConexionAMedias({
+        alEmpezarDeNuevo: () => cancelarIntento(v, buzon, () => ir({ v: 'conectar' })).catch((e) => P.avisar(propio(e).message)),
+      });
       break;
-    case 'falta-huella':
+    }
+    case 'falta-huella': {
+      const buzon = await buzonActual();
       n = PC.pantallaConfirmar({
         alTerminar: accion(async () => {
           await tel.terminarEmparejo();
           if (vista === v) ir(trasConectar());
         }),
+        alEmpezarDeNuevo: accion(() => cancelarIntento(v, buzon, () => ir({ v: 'conectar' }))),
       });
       break;
+    }
     case 'dejar-avisar':
+      // pudo esperar a que terminara una subida, y los avisos activarse mientras tanto
+      if (!avisosPosibles()) return redirigir({ v: 'emparejado' });
       n = PC.pantallaDejarAvisar({
         alActivar: async () => {
           try {
@@ -1401,7 +1477,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
 async function alEventos(ev: Evento[]): Promise<void> {
   for (const e of ev) {
     if (e.t === 'aviso') P.avisar(AVISO_PUERTA);
-    if (e.t === 'emparejado') return irSolo(trasConectar());
+    // puede que ya este ahi (la respuesta llego mientras se cancelaba)
+    if (e.t === 'emparejado') return vista.v === 'dejar-avisar' || vista.v === 'emparejado' ? undefined : irSolo(trasConectar());
     if (e.t === 'falta-huella') return irSolo({ v: 'falta-huella' });
     if (e.t === 'resuelta' && vista.v === 'detalle' && vista.id === e.id) {
       P.avisar(AVISO_RESUELTA);
@@ -1440,7 +1517,10 @@ async function bucle(): Promise<void> {
   let espera = 0;
   try {
     while (!ctl.signal.aborted && document.visibilityState === 'visible') {
-      if ((await tel.fase()) === 'nuevo' || ctl.signal.aborted || lecturas.hayToque) break;
+      const fase = await tel.fase();
+      // «a medias» se entera si volvio la conexion anterior
+      if (vista.v === 'esperando' && fase !== 'esperando-ktel') repintarSiLibre();
+      if (fase === 'nuevo' || ctl.signal.aborted || lecturas.hayToque) break;
       try {
         await leerBuzon(espera, ctl.signal);
         espera = 25;

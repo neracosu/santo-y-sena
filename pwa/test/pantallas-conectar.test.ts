@@ -17,7 +17,9 @@ const botones = (r: Elemento): Array<[string, string]> => deTag(r, 'button').map
 const eti = (r: Elemento): string | undefined => buscar(r, (x) => x.attrs.class === 'eti')?.textContent;
 const parrafo = (r: Elemento, t: string): Elemento | undefined => buscar(r, (x) => x.tag === 'p' && x.textContent === t);
 const hoja = (r: Elemento) => buscar(r, (x) => x.attrs.role === 'alertdialog');
-const PROHIBIDAS = /passkey|llave de acceso|emparej|terminal/i;
+const PROHIBIDAS = /passkey|llave de acceso|emparej|terminal|la pieza|\bPRF\b/i;
+/** lo que lee la persona, sin la orden que si se llama asi */
+const sinOrden = (r: Elemento): string => r.textContent.replaceAll('santo emparejar', '');
 
 describe('antes de empezar', () => {
   const pinta = (alPegar: ((e: string) => Promise<void>) | null = null, alVolver = () => undefined as void) =>
@@ -96,8 +98,10 @@ describe('paso 1: crear la llave', () => {
     expect(buscar(p, (x) => x.attrs.class === 'caja')).toBeUndefined();
     expect(buscar(p, (x) => x.attrs.class === 'aviso')).toBeUndefined();
     expect(p.textContent).not.toContain('ya estaba conectado');
-    expect(p.textContent).not.toMatch(PROHIBIDAS);
+    expect(sinOrden(p)).not.toMatch(PROHIBIDAS);
     expect(botones(p)).toEqual([['Crear mi llave', 'btn'], ['Cancelar', 'volver']]);
+    // lejos del boton principal
+    expect(conClase(p, 'aparte').textContent).toBe('Cancelar');
     await botonCon(p, 'Crear mi llave')!.click();
     await botonCon(p, 'Cancelar')!.click();
     expect(hechos).toEqual(['crear', 'cancelar']);
@@ -112,7 +116,7 @@ describe('paso 1: crear la llave', () => {
       'Enciende Google (Chrome) como proveedor de contraseñas.',
       'Vuelve aquí y toca «Crear mi llave».',
     ]);
-    expect(p.textContent).not.toMatch(PROHIBIDAS);
+    expect(sinOrden(p)).not.toMatch(PROHIBIDAS);
   });
 
   it('un telefono que ya estaba conectado lo avisa', () => {
@@ -140,7 +144,7 @@ describe('paso 2: el codigo', () => {
     expect(conClase(p, 'espera').textContent).toBe('Esperando a tu servidor…');
     expect(conClase(p, 'nota').textContent).toBe('El código sirve una sola vez. Si no coincide con el de tu servidor, no se conecta nada.');
     expect(botones(p)).toEqual([['Cancelar', 'volver']]);
-    expect(p.textContent).not.toMatch(PROHIBIDAS);
+    expect(sinOrden(p)).not.toMatch(PROHIBIDAS);
   });
 
   it('«Cancelar» pregunta antes', async () => {
@@ -159,13 +163,25 @@ describe('paso 2: el codigo', () => {
 });
 
 describe('paso 3: confirmar', () => {
+  it('«Empezar de nuevo», aparte, pregunta antes', async () => {
+    let otra = 0;
+    const p = el_(PC.pantallaConfirmar({ alTerminar: async () => undefined, alEmpezarDeNuevo: async () => void otra++ }));
+    expect(conClase(p, 'aparte').textContent).toBe('Empezar de nuevo');
+    await botonCon(p, 'Empezar de nuevo')!.click();
+    expect(otra).toBe(0);
+    expect(hoja(p)!.textContent).toContain('¿Empezar de nuevo?');
+    expect(hoja(p)!.textContent).toContain('Tendrás que pedir otro código QR en tu servidor.');
+    await botonCon(p, 'Sí, empezar de nuevo')!.click();
+    expect(otra).toBe(1);
+  });
+
   it('pide la huella una vez mas', async () => {
     let termino = 0;
-    const p = el_(PC.pantallaConfirmar({ alTerminar: async () => void termino++ }));
+    const p = el_(PC.pantallaConfirmar({ alTerminar: async () => void termino++, alEmpezarDeNuevo: () => undefined }));
     expect(eti(p)).toBe('Paso 3 de 4');
     expect(h1(p)).toBe('Confirma con tu huella');
     expect(parrafo(p, 'Tu servidor aceptó el código. Pon tu huella una vez más para terminar de guardar tu llave.')).toBeDefined();
-    expect(botones(p)).toEqual([['Terminar con mi huella', 'btn']]);
+    expect(botones(p)).toEqual([['Terminar con mi huella', 'btn'], ['Empezar de nuevo', 'btn btn-b']]);
     await botonCon(p, 'Terminar con mi huella')!.click();
     expect(termino).toBe(1);
   });
@@ -212,4 +228,29 @@ describe('conectado', () => {
     await botonCon(p, 'Ir al inicio')!.click();
     expect(siguio).toBe(1);
   });
+});
+
+describe('ninguna pantalla de conectar usa las palabras de antes', () => {
+  const nada = async () => undefined;
+  const pantallas: Array<[string, () => HTMLElement]> = [
+    ['antes de empezar', () => PC.pantallaAntesDeEmpezar({ alVolver: () => undefined, alPegar: nada })],
+    ['enlace no valido', () => PC.pantallaEnlaceInvalido({ alInicio: () => undefined })],
+    ['paso 1', () => PC.pantallaCrearLlave({ yaConectado: true, iphone: true, alCrear: nada, alCancelar: () => undefined })],
+    ['paso 2', () => PC.pantallaCodigo({ codigo: '123456', alCancelar: () => undefined })],
+    ['paso 3', () => PC.pantallaConfirmar({ alTerminar: nada, alEmpezarDeNuevo: () => undefined })],
+    ['paso 4', () => PC.pantallaDejarAvisar({ alActivar: nada, alAhoraNo: () => undefined })],
+    ['a medias', () => PC.pantallaConexionAMedias({ alEmpezarDeNuevo: () => undefined })],
+    ['conectado', () => PC.pantallaConectado({ alSeguir: () => undefined })],
+  ];
+  for (const [nombre, pinta] of pantallas) {
+    it(nombre, async () => {
+      const p = el_(pinta());
+      expect(sinOrden(p)).not.toMatch(PROHIBIDAS);
+      for (const abrir of ['Cancelar', 'Empezar de nuevo']) {
+        const b = botonCon(p, abrir);
+        if (b && nombre.startsWith('paso') && nombre !== 'paso 1') await b.click();
+      }
+      expect(sinOrden(p)).not.toMatch(PROHIBIDAS);
+    });
+  }
 });

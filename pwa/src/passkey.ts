@@ -111,7 +111,7 @@ export async function crearPasskey(c: Credenciales, o: { userId: Bytes; nombre: 
   const credId = bytes(pk.rawId);
   const spkiAb = pk.response.getPublicKey();
   if (pk.response.getPublicKeyAlgorithm() !== -7 || !spkiAb || spkiAb.byteLength !== 91 || credId.length < 1 || credId.length > 1023) {
-    throw new ErrorPasskey('formato', 'La llave creada no tiene el formato esperado (ES256).');
+    throw new ErrorPasskey('formato', 'La llave que creó este teléfono no sirve. Prueba con otro teléfono o navegador.');
   }
   let primero = prf.first;
   if (!primero) {
@@ -149,7 +149,7 @@ export async function crearPasskeySinPrf(c: Credenciales, o: { userId: Bytes; no
   const credId = bytes(pk.rawId);
   const spkiAb = pk.response.getPublicKey();
   if (pk.response.getPublicKeyAlgorithm() !== -7 || !spkiAb || spkiAb.byteLength !== 91 || credId.length < 1 || credId.length > 1023) {
-    throw new ErrorPasskey('formato', 'La llave creada no tiene el formato esperado (ES256).');
+    throw new ErrorPasskey('formato', 'La llave que creó este teléfono no sirve. Prueba con otro teléfono o navegador.');
   }
   return { credId, spki: bytes(spkiAb) };
 }

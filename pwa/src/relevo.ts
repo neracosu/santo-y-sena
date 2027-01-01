@@ -4,7 +4,7 @@ import { bytesFirmaRelevo, cabeceraFirma } from './logica.js';
 
 export class ErrorRelevo extends Error {
   readonly estado: number;
-  constructor(estado: number, mensaje = 'No se pudo hablar con el relevo. Revisa la conexión y vuelve a intentar.') {
+  constructor(estado: number, mensaje = 'No se pudo conectar. Revisa tu internet y vuelve a intentar.') {
     super(mensaje);
     this.name = 'ErrorRelevo';
     this.estado = estado;

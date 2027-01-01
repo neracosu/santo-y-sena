@@ -99,7 +99,7 @@ export function pantallaCrearLlave(o: { yaConectado: boolean; iphone: boolean; a
     o.yaConectado ? el('p', { class: 'alerta' }, 'Este teléfono ya estaba conectado. Conectarlo de nuevo borra lo de antes.') : null,
     err,
     boton('Crear mi llave', 'btn', o.alCrear, err),
-    volver('Cancelar', o.alCancelar),
+    el('div', { class: 'aparte' }, volver('Cancelar', o.alCancelar)),
   );
 }
 
@@ -114,20 +114,24 @@ export function pantallaCodigo(o: { codigo: string; alCancelar: () => void }): H
     el('p', { class: 'codigo', 'aria-label': `Código ${o.codigo.split('').join(' ')}` }, o.codigo),
     el('p', { class: 'espera' }, 'Esperando a tu servidor…'),
     el('p', { class: 'nota' }, 'El código sirve una sola vez. Si no coincide con el de tu servidor, no se conecta nada.'),
-    conHoja({
-      abrir: 'Cancelar',
-      clase: 'volver',
-      titulo: '¿Cancelar la conexión?',
-      texto: 'Tendrás que pedir otro código QR en tu servidor.',
-      si: 'Sí, cancelar',
-      no: 'No',
-      accion: o.alCancelar,
-    }),
+    el(
+      'div',
+      { class: 'aparte' },
+      conHoja({
+        abrir: 'Cancelar',
+        clase: 'volver',
+        titulo: '¿Cancelar la conexión?',
+        texto: 'Tendrás que pedir otro código QR en tu servidor.',
+        si: 'Sí, cancelar',
+        no: 'No',
+        accion: o.alCancelar,
+      }),
+    ),
   );
 }
 
 /** Paso 3: solo si la respuesta del servidor llego cuando la app ya no tenia la huella del paso 1. */
-export function pantallaConfirmar(o: { alTerminar: () => Promise<void> }): HTMLElement {
+export function pantallaConfirmar(o: { alTerminar: () => Promise<void>; alEmpezarDeNuevo: () => Promise<void> | void }): HTMLElement {
   const err = cajaError();
   return el(
     'section',
@@ -137,6 +141,20 @@ export function pantallaConfirmar(o: { alTerminar: () => Promise<void> }): HTMLE
     el('p', { class: 'lede' }, 'Tu servidor aceptó el código. Pon tu huella una vez más para terminar de guardar tu llave.'),
     err,
     boton('Terminar con mi huella', 'btn', o.alTerminar, err),
+    // la salida si la llave ya no sirve
+    el(
+      'div',
+      { class: 'aparte' },
+      conHoja({
+        abrir: 'Empezar de nuevo',
+        clase: 'btn btn-b',
+        titulo: '¿Empezar de nuevo?',
+        texto: 'Tendrás que pedir otro código QR en tu servidor.',
+        si: 'Sí, empezar de nuevo',
+        no: 'No',
+        accion: o.alEmpezarDeNuevo,
+      }),
+    ),
   );
 }
 

@@ -102,6 +102,8 @@ export class Telefono {
   /** llavePrf en memoria solo durante el emparejamiento (para abrir K_tel sin otra huella). */
   private prfEmparejo: { llave: CryptoKey; hasta: number } | null = null;
   private cliente: ClienteRelevo | null = null;
+  /** turno para lo que cambia que conexion esta guardada (ver `enTurno`) */
+  private turno: Promise<unknown> = Promise.resolve();
   /** el buzon ya se registro en esta apertura de la app */
   private registrado = false;
   /** r-panel que se esperan, por el `ts` del pedido */
@@ -121,7 +123,7 @@ export class Telefono {
 
   private async datosSeguro(): Promise<DatosTel> {
     const t = await this.datos();
-    if (!t) throw new ErrorTelefono('Este teléfono todavía no está emparejado.');
+    if (!t) throw new ErrorTelefono('Este teléfono todavía no está conectado.');
     return t;
   }
 
@@ -138,6 +140,22 @@ export class Telefono {
   private relevo(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): ClienteRelevo {
     if (!this.cliente || this.cliente.buzon !== t.buzonTel) this.cliente = this.clienteDe(t);
     return this.cliente;
+  }
+
+  /**
+   * De a uno: guardar la K_tel que llega, cancelar un intento, empezar otro y devolver el anterior leen lo guardado y
+   * despues lo cambian. Cruzados podrian dejar el telefono sin la conexion nueva ni la anterior.
+   */
+  private enTurno<R>(f: () => Promise<R>): Promise<R> {
+    const r = this.turno.then(f);
+    this.turno = r.catch(() => undefined);
+    return r;
+  }
+
+  /** true si lo guardado sigue siendo ese intento, sin K_tel: ni cancelado ni reemplazado por otro. */
+  private async sigueEnIntento(t: Pick<DatosTel, 'buzonTel'>): Promise<boolean> {
+    const ahora = await this.datos();
+    return !!ahora && !ahora.ktel && ahora.buzonTel === t.buzonTel;
   }
 
   /** Borra el buzon de un emparejamiento que ya no se usa (sin relevo, queda y vence solo a los 30 dias). */
@@ -167,29 +185,66 @@ export class Telefono {
     await this.d.almacen.borrar('tel');
   }
 
-  /** Llego la K_tel nueva: el emparejamiento anterior (si lo habia) se borra con lo que recibio. */
-  private async confirmarNuevo(): Promise<void> {
+  /**
+   * Llego la K_tel nueva: el emparejamiento anterior (si lo habia) se borra con lo que recibio. Devuelve el anterior
+   * para borrar su buzon fuera del turno: sin red no se frena a nadie.
+   */
+  private async confirmarNuevo(): Promise<DatosTel | undefined> {
     const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
     if (!ant) return;
-    await this.borrarBuzon(ant);
     // los avisos de la puerta y el equipo leido tambien: si quedaran, volverian a probar una puerta que es del anterior
     for (const k of ['solicitudes', 'resueltas', 'estado', 'generadas', 'avisosPuerta', 'equipoCache', 'puertaVista']) await this.d.almacen.borrar(k);
     await this.d.almacen.borrar('telAnterior');
+    return ant;
   }
 
   /** Si el emparejamiento nuevo no se confirmo a tiempo, vuelve el anterior. */
   private async restaurarSiVencio(): Promise<void> {
-    const t = await this.datos();
-    if (!t || t.ktel || this.reloj() <= t.creado + VIDA_EMPAREJO_MS) return;
+    const vencido = (t: DatosTel | undefined): t is DatosTel => !!t && !t.ktel && this.reloj() > t.creado + VIDA_EMPAREJO_MS;
+    // casi siempre no hay nada que hacer, y entonces no se pide turno
+    if (!vencido(await this.datos())) return;
+    const intento = await this.enTurno(async () => {
+      const t = await this.datos();
+      // si K_tel ya llego y solo falta la huella, se termina con terminarEmparejo
+      if (!vencido(t) || !(await this.d.almacen.leer<DatosTel>('telAnterior')) || (await this.d.almacen.leer<KtelGuardado>('ktelPendiente'))) return null;
+      await this.deshacerIntento();
+      return t;
+    });
+    if (intento) await this.borrarBuzon(intento);
+  }
+
+  /** Quita el intento guardado y deja la conexion anterior, si la habia. Solo dentro de `enTurno` y sin K_tel. */
+  private async deshacerIntento(): Promise<void> {
     const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
-    // si K_tel ya llego y solo falta la huella, se termina con terminarEmparejo
-    if (!ant || (await this.d.almacen.leer<KtelGuardado>('ktelPendiente'))) return;
-    await this.borrarBuzon(t);
-    await this.d.almacen.guardar('tel', ant);
+    await this.d.almacen.borrar('ktelPendiente');
+    // la anterior vuelve a su sitio antes de quitar la copia: si la app se cierra en medio, no se pierde
+    if (ant) await this.d.almacen.guardar('tel', ant);
+    else await this.d.almacen.borrar('tel');
     await this.d.almacen.borrar('telAnterior');
     this.prfEmparejo = null;
     this.cliente = null;
     this.registrado = false;
+  }
+
+  /**
+   * Cancela un intento de conexion sin terminar (esperando al servidor, o a la huella del ultimo paso): borra sus llaves
+   * y su buzon, y el telefono queda como antes de empezarlo. Con la conexion completa, o sin intento, no hace nada.
+   * Si la respuesta del servidor llega a la vez, gana quien tome el turno primero: conectado del todo, o cancelado.
+   * No manda nada al servidor; sin el buzon no puede entregar la K_tel y descarta el telefono que habia anotado.
+   */
+  async cancelarConexion(): Promise<void> {
+    const intento = await this.enTurno(async () => {
+      const t = await this.datos();
+      if (!t || t.ktel) return null;
+      await this.deshacerIntento();
+      return t;
+    });
+    if (intento) await this.borrarBuzon(intento);
+  }
+
+  /** Si hay una conexion completa: la de ahora, o la anterior apartada mientras se hace otra. */
+  async hayConexion(): Promise<boolean> {
+    return !!((await this.datos())?.ktel || (await this.d.almacen.leer<DatosTel>('telAnterior')));
   }
 
   private async llaveAparato(): Promise<CryptoKey> {
@@ -291,11 +346,13 @@ export class Telefono {
     await relevo.crear(pkLecturaP256);
     // lo de un emparejamiento anterior se aparta (no se borra) solo con la passkey y el buzon nuevos ya creados:
     // si algo fallo antes (la red, un tope del relevo), el anterior sigue intacto
-    await this.apartarAnterior();
-    this.cliente = relevo;
-    this.registrado = true;
-    await this.d.almacen.guardar('tel', datos);
-    this.prfEmparejo = { llave: llavePrf, hasta: this.reloj() + VIDA_EMPAREJO_MS };
+    await this.enTurno(async () => {
+      await this.apartarAnterior();
+      this.cliente = relevo;
+      this.registrado = true;
+      await this.d.almacen.guardar('tel', datos);
+      this.prfEmparejo = { llave: llavePrf, hasta: this.reloj() + VIDA_EMPAREJO_MS };
+    });
     await this.mandarAlAgente(datos, 'emparejar', armarEmparejar({
       idSesion: e.idSesion,
       spki: pk.spki,
@@ -408,12 +465,16 @@ export class Telefono {
         const g: KtelGuardado = { sesion: m.sesion, idTel: m.idTel, enc: m.enc, ct: m.ct };
         const p = this.prfEmparejo;
         if (p && this.reloj() <= p.hasta) {
-          await this.guardarKtel(t, g, p.llave);
+          if (!(await this.guardarKtel(t, g, p.llave))) return null;
           this.prfEmparejo = null;
           return { t: 'emparejado' };
         }
-        await this.d.almacen.guardar('ktelPendiente', g);
-        return { t: 'falta-huella' };
+        const anotada = await this.enTurno(async () => {
+          if (!(await this.sigueEnIntento(t))) return false;
+          await this.d.almacen.guardar('ktelPendiente', g);
+          return true;
+        });
+        return anotada ? { t: 'falta-huella' } : null;
       }
       case 'r-panel': {
         // sellado por el agente del enlace; lo que no abre, o no es de un pedido en espera, se descarta
@@ -450,18 +511,23 @@ export class Telefono {
 
   /**
    * Abre K_tel con la llave de entrega (11.4 paso 4) y la guarda solo bajo llavePrf. El info lleva
-   * idSesion ‖ idTel: si el relevo cambia el idTel del mensaje, no abre.
+   * idSesion ‖ idTel: si el relevo cambia el idTel del mensaje, no abre. false si mientras tanto el intento se cancelo.
    */
-  private async guardarKtel(t: DatosTel, g: KtelGuardado, llavePrf: CryptoKey): Promise<void> {
+  private async guardarKtel(t: DatosTel, g: KtelGuardado, llavePrf: CryptoKey): Promise<boolean> {
     const par = await this.parEntrega(t, llavePrf);
     const info = infoRelevo('ktel', concatenar(t.idSesion, utf8(g.idTel)));
     const ktel = await hpkeAbrirAuth(par, t.pkAgente, g.enc, info, new Uint8Array(0), g.ct);
     try {
-      if (ktel.length !== 32) throw new ErrorTelefono('La pieza del teléfono no tiene el largo esperado.');
+      if (ktel.length !== 32) throw new ErrorTelefono('No se pudo guardar tu llave: lo que mandó tu servidor no es válido.');
       const nuevo: DatosTel = { ...t, idTel: g.idTel, ktel: await cifrarAes(llavePrf, ktel) };
-      await this.d.almacen.guardar('tel', nuevo);
-      await this.d.almacen.borrar('ktelPendiente');
-      await this.confirmarNuevo();
+      const hecho = await this.enTurno(async () => {
+        if (!(await this.sigueEnIntento(t))) return null;
+        await this.d.almacen.guardar('tel', nuevo);
+        await this.d.almacen.borrar('ktelPendiente');
+        return { anterior: await this.confirmarNuevo() };
+      });
+      if (hecho?.anterior) await this.borrarBuzon(hecho.anterior);
+      return !!hecho;
     } finally {
       ktel.fill(0);
     }
@@ -476,7 +542,7 @@ export class Telefono {
     if (!prf) throw new ErrorPasskey('sin-prf', AVISO_SIN_PRF);
     const llave = await llavePrfDe(prf);
     prf.fill(0);
-    await this.guardarKtel(t, g, llave);
+    if (!(await this.guardarKtel(t, g, llave))) throw new ErrorTelefono('Este intento de conexión ya se canceló.');
   }
 
   // ---------- solicitudes ----------
@@ -543,7 +609,7 @@ export class Telefono {
   /** Aprobar (11.6): una huella con PRF; en desbloquear, K_tel sellada para pk_efimera. */
   async aprobar(id: string): Promise<ResultadoAprobar> {
     const t = await this.datosSeguro();
-    if (!t.ktel) throw new ErrorTelefono('Este teléfono todavía no terminó de emparejarse.');
+    if (!t.ktel) throw new ErrorTelefono('Este teléfono todavía no terminó de conectarse.');
     const p = await this.solicitud(id);
     if (!p) return 'no-esta';
     const s = p.solicitud;
@@ -619,7 +685,7 @@ export class Telefono {
     const cuerpo = JSON.stringify({ op, ...args });
     if (utf8(cuerpo).length > TOPE_CUERPO_PANEL) throw new ErrorTelefono('Eso es demasiado grande para mandarlo.');
     const t = await this.datosSeguro();
-    if (!t.ktel) throw new ErrorTelefono('Este teléfono todavía no terminó de emparejarse.');
+    if (!t.ktel) throw new ErrorTelefono('Este teléfono todavía no terminó de conectarse.');
     const esperaMs = o.esperaMs ?? this.d.esperaPanelMs ?? ESPERA_PANEL_MS;
 
     // de uno en uno: el agente descarta un `ts` que no supere al ultimo que acepto

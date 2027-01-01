@@ -601,3 +601,150 @@ describe('la puerta vista', () => {
     expect(await tel.puertaVista()).toBe(true);
   });
 });
+
+// ---------- cancelar una conexion a medias ----------
+
+describe('cancelar una conexion a medias', () => {
+  const dejarEn = async (buzon: string) =>
+    (await fetch(`${base}/api/buzon/${buzon}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo: { t: 'x' } }) })).status;
+
+  /** El servidor acepta el codigo del intento: deja la K_tel en su buzon. */
+  async function contestar(agente: Agente, idSesion: Bytes, idTel: string): Promise<void> {
+    const [m] = await agente.leer();
+    const j = await agente.abrir(m!);
+    const s = await hpkeSellarAuth(
+      deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('ktel', concatenar(idSesion, utf8(idTel))), vacio, azar(32),
+    );
+    await agente.dejar(j.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel, enc: b64u(s.enc), ct: b64u(s.ct) });
+  }
+
+  async function intentar(tel: Telefono) {
+    const agente = await agenteNuevo();
+    const idSesion = azar(16);
+    await tel.emparejar(leerEnlace(`#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(azar(32))}`), 'x');
+    return { agente, idSesion, buzon: (await tel.datosPublicos())!.buzonTel };
+  }
+
+  async function nuevoAMedias(fetchPropio?: typeof fetch) {
+    const almacen = new AlmacenMemoria();
+    const cred = credencialesFalsas();
+    const tel = new Telefono({ almacen, credenciales: cred.c, base, ...(fetchPropio ? { fetch: fetchPropio } : {}) });
+    return { almacen, cred, tel, ...(await intentar(tel)) };
+  }
+
+  /** Conectado y, encima, otro intento sin contestar. */
+  async function conectadoAMedias() {
+    const e = await emparejados();
+    await e.tel.recibir(0);
+    expect(await e.tel.fase()).toBe('listo');
+    return { ...e, intento: await intentar(e.tel) };
+  }
+
+  const nadaDelIntento = async (almacen: AlmacenMemoria) => {
+    expect(await almacen.leer('telAnterior')).toBeUndefined();
+    expect(await almacen.leer('ktelPendiente')).toBeUndefined();
+  };
+
+  it('en un telefono nuevo queda sin conectar y el buzon del intento se borra', async () => {
+    const { tel, almacen, buzon } = await nuevoAMedias();
+    await tel.cancelarConexion();
+    expect(await tel.fase()).toBe('nuevo');
+    expect(await tel.hayConexion()).toBe(false);
+    expect(await almacen.leer('tel')).toBeUndefined();
+    await nadaDelIntento(almacen);
+    expect(await dejarEn(buzon)).toBe(404);
+  });
+
+  it('en un telefono que ya estaba conectado, la conexion anterior vuelve a servir enseguida', async () => {
+    const { tel, almacen, agente, j, idTel, intento } = await conectadoAMedias();
+    expect(await tel.fase()).toBe('esperando-ktel');
+    expect(await tel.hayConexion()).toBe(true);
+    await tel.cancelarConexion();
+    expect(await tel.fase()).toBe('listo');
+    expect((await tel.datosPublicos())?.idTel).toBe(idTel);
+    await nadaDelIntento(almacen);
+    expect(await dejarEn(intento.buzon)).toBe(404);
+    const { s } = await mandarSolicitud(agente, j, 'uso', { alias: 'x', tipo: 'mysql', destino: 'd' });
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+  });
+
+  it('sin nada a medias no cambia nada', async () => {
+    const vacio_ = new AlmacenMemoria();
+    const nuevo = new Telefono({ almacen: vacio_, credenciales: credencialesFalsas().c, base });
+    await nuevo.cancelarConexion();
+    expect(await nuevo.fase()).toBe('nuevo');
+
+    const { tel, almacen, j } = await emparejados();
+    await tel.recibir(0);
+    const antes = await almacen.leer('tel');
+    await tel.cancelarConexion();
+    expect(await almacen.leer('tel')).toEqual(antes);
+    expect(await tel.fase()).toBe('listo');
+    expect(await dejarEn(j.buzonTel as string)).toBe(202);
+  });
+
+  it('con la respuesta ya recibida y sin guardar la llave, tambien se deshace', async () => {
+    const { almacen, cred, agente, idSesion, tel } = await nuevoAMedias();
+    await contestar(agente, idSesion, 'idTel000001');
+    // la app se volvio a abrir: sin la llave de la huella en memoria
+    const otro = new Telefono({ almacen, credenciales: cred.c, base });
+    expect(await otro.recibir(0)).toEqual([{ t: 'falta-huella' }]);
+    expect(await otro.hayConexion()).toBe(false);
+    await otro.cancelarConexion();
+    expect(await otro.fase()).toBe('nuevo');
+    await nadaDelIntento(almacen);
+    expect(await tel.fase()).toBe('nuevo');
+  });
+
+  it('cancelar mientras se pone la huella del paso 3: la huella no revive el intento', async () => {
+    const { almacen, cred, agente, idSesion } = await nuevoAMedias();
+    await contestar(agente, idSesion, 'idTel000002');
+    let durante: () => Promise<void> = async () => undefined;
+    const credenciales: Credenciales = { create: (o) => cred.c.create(o), get: async (o) => (await durante(), cred.c.get(o)) };
+    const otro = new Telefono({ almacen, credenciales, base });
+    expect(await otro.recibir(0)).toEqual([{ t: 'falta-huella' }]);
+    durante = () => otro.cancelarConexion();
+    await expect(otro.terminarEmparejo()).rejects.toThrow('Este intento de conexión ya se canceló.');
+    expect(await otro.fase()).toBe('nuevo');
+    await nadaDelIntento(almacen);
+  });
+
+  it('se cancela con la respuesta en camino: sigue cancelada', async () => {
+    let antesDeEntregar: (() => Promise<void>) | null = null;
+    const espia: typeof fetch = async (u, init) => {
+      const r = await fetch(u, init);
+      if (String(u).includes('/mensajes?') && antesDeEntregar) await antesDeEntregar();
+      return r;
+    };
+    const { tel, almacen, agente, idSesion } = await nuevoAMedias(espia);
+    await contestar(agente, idSesion, 'idTel000003');
+    antesDeEntregar = () => tel.cancelarConexion();
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(await tel.fase()).toBe('nuevo');
+    await nadaDelIntento(almacen);
+  });
+
+  it('la respuesta y cancelar a la vez: queda la nueva o la anterior, nunca a medias ni ninguna', async () => {
+    for (const ms of [0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 8, 10, 15, 25]) {
+      const { tel, almacen, idTel, intento } = await conectadoAMedias();
+      await contestar(intento.agente, intento.idSesion, 'idTel000004');
+      // si cancelar gano antes de que la lectura llegara al relevo, ese buzon ya no existe y la rechaza
+      const leer = tel.recibir(0).catch((e) => expect(e).toMatchObject({ name: 'ErrorRelevo', estado: 401 }));
+      await new Promise((ok) => setTimeout(ok, ms));
+      await tel.cancelarConexion();
+      await leer;
+      expect(await tel.fase()).toBe('listo');
+      expect([idTel, 'idTel000004']).toContain((await tel.datosPublicos())?.idTel);
+      await nadaDelIntento(almacen);
+    }
+  });
+
+  it('si la respuesta llego primero, cancelar ya no toca la conexion nueva', async () => {
+    const { tel, intento } = await conectadoAMedias();
+    await contestar(intento.agente, intento.idSesion, 'idTel000005');
+    expect(await tel.recibir(0)).toEqual([{ t: 'emparejado' }]);
+    await tel.cancelarConexion();
+    expect(await tel.fase()).toBe('listo');
+    expect((await tel.datosPublicos())?.idTel).toBe('idTel000005');
+  });
+});
