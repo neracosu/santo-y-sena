@@ -1,11 +1,13 @@
 // Pantallas de quien envia una clave por un enlace (fase 2). Solo DOM con textContent y clases de estilo.css.
 // El secreto solo vive en el campo mientras se escribe: nunca en un atributo, y el campo se vacia al crear.
-import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
+import { MAX_NOTA_SOBRE, planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { boton, cajaError, cerrarHoja, conHoja, el } from './dom.js';
 import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 import type { Avance } from './subida.js';
-import { fechaHora } from './textos-enlace.js';
+import { fechaHora, textoMaximo } from './textos-enlace.js';
+
+export { textoMaximo };
 
 export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
 export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
@@ -14,10 +16,10 @@ export const TEXTO_LLAMADA_RESPALDO = 'El código prueba qué aparato abrió el 
 export const TEXTO_CREADO = 'Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.';
 export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
 /** Los limites de un respaldo, dichos en pantalla (asi lo pide el diseno de la fase 3). */
-export const TEXTO_RESPALDO_PERSONA = 'Un respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes anular el enlace.';
-export const TEXTO_RESPALDO_INTENTOS = 'Con respaldos, cada teléfono cuenta sus propios 5 intentos y el servidor lleva la cuenta de los intentos de todos juntos. Si el servidor hiciera trampa, podrían probarse más códigos que sin respaldos.';
+export const TEXTO_RESPALDO_PERSONA = 'Un compañero de respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes anular el enlace.';
+export const TEXTO_RESPALDO_INTENTOS = 'Con compañeros de respaldo, cada teléfono cuenta sus propios 5 intentos y nosotros llevamos la cuenta de los intentos de todos juntos. Si hiciéramos trampa, podrían probarse más códigos que sin ellos.';
 
-const textoTope = (n: number): string => `Tu plan permite ${n} ${n === 1 ? 'respaldo' : 'respaldos'} por enlace.`;
+const textoTope = (n: number): string => `Tu plan permite ${n} ${n === 1 ? 'compañero' : 'compañeros'} de respaldo por enlace.`;
 
 function volver(alVolver: () => void): HTMLButtonElement {
   const b = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
@@ -35,13 +37,6 @@ export function textoTamano(bytes: number): string {
   return `${String(redondeado).replace('.', ',')} MB`;
 }
 
-/** El maximo permitido: siempre hacia abajo, para no anunciar uno que no existe. Bajo 1 MB, en KB. */
-export function textoMaximo(bytes: number): string {
-  if (bytes < MB) return `${Math.floor(bytes / 1000)} KB`;
-  const n = bytes < 10 * MB ? Math.floor(bytes / (MB / 10)) / 10 : Math.floor(bytes / MB);
-  return `${String(n).replace('.', ',')} MB`;
-}
-
 const esperaAprobacion = (e: EnlaceVisto): boolean => e.estado === 'pendiente' || e.estado === 'filtrada';
 
 export interface FormEnlace {
@@ -56,8 +51,11 @@ export interface FormEnlace {
 
 export interface TopeArchivo { tope: number; conPlan: boolean }
 
-const TEXTO_CAMPO_SECRETO = 'La clave o el texto (hasta 64 KiB)';
-const TEXTO_CAMPO_MENSAJE = 'Nota para quien lo recibe (opcional)';
+const TEXTO_PROMESA = 'Solo lo verá esa persona, y solo cuando tú lo apruebes. Nosotros no podemos leerlo.';
+/** Lo mas que admite el formato para un texto, en bytes: la misma regla del Emisor, dicha aqui sin tecnicismos. */
+const MAX_TEXTO = 65_536;
+const bytesDe = (texto: string): number => new TextEncoder().encode(texto).length;
+const VIGENCIAS: Array<[Vigencia, string]> = [['24h', '24 horas'], ['72h', '3 días'], ['7d', '7 días']];
 
 /** Por que no se puede enviar un archivo de ese tamano, o null. La misma regla del Emisor: cuenta el tamano relleno. */
 function motivoArchivo(tamano: number, tope: number): string | null {
@@ -150,41 +148,89 @@ export function pantallaCrearEnlace(o: {
   const elegidos = (): string[] => {
     if (!r || !interruptor.checked) return [];
     const ik = casillas.filter((c) => c.caja.checked).map((c) => c.m.ik);
-    if (ik.length === 0) throw new Error('Elige al menos un compañero, o apaga la opción de respaldo.');
+    if (ik.length === 0) throw new Error('Elige al menos un compañero, o apaga la opción de compañero de respaldo.');
     if (r.tope !== null && ik.length > r.tope) throw new Error(textoTope(r.tope));
     return ik;
   };
-  const secreto = el('textarea', { class: 'campo-secreto', rows: '4', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
+  const secreto = el('textarea', {
+    class: 'campo-secreto', rows: '6', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
+    placeholder: 'Escribe aquí la clave o el mensaje', 'aria-label': 'La clave o el mensaje',
+  });
+  const mensaje = el('textarea', { class: 'campo-mensaje', rows: '3', autocomplete: 'off' });
+  const campoMensaje = el('label', { class: 'campo campo-del-mensaje' }, el('span', {}, 'Mensaje para quien lo recibe (opcional)'), mensaje);
   const nota = el('input', { type: 'text', class: 'campo-nota', maxlength: '80', autocomplete: 'off' });
-  const vigencia = el(
-    'select',
-    { class: 'campo-vigencia' },
-    el('option', { value: '24h' }, '24 horas'),
-    el('option', { value: '72h' }, '3 días'),
-    el('option', { value: '7d' }, '7 días'),
-  );
+  const vigencia = el('select', { class: 'campo-vigencia' }, ...VIGENCIAS.map(([value, texto]) => el('option', { value }, texto)));
   vigencia.value = VIGENCIA_POR_OMISION;
-  const etiqueta = el('span', {}, TEXTO_CAMPO_SECRETO);
+
+  // lo de dentro va plegado: el resumen dice lo que no quedo como viene
+  const resumen = el('summary', {}, 'Más opciones');
+  const resumir = (): void => {
+    const partes = ['Más opciones'];
+    const dura = VIGENCIAS.find(([v]) => v === vigencia.value);
+    if (dura && vigencia.value !== VIGENCIA_POR_OMISION) partes.push(`vence en ${dura[1]}`);
+    const n = interruptor.checked ? casillas.filter((c) => c.caja.checked).length : 0;
+    if (n > 0) partes.push(`${n} ${n === 1 ? 'compañero' : 'compañeros'}`);
+    resumen.textContent = partes.join(' · ');
+  };
+  for (const campo of [vigencia, interruptor, ...casillas.map((c) => c.caja)]) campo.addEventListener('change', resumir);
+  const mas = el(
+    'details',
+    { class: 'mas-opciones' },
+    resumen,
+    el(
+      'div',
+      { class: 'botones' },
+      campoMensaje,
+      el('label', { class: 'campo' }, el('span', {}, 'Nombre para tu lista (opcional; solo lo ves tú)'), nota),
+      el('label', { class: 'campo' }, el('span', {}, 'El enlace dura'), vigencia),
+      r ? el('label', { class: 'casilla' }, interruptor, el('span', {}, TEXTO_OPCION_RESPALDO)) : null,
+      r ? zona : null,
+    ),
+  );
+
+  let modo: 'texto' | 'archivo' = 'texto';
   let archivo: File | null = null;
   let sePuede = true;
   let enviando = false;
   // no usa `boton`: al terminar, ese siempre se habilita, y aqui puede haber elegido un archivo que no se puede enviar
-  const crear = el('button', { type: 'button', class: 'btn' }, 'Crear el enlace');
+  const crear = el('button', { type: 'button', class: 'btn' }, 'Crear enlace');
+  const bloqueado = (): boolean => enviando || (modo === 'archivo' && !sePuede);
   const habilitar = (): void => {
-    crear.disabled = enviando || !sePuede;
+    crear.disabled = bloqueado();
+  };
+
+  /** Lo que se va a crear, solo con lo de la pestana elegida. Lanza lo que falta o sobra, en palabras. */
+  const formulario = (): FormEnlace => {
+    const conArchivo = modo === 'archivo';
+    if (conArchivo && !archivo) throw new Error('Elige un archivo.');
+    if (!conArchivo && bytesDe(secreto.value) > MAX_TEXTO) {
+      throw new Error(`El texto es demasiado largo. Acórtalo${pestanas.hidden ? '' : ' o mándalo como archivo'}.`);
+    }
+    // estos dos estan dentro de «Mas opciones»: si fallan, se abre para que se vea el campo
+    let respaldos: string[];
+    try {
+      if (conArchivo && bytesDe(mensaje.value) > MAX_NOTA_SOBRE) throw new Error('El mensaje es demasiado largo. Acórtalo.');
+      respaldos = elegidos();
+    } catch (e) {
+      mas.open = true;
+      throw e;
+    }
+    return {
+      secreto: conArchivo ? mensaje.value : secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia, respaldos,
+      ...(conArchivo && archivo ? { archivo } : {}),
+    };
   };
   crear.addEventListener('click', async () => {
-    if (enviando || !sePuede) return habilitar();
+    if (bloqueado()) return habilitar();
     enviando = true;
     habilitar();
     err.hidden = true;
     err.textContent = '';
     try {
-      await o.alCrear({
-        secreto: secreto.value, nota: nota.value, vigencia: vigencia.value as Vigencia, respaldos: elegidos(), ...(archivo ? { archivo } : {}),
-      });
+      await o.alCrear(formulario());
       // creado: lo escrito no se queda en el formulario
       secreto.value = '';
+      mensaje.value = '';
     } catch (e) {
       err.textContent = e instanceof Error ? e.message : 'Algo salió mal. Vuelve a intentar.';
       err.hidden = false;
@@ -193,27 +239,54 @@ export function pantallaCrearEnlace(o: {
       habilitar();
     }
   });
+
   const adjunto = zonaArchivo((a, puede) => {
     archivo = a;
     sePuede = puede;
-    etiqueta.textContent = a ? TEXTO_CAMPO_MENSAJE : TEXTO_CAMPO_SECRETO;
     habilitar();
   });
-  if (o.tope instanceof Promise) o.tope.then((t) => t && adjunto.ofrecer(t), () => undefined);
-  else if (o.tope) adjunto.ofrecer(o.tope);
+  const pestana = (texto: string, suyo: typeof modo): HTMLButtonElement => {
+    const b = el('button', { type: 'button', class: 'eleccion', role: 'tab' }, texto);
+    b.addEventListener('click', () => {
+      // el motivo que hubiera era de la otra pestana
+      err.hidden = true;
+      err.textContent = '';
+      elegir(suyo);
+    });
+    return b;
+  };
+  const escribir = pestana('Escribir', 'texto');
+  const adjuntar = pestana('Archivo', 'archivo');
+  adjuntar.hidden = true;
+  // una sola opcion no es una eleccion: las pestanas aparecen cuando se ofrecen archivos
+  const pestanas = el('div', { class: 'pestanas-envio', role: 'tablist' }, escribir, adjuntar);
+  pestanas.hidden = true;
+  const archivos = el('div', { class: 'panel-archivo' }, adjunto.nodo);
+  const elegir = (nuevo: typeof modo): void => {
+    modo = nuevo;
+    escribir.setAttribute('aria-selected', String(modo === 'texto'));
+    adjuntar.setAttribute('aria-selected', String(modo === 'archivo'));
+    secreto.hidden = modo !== 'texto';
+    archivos.hidden = campoMensaje.hidden = modo !== 'archivo';
+    habilitar();
+  };
+  elegir('texto');
+  const ofrecer = (t: TopeArchivo): void => {
+    adjunto.ofrecer(t);
+    pestanas.hidden = adjuntar.hidden = false;
+  };
+  if (o.tope instanceof Promise) o.tope.then((t) => t && ofrecer(t), () => undefined);
+  else if (o.tope) ofrecer(o.tope);
   return el(
     'section',
     { class: 'botones' },
     volver(o.alVolver),
-    el('p', { class: 'eti' }, 'Enviar una clave'),
-    el('h1', {}, 'Escribe lo que quieres mandar'),
-    el('p', { class: 'lede' }, 'Se cifra en este teléfono. El servidor guarda solo el cifrado, y nadie lo abre sin tu aprobación.'),
-    el('label', { class: 'campo' }, etiqueta, secreto),
-    adjunto.nodo,
-    el('label', { class: 'campo' }, el('span', {}, 'Nota para ti (opcional; se queda en este teléfono)'), nota),
-    el('label', { class: 'campo' }, el('span', {}, 'El enlace dura'), vigencia),
-    r ? el('label', { class: 'casilla' }, interruptor, el('span', {}, TEXTO_OPCION_RESPALDO)) : null,
-    r ? zona : null,
+    el('h1', {}, '¿Qué quieres mandar?'),
+    pestanas,
+    secreto,
+    archivos,
+    el('p', { class: 'nota promesa' }, TEXTO_PROMESA),
+    mas,
     el('p', { class: 'nota' }, 'Si borras los datos de este navegador pierdes tus enlaces pendientes.'),
     err,
     crear,
@@ -228,7 +301,9 @@ export function pantallaSubiendo(o: {
   alMontar?: (mover: (a: Avance) => void) => void;
 }): HTMLElement {
   const barra = el('progress', { class: 'avance', 'aria-label': 'Avance de la subida' });
+  const porcentaje = el('p', { class: 'porcentaje' });
   const mover = (a: Avance): void => {
+    porcentaje.textContent = `${a.total > 0 ? Math.floor((a.hechos / a.total) * 100) : 0} %`;
     barra.setAttribute('max', String(a.total));
     barra.setAttribute('value', String(a.hechos));
   };
@@ -237,10 +312,11 @@ export function pantallaSubiendo(o: {
   return el(
     'section',
     { class: 'botones subiendo' },
-    el('p', { class: 'eti' }, 'Enviar una clave'),
-    el('h1', {}, `Subiendo ${o.nombre}`),
+    el('h1', {}, 'Subiendo tu archivo…'),
+    el('p', { class: 'subida-nombre' }, o.nombre),
+    porcentaje,
     barra,
-    el('p', { class: 'aviso' }, 'No cierres la app hasta que termine.'),
+    el('p', { class: 'aviso' }, 'Deja la app abierta hasta que termine.'),
     detenerConHoja('btn btn-r', o.alCancelar, undefined, true),
   );
 }

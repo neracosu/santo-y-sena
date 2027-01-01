@@ -409,13 +409,13 @@ describe('respaldos: al crear el enlace', () => {
     const sin = ena(E.pantallaCrearEnlace({ alCrear: async (f) => void enviados.push(f), ...o }));
     expect(sin.textContent).not.toContain('compañero');
     conClase(sin, 'campo-secreto').value = 's';
-    await botonCon(sin, 'Crear el enlace')!.click();
+    await botonCon(sin, 'Crear enlace')!.click();
     const con = ena(E.pantallaCrearEnlace({ alCrear: async (f) => void enviados.push(f), respaldo: { candidatos: [beto, caro], tope: 1 }, ...o }));
     const interruptor = conClase(con, 'campo-respaldo');
     expect(interruptor.checked).toBe(false);
     expect(conClase(con, 'respaldos').hidden).toBe(true);
     conClase(con, 'campo-secreto').value = 's';
-    await botonCon(con, 'Crear el enlace')!.click();
+    await botonCon(con, 'Crear enlace')!.click();
     expect(enviados.map((f) => f.respaldos)).toEqual([[], []]);
     expect(con.textContent).toContain('Un compañero puede aprobar por mí');
   }));
@@ -428,9 +428,9 @@ describe('respaldos: al crear el enlace', () => {
     for (const f of interruptor.oyentes.change ?? []) await f();
     const zona = conClase(p, 'respaldos');
     expect(zona.hidden).toBe(false);
-    expect(zona.textContent).toContain('Un respaldo es una persona más que puede aprobar este enlace');
-    expect(zona.textContent).toContain('el servidor lleva la cuenta de los intentos');
-    expect(zona.textContent).toContain('Tu plan permite 1 respaldo por enlace');
+    expect(zona.textContent).toContain('Un compañero de respaldo es una persona más que puede aprobar este enlace');
+    expect(zona.textContent).toContain('nosotros llevamos la cuenta de los intentos');
+    expect(zona.textContent).toContain('Tu plan permite 1 compañero de respaldo por enlace');
     const casillas = todos(zona).filter((e) => e.tag === 'input' && e.attrs.type === 'checkbox');
     expect(casillas.map((c) => c.attrs.value)).toEqual([IK('B'), IK('C')]);
     expect(zona.textContent).toContain('Carolina <b>Pérez</b>');
@@ -442,22 +442,22 @@ describe('respaldos: al crear el enlace', () => {
     expect(conClase(conDoble, 'respaldos').textContent).toContain(TEXTO_MISMO_NOMBRE);
     conClase(p, 'campo-secreto').value = 'secreto';
     // encendida y sin elegir a nadie: no se crea
-    await botonCon(p, 'Crear el enlace')!.click();
+    await botonCon(p, 'Crear enlace')!.click();
     expect(conClase(p, 'alerta').textContent).toContain('Elige al menos un compañero');
     // mas de los que permite el plan: no se crea
     casillas[0]!.checked = true;
     casillas[1]!.checked = true;
-    await botonCon(p, 'Crear el enlace')!.click();
-    expect(conClase(p, 'alerta').textContent).toContain('Tu plan permite 1 respaldo por enlace');
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(conClase(p, 'alerta').textContent).toContain('Tu plan permite 1 compañero de respaldo por enlace');
     expect(enviados).toEqual([]);
     expect(conClase(p, 'campo-secreto').value).toBe('secreto');
     casillas[1]!.checked = false;
-    await botonCon(p, 'Crear el enlace')!.click();
+    await botonCon(p, 'Crear enlace')!.click();
     expect(enviados).toMatchObject([{ secreto: 'secreto', respaldos: [IK('B')] }]);
     // apagarla de nuevo no manda a nadie aunque queden marcados
     interruptor.checked = false;
     conClase(p, 'campo-secreto').value = 'otro';
-    await botonCon(p, 'Crear el enlace')!.click();
+    await botonCon(p, 'Crear enlace')!.click();
     expect(enviados[1]!.respaldos).toEqual([]);
   }));
 

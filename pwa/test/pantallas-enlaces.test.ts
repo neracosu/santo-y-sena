@@ -67,7 +67,7 @@ describe('E: crear', () => {
     secreto.value = 'clave-123';
     nota.value = 'para Santiago';
     vigencia.value = '7d';
-    await botonCon(p, 'Crear el enlace')!.click();
+    await botonCon(p, 'Crear enlace')!.click();
     expect(enviados).toEqual([{ secreto: 'clave-123', nota: 'para Santiago', vigencia: '7d', respaldos: [] }]);
     expect(secreto.value).toBe('');
     // el secreto nunca queda en un atributo
@@ -77,9 +77,102 @@ describe('E: crear', () => {
   it('si crear falla, el motivo se muestra y lo escrito no se pierde', conDom(async () => {
     const p = ena(E.pantallaCrearEnlace({ alCrear: async () => { throw new Error('El secreto no puede estar vacío.'); }, alVolver: () => undefined }));
     conClase(p, 'campo-secreto').value = 'x';
-    await botonCon(p, 'Crear el enlace')!.click();
+    await botonCon(p, 'Crear enlace')!.click();
     expect(buscar(p, (x) => x.attrs.role === 'alert')!.textContent).toBe('El secreto no puede estar vacío.');
     expect(conClase(p, 'campo-secreto').value).toBe('x');
+  }));
+});
+
+describe('E: «¿Qué quieres mandar?»', () => {
+  const pintar = (o: Partial<Parameters<typeof E.pantallaCrearEnlace>[0]> = {}): Elemento =>
+    ena(E.pantallaCrearEnlace({ alCrear: async () => undefined, alVolver: () => undefined, ...o }));
+  const pestanas = (p: Elemento): Elemento[] => todos(p).filter((x) => x.attrs.role === 'tab');
+  const detalles = (p: Elemento): Elemento & { open?: boolean } => buscar(p, (x) => x.tag === 'details')!;
+  const resumen = (p: Elemento): string => buscar(p, (x) => x.tag === 'summary')!.textContent;
+  const cambiar = (campo: Elemento, f: () => void): void => {
+    f();
+    campo.dispatchEvent({ type: 'change' });
+  };
+
+  it('titulo, dos pestanas, un campo, la promesa de privacidad y un solo boton destacado', conDom(async () => {
+    const p = pintar({ tope: { tope: 25_000_000, conPlan: false } });
+    expect(botonCon(p, '‹ Volver')).toBeDefined();
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('¿Qué quieres mandar?');
+    expect(pestanas(p).map((x) => [x.textContent, x.attrs['aria-selected']])).toEqual([['Escribir', 'true'], ['Archivo', 'false']]);
+    const texto = conClase(p, 'campo-secreto');
+    const adjunto = conClase(p, 'panel-archivo');
+    const mensaje = conClase(p, 'campo-del-mensaje');
+    expect(texto.attrs.placeholder).toBe('Escribe aquí la clave o el mensaje');
+    expect([texto.hidden, adjunto.hidden, mensaje.hidden]).toEqual([false, true, true]);
+    expect(conClase(p, 'promesa').textContent).toBe('Solo lo verá esa persona, y solo cuando tú lo apruebes. Nosotros no podemos leerlo.');
+    expect(todos(p).filter((x) => x.attrs.class === 'btn').map((x) => x.textContent)).toEqual(['Crear enlace']);
+    expect(p.textContent).toContain('Hasta 25 MB');
+    for (const no of ['Se cifra', 'servidor', 'KiB', 'MiB', 'Enviar una clave']) expect(p.textContent).not.toContain(no);
+    await botonCon(p, 'Archivo')!.click();
+    expect(pestanas(p).map((x) => x.attrs['aria-selected'])).toEqual(['false', 'true']);
+    expect([texto.hidden, adjunto.hidden, mensaje.hidden]).toEqual([true, false, false]);
+  }));
+
+  it('sin archivos no hay pestanas a la vista', conDom(async () => {
+    for (const tope of [() => null, async () => { throw new Error('sin red'); }]) {
+      const p = pintar({ tope: tope() });
+      await new Promise((ok) => setTimeout(ok, 0));
+      expect(conClase(p, 'pestanas-envio').hidden).toBe(true);
+    }
+  }));
+
+  it('«Mas opciones» entra cerrado, con sus campos en orden y 3 dias elegido', conDom(() => {
+    const p = pintar();
+    expect(detalles(p).open).toBeFalsy();
+    expect(resumen(p)).toBe('Más opciones');
+    const rotulos = todos(detalles(p)).filter((x) => x.tag === 'label').map((x) => x.children[0]!.textContent);
+    expect(rotulos).toEqual(['Mensaje para quien lo recibe (opcional)', 'Nombre para tu lista (opcional; solo lo ves tú)', 'El enlace dura']);
+    expect(conClase(p, 'campo-vigencia').value).toBe('72h');
+  }));
+
+  it('el resumen dice lo elegido cuando no es lo de omision', conDom(() => {
+    const p = pintar({ respaldo: { candidatos: [{ ik: 'a', nombre: 'Beto', huella: 'BBBB', repetido: false }, { ik: 'b', nombre: 'Caro', huella: 'CCCC', repetido: false }] as never, tope: null } });
+    const vigencia = conClase(p, 'campo-vigencia');
+    cambiar(vigencia, () => { vigencia.value = '7d'; });
+    expect(resumen(p)).toBe('Más opciones · vence en 7 días');
+    const interruptor = conClase(p, 'campo-respaldo');
+    const [uno, dos] = todos(p).filter((x) => x.attrs.class === 'campo-companero');
+    cambiar(interruptor, () => { interruptor.checked = true; });
+    cambiar(uno!, () => { uno!.checked = true; });
+    expect(resumen(p)).toBe('Más opciones · vence en 7 días · 1 compañero');
+    cambiar(dos!, () => { dos!.checked = true; });
+    cambiar(vigencia, () => { vigencia.value = '24h'; });
+    expect(resumen(p)).toBe('Más opciones · vence en 24 horas · 2 compañeros');
+    cambiar(interruptor, () => { interruptor.checked = false; });
+    cambiar(vigencia, () => { vigencia.value = '72h'; });
+    expect(resumen(p)).toBe('Más opciones');
+  }));
+
+  it('un error de un campo de dentro abre «Mas opciones»; uno de fuera no', conDom(async () => {
+    let enviados = 0;
+    const p = pintar({ alCrear: async () => void enviados++, respaldo: { candidatos: [{ ik: 'a', nombre: 'Beto', huella: 'BBBB', repetido: false }] as never, tope: 1 } });
+    conClase(p, 'campo-secreto').value = 'x'.repeat(65_537);
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(conClase(p, 'alerta').textContent).toBe('El texto es demasiado largo. Acórtalo.');
+    expect(detalles(p).open).toBeFalsy();
+    conClase(p, 'campo-secreto').value = 'x';
+    conClase(p, 'campo-respaldo').checked = true;
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(conClase(p, 'alerta').textContent).toContain('Elige al menos un compañero');
+    expect(detalles(p).open).toBe(true);
+    expect(enviados).toBe(0);
+  }));
+
+  it('un mensaje demasiado largo para un archivo se dice y abre «Mas opciones»', conDom(async () => {
+    let enviados = 0;
+    const p = pintar({ alCrear: async () => void enviados++, tope: { tope: 1_000_000, conPlan: false } });
+    await botonCon(p, 'Archivo')!.click();
+    conClase(p, 'campo-archivo').elegir({ name: 'a.txt', size: 10 });
+    conClase(p, 'campo-mensaje').value = 'ñ'.repeat(2049);
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(buscar(p, (x) => x.attrs.role === 'alert' && !x.hidden)!.textContent).toBe('El mensaje es demasiado largo. Acórtalo.');
+    expect(detalles(p).open).toBe(true);
+    expect(enviados).toBe(0);
   }));
 });
 
@@ -97,7 +190,7 @@ describe('E: el tamano en palabras', () => {
 });
 
 describe('E: crear con archivo', () => {
-  const NOTA = 'Nota para quien lo recibe (opcional)';
+  const pestana = (p: Elemento, nombre: string): Promise<void> => botonCon(p, nombre)!.click();
   const crear = (o: Partial<Parameters<typeof E.pantallaCrearEnlace>[0]> = {}, enviados: E.FormEnlace[] = []): Elemento =>
     ena(E.pantallaCrearEnlace({ alCrear: async (f) => void enviados.push(f), alVolver: () => undefined, tope: { tope: MIB, conPlan: false }, ...o }));
 
@@ -105,6 +198,7 @@ describe('E: crear con archivo', () => {
     const p = crear();
     expect(botonCon(p, 'Adjuntar un archivo')).toBeDefined();
     expect(p.textContent).toContain('Hasta 1 MB por archivo.');
+    expect(crear({ tope: { tope: 25 * MIB, conPlan: false } }).textContent).toContain('Hasta 26 MB');
     expect(crear({ tope: { tope: 12 * MIB, conPlan: true } }).textContent).toContain('Hasta 12 MB por archivo (plan de tu equipo).');
   }));
 
@@ -117,7 +211,7 @@ describe('E: crear con archivo', () => {
       expect(p.textContent).not.toContain('por archivo');
       expect(buscar(p, (x) => x.attrs.role === 'alert')!.hidden).toBe(true);
       conClase(p, 'campo-secreto').value = 'clave';
-      await botonCon(p, 'Crear el enlace')!.click();
+      await botonCon(p, 'Crear enlace')!.click();
     }
     expect(enviados).toHaveLength(4);
     expect(enviados[3]).toEqual({ secreto: 'clave', nota: '', vigencia: '72h', respaldos: [] });
@@ -136,16 +230,17 @@ describe('E: crear con archivo', () => {
     expect(campo.value).toBe('a medio escribir');
   }));
 
-  it('ni el tope que llega ni quitar el archivo rehabilitan «Crear el enlace» mientras se envia', conDom(async () => {
+  it('ni el tope que llega ni quitar el archivo rehabilitan «Crear enlace» mientras se envia', conDom(async () => {
     let llega!: (t: { tope: number; conPlan: boolean }) => void;
     let termina!: () => void;
     const p = crear({ tope: new Promise((ok) => { llega = ok; }), alCrear: () => new Promise<void>((ok) => { termina = ok; }) });
-    const boton = botonCon(p, 'Crear el enlace')!;
+    const boton = botonCon(p, 'Crear enlace')!;
     const envio = boton.click();
     llega({ tope: MIB, conPlan: false });
     await new Promise((ok) => setTimeout(ok, 0));
     expect(botonCon(p, 'Adjuntar un archivo')).toBeDefined();
     expect(boton.disabled).toBe(true);
+    await pestana(p, 'Archivo');
     conClase(p, 'campo-archivo').elegir(archivo('contrato.pdf', 10));
     await botonCon(p, 'Quitar')!.click();
     expect(boton.disabled).toBe(true);
@@ -165,7 +260,9 @@ describe('E: crear con archivo', () => {
             return new Promise<void>((ok, mal) => { termina = () => (falla ? mal(new Error(TEXTO_SUBIDA_CANCELADA)) : ok()); });
           },
         });
-        const b = botonCon(p, 'Crear el enlace')!;
+        await pestana(p, 'Archivo');
+        const b = botonCon(p, 'Crear enlace')!;
+        conClase(p, 'campo-archivo').elegir(archivo('bueno.txt', 10));
         const envio = b.click();
         conClase(p, 'campo-archivo').elegir(archivo('a.bin', size));
         termina();
@@ -194,6 +291,7 @@ describe('E: crear con archivo', () => {
   it('el rechazo no dice un peso que se confunda con el maximo', conDom(() => {
     const motivo = (size: number, tope: number): string => {
       const p = crear({ tope: { tope, conPlan: false } });
+      void pestana(p, 'Archivo');
       conClase(p, 'campo-archivo').elegir(archivo('a.bin', size));
       return conClase(p, 'adjunto').hijos.at(-1)!.textContent;
     };
@@ -212,30 +310,65 @@ describe('E: crear con archivo', () => {
     expect(abierto).toBe(1);
   }));
 
-  it('con archivo: nombre, tamano y «Quitar»; el texto pasa a ser la nota y puede ir vacio', conDom(async () => {
+  it('con archivo: nombre, tamano y «Quitar»; el mensaje va aparte y puede ir vacio', conDom(async () => {
     const enviados: E.FormEnlace[] = [];
     const p = crear({}, enviados);
     const f = archivo('contrato.pdf', 812 * 1024);
-    expect(p.textContent).toContain('La clave o el texto (hasta 64 KiB)');
+    await pestana(p, 'Archivo');
     conClase(p, 'campo-archivo').elegir(f);
     expect(p.textContent).toContain('contrato.pdf');
     expect(p.textContent).toContain('menos de 1 MB');
-    expect(p.textContent).toContain(NOTA);
-    expect(p.textContent).not.toContain('La clave o el texto');
-    await botonCon(p, 'Crear el enlace')!.click();
+    await botonCon(p, 'Crear enlace')!.click();
     expect(enviados).toEqual([{ secreto: '', nota: '', vigencia: '72h', respaldos: [], archivo: f }]);
     expect(enviados[0]!.archivo).toBe(f);
+    conClase(p, 'campo-mensaje').value = 'léelo hoy';
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(enviados[1]).toEqual({ secreto: 'léelo hoy', nota: '', vigencia: '72h', respaldos: [], archivo: f });
+    expect(conClase(p, 'campo-mensaje').value).toBe('');
 
     await botonCon(p, 'Quitar')!.click();
     expect(p.textContent).not.toContain('contrato.pdf');
-    expect(p.textContent).toContain('La clave o el texto (hasta 64 KiB)');
     expect(botonCon(p, 'Adjuntar un archivo')).toBeDefined();
-    await botonCon(p, 'Crear el enlace')!.click();
-    expect(enviados[1]!.archivo ?? null).toBeNull();
+    // en «Archivo» sin archivo no se manda nada
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(enviados).toHaveLength(2);
+    expect(buscar(p, (x) => x.attrs.role === 'alert' && !x.hidden)!.textContent).toBe('Elige un archivo.');
+  }));
+
+  it('pasar de «Escribir» a «Archivo» y volver no manda las dos cosas', conDom(async () => {
+    const enviados: E.FormEnlace[] = [];
+    const p = crear({}, enviados);
+    const f = archivo('contrato.pdf', 10);
+    conClase(p, 'campo-secreto').value = 'clave';
+    await pestana(p, 'Archivo');
+    conClase(p, 'campo-archivo').elegir(f);
+    conClase(p, 'campo-mensaje').value = 'va adjunto';
+    await pestana(p, 'Escribir');
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(enviados).toEqual([{ secreto: 'clave', nota: '', vigencia: '72h', respaldos: [] }]);
+    conClase(p, 'campo-secreto').value = 'otra clave';
+    await pestana(p, 'Archivo');
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(enviados[1]!.archivo).toBe(f);
+    expect(enviados[1]!.secreto).not.toBe('otra clave');
+  }));
+
+  it('un archivo que no se puede enviar no estorba al texto', conDom(async () => {
+    const enviados: E.FormEnlace[] = [];
+    const p = crear({}, enviados);
+    await pestana(p, 'Archivo');
+    conClase(p, 'campo-archivo').elegir(archivo('nada.txt', 0));
+    expect(botonCon(p, 'Crear enlace')!.disabled).toBe(true);
+    await pestana(p, 'Escribir');
+    expect(botonCon(p, 'Crear enlace')!.disabled).toBe(false);
+    conClase(p, 'campo-secreto').value = 'clave';
+    await botonCon(p, 'Crear enlace')!.click();
+    expect(enviados).toEqual([{ secreto: 'clave', nota: '', vigencia: '72h', respaldos: [] }]);
   }));
 
   it('cerrar el selector sin elegir deja el archivo que ya estaba', conDom(() => {
     const p = crear();
+    void pestana(p, 'Archivo');
     conClase(p, 'campo-archivo').elegir(archivo('contrato.pdf', 10));
     conClase(p, 'campo-archivo').elegir();
     expect(p.textContent).toContain('contrato.pdf');
@@ -248,22 +381,24 @@ describe('E: crear con archivo', () => {
       [archivo('nada.txt', 0), 'El archivo está vacío.'],
     ] as const) {
       const p = crear({}, enviados);
+      void pestana(p, 'Archivo');
       conClase(p, 'campo-archivo').elegir(f);
       expect(todos(p).filter((x) => x.attrs.role === 'alert' && !x.hidden).map((x) => x.textContent)).toEqual([texto]);
-      expect(botonCon(p, 'Crear el enlace')!.disabled).toBe(true);
-      await botonCon(p, 'Crear el enlace')!.click();
+      expect(botonCon(p, 'Crear enlace')!.disabled).toBe(true);
+      await botonCon(p, 'Crear enlace')!.click();
       expect(enviados).toHaveLength(0);
       await botonCon(p, 'Quitar')!.click();
       expect(p.textContent).not.toContain(texto);
-      expect(botonCon(p, 'Crear el enlace')!.disabled).toBe(false);
+      expect(botonCon(p, 'Crear enlace')!.disabled).toBe(false);
     }
   }));
 
   it('el tope se compara con el tamano relleno, igual que al enviar', conDom(() => {
     const bloqueado = (size: number, tope: number): boolean => {
       const p = crear({ tope: { tope, conPlan: false } });
+      void pestana(p, 'Archivo');
       conClase(p, 'campo-archivo').elegir(archivo('a.bin', size));
-      return botonCon(p, 'Crear el enlace')!.disabled;
+      return botonCon(p, 'Crear enlace')!.disabled;
     };
     expect(bloqueado(MIB, MIB)).toBe(false);
     expect(bloqueado(MIB + 1, MIB)).toBe(true);
@@ -274,6 +409,7 @@ describe('E: crear con archivo', () => {
   it('un nombre con HTML se lee tal cual y no crea nada', conDom(() => {
     const malo = '<img src=x onerror=1>';
     const p = crear();
+    void pestana(p, 'Archivo');
     conClase(p, 'campo-archivo').elegir(archivo(malo, 10));
     const s = ena(E.pantallaSubiendo({ nombre: malo, avance: { hechos: 0, total: 1 }, alCancelar: () => undefined }));
     for (const x of [p, s]) {
@@ -288,13 +424,16 @@ describe('E: subiendo', () => {
     let cancelado = 0;
     let mover!: (a: { hechos: number; total: number }) => void;
     const p = ena(E.pantallaSubiendo({ nombre: 'contrato.pdf', avance: { hechos: 1, total: 4 }, alCancelar: () => void cancelado++, alMontar: (f) => { mover = f; } }));
-    expect(p.textContent).toContain('Subiendo contrato.pdf');
-    expect(p.textContent).toContain('No cierres la app hasta que termine.');
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('Subiendo tu archivo…');
+    expect(p.textContent).toContain('contrato.pdf');
+    expect(conClase(p, 'porcentaje').textContent).toBe('25 %');
+    expect(conClase(p, 'aviso').textContent).toBe('Deja la app abierta hasta que termine.');
     const barra = buscar(p, (x) => x.tag === 'progress')!;
     expect([barra.attrs.value, barra.attrs.max]).toEqual(['1', '4']);
     const detener = botonCon(p, 'Detener la subida')!;
     mover({ hechos: 3, total: 4 });
     expect([barra.attrs.value, barra.attrs.max]).toEqual(['3', '4']);
+    expect(conClase(p, 'porcentaje').textContent).toBe('75 %');
     expect(botonCon(p, 'Detener la subida')).toBe(detener);
     await detener.click();
     expect(cancelado).toBe(0);

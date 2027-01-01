@@ -15,6 +15,8 @@ export class Elemento {
   checked = false;
   disabled = false;
   hidden = false;
+  /** un `details` abierto */
+  open = false;
   /** lo elegido en un `input type=file` */
   files: unknown[] = [];
   constructor(public tag: string) {}

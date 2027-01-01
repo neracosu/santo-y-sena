@@ -1,6 +1,14 @@
 // Los textos que viajan con un enlace y los que se repiten en las pantallas de quien envia y de quien recibe.
 // Puro: sin DOM, sin red y sin estado.
 
+/** El maximo permitido: siempre hacia abajo, para no anunciar uno que no existe. Bajo 1 MB, en KB. */
+export function textoMaximo(bytes: number): string {
+  const MB = 1_000_000;
+  if (bytes < MB) return `${Math.floor(bytes / 1000)} KB`;
+  const n = bytes < 10 * MB ? Math.floor(bytes / (MB / 10)) / 10 : Math.floor(bytes / MB);
+  return `${String(n).replace('.', ',')} MB`;
+}
+
 /** '30 dic, 12:00 p. m.', para «Vence el …». */
 export function fechaHora(ms: number): string {
   return new Date(ms).toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });

@@ -15,6 +15,7 @@ import type { Almacen } from './almacen.js';
 import { bytesFirmaRelevo, cabeceraFirma, neutralizar } from './logica.js';
 import { ErrorRelevo } from './relevo.js';
 import { conPlazo, FalloSubida, PLAZO_SUBIDA_MS, subirArchivo, TEXTO_FALLO_SUBIDA, TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
+import { textoMaximo } from './textos-enlace.js';
 
 export type { Avance } from './subida.js';
 
@@ -166,7 +167,6 @@ export interface OpcionesEmisor {
 }
 
 const PAUSA_SUBIDA_MS = 1000;
-const MIB = 1_048_576;
 /** Hasta aqui, lo que sigue al ultimo punto se toma por la extension del archivo. */
 const MAX_EXTENSION = 16;
 
@@ -604,7 +604,7 @@ export class Emisor {
     seguir();
     if (!t) throw new ErrorEnvio('Este servidor no admite archivos adjuntos.');
     if (planDeTrozos(a.datos.length).relleno > t.tope) {
-      throw new ErrorEnvio(`El archivo es demasiado grande: el máximo es ${(t.tope / MIB).toLocaleString('es-VE', { maximumFractionDigits: 2 })} MiB.`);
+      throw new ErrorEnvio(`El archivo es demasiado grande: el máximo es ${textoMaximo(t.tope)}.`);
     }
 
     const nombre = nombreQueCabe(a.nombre);

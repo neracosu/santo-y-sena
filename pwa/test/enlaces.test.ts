@@ -1014,7 +1014,7 @@ describe('E: enviar con archivo', () => {
 
   it('lo que no se puede enviar se dice antes de registrar nada', async () => {
     const { e, red } = await montarA();
-    await expect(e.crearConArchivo(archivo(2_097_152), {})).rejects.toThrow('1 MiB');
+    await expect(e.crearConArchivo(archivo(2_097_152), {})).rejects.toThrow('El archivo es demasiado grande: el máximo es 1 MB.');
     await expect(e.crearConArchivo(archivo(2_097_152), {})).rejects.toThrow(ErrorEnvio);
     await expect(e.crearConArchivo(archivo(0), {})).rejects.toThrow(new ErrorEnvio('El archivo está vacío.'));
     await expect(e.crearConArchivo(archivo(10), { mensaje: 'ñ'.repeat(2049) })).rejects.toThrow(new ErrorEnvio('La nota es demasiado larga.'));
