@@ -33,16 +33,6 @@ async function pideHoja(r: Elemento, hechos: unknown[], o: { abrir: string; titu
   expect(hoja(r)).toBeUndefined();
 }
 
-describe('conectar este telefono', () => {
-  it('lleva «‹ Volver»', async () => {
-    const hechos: string[] = [];
-    const p = P.pantallaSinEnlace(() => void hechos.push('volver')) as unknown as Elemento;
-    await botonCon(p, '‹ Volver')!.click();
-    expect(hechos).toEqual(['volver']);
-    expect(p.textContent).toContain('Este teléfono todavía no está emparejado');
-  });
-});
-
 describe('clave nueva', () => {
   it('la pantalla de la clave lleva la etiqueta «Clave nueva»', () => {
     const p = P.pantallaGenerada({ alMostrar: async () => 'x', alOlvidar: async () => undefined, alVolver: () => undefined }) as unknown as Elemento;
@@ -63,15 +53,6 @@ describe('los textos que mandan a una pantalla', () => {
   it('la invitacion pegada por error manda a «Más», donde se pega', () => {
     expect(TEXTO_ES_INVITACION).toContain('entra en «Más», toca «Crear un equipo o unirme a uno» y pégala en «La invitación».');
     expect(TEXTO_ES_INVITACION).not.toContain('«Equipo»');
-  });
-});
-
-describe('emparejado', () => {
-  it('el boton para seguir dice «Ir al inicio»', async () => {
-    let siguio = 0;
-    const p = P.pantallaEmparejado({ avisos: false, alAvisos: async () => undefined, alSeguir: () => void siguio++ }) as unknown as Elemento;
-    await botonCon(p, 'Ir al inicio')!.click();
-    expect(siguio).toBe(1);
   });
 });
 

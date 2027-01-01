@@ -19,6 +19,7 @@ import {
 import { conBarra, pantallaDeFase, pestanaDe, pestanasDe, RAIZ, Recorrido, type QueTelefono } from './navegacion.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
+import * as PC from './pantallas-conectar.js';
 import * as PE from './pantallas-enlaces.js';
 import * as PQ from './pantallas-equipos.js';
 import { pantallaInicio } from './pantallas-inicio.js';
@@ -36,6 +37,7 @@ type Vista =
   | { v: 'codigo'; codigo: string }
   | { v: 'esperando' }
   | { v: 'falta-huella' }
+  | { v: 'dejar-avisar' }
   | { v: 'emparejado' }
   // `mensaje`: lo que se dice al llegar desde un aviso; se borra al salir
   | { v: 'inicio' | 'miembro' | 'sin-enlace'; mensaje?: string | null }
@@ -139,6 +141,11 @@ const activarAvisos = accion(async () => {
   P.avisar('Avisos activados.');
   await pintar();
 });
+
+/** Lo que sigue a quedar conectado: pedir los avisos si todavia se puede (paso 4), o el final. */
+function trasConectar(): Vista {
+  return avisosPosibles() ? { v: 'dejar-avisar' } : { v: 'emparejado' };
+}
 
 // ---------- enviar una clave por un enlace (fase 2) ----------
 
@@ -753,48 +760,69 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = await pintarNegocio();
       break;
     case 'conectar':
-      n = P.pantallaSinEnlace(() => atras());
+      n = PC.pantallaAntesDeEmpezar({ alVolver: () => atras(), alPegar: null });
       break;
     case 'invalido':
-      n = P.pantallaEnlaceInvalido();
+      n = PC.pantallaEnlaceInvalido({ alInicio: () => void inicioSegunFase() });
       break;
     case 'emparejar':
-      n = P.pantallaEmparejar({
-        yaEmparejado: (await tel.fase()) !== 'nuevo',
+      n = PC.pantallaCrearLlave({
+        yaConectado: (await tel.fase()) !== 'nuevo',
         iphone: esIphone(),
         alCrear: accion(async () => {
           const fecha = new Date().toLocaleDateString('es-VE');
           const { codigo } = await tel.emparejar(v.enlace, `Santo y Seña (${fecha})`);
-          ir({ v: 'codigo', codigo });
           void bucle();
+          // si mientras tanto se fue de la pantalla, no se le trae de vuelta
+          if (vista === v) ir({ v: 'codigo', codigo });
         }),
+        alCancelar: () => void inicioSegunFase(),
       });
       break;
     case 'codigo':
-      n = P.pantallaCodigo(v.codigo);
+      n = PC.pantallaCodigo({
+        codigo: v.codigo,
+        // Telefono no ofrece deshacer solo este intento (olvidar() borraria tambien la conexion anterior): se sale al
+        // inicio y lo que quedo a medias se reemplaza al conectar otra vez
+        alCancelar: accion(async () => {
+          const fase = await tel.fase();
+          const esMiembro = (await miembro.fase()) === 'listo';
+          if (vista !== v) return;
+          // el servidor ya habia contestado: a lo que corresponda. Si no, a la portada y no a «a medias»
+          if (fase !== 'esperando-ktel') return inicioSegunFase();
+          ir({ v: esMiembro ? 'miembro' : 'sin-enlace' });
+        }),
+      });
       break;
     case 'esperando':
-      n = P.el(
-        'section',
-        { class: 'botones' },
-        P.el('p', { class: 'eti' }, 'Emparejar'),
-        P.el('h1', {}, 'Emparejamiento a medias'),
-        P.el('p', { class: 'lede' }, 'Si ya escribiste el código en la terminal, espera aquí unos segundos. Si no, vuelve a empezar con santo emparejar.'),
-        P.el('p', { class: 'espera' }, 'Esperando la confirmación de la terminal…'),
-      );
+      n = PC.pantallaConexionAMedias({ alEmpezarDeNuevo: () => ir({ v: 'conectar' }) });
       break;
     case 'falta-huella':
-      n = P.pantallaFaltaHuella(
-        accion(async () => {
+      n = PC.pantallaConfirmar({
+        alTerminar: accion(async () => {
           await tel.terminarEmparejo();
-          ir({ v: 'emparejado' });
+          if (vista === v) ir(trasConectar());
         }),
-      );
+      });
+      break;
+    case 'dejar-avisar':
+      n = PC.pantallaDejarAvisar({
+        alActivar: async () => {
+          try {
+            await activarAvisos();
+          } catch (e) {
+            // sin avisos el telefono igual aprueba: se dice el motivo y se sigue
+            P.avisar(propio(e).message);
+          }
+          if (vista === v) ir({ v: 'emparejado' });
+        },
+        alAhoraNo: () => ir({ v: 'emparejado' }),
+      });
       break;
     case 'emparejado':
       // con el permiso ya dado no hay boton que tocar: el buzon nuevo se suscribe solo
       if ('Notification' in window && Notification.permission === 'granted') suscribir(false).catch(() => undefined);
-      n = P.pantallaEmparejado({ avisos: avisosPosibles(), alAvisos: activarAvisos, alSeguir: () => ir({ v: 'inicio' }) });
+      n = PC.pantallaConectado({ alSeguir: () => ir({ v: 'inicio' }) });
       break;
     case 'detalle': {
       const p = await tel.solicitud(v.id);
@@ -1358,7 +1386,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
 async function alEventos(ev: Evento[]): Promise<void> {
   for (const e of ev) {
     if (e.t === 'aviso') P.avisar(AVISO_PUERTA);
-    if (e.t === 'emparejado') return irSolo({ v: 'emparejado' });
+    if (e.t === 'emparejado') return irSolo(trasConectar());
     if (e.t === 'falta-huella') return irSolo({ v: 'falta-huella' });
     if (e.t === 'resuelta' && vista.v === 'detalle' && vista.id === e.id) {
       P.avisar(AVISO_RESUELTA);
