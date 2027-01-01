@@ -204,3 +204,17 @@ export function avisarMientrasSube(ventana: VentanaQueAvisa, senal: AbortSignal)
   senal.addEventListener('abort', quitar);
   return quitar;
 }
+
+/**
+ * Antes de mandar lo que la persona decidio sobre un enlace. La pantalla puede estar atrasada (con el codigo a medio
+ * escribir no se repinta): si la solicitud abierta ya es otra, o al aprobar aparecio un segundo aparato por el que no
+ * se ha preguntado, no se manda nada.
+ */
+export function frenoAntesDeEnviar(
+  enPantalla: { desde: number },
+  ahora: { desde: number; filtrada: boolean } | undefined,
+  o: { aprobar: boolean; sigue?: number },
+): 'cambio' | 'dos-aparatos' | null {
+  if (ahora?.desde !== enPantalla.desde) return 'cambio';
+  return o.aprobar && ahora.filtrada && o.sigue !== ahora.desde ? 'dos-aparatos' : null;
+}

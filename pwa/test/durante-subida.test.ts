@@ -1,6 +1,6 @@
 // El boton de atras: que hace la app con cada resultado del recorrido y con lo que protege la salida.
 import { describe, expect, it, vi } from 'vitest';
-import { AccionesEnMarcha, AccionesPorVista, avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder } from '../src/durante-subida.js';
+import { AccionesEnMarcha, AccionesPorVista, avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder, frenoAntesDeEnviar } from '../src/durante-subida.js';
 import type { Retroceso } from '../src/navegacion.js';
 
 const montar = (r: Retroceso<string>, x: { guardia?: boolean; hoja?: boolean; entradaDeHoja?: boolean } = {}) => {
@@ -179,5 +179,26 @@ describe('AccionesPorVista: volver a la app', () => {
     const f = vi.fn();
     a.alVolver({ v: 'inicio' }, f);
     expect(f).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('antes de mandar lo decidido sobre un enlace', () => {
+  const vista = { desde: 100 };
+  const igual = { desde: 100, filtrada: false };
+
+  it('la misma solicitud pasa; otra, o ninguna, frena', () => {
+    for (const aprobar of [true, false]) {
+      expect(frenoAntesDeEnviar(vista, igual, { aprobar })).toBeNull();
+      expect(frenoAntesDeEnviar(vista, { desde: 101, filtrada: false }, { aprobar })).toBe('cambio');
+      expect(frenoAntesDeEnviar(vista, undefined, { aprobar })).toBe('cambio');
+    }
+  });
+
+  it('dos aparatos sin «Seguir» frena aprobar, no rechazar', () => {
+    const dos = { desde: 100, filtrada: true };
+    expect(frenoAntesDeEnviar(vista, dos, { aprobar: true })).toBe('dos-aparatos');
+    expect(frenoAntesDeEnviar(vista, dos, { aprobar: true, sigue: 99 })).toBe('dos-aparatos');
+    expect(frenoAntesDeEnviar(vista, dos, { aprobar: true, sigue: 100 })).toBeNull();
+    expect(frenoAntesDeEnviar(vista, dos, { aprobar: false })).toBeNull();
   });
 });

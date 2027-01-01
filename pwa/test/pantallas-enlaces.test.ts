@@ -982,12 +982,12 @@ describe('E: aprobar', () => {
   it('con fallos dice cuantos quedan; con 4, el ultimo intento encima del boton', conDom(() => {
     const e = pendiente(true);
     const dos = ena(E.pantallaAprobarEnlace({ e: { ...e, fallos: 2 }, ...acciones([]) }));
-    expect(dos.textContent).toContain('Código errado. Te quedan 3 intentos.');
+    expect(dos.textContent).toContain('Te quedan 3 intentos con este enlace.');
     expect(dos.textContent).not.toContain('Último intento');
-    expect(ena(E.pantallaAprobarEnlace({ e, ...acciones([]) })).textContent).not.toContain('Código errado');
+    expect(ena(E.pantallaAprobarEnlace({ e, ...acciones([]) })).textContent).not.toContain('Te quedan');
     const ultimo = ena(E.pantallaAprobarEnlace({ e: { ...e, fallos: 4 }, ...acciones([]) }));
     const alerta = buscar(ultimo, (x) => x.attrs.class === 'alerta' && !x.hidden)!;
-    expect(alerta.textContent).toBe('Último intento: si el código vuelve a fallar, el enlace se anula solo.');
+    expect(alerta.textContent).toBe('Último intento: si el código falla, o si tocas «No es quien yo esperaba», el enlace se anula solo.');
     const orden = todos(ultimo);
     expect(orden.indexOf(alerta)).toBeLessThan(orden.indexOf(aprobar(ultimo)));
     expect(ultimo.textContent).not.toContain('Te quedan');
@@ -1130,12 +1130,60 @@ describe('E: aprobar', () => {
   }));
 });
 
+describe('E: despues de «Seguir», pedir que lo abra de nuevo', () => {
+  const PEDIR = 'Pedirle que lo abra de nuevo';
+  const NOTA = 'No gasta intentos. Dile que abra el enlace otra vez: le saldrá un código nuevo.';
+  const o = (hechos: string[]) => ({
+    alAprobar: async () => void hechos.push('aprobar'), alRechazar: async () => void hechos.push('rechazar'), alCancelar: async () => void hechos.push('cancelar'),
+    alPedirOtra: async () => void hechos.push('pedir'), alVolver: () => undefined, ahora: AHORA - 5000,
+  });
+  const quien = [
+    ['quien envia', {}],
+    ['un compañero', { porQuien: 'Ana', alCancelar: null }],
+  ] as const;
+
+  for (const [nombre, extra] of quien) {
+    it(`${nombre}: la de dos aparatos no lo ofrece; con el codigo a la mano, aparte y sin destacar`, conDom(async () => {
+      const hechos: string[] = [];
+      const p = ena(E.pantallaAprobarEnlace({ ...o(hechos), ...extra, e: pendiente(true, true) }));
+      expect(botonCon(p, PEDIR)).toBeUndefined();
+      await botonCon(p, 'Seguir: estoy hablando con la persona correcta')!.click();
+      const aparte = todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('aparte')).find((x) => botonCon(x, PEDIR))!;
+      expect(botonCon(aparte, PEDIR)!.attrs.class).toBe('btn btn-b');
+      expect(aparte.textContent).toContain(NOTA);
+      expect(botonCon(p, 'Aprobar y entregar')!.attrs.class).toBe('btn');
+      await botonCon(p, PEDIR)!.click();
+      expect(hechos).toEqual(['pedir']);
+    }));
+
+    it(`${nombre}: si ese intento quedo a medias, lo dice y pedirlo es el destacado`, conDom(async () => {
+      const hechos: string[] = [];
+      const p = ena(E.pantallaAprobarEnlace({ ...o(hechos), ...extra, e: pendiente(false, true), sigue: true }));
+      expect(conClase(p, 'lede').textContent).toBe('Ese intento quedó a medias. Pídele que abra el enlace otra vez.');
+      expect(p.textContent).not.toContain('Preparando');
+      expect(p.textContent).toContain(NOTA);
+      expect(botonCon(p, 'Aprobar y entregar')).toBeUndefined();
+      const destacados = todos(p).filter((x) => x.tag === 'button' && x.attrs.class === 'btn');
+      expect(destacados.map((x) => x.textContent)).toEqual([PEDIR]);
+      expect(botonCon(conClase(p, 'aparte'), 'No es quien yo esperaba')).toBeDefined();
+      await destacados[0]!.click();
+      expect(hechos).toEqual(['pedir']);
+    }));
+  }
+
+  it('sin dos aparatos no se ofrece, y «Preparando…» sigue igual', conDom(() => {
+    for (const lista of [true, false]) expect(botonCon(ena(E.pantallaAprobarEnlace({ ...o([]), e: pendiente(lista) })), PEDIR)).toBeUndefined();
+    expect(ena(E.pantallaAprobarEnlace({ ...o([]), e: pendiente(false) })).textContent).toContain('Preparando… Aprovecha y llámalo.');
+  }));
+});
+
 describe('E: «Entregado»', () => {
   const ver = (o: { archivo: boolean; porCompanero: boolean }, hechos: string[] = []): Elemento => ena(E.pantallaEntregado({ ...o, alListo: () => void hechos.push('listo') }));
 
   it('texto, archivo y compañero, con un solo boton «Listo»', conDom(async () => {
     const casos = [
-      [{ archivo: false, porCompanero: false }, 'Entregado', 'La otra persona ya lo tiene. Aquí no queda copia.'],
+      // sin el acuse de quien recibe no se afirma que ya lo tiene
+      [{ archivo: false, porCompanero: false }, 'Aprobado', 'La otra persona ya puede verlo. Cuando termine de abrirlo, en «Mis enlaces» dirá «Entregado».'],
       [{ archivo: true, porCompanero: false }, 'Aprobado', 'Todavía lo están bajando. Cuando termine, en «Mis enlaces» dirá «Entregado».'],
       // quien aprueba por otro no sabe si lleva archivo: no se afirma que ya lo tiene
       [{ archivo: false, porCompanero: true }, 'Aprobado', 'Falta que la otra persona termine de abrirlo.'],

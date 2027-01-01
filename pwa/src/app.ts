@@ -6,7 +6,7 @@ import { AlmacenIndexado } from './almacen.js';
 import { destinoDeAviso, hayTarea, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
 import { AVISO_ENLACE, AVISO_PUERTA, etiquetaDeHash, etiquetaDeMensaje, FRAGMENTO_AVISO } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
-import { AccionesEnMarcha, AccionesPorVista, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
+import { AccionesEnMarcha, AccionesPorVista, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, frenoAntesDeEnviar, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, mensajeFijo, type Espera } from './inicio.js';
@@ -110,6 +110,7 @@ const edicion = P.vigilarEdicion(raiz);
 const instalador = crearInstalador(window as Parameters<typeof crearInstalador>[0]);
 
 const GENERICO = 'Algo salió mal. Vuelve a intentar.';
+const TEXTO_CAMBIO_LA_SOLICITUD = 'La solicitud cambió. Revísala antes de seguir.';
 
 /** Solo mensajes propios llegan a la pantalla; lo demas (errores del navegador en ingles) se resume. */
 function propio(e: unknown): Error {
@@ -365,8 +366,14 @@ const detenerSubida = accion((id: string) => detenerOAvisar(() => cortarSubida(i
 
 const cancelarEnlace = accion(async (id: string, reenviar = false) => {
   const v = vista;
-  if (await cortarSubida(id)) return;
-  await emisor.cancelar(id);
+  try {
+    if (await cortarSubida(id)) return;
+    await emisor.cancelar(id);
+  } catch (e) {
+    // se fue de la pantalla: la caja del error ya no se ve
+    if (vista !== v) return P.avisar(propio(e).message);
+    throw e;
+  }
   // se fue a otra parte mientras tanto: no se la mueve de ahi
   if (vista !== v) return;
   ir({ v: reenviar ? 'enviar' : 'enlaces' });
@@ -1370,6 +1377,16 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         ir({ v: 'enlaces' });
       };
       const archivo = e.archivo !== undefined;
+      const enPantalla = e.solicitud;
+      /** true si no se debe mandar: la pantalla estaba atrasada, y se vuelve a dibujar. */
+      const frenado = async (aprobar: boolean): Promise<boolean> => {
+        const ahora = (await emisor.enlace(v.id))?.solicitud;
+        const freno = frenoAntesDeEnviar(enPantalla, ahora, { aprobar, ...(v.sigue === undefined ? {} : { sigue: v.sigue }) });
+        if (freno === null) return false;
+        if (freno === 'cambio') P.avisar(TEXTO_CAMBIO_LA_SOLICITUD);
+        if (vista === v) await repintarPropio();
+        return true;
+      };
       n = PE.pantallaAprobarEnlace({
         e,
         sigue: v.sigue === e.solicitud.desde,
@@ -1377,12 +1394,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           v.sigue = e.solicitud!.desde;
         },
         alAprobar: accion(async (codigo: string) => {
-          // el segundo aparato pudo aparecer con el codigo a medio escribir (sin repintado): primero se pregunta
-          const s = (await emisor.enlace(v.id))?.solicitud;
-          if (s?.filtrada && v.sigue !== s.desde) {
-            if (vista === v) await repintarPropio();
-            return;
-          }
+          if (await frenado(true)) return;
           try {
             await emisor.aprobar(v.id, codigo);
           } catch (err) {
@@ -1392,8 +1404,22 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'entregado', archivo });
         }),
         alRechazar: accion(async () => {
-          await emisor.rechazar(v.id);
+          if (await frenado(false)) return;
+          try {
+            await emisor.rechazar(v.id);
+          } catch (err) {
+            return oVolver(err);
+          }
           P.avisar('Rechazado.');
+          if (vista === v) ir({ v: 'enlaces' });
+        }),
+        alPedirOtra: accion(async () => {
+          try {
+            await emisor.liberar(v.id);
+          } catch (err) {
+            return oVolver(err);
+          }
+          P.avisar('Listo. Cuando lo abra de nuevo, te avisamos.');
           if (vista === v) ir({ v: 'enlaces' });
         }),
         alCancelar: () => cancelarEnlace(v.id),
@@ -1544,6 +1570,22 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       if (vista !== v) return;
       if (!s || !s.e || !s.e.solicitud) return ir({ v: 'respaldos' });
       const solicitud = s.e.solicitud;
+      const frenado = async (aprobar: boolean): Promise<boolean> => {
+        const ahora = (await respaldos.solicitud(v.id))?.e?.solicitud;
+        const freno = frenoAntesDeEnviar(solicitud, ahora, { aprobar, ...(v.sigue === undefined ? {} : { sigue: v.sigue }) });
+        if (freno === null) return false;
+        if (freno === 'cambio') P.avisar(TEXTO_CAMBIO_LA_SOLICITUD);
+        if (vista === v) await repintarPropio();
+        return true;
+      };
+      /** Igual que quien envia: si la solicitud ya se cerro, o ya se fue de la pantalla, el motivo se dice en un aviso. */
+      const oVolver = async (err: unknown): Promise<void> => {
+        const abierta = (await respaldos.solicitud(v.id))?.e?.solicitud;
+        if (vista !== v) return P.avisar(propio(err).message);
+        if (abierta) throw err;
+        P.avisar(propio(err).message);
+        ir({ v: 'respaldos' });
+      };
       n = PE.pantallaAprobarEnlace({
         e: s.e,
         porQuien: s.de,
@@ -1553,26 +1595,23 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           v.sigue = solicitud.desde;
         },
         alAprobar: accion(async (codigo: string) => {
-          const ahora = (await respaldos.solicitud(v.id))?.e?.solicitud;
-          if (ahora?.filtrada && v.sigue !== ahora.desde) {
-            if (vista === v) await repintarPropio();
-            return;
-          }
+          if (await frenado(true)) return;
           try {
             await respaldos.aprobar(v.id, codigo);
           } catch (err) {
-            const abierta = (await respaldos.solicitud(v.id))?.e?.solicitud;
-            if (vista !== v) return P.avisar(propio(err).message);
-            if (abierta) throw err;
-            P.avisar(propio(err).message);
-            return ir({ v: 'respaldos' });
+            return oVolver(err);
           }
           if (vista !== v) return P.avisar(`Aprobado por ${s.de}.`);
           // este telefono no sabe si lleva archivo
           ir({ v: 'entregado', archivo: false, porCompanero: true });
         }),
         alRechazar: accion(async () => {
-          await respaldos.rechazar(v.id);
+          if (await frenado(false)) return;
+          try {
+            await respaldos.rechazar(v.id);
+          } catch (err) {
+            return oVolver(err);
+          }
           P.avisar('Rechazado.');
           if (vista === v) ir({ v: 'respaldos' });
         }),

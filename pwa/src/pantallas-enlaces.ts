@@ -541,6 +541,8 @@ export function pantallaAprobarEnlace(o: {
   /** con dos aparatos: ya toco «Seguir» para esta misma solicitud */
   sigue?: boolean;
   alSeguir?: () => void;
+  /** soltar la solicitud sin gastar intentos: se ofrece despues de «Seguir» */
+  alPedirOtra?: () => Promise<void>;
   /** milisegundos, para las pruebas */
   ahora?: number;
 }): HTMLElement {
@@ -601,6 +603,13 @@ export function pantallaAprobarEnlace(o: {
     codigo.addEventListener('click', alFinal);
     alDia();
     const quedan = 5 - o.e.fallos;
+    // despues de «Seguir»: la marca de dos aparatos puede ser una recarga, y sin soltar la solicitud no hay codigo
+    const pedir = s.filtrada ? o.alPedirOtra : undefined;
+    const aMedias = pedir !== undefined && !s.lista;
+    const pedirOtra = (clase: string): HTMLElement[] =>
+      pedir
+        ? [boton('Pedirle que lo abra de nuevo', clase, pedir, err), el('p', { class: 'nota' }, 'No gasta intentos. Dile que abra el enlace otra vez: le saldrá un código nuevo.')]
+        : [];
     poner(
       seccion,
       volver(o.alVolver),
@@ -609,14 +618,16 @@ export function pantallaAprobarEnlace(o: {
       porQuien(),
       o.e.nota === '' ? null : el('p', { class: 'nombre-enlace' }, `«${o.e.nota}»`),
       el('p', { class: 'nota' }, `${cuando(s.desde, o.ahora ?? Date.now())} · ${s.navegador} (dato sin confirmar)`),
-      el('p', { class: 'lede' }, FRASE_ENVIA),
-      s.lista ? el('div', { class: 'codigo-casillas' }, ...casillas, codigo) : el('p', { class: 'espera' }, 'Preparando… Aprovecha y llámalo.'),
+      el('p', { class: 'lede' }, aMedias ? 'Ese intento quedó a medias. Pídele que abra el enlace otra vez.' : FRASE_ENVIA),
+      s.lista ? el('div', { class: 'codigo-casillas' }, ...casillas, codigo) : aMedias ? null : el('p', { class: 'espera' }, 'Preparando… Aprovecha y llámalo.'),
       el('p', { class: 'nota' }, 'Si te lo manda por chat, no lo aceptes: pídeselo de viva voz.'),
-      o.e.fallos === 0 || quedan <= 1 ? null : el('p', { class: 'nota' }, `Código errado. Te quedan ${quedan} intentos.`),
-      quedan === 1 ? el('p', { class: 'alerta' }, 'Último intento: si el código vuelve a fallar, el enlace se anula solo.') : null,
+      o.e.fallos === 0 || quedan <= 1 ? null : el('p', { class: 'nota' }, `Te quedan ${quedan} intentos con este enlace.`),
+      quedan === 1 ? el('p', { class: 'alerta' }, 'Último intento: si el código falla, o si tocas «No es quien yo esperaba», el enlace se anula solo.') : null,
       err,
       s.lista ? aprobar : null,
+      ...(aMedias ? pedirOtra('btn') : []),
       el('div', { class: 'aparte' }, boton('No es quien yo esperaba', 'btn btn-b', o.alRechazar, err)),
+      pedir && !aMedias ? el('div', { class: 'aparte botones' }, ...pedirOtra('btn btn-b')) : null,
     );
   };
 
@@ -653,6 +664,7 @@ export function pantallaEntregado(o: { archivo: boolean; porCompanero: boolean; 
     ? ['Aprobado', 'Falta que la otra persona termine de abrirlo.']
     : o.archivo
       ? ['Aprobado', 'Todavía lo están bajando. Cuando termine, en «Mis enlaces» dirá «Entregado».']
-      : ['Entregado', 'La otra persona ya lo tiene. Aquí no queda copia.'];
+      : // sin el acuse de quien recibe no se afirma que ya lo tiene
+        ['Aprobado', 'La otra persona ya puede verlo. Cuando termine de abrirlo, en «Mis enlaces» dirá «Entregado».'];
   return el('section', { class: 'botones' }, el('h1', {}, titulo!), el('p', { class: 'lede' }, texto!), boton('Listo', 'btn', o.alListo));
 }

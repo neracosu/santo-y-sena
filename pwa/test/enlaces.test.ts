@@ -327,6 +327,32 @@ describe('E: posiblemente filtrada', () => {
     expect(await dos.abrir()).toBe('secreto');
   });
 
+  it('quien recibe recarga con E fuera: sale como dos aparatos; liberar quita la marca sin gastar intentos', async () => {
+    const { e, s, almacen } = await montar();
+    const { id, enlace } = await e.crear('secreto', {});
+    const uno = new ReceptorDePrueba(s, enlace);
+    await uno.solicitar();
+    await e.sincronizar();
+    // E no mira: la pagina suelta su solicitud y pide otra
+    const soltar = await fetch(`${s.base}/api/enlaces/${id}/solicitud/${uno.testigo}/soltar`, { method: 'POST', body: JSON.stringify({ version: 1, id }) });
+    expect(soltar.status).toBe(204);
+    const dos = new ReceptorDePrueba(s, enlace);
+    expect(await dos.solicitar()).toBe(201);
+    await e.sincronizar();
+    expect(await visto(e, id)).toMatchObject({ estado: 'filtrada', fallos: 0, solicitud: { lista: false, filtrada: true } });
+
+    await e.liberar(id);
+    expect(await visto(e, id)).toMatchObject({ estado: 'abierta', fallos: 0 });
+    expect((await guardadoDe(almacen, id))!.posiblementeFiltrada).toBe(false);
+    expect(await fallosEnS(s, almacen, id)).toBe(0);
+    expect(await dos.paso()).toMatchObject({ paso: 9, motivo: 'cerrada' });
+
+    const otra = await hastaElCodigo(s, e, enlace);
+    expect(await visto(e, id)).toMatchObject({ estado: 'pendiente', fallos: 0, solicitud: { lista: true, filtrada: false } });
+    await e.aprobar(id, otra.codigo);
+    expect(await otra.r.abrir()).toBe('secreto');
+  });
+
   it('si S cambia la solicitud por otra, E no le da reto a la nueva y avisa', async () => {
     const { e, s, almacen } = await montar();
     const { id, enlace } = await e.crear('secreto', {});
