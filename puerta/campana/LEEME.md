@@ -9,11 +9,11 @@ sistemas de mentira (`test/campana.test.ts`).
   sistema): si aparece, se rechaza con un mensaje claro y no corre nada (salida 2). Esa opción, que deja conectar a
   direcciones internas y usar `http`, existe solo como argumento programático de `correrCampana(cfg, deps, opciones)`,
   que usan las pruebas contra sistemas de mentira en 127.0.0.1. La campaña es para un servidor aparte y nunca debe poder
-  apuntar a este VPS.
+  apuntar al servidor donde está instalado Santo y Seña.
 - **Solo contra un servidor de pruebas aparte**, con cuentas desechables.
-- **Nunca contra este VPS**: ni cPanel (2083), ni WHM (2087), ni webmail (2096), ni ninguno de los sitios que viven
-  aquí. La puerta se niega a apuntar a este servidor, pero la regla es más simple: la campaña no se lanza desde aquí
-  contra aquí.
+- **Nunca contra tu servidor de uso real**: ni su cPanel (2083), ni su WHM (2087), ni su webmail (2096), ni ninguno de
+  los sitios que viven en él. La puerta se niega a apuntar al servidor donde corre, pero la regla es más simple: la
+  campaña no se lanza desde un servidor contra sí mismo.
 - Los secretos **nunca** van en la línea de comandos (`ps` los muestra). Van en archivos con permisos `600` fuera del
   repositorio; los dos programas se niegan a leerlos con otro modo.
 
@@ -27,8 +27,8 @@ sistemas de mentira (`test/campana.test.ts`).
 ```json
 {
   "chromium": "/ruta/a/chrome",
-  "claves": "/home/usuario/.config/santo-puerta/claves-prueba.json",
-  "salida": "/home/usuario/campana-tabla.txt",
+  "claves": "/home/micuenta/.config/santo-puerta/claves-prueba.json",
+  "salida": "/home/micuenta/campana-tabla.txt",
   "peticiones": 30,
   "sesiones": 10,
   "sistemas": [

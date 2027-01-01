@@ -107,7 +107,7 @@ entradas reales con Chromium (el de la puerta; se limita a una a la vez, así qu
 - **Entradas:** el panel A (dos personas, `ana` y `beto`) y la app de una página (fixture con `conFormulario: true`,
   formulario usuario/clave en `/entrar`) entran con el Chromium real de la puerta, uno a la vez. Solo el panel B usa
   cookies sintéticas (POST directo al sistema de mentira): solo tiene que existir para el escenario de CSRF entre
-  sistemas y cada entrada real cuesta 10 s o más con el servidor cargado.
+  sistemas y cada entrada real puede costar 10 s o más si el equipo está muy cargado.
 - **Qué recorre:** panel sin la cookie de sesión en el navegador (`document.cookie` y `context.cookies()`) y con
   `csrftoken`; enlace absoluto, formulario, subida y bajada de 5 MB; aviso «quiere llevarte a …»; formulario de una
   página con `Referrer-Policy: no-referrer` (`Origin: null`); navegación por script hacia el origen real (acaba en
@@ -285,7 +285,7 @@ cd ../e2e && npm ci && npm run test:archivos
 
 El caso 2 necesita el servidor de equipos, que es de código cerrado: solo corre si `SANTO_EQUIPOS` apunta a su
 carpeta (como en `respaldo.test.ts`); sin la variable se salta ese caso y los demás corren igual. Tarda unos 4
-minutos con el servidor cargado. Los contenidos son bytes al azar: no hay archivos de muestra en el repositorio.
+minutos en un equipo muy cargado. Los contenidos son bytes al azar: no hay archivos de muestra en el repositorio.
 
 ## Qué recorre
 

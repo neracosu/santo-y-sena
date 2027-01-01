@@ -39,7 +39,7 @@ case "$STAGING" in
 esac
 STAGING="${STAGING%/}"
 
-# /tmp y /var/tmp son noexec en este servidor: la prueba de humo no correria ahi
+# /tmp y /var/tmp suelen estar montados noexec: la prueba de humo no correria ahi
 case "$STAGING/" in
   /tmp/* | /var/tmp/* | /dev/shm/*) falla "la carpeta no puede estar bajo /tmp, /var/tmp ni /dev/shm (son noexec): $STAGING" ;;
 esac

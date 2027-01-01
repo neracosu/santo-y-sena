@@ -19,8 +19,7 @@ texto (ningún script se ha ejecutado):
   DNS-01, el `include` de Apache y su reinicio. Si el servidor tiene otras cuentas cPanel con sitios en
   vivo, un error en Apache los tumba a todos. Antes de cada paso se explica la causa y se espera el OK; nada de
   `restart` a ciegas.
-- **El dominio de la puerta aún no está decidido** (el recomendado era `puertasantoysena.com`). Mientras tanto,
-  `<dominio>` en esta guía es un marcador. Tiene que ser un dominio propio, en minúsculas; la puerta usa
+- **El dominio de la puerta lo eliges tú.** `<dominio>` en esta guía es un marcador. Tiene que ser un dominio propio, en minúsculas; la puerta usa
   `<dominio>` y todos sus subdominios (`p-xxxxxxxxxx.<dominio>` por cada sistema y `salud.<dominio>`).
 
 ## 1. Preparar (como `micuenta`, sin root)
@@ -57,7 +56,7 @@ Si cualquiera de estas falla (el grupo, el socket mal o ausente, la salud sin `"
 se entiende al probar el socket), el script **detiene y deshabilita** `santo-puerta.service` (también el de una
 instalación anterior que estuviera corriendo) y sale con error en ese punto, diciendo qué mirar.
 
-**Sin probar en el servidor real (no se ha probado en el servidor real):** el sandbox de Chromium bajo la unidad. La
+**Sin probar (no se ha probado en ningún servidor):** el sandbox de Chromium bajo la unidad. La
 unidad deja pasar, además de `@system-service`, solo `chroot` y `seccomp` por nombre (según
 `systemd-analyze syscall-filter`, `chroot` solo está en `@mount` y `@privileged`, y `seccomp` solo en `@known`), que
 es lo que el sandbox pide. Si aun así Chromium no arranca, el paso de la salud lo detecta y para: ver «Si algo falla».
@@ -72,7 +71,7 @@ sitios). Conoce las direcciones de las interfaces de red, pero si el servidor es
 no aparece en ninguna interfaz, y la puerta no la reconocería como propia. En ese caso se pasa `--propias <ips>` (las
 IP públicas de este servidor, separadas por comas), que queda como `PUERTA_PROPIAS` en la unidad. **Hay que
 comprobarlo**: mirar `ip -brief addr` y compararla con la IP que ve el mundo (`curl -fsS https://ifconfig.me` desde
-el servidor, o la que da el DNS del dominio de un sitio de este VPS). Si no coinciden, es NAT y `--propias` es
+el servidor, o la que da el DNS del dominio de un sitio de tu servidor). Si no coinciden, es NAT y `--propias` es
 obligatorio. Después, con la puerta andando, probar que un sistema de prueba que apunte a esa IP pública sea
 rechazado.
 
@@ -92,7 +91,7 @@ OK de quien administra el servidor) y repetir sin `--puerta`.
 
 Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa explicada antes y el OK de quien administra el servidor.
 
-1. **Dominio.** Registrar o decidir el dominio de la puerta (recomendado: `puertasantoysena.com`) y dónde vive su DNS.
+1. **Dominio.** Registrar o elegir el dominio de la puerta y decidir dónde vive su DNS.
 2. **DNS comodín.** Registros `A` (y `AAAA` si hay) para `<dominio>` **y** `*.<dominio>` apuntando a este servidor.
    Hace falta el comodín: cada sistema tiene su subdominio opaco.
 3. **Certificado comodín por DNS-01.** Un certificado para `<dominio>` y `*.<dominio>`. El comodín solo se puede
@@ -130,11 +129,12 @@ Ninguno lo hace `instalar.sh`. Se hacen en este orden, uno por uno, con la causa
       y, **antes de recargar**, comprobar con `apachectl -S` qué `VirtualHost` sirve `salud.<dominio>` (debe ser el
       del comodín, con el `include`). No se edita el `httpd.conf` generado.
 
-   Todo esto, como cada paso con root, con el OK de quien administra el servidor. **No es un `.htaccess`**: este Apache (EA4, 2.4.x)
-   prohíbe el `[P]` en `.htaccess`. Los dos archivos `zz-ea4-418-allowperdirproxy.conf` (`RewriteOptions
-   AllowPerDirProxy`) no se tocan: son de los demás sitios del VPS y la puerta no depende de ellos.
+   Todo esto, como cada paso con root, con el OK de quien administra el servidor. **No es un `.htaccess`**: si tu Apache
+   (2.4.71 de cPanel, EA4, por ejemplo) prohíbe el proxy `[P]` en `.htaccess`, este `include` de root no se ve
+   afectado. Si otros sitios de tu servidor lo tienen permitido con `RewriteOptions AllowPerDirProxy`, esa
+   configuración no se toca: la puerta no depende de ella.
 5. **Comprobar la sintaxis antes de recargar** (`apachectl configtest`) y recargar con el método de cPanel, nunca `restart` de todo Apache a
-   ciegas. Después comprobar que los otros sitios del VPS siguen respondiendo 200.
+   ciegas. Después comprobar que los otros sitios del servidor siguen respondiendo 200.
 6. **Probar de punta a punta:** `https://salud.<dominio>/__puerta/salud` debe responder 200 con `"chromium":true`
    desde fuera.
 
@@ -153,10 +153,10 @@ revisarlo: la IP vista sería la suya.
 - «Falta construir la puerta»: correr de nuevo `preparar.sh` como `micuenta`.
 - La salud no dice `"chromium":true` (`instalar.sh` ya detuvo la puerta): Chromium no arranca bajo la unidad. El
   filtro de llamadas al sistema (que ya deja pasar `chroot` y `seccomp`) o `PrivateDevices` pueden seguir siendo
-  demasiado estrictos para su sandbox, que no se ha probado en el servidor real: leer el `journalctl` y relajar
+  demasiado estrictos para su sandbox, que todavía no se ha probado en ningún servidor: leer el `journalctl` y relajar
   **solo** lo que indique, con el OK de quien administra el servidor. No quitar el sandbox (`PUERTA_SANDBOX=0`) sin decirlo.
-- Un 403 en todos los sitios Node tras tocar Apache: `grep EA4 /etc/apache2/logs/error_log` (el cambio
-  EA4-418 de cPanel).
+- Un 403 en los sitios que usan proxy desde `.htaccess` tras tocar o actualizar Apache: en cPanel (EA4),
+  `grep EA4 /etc/apache2/logs/error_log` dice si es el cambio EA4-418, que prohíbe ese proxy.
 
 ## Quitar la puerta
 

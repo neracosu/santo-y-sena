@@ -619,19 +619,19 @@ describe('la puerta: plantilla de Apache y guia', () => {
       expect(l).toContain(x);
     }
     // D5: lo del sandbox se dice sin probar
-    expect(l).toContain('no se ha probado en el servidor real');
+    expect(l).toContain('no se ha probado en ningún servidor');
     expect(l).toContain('"chromium":true');
     // ya no dice que el host virtual de la plantilla se incluya dentro del host virtual de la cuenta
     expect(l).not.toContain('como `include` del host virtual de la cuenta');
     expect(l).not.toContain('Copiar `apache-puerta.conf.plantilla`, reemplazar `__DOMINIO__`');
   });
 
-  it('el LEEME de la puerta: OK de quien administra, otras cuentas en vivo, dominio sin decidir, DNS comodin, DNS-01, RELEVO_PUERTA, NAT', () => {
+  it('el LEEME de la puerta: OK de quien administra, otras cuentas en vivo, dominio propio, DNS comodin, DNS-01, RELEVO_PUERTA, NAT', () => {
     const l = leerPuerta('LEEME.md');
     for (const x of [
       'OK de quien administra el servidor',
       'otras cuentas cPanel',
-      'puertasantoysena.com',
+      'El dominio de la puerta lo eliges tú',
       'comodín',
       'DNS-01',
       'RELEVO_PUERTA',

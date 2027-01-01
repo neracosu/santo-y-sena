@@ -392,7 +392,7 @@ Y falta:
 - instalar con root (`instalar.sh --puerta <dominio>`), el include de Apache en el subdominio comodín de cPanel y
   el certificado comodín; la guía está en [`puerta/instalar/LEEME.md`](puerta/instalar/LEEME.md) y ningún script
   se ha ejecutado;
-- comprobar que Chromium arranca con su sandbox bajo el servicio (nunca se probó en el servidor real);
+- comprobar que Chromium arranca con su sandbox bajo el servicio (todavía no se ha probado en ningún servidor);
 - la campaña con sistemas reales (cPanel, WHM, WordPress) en un servidor de pruebas aparte, con su informe;
 - las pruebas de la puerta en teléfonos reales: dar de alta a una persona y entrar desde un iPhone y un Android
   (las pantallas de la app no tienen prueba automática);

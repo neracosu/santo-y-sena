@@ -162,7 +162,7 @@ salidas: repetir con `--puerta <dominio>`, o borrar ese usuario y ese grupo (`us
 
 Todo lo de Apache, el DNS y el certificado de la puerta es aparte, lo hace con root quien administra el servidor y se explica en
 [`puerta/instalar/LEEME.md`](../../puerta/instalar/LEEME.md) (`puerta/instalar/LEEME.md`). El dominio de la
-puerta todavía no está decidido. `desinstalar.sh` (que quita todo, no solo la puerta) quita la puerta primero, y pregunta aparte antes de borrar
+puerta lo elige quien instala. `desinstalar.sh` (que quita todo, no solo la puerta) quita la puerta primero, y pregunta aparte antes de borrar
 `/var/lib/santo-puerta` (ahí vive el secreto que fija los subdominios).
 
 ## Apache: la app en su propio origen (relevo)

@@ -657,7 +657,7 @@ mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`,
   solo uso). Registrar otra vez con la misma llave responde `201`; con otra, `409`. Dejar un mensaje (sin firma)
   en un buzón que no existe responde `404`. El agente registra el suyo antes de mostrar el enlace y cada vez que
   empieza a escuchar; el teléfono, al emparejar y en la primera lectura de cada apertura de la app.
-- **Topes del relevo** (es público y comparte el VPS): 64 buzones; por buzón, 50 mensajes, 256 KiB y 60 mensajes
+- **Topes del relevo** (es público y puede compartir el servidor con otros sitios): 64 buzones; por buzón, 50 mensajes, 256 KiB y 60 mensajes
   por minuto; 16 MiB entre todos; por IP de origen, 30 mensajes por minuto y 10 buzones nuevos por hora (detrás
   de Apache la IP es la última de `X-Forwarded-For`, que solo se cree si el par del socket es `127.0.0.1`). Un buzón
   que su dueño no lee (ni registra) en **30 días** se borra.

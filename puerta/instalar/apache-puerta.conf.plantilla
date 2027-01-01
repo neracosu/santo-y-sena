@@ -6,8 +6,8 @@
 #   /etc/apache2/conf.d/userdata/ssl/2_4/<usuario>/<dominio>/puerta.conf   (el host con TLS, puerto 443: este)
 #   /etc/apache2/conf.d/userdata/std/2_4/<usuario>/<dominio>/               (el puerto 80: solo una redireccion, ver LEEME)
 # El dominio, su alias comodin (*.<dominio>), el certificado y los registros de log los pone cPanel, por eso
-# aqui no hay ServerName, ServerAlias, SSL* ni ErrorLog. No es un .htaccess: este Apache (cPanel EA4, 2.4.x)
-# prohibe el [P] en .htaccess.
+# aqui no hay ServerName, ServerAlias, SSL* ni ErrorLog. No es un .htaccess: algunas versiones de Apache
+# (cPanel EA4, 2.4.71) prohiben el proxy [P] en .htaccess.
 
 # La puerta decide por el nombre de host (cada sistema tiene su subdominio opaco): Host intacto.
 ProxyPreserveHost On
