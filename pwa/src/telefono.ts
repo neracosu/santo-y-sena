@@ -176,7 +176,10 @@ export class Telefono {
     return !!ahora && !ahora.ktel && ahora.buzonTel === t.buzonTel;
   }
 
-  /** Borra el buzon de un emparejamiento que ya no se usa (sin relevo, queda y vence solo a los 30 dias). */
+  /**
+   * Borra el buzon de un emparejamiento que ya no se usa (sin relevo, queda y vence solo a los 30 dias). Nunca falla, y
+   * salvo al desconectar nadie lo espera: con la red colgada no contesta.
+   */
   private async borrarBuzon(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): Promise<void> {
     try {
       await this.clienteDe(t).borrar();
@@ -190,17 +193,19 @@ export class Telefono {
   // borra solo cuando llega la K_tel nueva. Si el nuevo no se confirma en 10 minutos (el codigo no
   // coincidio, se cerro la terminal...), vuelve el anterior.
 
-  private async apartarAnterior(): Promise<void> {
+  /**
+   * Guarda el intento nuevo y aparta la conexion anterior. Solo dentro de `enTurno`. 'tel' se reemplaza de una vez, nunca
+   * se borra antes: si la app muere entre dos escrituras, o una falla, la conexion anterior sigue en 'tel' o en
+   * 'telAnterior' con el intento en 'tel', y de ahi la repone `cancelarConexion`. Devuelve el intento sin K_tel que
+   * habia, si lo habia, para borrar su buzon.
+   */
+  private async guardarIntento(datos: DatosTel): Promise<DatosTel | undefined> {
     const t = await this.datos();
-    this.prfEmparejo = null;
-    this.cliente = null;
-    this.registrado = false;
     await this.d.almacen.borrar('ktelPendiente');
-    if (!t) return;
     // uno a medias (sin K_tel) no se conserva; si habia uno apartado, sigue apartado
-    if (t.ktel) await this.d.almacen.guardar('telAnterior', t);
-    else await this.borrarBuzon(t);
-    await this.d.almacen.borrar('tel');
+    if (t?.ktel) await this.d.almacen.guardar('telAnterior', t);
+    await this.d.almacen.guardar('tel', datos);
+    return t?.ktel ? undefined : t;
   }
 
   /**
@@ -228,7 +233,7 @@ export class Telefono {
       await this.deshacerIntento();
       return t;
     });
-    if (intento) await this.borrarBuzon(intento);
+    if (intento) void this.borrarBuzon(intento);
   }
 
   /** Quita el intento guardado y deja la conexion anterior, si la habia. Solo dentro de `enTurno` y sin K_tel. */
@@ -246,7 +251,8 @@ export class Telefono {
 
   /**
    * Cancela un intento de conexion sin terminar (esperando al servidor, o a la huella del ultimo paso): borra sus llaves
-   * y su buzon, y el telefono queda como antes de empezarlo. Con la conexion completa, o sin intento, no hace nada.
+   * y el telefono queda como antes de empezarlo; su buzon se borra aparte, sin esperarlo. Con la conexion completa, o sin
+   * intento, no hace nada.
    * Si la respuesta del servidor llega a la vez, gana quien tome el turno primero: conectado del todo, o cancelado.
    * No manda nada al servidor; sin el buzon no puede entregar la K_tel y descarta el telefono que habia anotado.
    */
@@ -257,7 +263,7 @@ export class Telefono {
       await this.deshacerIntento();
       return t;
     });
-    if (intento) await this.borrarBuzon(intento);
+    if (intento) void this.borrarBuzon(intento);
   }
 
   /** Si hay una conexion completa: la de ahora, o la anterior apartada mientras se hace otra. */
@@ -364,13 +370,14 @@ export class Telefono {
     await relevo.crear(pkLecturaP256);
     // lo de un emparejamiento anterior se aparta (no se borra) solo con la passkey y el buzon nuevos ya creados:
     // si algo fallo antes (la red, un tope del relevo), el anterior sigue intacto
-    await this.enTurno(async () => {
-      await this.apartarAnterior();
+    const aMedias = await this.enTurno(async () => {
+      const previo = await this.guardarIntento(datos);
       this.cliente = relevo;
       this.registrado = true;
-      await this.d.almacen.guardar('tel', datos);
       this.prfEmparejo = { llave: llavePrf, hasta: this.reloj() + VIDA_EMPAREJO_MS };
+      return previo;
     });
+    if (aMedias) void this.borrarBuzon(aMedias);
     await this.mandarAlAgente(datos, 'emparejar', armarEmparejar({
       idSesion: e.idSesion,
       spki: pk.spki,
@@ -544,7 +551,7 @@ export class Telefono {
         await this.d.almacen.borrar('ktelPendiente');
         return { anterior: await this.confirmarNuevo() };
       });
-      if (hecho?.anterior) await this.borrarBuzon(hecho.anterior);
+      if (hecho?.anterior) void this.borrarBuzon(hecho.anterior);
       return !!hecho;
     } finally {
       ktel.fill(0);

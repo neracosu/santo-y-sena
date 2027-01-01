@@ -506,7 +506,7 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(await tel.fase()).toBe('listo');
     expect((await tel.datosPublicos())?.idTel).toBe('nuevoIdTel1');
     expect(await almacen.leer('telAnterior')).toBeUndefined();
-    expect((await dejarEn(viejo)).status).toBe(404);
+    await vi.waitFor(async () => expect((await dejarEn(viejo)).status).toBe(404));
   });
 
   it('al emparejar de nuevo sin desconectar se olvida la puerta del emparejamiento anterior', async () => {
@@ -652,7 +652,7 @@ describe('cancelar una conexion a medias', () => {
     expect(await tel.hayConexion()).toBe(false);
     expect(await almacen.leer('tel')).toBeUndefined();
     await nadaDelIntento(almacen);
-    expect(await dejarEn(buzon)).toBe(404);
+    await vi.waitFor(async () => expect(await dejarEn(buzon)).toBe(404));
   });
 
   it('en un telefono que ya estaba conectado, la conexion anterior vuelve a servir enseguida', async () => {
@@ -663,7 +663,7 @@ describe('cancelar una conexion a medias', () => {
     expect(await tel.fase()).toBe('listo');
     expect((await tel.datosPublicos())?.idTel).toBe(idTel);
     await nadaDelIntento(almacen);
-    expect(await dejarEn(intento.buzon)).toBe(404);
+    await vi.waitFor(async () => expect(await dejarEn(intento.buzon)).toBe(404));
     const { s } = await mandarSolicitud(agente, j, 'uso', { alias: 'x', tipo: 'mysql', destino: 'd' });
     expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
   });
@@ -746,5 +746,66 @@ describe('cancelar una conexion a medias', () => {
     await tel.cancelarConexion();
     expect(await tel.fase()).toBe('listo');
     expect((await tel.datosPublicos())?.idTel).toBe('idTel000005');
+  });
+
+  it('con la red colgada, cancelar termina igual y repone la conexion anterior', async () => {
+    const { tel: primero, almacen, cred, idTel } = await emparejados();
+    await primero.recibir(0);
+    let borrados = 0;
+    const colgada: typeof fetch = (u, init) => {
+      if (init?.method !== 'DELETE') return fetch(u, init);
+      borrados++;
+      return new Promise(() => undefined);
+    };
+    const tel = new Telefono({ almacen, credenciales: cred.c, base, fetch: colgada });
+    await intentar(tel);
+    await tel.cancelarConexion();
+    expect(await tel.fase()).toBe('listo');
+    expect((await tel.datosPublicos())?.idTel).toBe(idTel);
+    await nadaDelIntento(almacen);
+    await vi.waitFor(() => expect(borrados).toBe(1));
+    // tampoco frena a quien empieza otro encima de uno a medias
+    await intentar(tel);
+    await intentar(tel);
+    expect(await tel.fase()).toBe('esperando-ktel');
+  });
+
+  /** Un almacen que deja de escribir (la app se cerro) despues de `quedan` escrituras. */
+  class AlmacenQueMuere extends AlmacenMemoria {
+    quedan = Infinity;
+    private gastar(): void {
+      if (this.quedan-- <= 0) throw new Error('se cerro la app');
+    }
+    override async guardar(clave: string, valor: unknown): Promise<void> {
+      this.gastar();
+      await super.guardar(clave, valor);
+    }
+    override async borrar(clave: string): Promise<void> {
+      this.gastar();
+      await super.borrar(clave);
+    }
+  }
+
+  it.each([false, true])('si la app muere en cualquier escritura al empezar, la conexion anterior vuelve (con otro a medias: %s)', async (otroAntes) => {
+    let completo = false;
+    for (let n = 0; !completo; n++) {
+      expect(n).toBeLessThan(10);
+      const { tel: primero, almacen, cred, idTel } = await emparejados();
+      await primero.recibir(0);
+      const muere = new AlmacenQueMuere();
+      for (const k of ['tel', 'aparato']) await muere.guardar(k, await almacen.leer(k));
+      const tel = new Telefono({ almacen: muere, credenciales: cred.c, base });
+      if (otroAntes) await intentar(tel);
+      const agente = await agenteNuevo();
+      muere.quedan = n;
+      completo = await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(agente.pk)}.${b64u(azar(32))}`), 'x').then(() => true, () => false);
+      muere.quedan = Infinity;
+      // la app se vuelve a abrir
+      const otra = new Telefono({ almacen: muere, credenciales: cred.c, base });
+      expect(await otra.fase(), `escritura ${n}`).not.toBe('nuevo');
+      await otra.cancelarConexion();
+      expect(await otra.fase(), `escritura ${n}`).toBe('listo');
+      expect((await otra.datosPublicos())?.idTel).toBe(idTel);
+    }
   });
 });
