@@ -12,6 +12,7 @@ import * as PN from '../src/panel.js';
 import * as PP from '../src/pantallas-panel.js';
 import * as P from '../src/pantallas.js';
 import * as M from '../src/pantallas-miembro.js';
+import * as PT from '../src/pantallas-pestanas.js';
 import { ErrorTelefono, ESPERA_PANEL_MS, MENSAJE_SIN_RESPUESTA } from '../src/telefono.js';
 import { ErrorPasskey } from '../src/passkey.js';
 import { AlmacenEspia, emparejados, levantarRelevo, panelDelAgente, vacio } from './ayuda-tel.js';
@@ -632,18 +633,16 @@ describe('pantallas del panel', () => {
 
   it('olvidar el equipo del miembro y desconectar el telefono piden la hoja antes de hacer nada', conDom(async () => {
     const hechos: string[] = [];
+    const nadaEnMas = { avisos: null, respaldo: null, alNegocio: null, alCerrar: null, alOlvidarTrabajo: null, alDesconectar: null };
     const casos = [
       {
-        raiz: ena(M.seccionMiembro({ dominio: 'acceso.ejemplo.test', alEntrar: async () => undefined, alOlvidar: async () => void hechos.push('equipo') })),
+        raiz: ena(PT.pantallaMas({ ...nadaEnMas, alOlvidarTrabajo: async () => void hechos.push('equipo') })),
         abrir: 'Olvidar mi equipo en este teléfono', titulo: '¿Olvidar tu equipo en este teléfono?', si: 'Sí, olvidar',
         texto: 'Para volver tendrás que pedir otra invitación.',
       },
       {
-        raiz: ena(P.pantallaInicio({
-          pendientes: [], estado: null, generadas: [], ahora: 0, avisos: false, alAbrir: () => undefined, alRevocar: async () => undefined,
-          alBloquear: async () => undefined, alAvisos: async () => undefined, alVerGenerada: () => undefined, alOlvidar: async () => void hechos.push('telefono'),
-        })),
-        abrir: 'Olvidar este teléfono', titulo: '¿Desconectar este teléfono?', si: 'Sí, desconectar',
+        raiz: ena(PT.pantallaMas({ ...nadaEnMas, alDesconectar: async () => void hechos.push('telefono') })),
+        abrir: 'Desconectar este teléfono', titulo: '¿Desconectar este teléfono?', si: 'Sí, desconectar',
         texto: 'La llave guardada en el Gestor de contraseñas de Google se borra aparte.',
       },
     ];
@@ -802,9 +801,9 @@ describe('pantallas del panel', () => {
     expect(botonCon(buena, 'Aprobar con mi huella')).toBeDefined();
   }));
 
-  it('el inicio ofrece el panel y los avisos de la puerta', conDom(async () => {
+  it('«Mi negocio» ofrece el panel y los avisos de la puerta', conDom(async () => {
     const ir: string[] = [];
-    const panel = ena(PP.seccionPanel({ alIr: (d) => ir.push(d) }));
+    const panel = ena(PT.pantallaNegocio({ avisos: null, alIr: (d) => ir.push(d) }));
     for (const b of ['Equipo', 'Sistemas', 'Hoy', 'Registro']) await botonCon(panel, b)!.click();
     expect(ir).toEqual(['equipo', 'sistemas', 'hoy', 'registro']);
     expect(PP.seccionAvisos({ avisos: [], alDescartar: async () => undefined })).toBeNull();

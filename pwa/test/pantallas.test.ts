@@ -27,41 +27,13 @@ async function pideHoja(r: Elemento, hechos: unknown[], o: { abrir: string; titu
   expect(hoja(r)).toBeUndefined();
 }
 
-const inicio = (desbloqueada: boolean | null, hechos: unknown[] = []): Elemento =>
-  P.pantallaInicio({
-    pendientes: [],
-    estado: desbloqueada === null ? null : { desbloqueada, permisos: desbloqueada ? [{ alias: 'correo', vence: null }] : [], recibido: 0 },
-    generadas: [], ahora: 0, avisos: false, alAbrir: () => undefined,
-    alRevocar: async (a) => void hechos.push(`quitar ${a}`), alBloquear: async () => void hechos.push('cerrar'),
-    alAvisos: async () => undefined, alVerGenerada: () => undefined, alOlvidar: async () => undefined,
-  } as P.VistaInicio) as unknown as Elemento;
-
-describe('inicio', () => {
-  it('«Cerrar la bóveda» pregunta antes', async () => {
-    const hechos: unknown[] = [];
-    await pideHoja(inicio(true, hechos), hechos, {
-      abrir: 'Cerrar la bóveda', titulo: '¿Cerrar la bóveda?',
-      texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
-      si: 'Sí, cerrar', no: 'No, dejarla abierta', hecho: 'cerrar',
-    });
-  });
-
-  it('Cerrar la bóveda se dibuja tambien cuando el telefono cree que esta cerrada', () => {
-    expect(botonCon(inicio(false), 'Cerrar la bóveda')).toBeDefined();
-    expect(botonCon(inicio(null), 'Cerrar la bóveda')).toBeDefined();
-  });
-
-  it('dice «cerrada» y «se cierre», no «bloqueada»', () => {
-    expect(inicio(false).textContent).toContain('La bóveda está cerrada');
-    expect(inicio(true).textContent).toContain('Hasta que la bóveda se cierre');
-  });
-
-  it('«Quitar» un permiso pregunta antes, con su nombre', async () => {
-    const hechos: unknown[] = [];
-    await pideHoja(inicio(true, hechos), hechos, {
-      abrir: 'Quitar', titulo: '¿Quitar el permiso de «correo»?', texto: 'Lo que la esté usando deja de poder hacerlo.',
-      si: 'Sí, quitar', no: 'No', hecho: 'quitar correo',
-    });
+describe('conectar este telefono', () => {
+  it('lleva «‹ Volver»', async () => {
+    const hechos: string[] = [];
+    const p = P.pantallaSinEnlace(() => void hechos.push('volver')) as unknown as Elemento;
+    await botonCon(p, '‹ Volver')!.click();
+    expect(hechos).toEqual(['volver']);
+    expect(p.textContent).toContain('Este teléfono todavía no está emparejado');
   });
 });
 

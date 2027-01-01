@@ -1,6 +1,5 @@
 // Pantallas del telefono (spec 4.1). Solo DOM con textContent: nada del agente se interpreta como HTML.
 // Sin estilos en linea (la CSP no los permite): todo por clases de estilo.css.
-import type { Estado } from './logica.js';
 import { hora, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN, AVISO_VENCIDA } from './logica.js';
 import type { Pendiente } from './telefono.js';
 import { boton, cajaError, conHoja, el } from './dom.js';
@@ -29,10 +28,13 @@ function minutos(ms: number): string {
 
 // ---------- emparejar ----------
 
-export function pantallaSinEnlace(): HTMLElement {
+export function pantallaSinEnlace(alVolver: () => void): HTMLElement {
+  const volver = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
+  volver.addEventListener('click', alVolver);
   return el(
     'section',
     {},
+    volver,
     el('p', { class: 'eti' }, 'Teléfono aprobador'),
     el('h1', {}, 'Este teléfono todavía no está emparejado'),
     el(
@@ -135,147 +137,6 @@ export function pantallaEmparejado(o: { avisos: boolean; alAvisos: () => Promise
     err,
     o.avisos ? boton('Activar avisos', 'btn', o.alAvisos, err) : null,
     boton('Ir a las solicitudes', o.avisos ? 'btn btn-b' : 'btn', o.alSeguir),
-  );
-}
-
-// ---------- inicio ----------
-
-export type VistaInicio = {
-  pendientes: Pendiente[];
-  estado: (Estado & { recibido: number }) | null;
-  generadas: Array<{ id: string; recibida: number }>;
-  ahora: number;
-  avisos: boolean;
-  alAbrir: (id: string) => void;
-  alRevocar: (alias: string) => Promise<void>;
-  alBloquear: () => Promise<void>;
-  alAvisos: () => Promise<void>;
-  alVerGenerada: (id: string) => void;
-  alOlvidar: () => Promise<void>;
-};
-
-function tarjeta(p: Pendiente, ahora: number, alAbrir: (id: string) => void): HTMLElement {
-  const s = p.solicitud;
-  const v = vigencia(s, ahora);
-  const b = el(
-    'button',
-    { type: 'button', class: v.viva ? 'tarjeta' : 'tarjeta vencida' },
-    el('p', { class: 't' }, textoSolicitud(s).titulo),
-    el('p', { class: 's' }, `${textoQuien(s.quien)} · ${hora(s.creada)} · ${v.viva ? `vence en ${minutos(v.restanteMs)}` : 'venció'}`),
-  );
-  b.addEventListener('click', () => alAbrir(p.id));
-  return el('li', {}, b);
-}
-
-export function pantallaInicio(v: VistaInicio): HTMLElement {
-  const err = cajaError();
-  const e = v.estado;
-  const permisos = el('div', { class: 'caja' });
-  if (!e) {
-    permisos.append(el('p', { class: 'mut' }, 'Todavía no hay noticias del servidor sobre la bóveda.'));
-  } else {
-    permisos.append(
-      el('p', {}, 'La bóveda está ', el('span', { class: e.desbloqueada ? 'est ok' : 'est' }, e.desbloqueada ? 'abierta' : 'cerrada')),
-    );
-    if (e.permisos.length === 0) permisos.append(el('p', { class: 'mut' }, 'No hay permisos vigentes.'));
-    for (const p of e.permisos) {
-      permisos.append(
-        el(
-          'div',
-          { class: 'permiso' },
-          el(
-            'div',
-            {},
-            el('p', { class: 'a' }, p.alias),
-            el('p', { class: 'v' }, p.vence ? `Hasta las ${hora(Date.parse(p.vence))}` : 'Hasta que la bóveda se cierre'),
-          ),
-          conHoja(
-            {
-              abrir: 'Quitar',
-              clase: 'btn btn-r btn-chico',
-              titulo: `¿Quitar el permiso de «${p.alias}»?`,
-              texto: 'Lo que la esté usando deja de poder hacerlo.',
-              si: 'Sí, quitar',
-              no: 'No',
-              accion: () => v.alRevocar(p.alias),
-            },
-            err,
-          ),
-        ),
-      );
-    }
-    permisos.append(el('p', { class: 'nota' }, `Actualizado a las ${hora(e.recibido)}.`));
-  }
-
-  const generadas =
-    v.generadas.length === 0
-      ? null
-      : el(
-          'section',
-          { class: 'botones' },
-          el('h2', {}, 'Claves nuevas para ti'),
-          el(
-            'ul',
-            { class: 'lista' },
-            ...v.generadas.map((g) => {
-              const b = el(
-                'button',
-                { type: 'button', class: 'tarjeta' },
-                el('p', { class: 't' }, 'Clave generada'),
-                el('p', { class: 's' }, `Llegó a las ${hora(g.recibida)} · mostrarla pide tu huella`),
-              );
-              b.addEventListener('click', () => v.alVerGenerada(g.id));
-              return el('li', {}, b);
-            }),
-          ),
-        );
-
-  return el(
-    'div',
-    { class: 'botones' },
-    el(
-      'section',
-      { class: 'botones' },
-      el('h1', {}, 'Solicitudes'),
-      v.pendientes.length === 0
-        ? el('p', { class: 'vacio' }, 'No hay nada que aprobar ahora.')
-        : el('ul', { class: 'lista' }, ...v.pendientes.map((p) => tarjeta(p, v.ahora, v.alAbrir))),
-    ),
-    generadas,
-    el('section', { class: 'botones' }, el('h2', {}, 'Permisos vigentes'), permisos),
-    err,
-    // se dibuja siempre: el estado que guarda el telefono es de mejor esfuerzo (puede perderse un aviso tras abrir)
-    // y cerrar de mas no hace dano; la hoja ya protege del toque equivocado
-    conHoja(
-      {
-        abrir: 'Cerrar la bóveda',
-        clase: 'btn btn-b',
-        titulo: '¿Cerrar la bóveda?',
-        texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
-        si: 'Sí, cerrar',
-        no: 'No, dejarla abierta',
-        accion: v.alBloquear,
-      },
-      err,
-    ),
-    v.avisos ? boton('Activar avisos', 'btn btn-b', v.alAvisos, err) : null,
-    el(
-      'footer',
-      { class: 'pie' },
-      el('p', {}, 'Cerrar la bóveda y quitar un permiso no piden huella: solo quitan permisos, nunca los dan.'),
-      conHoja(
-        {
-          abrir: 'Olvidar este teléfono',
-          clase: 'btn btn-b',
-          titulo: '¿Desconectar este teléfono?',
-          texto: 'Dejará de aprobar. Para volver a usarlo tendrás que conectarlo otra vez desde tu servidor. La llave guardada en el Gestor de contraseñas de Google se borra aparte.',
-          si: 'Sí, desconectar',
-          no: 'No',
-          accion: v.alOlvidar,
-        },
-        err,
-      ),
-    ),
   );
 }
 

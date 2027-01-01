@@ -73,20 +73,6 @@ export function seccionAvisos(o: { avisos: AvisoGuardado[]; alDescartar: () => P
 
 export type DestinoPanel = 'equipo' | 'sistemas' | 'hoy' | 'registro';
 
-export function seccionPanel(o: { alIr: (d: DestinoPanel) => void }): HTMLElement {
-  const b = (texto: string, d: DestinoPanel) => boton(texto, 'btn btn-b', () => o.alIr(d));
-  return el(
-    'section',
-    { class: 'botones panel' },
-    el('h2', {}, 'La puerta de tu equipo'),
-    el('p', { class: 'nota' }, 'Quién entra, a qué sistemas y qué hace. Dar acceso siempre pide tu huella; quitarlo, no.'),
-    b('Equipo', 'equipo'),
-    b('Sistemas', 'sistemas'),
-    b('Hoy', 'hoy'),
-    b('Registro', 'registro'),
-  );
-}
-
 // ---------- equipo ----------
 
 /** "Cortar ahora" pide la hoja, sin huella: cortar es bajar privilegios, pero un toque accidental no debe bastar. */

@@ -8,18 +8,22 @@ import { hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
 import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
+import { esperas, type Espera } from './inicio.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
   agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
   leerRegistro, leerSalud, pedirAprobacion, sistemaConReceta, textoSalud, type CampoVisto, type FilaVista, type Resumen, type SistemaGuardado,
 } from './panel.js';
+import { conBarra, pestanaDe, pestanasDe, RAIZ, type QueTelefono } from './navegacion.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
 import * as PE from './pantallas-enlaces.js';
 import * as PQ from './pantallas-equipos.js';
+import { pantallaInicio } from './pantallas-inicio.js';
 import * as M from './pantallas-miembro.js';
 import * as PP from './pantallas-panel.js';
+import { barra, pantallaMas, pantallaNegocio } from './pantallas-pestanas.js';
 import { ErrorRelevo } from './relevo.js';
 import { AVISO_RESPALDO, Respaldos } from './respaldos.js';
 import { TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
@@ -34,6 +38,10 @@ type Vista =
   | { v: 'falta-huella' }
   | { v: 'emparejado' }
   | { v: 'inicio' }
+  | { v: 'mas' }
+  | { v: 'negocio' }
+  // como conectar este telefono (se llega desde el inicio)
+  | { v: 'conectar' }
   | { v: 'detalle'; id: string }
   | { v: 'generada'; id: string }
   | { v: 'sin-equipo' }
@@ -77,6 +85,7 @@ const equipos = new Equipos({ almacen, emisor });
 const respaldos = new Respaldos({ almacen, equipos });
 let hayEquipos = false;
 const raiz = document.getElementById('app')!;
+const lugarBarra = document.getElementById('barra')!;
 let vista: Vista = { v: 'sin-enlace' };
 const edicion = P.vigilarEdicion(raiz);
 
@@ -128,25 +137,7 @@ const activarAvisos = accion(async () => {
 
 // ---------- enviar una clave por un enlace (fase 2) ----------
 
-const VISTAS_PORTADA = ['sin-enlace', 'inicio', 'miembro'];
-
-/** Lo que la portada ofrece a cualquiera: enviar una clave y, si el servidor ofrece equipos, el equipo. */
-async function seccionEnviar(): Promise<HTMLElement> {
-  const enviar = PE.seccionEnviar({ enlaces: await emisor.lista(), alEnviar: () => ir({ v: 'enviar' }), alVer: () => ir({ v: 'enlaces' }) });
-  if (!hayEquipos) return enviar;
-  const equipo = await equipos.ver();
-  return P.el(
-    'div',
-    { class: 'botones' },
-    enviar,
-    PQ.seccionEquipo({
-      equipo,
-      respaldos: await respaldos.lista(),
-      alAbrir: () => ir(equipo ? { v: 'mi-equipo' } : { v: 'equipo-nuevo' }),
-      alRespaldos: () => ir({ v: 'respaldos' }),
-    }),
-  );
-}
+const VISTAS_PORTADA = ['sin-enlace', 'inicio', 'miembro', 'mas', 'negocio'];
 
 /** La suscripcion de este navegador tambien avisa de los enlaces. S solo la guarda mientras haya alguno. */
 async function suscribirEnlaces(pedirPermiso: boolean): Promise<void> {
@@ -388,10 +379,6 @@ function textoDe(e: unknown): string {
   return e instanceof ErrorMiembro || e instanceof ErrorPasskey ? e.message : TEXTO_GENERICO;
 }
 
-function seccionMiembro(dominio: string): HTMLElement {
-  return M.seccionMiembro({ dominio, alEntrar: entrarAqui, alOlvidar: olvidarMiembro });
-}
-
 // modo telefono: crear, abrir y aprobar la entrada con una huella; despues la app va al canje de la puerta
 const entrarAqui = accion(async () => {
   const { url } = await miembro.entrarAqui();
@@ -410,7 +397,9 @@ const VISTAS_PANEL = ['equipo', 'persona', 'sistemas', 'sistema-nuevo', 'hoy', '
 /** El resumen del panel, o el motivo por el que no hay (la boveda bloqueada, sin respuesta...), siempre como texto propio. */
 async function leerPanel(): Promise<{ resumen: Resumen | null; mensaje: string | null }> {
   try {
-    return { resumen: await cargarResumen(tel), mensaje: null };
+    const resumen = await cargarResumen(tel);
+    if (resumen.puerta.dominio !== null) await tel.anotarPuerta();
+    return { resumen, mensaje: null };
   } catch (e) {
     return { resumen: null, mensaje: propio(e).message };
   }
@@ -543,6 +532,123 @@ const repintarSiLibre = repintadoLibre({ vista: () => vista.v, editado: () => ed
 /** Repinta por algo que la persona confirmo: la hoja lo demora, lo escrito no lo frena. */
 const repintarPropio = repintadoPropio((alEsperar) => pintar(alEsperar));
 
+// ---------- las raices: Inicio, Mas, Mi negocio y la barra de pestanas ----------
+
+/** Lo que espera respuesta: lo usan el inicio y la cuenta de su pestana. */
+async function reunirEsperas(): Promise<Espera[]> {
+  const equipo = hayEquipos ? await equipos.ver() : null;
+  return esperas({
+    pendientes: await tel.solicitudes(),
+    enlaces: await emisor.lista(),
+    respaldos: hayEquipos ? await respaldos.lista() : [],
+    altas: equipo?.rol === 'admin' ? equipo.altas : 0,
+    ahora: Date.now(),
+  });
+}
+
+const cerrarBoveda = accion(async () => {
+  await tel.bloquear();
+  P.avisar('Pedí cerrar la bóveda.');
+});
+
+/** La pantalla que atiende cada cosa que espera. */
+function vistaDeEspera(e: Espera): Vista {
+  if (e.t === 'solicitud') return { v: 'detalle', id: e.id };
+  if (e.t === 'enlace') return { v: 'aprobar-enlace', id: e.id };
+  return e.t === 'respaldo' ? { v: 'respaldos' } : { v: 'mi-equipo' };
+}
+
+/** El mismo inicio para todos: dueno, miembro o quien solo envia claves. */
+async function pintarInicio(): Promise<HTMLElement> {
+  const conectado = (await tel.fase()) === 'listo';
+  const dominio = await miembro.dominio();
+  return pantallaInicio({
+    conectado,
+    esperas: await reunirEsperas(),
+    estado: conectado ? await tel.estado() : null,
+    generadas: await tel.generadas(),
+    trabajo: dominio ? { dominio, alEntrar: entrarAqui } : null,
+    alAbrir: (e) => ir(vistaDeEspera(e)),
+    alQuitar: accion(async (alias: string) => {
+      await tel.revocar(alias);
+      P.avisar(`Pedí quitar «${alias}».`);
+    }),
+    alCerrar: cerrarBoveda,
+    alVerGenerada: (id) => ir({ v: 'generada', id }),
+    alEnviar: () => ir({ v: 'enviar' }),
+    alConectar: !conectado && (await miembro.fase()) !== 'listo' ? () => ir({ v: 'conectar' }) : null,
+  });
+}
+
+async function pintarMas(): Promise<HTMLElement> {
+  const conectado = (await tel.fase()) === 'listo';
+  let respaldo: HTMLElement | null = null;
+  if (hayEquipos) {
+    const equipo = await equipos.ver();
+    respaldo = PQ.seccionEquipo({
+      equipo,
+      respaldos: await respaldos.lista(),
+      alAbrir: () => ir(equipo ? { v: 'mi-equipo' } : { v: 'equipo-nuevo' }),
+      alRespaldos: () => ir({ v: 'respaldos' }),
+    });
+  }
+  return pantallaMas({
+    avisos: conectado && avisosPosibles() ? activarAvisos : null,
+    respaldo,
+    alNegocio: conectado && !(await tel.puertaVista()) ? () => ir({ v: 'negocio' }) : null,
+    alCerrar: conectado ? cerrarBoveda : null,
+    alOlvidarTrabajo: (await miembro.dominio()) ? olvidarMiembro : null,
+    alDesconectar: conectado
+      ? accion(async () => {
+          await tel.olvidar();
+          ir({ v: (await miembro.fase()) === 'listo' ? 'miembro' : 'sin-enlace' });
+        })
+      : null,
+  });
+}
+
+async function pintarNegocio(): Promise<HTMLElement> {
+  const avisos = PP.seccionAvisos({
+    avisos: await tel.avisosPuerta(),
+    alDescartar: accion(async () => {
+      await tel.descartarAvisosPuerta();
+      await pintar();
+    }),
+  });
+  return pantallaNegocio({ avisos, alIr: (d) => ir(d === 'registro' ? { v: 'registro', persona: '', sistema: '' } : { v: d }) });
+}
+
+async function queTelefono(): Promise<QueTelefono> {
+  return {
+    conectado: (await tel.fase()) === 'listo',
+    miembro: (await miembro.fase()) === 'listo',
+    puerta: await tel.puertaVista(),
+    haEnviado: (await emisor.lista()).length > 0,
+    equipos: hayEquipos,
+    enEquipo: (await equipos.ver()) !== null,
+  };
+}
+
+/** La barra de la vista `v`, o null: las pantallas de tarea no la llevan, y un telefono sin pestanas tampoco. */
+async function armarBarra(v: Vista): Promise<HTMLElement | null> {
+  if (!conBarra(v.v)) return null;
+  const pestanas = pestanasDe(await queTelefono());
+  if (pestanas.length === 0) return null;
+  return barra({
+    pestanas,
+    activa: pestanaDe(v.v),
+    esperan: (await reunirEsperas()).filter((e) => e.t !== 'solicitud' || e.viva).length,
+    // RAIZ solo nombra vistas sin datos
+    alIr: (p) => ir({ v: RAIZ[p] } as Vista),
+  });
+}
+
+function ponerBarra(b: HTMLElement | null): void {
+  lugarBarra.replaceChildren(...(b ? [b] : []));
+  lugarBarra.hidden = b === null;
+  document.body.classList.toggle('con-barra', b !== null);
+}
+
 /** La vista que esta en la pantalla: distingue repintarla de navegar a otra. */
 let pintada: Vista | null = null;
 
@@ -553,8 +659,18 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
   let n: Node;
   switch (v.v) {
     case 'sin-enlace':
-      // sin emparejar tambien se puede enviar una clave
-      n = P.el('div', { class: 'botones' }, await seccionEnviar(), P.pantallaSinEnlace());
+    case 'inicio':
+    case 'miembro':
+      n = await pintarInicio();
+      break;
+    case 'mas':
+      n = await pintarMas();
+      break;
+    case 'negocio':
+      n = await pintarNegocio();
+      break;
+    case 'conectar':
+      n = P.pantallaSinEnlace(() => void inicioSegunFase());
       break;
     case 'invalido':
       n = P.pantallaEnlaceInvalido();
@@ -597,45 +713,6 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       if ('Notification' in window && Notification.permission === 'granted') suscribir(false).catch(() => undefined);
       n = P.pantallaEmparejado({ avisos: avisosPosibles(), alAvisos: activarAvisos, alSeguir: () => ir({ v: 'inicio' }) });
       break;
-    case 'inicio': {
-      const inicio = P.pantallaInicio({
-        pendientes: await tel.solicitudes(),
-        estado: await tel.estado(),
-        generadas: await tel.generadas(),
-        ahora: Date.now(),
-        avisos: avisosPosibles(),
-        alAbrir: (id) => ir({ v: 'detalle', id }),
-        alRevocar: accion(async (alias: string) => {
-          await tel.revocar(alias);
-          P.avisar(`Pedí quitar «${alias}».`);
-        }),
-        alBloquear: accion(async () => {
-          await tel.bloquear();
-          P.avisar('Pedí cerrar la bóveda.');
-        }),
-        alAvisos: activarAvisos,
-        alVerGenerada: (id) => ir({ v: 'generada', id }),
-        alOlvidar: accion(async () => {
-          await tel.olvidar();
-          ir({ v: (await miembro.fase()) === 'listo' ? 'miembro' : 'sin-enlace' });
-        }),
-      });
-      const avisosPuerta = PP.seccionAvisos({
-        avisos: await tel.avisosPuerta(),
-        alDescartar: accion(async () => {
-          await tel.descartarAvisosPuerta();
-          await pintar();
-        }),
-      });
-      if (avisosPuerta) inicio.prepend(avisosPuerta);
-      inicio.append(PP.seccionPanel({ alIr: (d) => ir(d === 'registro' ? { v: 'registro', persona: '', sistema: '' } : { v: d }) }));
-      // un mismo telefono puede ser dueno y miembro: el inicio muestra las dos partes
-      inicio.append(await seccionEnviar());
-      const dom = await miembro.dominio();
-      if (dom) inicio.append(seccionMiembro(dom));
-      n = inicio;
-      break;
-    }
     case 'detalle': {
       const p = await tel.solicitud(v.id);
       if (!p) {
@@ -686,7 +763,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         }),
         alAbrirPersona: (id) => ir({ v: 'persona', id }),
         alCortar: cortarPersona,
-        alVolver: () => ir({ v: 'inicio' }),
+        alVolver: () => ir({ v: 'negocio' }),
       });
       break;
     }
@@ -734,7 +811,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         }),
         alQuitar: (s) =>
           pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'sistema', { accion: 'quitar', id: s.id, nombre: s.nombre }), 'Listo: el sistema se quitó.')(),
-        alVolver: () => ir({ v: 'inicio' }),
+        alVolver: () => ir({ v: 'negocio' }),
         falla: vistaFallaAgregar(),
       });
       break;
@@ -773,7 +850,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         resumen,
         mensaje,
         alDar: (ids) => pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'jornada', { sistemas: ids }), 'Listo: el permiso de hoy está dado.')(),
-        alVolver: () => ir({ v: 'inicio' }),
+        alVolver: () => ir({ v: 'negocio' }),
       });
       break;
     }
@@ -798,7 +875,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         persona: v.persona,
         sistema: v.sistema,
         alFiltrar: async (persona, sistema) => ir({ v: 'registro', persona, sistema }),
-        alVolver: () => ir({ v: 'inicio' }),
+        alVolver: () => ir({ v: 'negocio' }),
       });
       break;
     }
@@ -848,17 +925,6 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     case 'alta-vencida':
       n = M.pantallaAltaVencida(v.texto);
       break;
-    case 'miembro': {
-      const dom = await miembro.dominio();
-      if (!dom) return ir({ v: 'sin-equipo' });
-      n = P.el(
-        'div',
-        { class: 'botones' },
-        M.pantallaInicioMiembro({ dominio: dom, alEntrar: entrarAqui, alOlvidar: olvidarMiembro }),
-        await seccionEnviar(),
-      );
-      break;
-    }
     case 'entrada':
       n = M.pantallaEntrada({
         p: v.p,
@@ -941,7 +1007,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           P.avisar('Avisos activados.');
           await pintar();
         }),
-        alVolver: () => void inicioSegunFase(),
+        // es la raiz de «Enviar». Sin barra (no quedan enlaces ni nada mas) si hace falta el «Volver»
+        ...(pestanasDe(await queTelefono()).length > 0 ? {} : { alVolver: () => void inicioSegunFase() }),
       });
       break;
     }
@@ -995,7 +1062,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'mi-equipo' });
           void bucleRespaldos();
         }),
-        alVolver: () => void inicioSegunFase(),
+        alVolver: () => ir({ v: 'mas' }),
       });
       break;
     case 'mi-equipo': {
@@ -1035,7 +1102,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         alRepetirAlta: enEquipo(() => equipos.repetirAlta(), 'Solicitud enviada de nuevo.'),
         alActualizar: accion(() => pintar()),
         alAuditoria: () => ir({ v: 'auditoria-equipo' }),
-        alVolver: () => void inicioSegunFase(),
+        alVolver: () => ir({ v: 'mas' }),
       });
       break;
     }
@@ -1101,7 +1168,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'aprobar-respaldo', id });
         }),
         alAbrir: (id) => ir({ v: 'aprobar-respaldo', id }),
-        alVolver: () => void inicioSegunFase(),
+        alVolver: () => ir({ v: 'mas' }),
       });
       break;
     case 'aprobar-respaldo': {
@@ -1139,6 +1206,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       break;
     }
   }
+  // se lee antes de tocar la pantalla, para cambiar el contenido y la barra a la vez
+  const b = await armarBarra(v);
   if (vista === v) {
     // la hoja pudo abrirse mientras se leia lo que habia que repintar
     if (pintada === v && trasLaHoja(alEsperar)) return;
@@ -1146,6 +1215,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     pintada = v;
     edicion.limpiar();
     raiz.replaceChildren(n);
+    ponerBarra(b);
   }
 }
 
@@ -1159,7 +1229,7 @@ async function alEventos(ev: Evento[]): Promise<void> {
       return ir({ v: 'inicio' });
     }
   }
-  if (vista.v === 'inicio') repintarSiLibre();
+  if (VISTAS_PORTADA.includes(vista.v)) repintarSiLibre();
 }
 
 // lo que lee pedirPanel por su cuenta llega a la app por el mismo camino que el sondeo

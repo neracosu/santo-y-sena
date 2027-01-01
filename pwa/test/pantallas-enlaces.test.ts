@@ -54,23 +54,6 @@ describe('aviso push de los enlaces', () => {
   });
 });
 
-describe('E: la entrada en la portada', () => {
-  it('siempre ofrece «Enviar una clave»; con enlaces, tambien verlos y el aviso de que alguien abrio uno', conDom(async () => {
-    const idas: string[] = [];
-    const o = { alEnviar: () => void idas.push('enviar'), alVer: () => void idas.push('ver') };
-    const vacia = ena(E.seccionEnviar({ enlaces: [], ...o }));
-    expect(botonCon(vacia, 'Enviar una clave')).toBeDefined();
-    expect(botonCon(vacia, 'Mis enlaces (0)')).toBeUndefined();
-    expect(vacia.textContent).not.toContain('Alguien abrió tu enlace');
-    await botonCon(vacia, 'Enviar una clave')!.click();
-
-    const con = ena(E.seccionEnviar({ enlaces: [enlace(), pendiente(true)], ...o }));
-    expect(con.textContent).toContain('Alguien abrió tu enlace');
-    await botonCon(con, 'Mis enlaces (2)')!.click();
-    expect(idas).toEqual(['enviar', 'ver']);
-  }));
-});
-
 describe('E: crear', () => {
   it('manda el secreto, la nota y la vigencia (72 h por omision) y vacia el campo del secreto', conDom(async () => {
     const enviados: unknown[] = [];
@@ -615,6 +598,17 @@ describe('E: la lista', () => {
     }));
     expect(vacia.textContent).toContain('Todavía no has enviado ninguna clave.');
     expect(botonCon(vacia, 'Activar avisos')).toBeUndefined();
+  }));
+});
+
+describe('E: Mis enlaces como raiz de Enviar', () => {
+  it('sin alVolver, Mis enlaces no dibuja el boton Volver', conDom(() => {
+    const o = {
+      enlaces: [], avisos: false, alAbrir: () => undefined, alDetener: async () => undefined, alCancelar: async () => undefined,
+      alQuitar: async () => undefined, alCrear: () => undefined, alAvisos: async () => undefined,
+    };
+    expect(botonCon(ena(E.pantallaEnlaces(o)), '‹ Volver')).toBeUndefined();
+    expect(botonCon(ena(E.pantallaEnlaces({ ...o, alVolver: () => undefined })), '‹ Volver')).toBeDefined();
   }));
 });
 

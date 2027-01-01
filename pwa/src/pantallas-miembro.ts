@@ -1,7 +1,6 @@
 // Pantallas del modo miembro (spec 13.4 y 13.5). Solo DOM con textContent: el nombre del sistema, el "desde" y cualquier
 // texto que venga de la puerta se muestran como texto, nunca como HTML. Sin estilos en linea.
 import { neutralizar } from './logica.js';
-import { conHoja } from './dom.js';
 import { boton, el } from './pantallas.js';
 import type { ParaTelefono } from './puerta.js';
 
@@ -68,35 +67,6 @@ export function pantallaCodigoMiembro(codigo: string, vencida?: { texto: string;
 /** El alta ya no sirve (vencio la invitacion, la rechazaron o el enlace ya se uso): pedir otra invitacion. */
 export function pantallaAltaVencida(texto: string): HTMLElement {
   return el('section', {}, el('p', { class: 'eti' }, 'Equipo'), el('h1', {}, 'La invitación ya no sirve'), el('p', { class: 'lede' }, texto));
-}
-
-/** Seccion del miembro: sola (si el telefono no es de un dueno) o al pie del inicio del dueno. */
-export function seccionMiembro(o: { dominio: string; alEntrar: () => Promise<void>; alOlvidar: () => Promise<void> }): HTMLElement {
-  const err = cajaError();
-  return el(
-    'section',
-    { class: 'botones miembro' },
-    el('p', { class: 'eti' }, 'Mi equipo'),
-    el('p', { class: 'lede' }, `Para entrar desde una computadora, abre ${o.dominio} y escanea el código.`),
-    err,
-    boton('Entrar desde este teléfono', 'btn', o.alEntrar, err),
-    conHoja(
-      {
-        abrir: 'Olvidar mi equipo en este teléfono',
-        clase: 'btn btn-r',
-        titulo: '¿Olvidar tu equipo en este teléfono?',
-        texto: 'Dejarás de entrar a sus sistemas con esta huella. Para volver tendrás que pedir otra invitación.',
-        si: 'Sí, olvidar',
-        no: 'No',
-        accion: o.alOlvidar,
-      },
-      err,
-    ),
-  );
-}
-
-export function pantallaInicioMiembro(o: { dominio: string; alEntrar: () => Promise<void>; alOlvidar: () => Promise<void> }): HTMLElement {
-  return el('div', { class: 'botones' }, el('h1', {}, 'Tu equipo'), seccionMiembro(o));
 }
 
 /** La entrada de un QR: el sistema, de donde viene, y los tres numeros. Nada de esto se interpreta como HTML. */

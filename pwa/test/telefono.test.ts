@@ -488,3 +488,14 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     await tel.activarAvisos({ endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' } });
   });
 });
+
+describe('la puerta vista', () => {
+  it('puertaVista es false hasta anotarla, y olvidar el telefono la borra', async () => {
+    const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas().c });
+    expect(await tel.puertaVista()).toBe(false);
+    await tel.anotarPuerta();
+    expect(await tel.puertaVista()).toBe(true);
+    await tel.olvidar();
+    expect(await tel.puertaVista()).toBe(false);
+  });
+});

@@ -11,7 +11,6 @@ export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. P
 /** Lo mismo para quien aprueba por otro: el enlace no lo mando el. */
 export const TEXTO_LLAMADA_RESPALDO = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por chat.';
 export const TEXTO_CREADO = 'Mándale el enlace. Cuando lo abra te va a aparecer aquí: llámalo y escribe el código que te dicte.';
-export const AVISO_ABIERTO = 'Alguien abrió tu enlace: falta tu aprobación.';
 export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
 /** Los limites de un respaldo, dichos en pantalla (asi lo pide el diseno de la fase 3). */
 export const TEXTO_RESPALDO_PERSONA = 'Un respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes anular el enlace.';
@@ -40,19 +39,6 @@ export function textoTamano(bytes: number): string {
 }
 
 const esperaAprobacion = (e: EnlaceVisto): boolean => e.estado === 'pendiente' || e.estado === 'filtrada';
-
-/** La entrada en la portada: esta siempre, con el telefono emparejado o sin emparejar. */
-export function seccionEnviar(o: { enlaces: EnlaceVisto[]; alEnviar: () => void; alVer: () => void }): HTMLElement {
-  return el(
-    'section',
-    { class: 'botones enviar' },
-    el('h2', {}, 'Enviar una clave'),
-    el('p', { class: 'lede' }, 'Mándale una clave a alguien con un enlace que solo se abre cuando tú lo apruebas. No hace falta emparejar nada.'),
-    o.enlaces.some(esperaAprobacion) ? el('p', { class: 'alerta' }, AVISO_ABIERTO) : null,
-    boton('Enviar una clave', 'btn', o.alEnviar),
-    o.enlaces.length > 0 ? boton(`Mis enlaces (${o.enlaces.length})`, 'btn btn-b', o.alVer) : null,
-  );
-}
 
 export interface FormEnlace {
   secreto: string;
@@ -348,7 +334,8 @@ export function pantallaEnlaces(o: {
   alQuitar: (id: string) => Promise<void>;
   alCrear: () => void;
   alAvisos: () => Promise<void>;
-  alVolver: () => void;
+  /** sin el: la pantalla es la raiz de la pestana «Enviar» */
+  alVolver?: () => void;
 }): HTMLElement {
   const err = cajaError();
   const fila = (e: EnlaceVisto): HTMLElement =>
@@ -376,7 +363,7 @@ export function pantallaEnlaces(o: {
   return el(
     'section',
     { class: 'botones' },
-    volver(o.alVolver),
+    o.alVolver ? volver(o.alVolver) : null,
     el('p', { class: 'eti' }, 'Enviar una clave'),
     el('h1', {}, 'Mis enlaces'),
     o.enlaces.length === 0 ? el('p', { class: 'vacio' }, 'Todavía no has enviado ninguna clave.') : el('ul', { class: 'lista' }, ...o.enlaces.map(fila)),

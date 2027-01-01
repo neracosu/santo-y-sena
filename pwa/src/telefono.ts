@@ -71,7 +71,7 @@ export type Dependencias = {
 };
 
 /** Las claves del almacen que son del telefono aprobador (el dueno). */
-export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache'] as const;
+export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache', 'puertaVista'] as const;
 
 const TOPE_PENDIENTES = 20;
 const TOPE_GENERADAS = 10;
@@ -212,6 +212,15 @@ export class Telefono {
   async datosPublicos(): Promise<{ idTel: string | null; buzonTel: string } | null> {
     const t = await this.datos();
     return t ? { idTel: t.idTel, buzonTel: t.buzonTel } : null;
+  }
+
+  /** Si este telefono ya vio la puerta configurada: entonces «Mi negocio» tiene su pestana. */
+  async puertaVista(): Promise<boolean> {
+    return (await this.d.almacen.leer<boolean>('puertaVista')) === true;
+  }
+
+  async anotarPuerta(): Promise<void> {
+    await this.d.almacen.guardar('puertaVista', true);
   }
 
   /** Borra todo lo de este telefono (y su buzon en el relevo, si se puede). */
