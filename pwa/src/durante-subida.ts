@@ -1,4 +1,5 @@
-// Lo que decide la navegacion de app.ts mientras sube un archivo, y cuando se puede repintar. Aparte, para poder probarlo.
+// Lo que decide la navegacion de app.ts mientras sube un archivo o se lee el resultado de aprobar, y cuando se puede
+// repintar. Aparte, para poder probarlo.
 import { trasLaHoja } from './dom.js';
 import type { Retroceso } from './navegacion.js';
 
@@ -33,15 +34,20 @@ export function sigueEnFormulario(actual: ConVista, formulario: object): boolean
 }
 
 /**
- * Las pantallas que se abren solas (nadie las pidio) esperan mientras sube un archivo (abrirlas lo cortaria) y
- * mientras se lee el resultado de aprobar (se queda hasta «Listo»).
+ * Pantallas que nada de afuera interrumpe: la de una subida (salir la cortaria) y la del resultado de aprobar (se
+ * queda hasta «Listo»).
  */
+export function noSeInterrumpe(v: ConVista): boolean {
+  return v.v === 'subiendo' || v.v === 'resultado';
+}
+
+/** Las pantallas que se abren solas (nadie las pidio) esperan mientras la que esta a la vista no se interrumpe. */
 export class NavegacionAplazada<V> {
   private pendiente: V | null = null;
 
   /** true si hay que esperar: `nueva` queda guardada (y reemplaza a la anterior). */
   aplazar(actual: ConVista, nueva: V): boolean {
-    if (actual.v !== 'subiendo' && actual.v !== 'resultado') return false;
+    if (!noSeInterrumpe(actual)) return false;
     this.pendiente = nueva;
     return true;
   }

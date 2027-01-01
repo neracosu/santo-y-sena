@@ -6,7 +6,7 @@ import { AlmacenIndexado } from './almacen.js';
 import { destinoDeAviso, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
 import { AVISO_ENLACE, AVISO_PUERTA, etiquetaDeHash, etiquetaDeMensaje, FRAGMENTO_AVISO } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, type Espera } from './inicio.js';
@@ -449,8 +449,10 @@ function agregarEnSegundoPlano(trabajo: () => Promise<{ nombre: string }>): () =
         return await trabajo();
       } catch (e) {
         fallaAgregar = { texto: propio(e).message, sistema: e instanceof ErrorAMedias ? e.sistema : null };
-        // el motivo se lee en el formulario, fijo: si nadie esta en otra cosa, se vuelve a el
-        if ((vista.v === 'inicio' || vista.v === 'negocio' || vista.v === 'sistemas') && !edicion.editado() && !hojaAbierta()) ir({ v: 'sistema-nuevo' });
+        // el motivo se lee en el formulario, fijo: si nadie esta en otra cosa, se vuelve a el; con un resultado a la
+        // vista, se abre despues de «Listo»
+        if (vista.v === 'resultado') irSolo({ v: 'sistema-nuevo' });
+        else if ((vista.v === 'inicio' || vista.v === 'negocio' || vista.v === 'sistemas') && !edicion.editado() && !hojaAbierta()) ir({ v: 'sistema-nuevo' });
         throw e;
       }
     },
@@ -502,7 +504,7 @@ async function sondearAlta(): Promise<void> {
           P.avisar('Listo. Ya puedes entrar a los sistemas de tu equipo.');
           // salir cortaria la subida o quitaria el resultado, y no hace falta aplazarlo: al volver al inicio ya sale
           // como miembro
-          if (vista.v === 'subiendo' || vista.v === 'resultado') return;
+          if (noSeInterrumpe(vista)) return;
           if (trasLaHoja(() => void inicioSegunFase())) return;
           return await inicioSegunFase();
         }
@@ -532,7 +534,8 @@ async function vistaDeFase(): Promise<Vista> {
 
 /**
  * El atras llego a una pantalla de inicio guardada. Si la fase cambio desde entonces (un emparejamiento o un alta a
- * medias), ocupa su sitio la que toca; si no, sale lo que se aplazo mientras subia un archivo, como al tocar «Inicio».
+ * medias), ocupa su sitio la que toca; si no, sale lo que se aplazo mientras subia un archivo o se leia un resultado,
+ * como al tocar «Inicio».
  */
 async function alVolverAlInicio(v: Vista): Promise<void> {
   const toca = await vistaDeFase();
@@ -548,9 +551,12 @@ async function alVolverAlInicio(v: Vista): Promise<void> {
 
 const aplazada = new NavegacionAplazada<Vista>();
 
-/** Para las pantallas que se abren por un evento, sin que nadie toque nada: si sube un archivo, salen al volver al inicio. */
+/**
+ * Para las pantallas que se abren por un evento, sin que nadie toque nada: si sube un archivo o hay un resultado a la
+ * vista, salen al volver al inicio.
+ */
 function irSolo(v: Vista): void {
-  // mientras sube se guarda aqui: una hoja no la retiene, porque terminar la subida olvida lo que las hojas esperaban
+  // se aplaza antes de mirar la hoja: al salir de la subida o del resultado se olvida lo que las hojas esperaban
   if (aplazada.aplazar(vista, v)) return;
   if (trasLaHoja(() => irSolo(v))) return;
   ir(v);
@@ -806,12 +812,17 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         p,
         ahora: Date.now(),
         alVolver: () => atras({ v: 'inicio' }),
+        // en las tres, si al terminar la persona ya esta en otra pantalla, no se la mueve de ahi
         alQuitar: accion(async () => {
-          await tel.quitarVencida(v.id);
+          const quitada = await tel.quitarVencida(v.id);
+          if (vista !== v) return;
+          // sigue viva o ya no esta: el repintado dice cual de las dos
+          if (!quitada) return void pintar();
           ir({ v: 'inicio' });
         }),
         alAprobar: accion(async () => {
           const r = await tel.aprobar(v.id);
+          if (vista !== v) return;
           if (r === 'ok') return ir({ v: 'resultado', r: resultadoAprobar(s) });
           if (r === 'vencida') {
             P.avisar(AVISO_VENCIDA);
@@ -822,7 +833,9 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         }),
         alRechazar: accion(async () => {
           const r = await tel.rechazar(v.id);
-          if (r === 'ok') return ir({ v: 'resultado', r: resultadoRechazar(s, await tel.estado()) });
+          const estado = r === 'ok' ? await tel.estado() : null;
+          if (vista !== v) return;
+          if (r === 'ok') return ir({ v: 'resultado', r: resultadoRechazar(s, estado) });
           if (r === 'vencida') {
             P.avisar(AVISO_VENCIDA);
             return void pintar();
@@ -836,8 +849,21 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     case 'resultado':
       n = P.pantallaResultado({
         r: v.r,
-        alListo: () => void inicioSegunFase(),
-        alCerrar: v.r.t === 'rechazada' && v.r.ofreceCerrar ? cerrarBoveda : null,
+        // tambien la llama el cierre al terminar: si ya se habia ido con «Listo», no se la trae de vuelta
+        alListo: () => {
+          if (vista === v) void inicioSegunFase();
+        },
+        alCerrar: v.r.t === 'rechazada' && v.r.ofreceCerrar
+          ? async () => {
+              try {
+                await cerrarBoveda();
+              } catch (e) {
+                // la hoja ya no se ve: el motivo se dice igual
+                if (vista === v) throw e;
+                P.avisar(propio(e).message);
+              }
+            }
+          : null,
       });
       break;
     case 'generada':

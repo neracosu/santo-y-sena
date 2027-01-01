@@ -340,6 +340,23 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(await pendientes()).toEqual([b64u(viva.s.id)]);
   });
 
+  it('quitarVencida en el instante en que vence: sigue viva, igual que para aprobar', async () => {
+    const { agente, tel, j, almacen, cred } = await emparejados();
+    await tel.recibir(0);
+    const { s } = await mandarSolicitud(agente, j, 'permiso', { alias: 'a', tipo: 'mysql', destino: 'd' });
+    await tel.recibir(0);
+    const reloj = { t: s.vence };
+    const otro = new Telefono({ almacen, credenciales: cred.c, base, reloj: () => reloj.t });
+
+    expect(await otro.quitarVencida(b64u(s.id))).toBe(false);
+    expect(await otro.aprobar(b64u(s.id))).toBe('ok');
+
+    const b = await mandarSolicitud(agente, j, 'permiso', { alias: 'b', tipo: 'mysql', destino: 'd' });
+    await tel.recibir(0);
+    reloj.t = b.s.vence + 1;
+    expect(await otro.quitarVencida(b64u(b.s.id))).toBe(true);
+  });
+
   it('descarta una solicitud que no viene del agente del enlace (modo auth)', async () => {
     const { agente, tel, j } = await emparejados();
     await tel.recibir(0);
