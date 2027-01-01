@@ -96,11 +96,11 @@ export class AccionesPorVista {
 }
 
 /**
- * Pantallas que nada de afuera interrumpe: la de una subida (salir la cortaria) y la del resultado de aprobar (se
- * queda hasta «Listo»).
+ * Pantallas que nada de afuera interrumpe: la de una subida (salir la cortaria) y las del resultado de aprobar una
+ * solicitud o de entregar un enlace (se quedan hasta «Listo»).
  */
 export function noSeInterrumpe(v: ConVista): boolean {
-  return v.v === 'subiendo' || v.v === 'resultado';
+  return v.v === 'subiendo' || v.v === 'resultado' || v.v === 'entregado';
 }
 
 /** Las pantallas que se abren solas (nadie las pidio) esperan mientras la que esta a la vista no se interrumpe. */
@@ -126,12 +126,12 @@ export class NavegacionAplazada<V> {
  * El repintado que nadie pidio (un evento, el fin de una operacion, o el que espero a que se cerrara una hoja): no toca
  * el formulario de enviar ni uno a medio escribir, y con una pregunta a la vista espera a que se cierre. El enlace recien
  * creado tampoco: nada de afuera lo cambia, y al volver de mandarlo por otra app olvidaria que ya se copio o compartio.
- * El resultado de aprobar se queda como esta hasta «Listo».
+ * El resultado de aprobar y «Entregado» se quedan como estan hasta «Listo».
  */
 export function repintadoLibre(o: { vista: () => string; editado: () => boolean; pintar: () => void }): () => void {
   const repintar = (): void => {
     // el selector de archivos del telefono tapa la app: al volver, otro formulario perderia lo elegido
-    if (['enviar', 'enlace-creado', 'invitacion-equipo', 'resultado'].includes(o.vista())) return;
+    if (['enviar', 'enlace-creado', 'invitacion-equipo', 'resultado', 'entregado'].includes(o.vista())) return;
     if (trasLaHoja(repintar)) return;
     if (!o.editado()) o.pintar();
   };

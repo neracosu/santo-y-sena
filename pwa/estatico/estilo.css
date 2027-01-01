@@ -172,10 +172,14 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .enlace .s{font:500 13px 'Red Hat Text',system-ui,sans-serif;color:var(--mut)}
 .enlace .est{white-space:normal;border-radius:6px}
 .enlace-creado{overflow-wrap:anywhere}
-/* con .campo input delante para ganarle a input[type=text] */
-.campo input.codigo-escrito{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:30px;letter-spacing:.3em;text-align:center}
+/* el codigo que dictan: cuatro casillas que dibujan lo escrito en un solo campo, invisible encima de ellas */
+.nombre-enlace{font-weight:700;overflow-wrap:anywhere}
+.codigo-casillas{position:relative;display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.digito{display:flex;align-items:center;justify-content:center;min-height:72px;background:#0b1813;border:1px solid #4a5f55;border-radius:8px;font:700 36px 'JetBrains Mono',ui-monospace,monospace}
+.codigo-casillas input.codigo-escrito{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;color:transparent;caret-color:transparent}
+.codigo-casillas input.codigo-escrito::selection{background:transparent}
+.codigo-casillas:focus-within .digito{border-color:var(--acento)}
 .secreto-recibido{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;max-height:50vh;overflow:auto}
-.filtrada .btn{background:#0b1813}
 /* equipos y aprobadores de respaldo (fase 3) */
 [hidden]{display:none!important}
 .casilla{display:flex;gap:10px;align-items:center;font-size:16px}

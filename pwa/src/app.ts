@@ -76,14 +76,17 @@ type Vista =
   | { v: 'subiendo'; subida: Subida }
   | { v: 'enlace-creado'; enlace: string; vence: number }
   | { v: 'enlaces' }
-  | { v: 'aprobar-enlace'; id: string }
+  // `sigue`: con dos aparatos, la solicitud (su hora) para la que se toco «Seguir»; al volver a entrar se pregunta otra vez
+  | { v: 'aprobar-enlace'; id: string; sigue?: number }
+  // aprobado: se queda hasta «Listo»
+  | { v: 'entregado'; archivo: boolean; porCompanero?: boolean }
   // equipos de la fase 3 (nada que ver con 'equipo', que es el panel del dueno de la fase 1b)
   | { v: 'equipo-nuevo' }
   | { v: 'mi-equipo' }
   | { v: 'invitacion-equipo'; enlace: string; vence: number }
   | { v: 'auditoria-equipo'; reintento?: boolean }
   | { v: 'respaldos' }
-  | { v: 'aprobar-respaldo'; id: string };
+  | { v: 'aprobar-respaldo'; id: string; sigue?: number };
 
 const almacen = new AlmacenIndexado();
 const aLaVista = (): boolean => document.visibilityState === 'visible';
@@ -134,6 +137,11 @@ function esIphone(): boolean {
 function avisosPosibles(): boolean {
   // con el permiso ya negado el navegador no vuelve a preguntar: no se ofrece un boton que no puede funcionar
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && Notification.permission === 'default';
+}
+
+/** Ya hay permiso: a quien envia se le dice que le avisaremos cuando abran su enlace. */
+function avisosActivos(): boolean {
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && Notification.permission === 'granted';
 }
 
 async function suscribir(pedirPermiso: boolean): Promise<void> {
@@ -356,8 +364,11 @@ async function cortarSubida(id: string): Promise<boolean> {
 const detenerSubida = accion((id: string) => detenerOAvisar(() => cortarSubida(id), P.avisar));
 
 const cancelarEnlace = accion(async (id: string, reenviar = false) => {
+  const v = vista;
   if (await cortarSubida(id)) return;
   await emisor.cancelar(id);
+  // se fue a otra parte mientras tanto: no se la mueve de ahi
+  if (vista !== v) return;
   ir({ v: reenviar ? 'enviar' : 'enlaces' });
 });
 
@@ -1327,6 +1338,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         enlaces,
         ...(enCurso === undefined ? {} : { subidaEnCurso: enCurso }),
         avisos: avisosPosibles(),
+        avisosActivos: avisosActivos(),
         alAbrir: (id) => ir({ v: 'aprobar-enlace', id }),
         alCancelar: cancelarEnlace,
         alDetener: detenerSubida,
@@ -1350,37 +1362,52 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       if (vista !== v) return;
       if (!e || !e.solicitud) return ir({ v: 'enlaces' });
       /** Si la solicitud ya se cerro (fallo contado, vencio...), el motivo se dice en un aviso y se vuelve a la lista. */
-      const oVolver = async (err: unknown): Promise<never | void> => {
-        if ((await emisor.enlace(v.id))?.solicitud) throw err;
+      const oVolver = async (err: unknown): Promise<void> => {
+        const abierta = (await emisor.enlace(v.id))?.solicitud;
+        if (vista !== v) return P.avisar(propio(err).message);
+        if (abierta) throw err;
         P.avisar(propio(err).message);
         ir({ v: 'enlaces' });
       };
+      const archivo = e.archivo !== undefined;
       n = PE.pantallaAprobarEnlace({
         e,
+        sigue: v.sigue === e.solicitud.desde,
+        alSeguir: () => {
+          v.sigue = e.solicitud!.desde;
+        },
         alAprobar: accion(async (codigo: string) => {
+          // el segundo aparato pudo aparecer con el codigo a medio escribir (sin repintado): primero se pregunta
+          const s = (await emisor.enlace(v.id))?.solicitud;
+          if (s?.filtrada && v.sigue !== s.desde) {
+            if (vista === v) await repintarPropio();
+            return;
+          }
           try {
             await emisor.aprobar(v.id, codigo);
           } catch (err) {
             return oVolver(err);
           }
-          P.avisar('Aprobado. Cuando termine de abrirlo se borra del servidor.');
-          ir({ v: 'enlaces' });
+          if (vista !== v) return P.avisar('Aprobado.');
+          ir({ v: 'entregado', archivo });
         }),
         alRechazar: accion(async () => {
           await emisor.rechazar(v.id);
           P.avisar('Rechazado.');
-          ir({ v: 'enlaces' });
-        }),
-        alDescartar: accion(async () => {
-          await emisor.liberar(v.id);
-          P.avisar('Solicitud descartada. La otra persona puede abrir el enlace de nuevo.');
-          ir({ v: 'enlaces' });
+          if (vista === v) ir({ v: 'enlaces' });
         }),
         alCancelar: () => cancelarEnlace(v.id),
         alVolver: () => atras({ v: 'enlaces' }),
       });
       break;
     }
+    case 'entregado':
+      n = PE.pantallaEntregado({
+        archivo: v.archivo,
+        porCompanero: v.porCompanero === true,
+        alListo: () => ir(v.porCompanero ? { v: 'respaldos' } : { v: 'enlaces' }),
+      });
+      break;
     case 'equipo-nuevo':
       if (!hayEquipos) return void inicioSegunFase();
       if (await equipos.ver()) {
@@ -1516,30 +1543,38 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       const s = await respaldos.solicitud(v.id);
       if (vista !== v) return;
       if (!s || !s.e || !s.e.solicitud) return ir({ v: 'respaldos' });
+      const solicitud = s.e.solicitud;
       n = PE.pantallaAprobarEnlace({
         e: s.e,
         porQuien: s.de,
         porQuienHuella: s.huella,
+        sigue: v.sigue === solicitud.desde,
+        alSeguir: () => {
+          v.sigue = solicitud.desde;
+        },
         alAprobar: accion(async (codigo: string) => {
+          const ahora = (await respaldos.solicitud(v.id))?.e?.solicitud;
+          if (ahora?.filtrada && v.sigue !== ahora.desde) {
+            if (vista === v) await repintarPropio();
+            return;
+          }
           try {
             await respaldos.aprobar(v.id, codigo);
           } catch (err) {
-            if ((await respaldos.solicitud(v.id))?.e?.solicitud) throw err;
+            const abierta = (await respaldos.solicitud(v.id))?.e?.solicitud;
+            if (vista !== v) return P.avisar(propio(err).message);
+            if (abierta) throw err;
             P.avisar(propio(err).message);
             return ir({ v: 'respaldos' });
           }
-          P.avisar(`Aprobado por ${s.de}. Cuando termine de abrirlo se borra del servidor.`);
-          ir({ v: 'respaldos' });
+          if (vista !== v) return P.avisar(`Aprobado por ${s.de}.`);
+          // este telefono no sabe si lleva archivo
+          ir({ v: 'entregado', archivo: false, porCompanero: true });
         }),
         alRechazar: accion(async () => {
           await respaldos.rechazar(v.id);
           P.avisar('Rechazado.');
-          ir({ v: 'respaldos' });
-        }),
-        alDescartar: accion(async () => {
-          await respaldos.descartar(v.id);
-          P.avisar('Solicitud descartada. La otra persona puede abrir el enlace de nuevo.');
-          ir({ v: 'respaldos' });
+          if (vista === v) ir({ v: 'respaldos' });
         }),
         alCancelar: null,
         alVolver: () => atras({ v: 'respaldos' }),

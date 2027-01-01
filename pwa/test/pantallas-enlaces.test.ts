@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { etiquetaAviso, opcionesAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
-import { cortarSubidaAlSalir, detenerOAvisar, responderReintento, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
+import { cortarSubidaAlSalir, detenerOAvisar, noSeInterrumpe, repintadoLibre, responderReintento, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
 import { TEXTO_SUBIDA_CANCELADA } from '../src/subida.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from '../src/dom.js';
 import * as E from '../src/pantallas-enlaces.js';
@@ -845,7 +845,11 @@ describe('E: «Tu enlace está listo»', () => {
 });
 
 describe('E: la lista', () => {
-  it('cada enlace con su estado en palabras; los vivos se cancelan, los terminados se quitan', conDom(async () => {
+  const nada = async (): Promise<void> => undefined;
+  const base = { avisos: false, alAbrir: () => undefined, alDetener: nada, alCancelar: nada, alQuitar: nada, alCrear: () => undefined, alAvisos: nada };
+  const filasDe = (p: Elemento): Elemento[] => todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('enlace'));
+
+  it('cada enlace con su estado en palabras; los vivos se anulan, los terminados se quitan', conDom(async () => {
     const hechos: string[] = [];
     const lista = [
       pendiente(true),
@@ -854,32 +858,64 @@ describe('E: la lista', () => {
     ];
     const p = ena(E.pantallaEnlaces({
       enlaces: lista, avisos: true,
-      alAbrir: (id) => void hechos.push(`abrir ${id}`), alDetener: async () => undefined, alCancelar: async (id) => void hechos.push(`cancelar ${id}`), alQuitar: async (id) => void hechos.push(`quitar ${id}`),
+      alAbrir: (id) => void hechos.push(`abrir ${id}`), alDetener: nada, alCancelar: async (id) => void hechos.push(`cancelar ${id}`), alQuitar: async (id) => void hechos.push(`quitar ${id}`),
       alCrear: () => void hechos.push('crear'), alAvisos: async () => void hechos.push('avisos'), alVolver: () => void hechos.push('volver'),
     }));
-    const filas = todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('enlace'));
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('Mis enlaces');
+    const filas = filasDe(p);
     expect(filas).toHaveLength(3);
     expect(filas[0]!.textContent).toContain('para Santiago');
     expect(filas[0]!.textContent).toContain('Ya lo abrieron: falta que lo apruebes');
-    expect(filas[1]!.textContent).toContain('Sin nota');
+    expect(filas[1]!.textContent).toContain('Sin nombre');
     expect(filas[1]!.textContent).toContain('Todavía nadie lo ha abierto');
     expect(filas[1]!.textContent).toContain('2 de 5 intentos fallidos');
     expect(filas[2]!.textContent).toContain('Entregado');
+    // vence solo se dice de los vivos
+    expect(filas[0]!.textContent).toContain('Vence el ');
+    expect(filas[1]!.textContent).toContain('Vence el ');
+    expect(filas[2]!.textContent).not.toContain('Vence el ');
     await botonCon(filas[0]!, 'Revisar y aprobar')!.click();
     expect(botonCon(filas[1]!, 'Revisar y aprobar')).toBeUndefined();
     await botonCon(filas[1]!, 'Anular el enlace')!.click();
     await botonCon(filas[1]!, 'Sí, anular')!.click();
     expect(botonCon(filas[2]!, 'Anular el enlace')).toBeUndefined();
     await botonCon(filas[2]!, 'Quitar de la lista')!.click();
-    await botonCon(p, 'Enviar otra clave')!.click();
-    await botonCon(p, 'Activar avisos')!.click();
+    await botonCon(p, 'Mandar otra cosa')!.click();
+    await botonCon(p, 'Avisarme cuando abran mis enlaces')!.click();
     expect(hechos).toEqual(['abrir AAAAAAAAAAAAAAAAAAAAAA', 'cancelar BBBBBBBBBBBBBBBBBBBBBB', 'quitar CCCCCCCCCCCCCCCCCCCCCC', 'crear', 'avisos']);
-    const vacia = ena(E.pantallaEnlaces({
-      enlaces: [], avisos: false, alAbrir: () => undefined, alDetener: async () => undefined, alCancelar: async () => undefined, alQuitar: async () => undefined, alCrear: () => undefined,
-      alAvisos: async () => undefined, alVolver: () => undefined,
+    expect(p.textContent).toContain('Tus enlaces se guardan en este teléfono. Si borras los datos del navegador, los que estén pendientes se pierden.');
+  }));
+
+  it('vacia: lo dice, y «Mandar otra cosa» es el destacado', conDom(() => {
+    const vacia = ena(E.pantallaEnlaces({ ...base, enlaces: [] }));
+    expect(vacia.textContent).toContain('Todavía no has mandado nada.');
+    expect(botonCon(vacia, 'Mandar otra cosa')!.attrs.class).toBe('btn');
+    expect(botonCon(vacia, 'Avisarme cuando abran mis enlaces')).toBeUndefined();
+  }));
+
+  it('un solo destacado: el primero que espera; los demas y «Mandar otra cosa» van sin destacar', conDom(() => {
+    const p = ena(E.pantallaEnlaces({
+      ...base, avisos: true,
+      enlaces: [enlace(), pendiente(true), { ...pendiente(true, true), id: 'BBBBBBBBBBBBBBBBBBBBBB' }],
     }));
-    expect(vacia.textContent).toContain('Todavía no has enviado ninguna clave.');
-    expect(botonCon(vacia, 'Activar avisos')).toBeUndefined();
+    const destacados = todos(p).filter((x) => x.tag === 'button' && x.attrs.class === 'btn');
+    expect(destacados.map((x) => x.textContent)).toEqual(['Revisar y aprobar']);
+    const filas = filasDe(p);
+    expect(botonCon(filas[1]!, 'Revisar y aprobar')!.attrs.class).toBe('btn');
+    expect(botonCon(filas[2]!, 'Revisar y aprobar')!.attrs.class).toBe('btn btn-b');
+    expect(botonCon(p, 'Mandar otra cosa')!.attrs.class).toBe('btn btn-b');
+    // junto al destacado, lo delicado va aparte
+    const aparte = conClase(filas[1]!, 'aparte');
+    expect(botonCon(aparte, 'Anular el enlace')).toBeDefined();
+    // ningun boton por debajo de 48 px
+    expect(todos(p).some((x) => (x.attrs.class ?? '').includes('btn-chico'))).toBe(false);
+  }));
+
+  it('«Te avisamos cuando lo abran.» solo en los que nadie abrio y con los avisos activos', conDom(() => {
+    const enlaces = [enlace(), pendiente(true), enlace({ id: 'CCCCCCCCCCCCCCCCCCCCCC', estado: 'vencida', viva: false })];
+    const con = filasDe(ena(E.pantallaEnlaces({ ...base, enlaces, avisosActivos: true })));
+    expect(con.map((f) => f.textContent.includes('Te avisamos cuando lo abran.'))).toEqual([true, false, false]);
+    expect(ena(E.pantallaEnlaces({ ...base, enlaces })).textContent).not.toContain('Te avisamos');
   }));
 });
 
@@ -897,64 +933,74 @@ describe('E: Mis enlaces como raiz de Enviar', () => {
 describe('E: aprobar', () => {
   const acciones = (hechos: string[]) => ({
     alAprobar: async (c: string) => void hechos.push(`aprobar ${c}`), alRechazar: async () => void hechos.push('rechazar'),
-    alDescartar: async () => void hechos.push('descartar'), alCancelar: async () => void hechos.push('cancelar'), alVolver: () => void hechos.push('volver'),
+    alCancelar: async () => void hechos.push('cancelar'), alVolver: () => void hechos.push('volver'),
+    // la hora en que lo abrieron: asi «Hoy» no depende de la zona horaria (AHORA cae junto a la medianoche en algunas)
+    ahora: AHORA - 5000,
   });
+  const campoDe = (p: Elemento): Elemento => conClase(p, 'campo-codigo');
+  const aprobar = (p: Elemento): Elemento => botonCon(p, 'Aprobar y entregar')!;
+  const casillas = (p: Elemento): string[] => todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('digito')).map((x) => x.textContent);
 
-  it('navegador segun el servidor, la advertencia de la llamada, el campo del codigo, Aprobar y Rechazar', conDom(async () => {
+  it('paso 2 de 3: que enlace, quien lo abrio, la frase, las cuatro casillas y los dos botones', conDom(async () => {
     const hechos: string[] = [];
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
-    expect(p.textContent).toContain('Navegador (según el servidor)');
-    expect(p.textContent).toContain('Chrome en Android');
-    expect(p.textContent).toContain('El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.');
-    expect(p.textContent).not.toContain('Puede que el enlace se haya filtrado');
-    const campo = conClase(p, 'campo-codigo');
-    expect(campo.attrs.inputmode).toBe('numeric');
-    escribir(campo, '0042');
-    await botonCon(p, 'Aprobar')!.click();
-    await botonCon(p, 'Rechazar')!.click();
-    expect(hechos).toEqual(['aprobar 0042', 'rechazar']);
-    expect(botonCon(p, 'Descartar esta solicitud')).toBeUndefined();
+    await botonCon(p, '‹ Volver')!.click();
+    expect(conClase(p, 'eti').textContent).toBe('Paso 2 de 3');
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('Ya abrieron tu enlace');
+    expect(p.textContent).toContain('«para Santiago»');
+    expect(p.textContent).toMatch(/Hoy \d{1,2}:\d{2}.*· Chrome en Android \(dato sin confirmar\)/);
+    expect(p.textContent).toContain('Escribe el código que te dicte por teléfono. Si no te ha llamado, no apruebes.');
+    expect(p.textContent).toContain('Si te lo manda por chat, no lo aceptes: pídeselo de viva voz.');
+    const campo = campoDe(p);
+    expect([campo.tag, campo.attrs.inputmode, campo.attrs.autocomplete, campo.attrs['aria-label']]).toEqual(['input', 'numeric', 'off', 'Código de 4 dígitos']);
+    expect(todos(p).filter((x) => x.tag === 'input')).toHaveLength(1);
+    const cajas = todos(p).filter((x) => x.attrs.class === 'digito');
+    expect(cajas.map((x) => x.attrs['aria-hidden'])).toEqual(['true', 'true', 'true', 'true']);
+    const aparte = conClase(p, 'aparte');
+    expect(botonCon(aparte, 'No es quien yo esperaba')!.attrs.class).toBe('btn btn-b');
+    await botonCon(aparte, 'No es quien yo esperaba')!.click();
+    expect(hechos).toEqual(['volver', 'rechazar']);
+    expect(botonCon(p, 'Anular el enlace')).toBeUndefined();
   }));
 
-  it('sin la revelacion todavia no hay campo ni Aprobar, pero si Rechazar', conDom(() => {
+  it('sin nombre no hay comillas, y lo de otro dia lleva la fecha', conDom(() => {
+    const e = pendiente(true);
+    const p = ena(E.pantallaAprobarEnlace({ e: { ...e, nota: '' }, ...acciones([]), ahora: AHORA + 3 * 86_400_000 }));
+    expect(p.textContent).not.toContain('«');
+    expect(p.textContent).not.toContain('Hoy ');
+  }));
+
+  it('mientras no se puede escribir: «Preparando…», sin casillas ni Aprobar, pero se puede rechazar', conDom(() => {
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(false), ...acciones([]) }));
-    expect(buscar(p, (x) => (x.attrs.class ?? '').includes('campo-codigo'))).toBeUndefined();
-    expect(botonCon(p, 'Aprobar')).toBeUndefined();
-    expect(botonCon(p, 'Rechazar')).toBeDefined();
-    expect(p.textContent).toContain('Esperando al navegador de la otra persona…');
+    expect(conClase(p, 'espera').textContent).toBe('Preparando… Aprovecha y llámalo.');
+    expect(todos(p).filter((x) => x.tag === 'input')).toHaveLength(0);
+    expect(casillas(p)).toEqual([]);
+    expect(aprobar(p)).toBeUndefined();
+    expect(botonCon(p, 'No es quien yo esperaba')).toBeDefined();
   }));
 
-  it('posiblemente filtrada: el aviso con «Descartar esta solicitud» y «Cancelar el enlace»', conDom(async () => {
-    const hechos: string[] = [];
-    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones(hechos) }));
-    expect(p.textContent).toContain('Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.');
-    await botonCon(p, 'Descartar esta solicitud')!.click();
-    await botonCon(p, 'Anular el enlace')!.click();
-    await botonCon(p, 'Sí, anular')!.click();
-    expect(hechos).toEqual(['descartar', 'cancelar']);
+  it('con fallos dice cuantos quedan; con 4, el ultimo intento encima del boton', conDom(() => {
+    const e = pendiente(true);
+    const dos = ena(E.pantallaAprobarEnlace({ e: { ...e, fallos: 2 }, ...acciones([]) }));
+    expect(dos.textContent).toContain('Código errado. Te quedan 3 intentos.');
+    expect(dos.textContent).not.toContain('Último intento');
+    expect(ena(E.pantallaAprobarEnlace({ e, ...acciones([]) })).textContent).not.toContain('Código errado');
+    const ultimo = ena(E.pantallaAprobarEnlace({ e: { ...e, fallos: 4 }, ...acciones([]) }));
+    const alerta = buscar(ultimo, (x) => x.attrs.class === 'alerta' && !x.hidden)!;
+    expect(alerta.textContent).toBe('Último intento: si el código vuelve a fallar, el enlace se anula solo.');
+    const orden = todos(ultimo);
+    expect(orden.indexOf(alerta)).toBeLessThan(orden.indexOf(aprobar(ultimo)));
+    expect(ultimo.textContent).not.toContain('Te quedan');
   }));
 
-  it('Anular el enlace abre la hoja y alCancelar no se llama hasta el Si', conDom(async () => {
-    const hechos: string[] = [];
-    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones(hechos) }));
-    await botonCon(p, 'Anular el enlace')!.click();
-    expect(hoja(p)!.textContent).toContain('¿Anular este enlace?');
-    expect(hechos).toEqual([]);
-    await botonCon(p, 'No, dejarlo')!.click();
-    expect(hoja(p)).toBeUndefined();
-    expect(hechos).toEqual([]);
-    await botonCon(p, 'Anular el enlace')!.click();
-    await botonCon(p, 'Sí, anular')!.click();
-    expect(hechos).toEqual(['cancelar']);
-  }));
-
-  it('un fallo al aprobar se lee debajo y el campo se vacia', conDom(async () => {
+  it('un fallo al aprobar se lee debajo; el campo y las casillas quedan vacios', conDom(async () => {
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]), alAprobar: async () => { throw new Error('El código no coincide. Quedan 4 intentos.'); } }));
-    escribir(conClase(p, 'campo-codigo'), '1111');
-    await botonCon(p, 'Aprobar')!.click();
+    escribir(campoDe(p), '1111');
+    await aprobar(p).click();
     expect(buscar(p, (x) => x.attrs.role === 'alert')!.textContent).toBe('El código no coincide. Quedan 4 intentos.');
-    expect(conClase(p, 'campo-codigo').value).toBe('');
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+    expect(campoDe(p).value).toBe('');
+    expect(casillas(p)).toEqual(['', '', '', '']);
+    expect(aprobar(p).disabled).toBe(true);
   }));
 
   it('soloDigitos quita todo lo que no sea 0-9', () => {
@@ -964,58 +1010,154 @@ describe('E: aprobar', () => {
 
   it('el campo no trae placeholder', conDom(() => {
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]) }));
-    expect(conClase(p, 'campo-codigo').getAttribute('placeholder')).toBeNull();
+    expect(campoDe(p).getAttribute('placeholder')).toBeNull();
   }));
 
   it('Aprobar nace apagado', conDom(() => {
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]) }));
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+    expect(aprobar(p).disabled).toBe(true);
   }));
 
-  it('Aprobar se enciende con 4 digitos, aunque se peguen con espacios o guiones, y manda solo los digitos', conDom(async () => {
+  it('4 digitos pegados con espacios o guiones: se ven en las casillas y se manda eso', conDom(async () => {
     const hechos: string[] = [];
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
-    escribir(conClase(p, 'campo-codigo'), '7 3-0 5');
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(false);
-    await botonCon(p, 'Aprobar')!.click();
+    escribir(campoDe(p), '7 3-0 5');
+    expect(casillas(p)).toEqual(['7', '3', '0', '5']);
+    expect(campoDe(p).value).toBe('7305');
+    expect(aprobar(p).disabled).toBe(false);
+    await aprobar(p).click();
     expect(hechos).toEqual(['aprobar 7305']);
   }));
 
-  it('con 3 o 5 digitos Aprobar sigue apagado', conDom(async () => {
+  it('de mas de 4 solo cuentan los 4 primeros, y el campo y las casillas muestran justo lo que se manda', conDom(async () => {
     const hechos: string[] = [];
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
-    for (const malo of ['730', '73055', '7 3-0']) {
-      escribir(conClase(p, 'campo-codigo'), malo);
-      expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
-      await botonCon(p, 'Aprobar')!.click();
+    escribir(campoDe(p), '73 059');
+    expect(campoDe(p).value).toBe('7305');
+    expect(casillas(p)).toEqual(['7', '3', '0', '5']);
+    await aprobar(p).click();
+    expect(hechos).toEqual(['aprobar 7305']);
+  }));
+
+  it('con menos de 4 digitos Aprobar sigue apagado', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
+    for (const malo of ['730', '7 3-0', 'abcd']) {
+      escribir(campoDe(p), malo);
+      expect(aprobar(p).disabled).toBe(true);
+      await aprobar(p).click();
     }
     expect(hechos).toEqual([]);
   }));
 
-  it('aunque el boton siga encendido, sin 4 digitos al tocarlo no se aprueba ni se vacia el campo', conDom(async () => {
+  it('aunque el boton siga encendido, sin 4 digitos exactos al tocarlo no se aprueba ni se vacia el campo', conDom(async () => {
     const hechos: string[] = [];
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones(hechos) }));
-    escribir(conClase(p, 'campo-codigo'), '7305');
-    conClase(p, 'campo-codigo').value = '730';
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(false);
-    await botonCon(p, 'Aprobar')!.click();
-    expect(hechos).toEqual([]);
-    expect(conClase(p, 'campo-codigo').value).toBe('730');
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+    for (const colado of ['730', '73055']) {
+      escribir(campoDe(p), '7305');
+      campoDe(p).value = colado;
+      expect(aprobar(p).disabled).toBe(false);
+      await aprobar(p).click();
+      expect(hechos).toEqual([]);
+      expect(campoDe(p).value).toBe(colado);
+    }
   }));
 
-  it('escribir mientras se aprueba no vuelve a encender Aprobar', conDom(async () => {
+  it('mientras se aprueba: el campo ya vacio, y escribir no vuelve a encender Aprobar', conDom(async () => {
     let soltar = (): void => undefined;
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true), ...acciones([]), alAprobar: () => new Promise<void>((r) => { soltar = r; }) }));
-    escribir(conClase(p, 'campo-codigo'), '1111');
-    const toque = botonCon(p, 'Aprobar')!.click();
-    escribir(conClase(p, 'campo-codigo'), '2222');
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
+    escribir(campoDe(p), '1111');
+    const toque = aprobar(p).click();
+    expect(campoDe(p).value).toBe('');
+    expect(casillas(p)).toEqual(['', '', '', '']);
+    escribir(campoDe(p), '2222');
+    expect(aprobar(p).disabled).toBe(true);
     soltar();
     await toque;
     // al terminar, lo escrito entretanto cuenta
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(false);
+    expect(aprobar(p).disabled).toBe(false);
   }));
+
+  it('dos aparatos: la pantalla sale sola, sin casillas; anular pregunta antes', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones(hechos) }));
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('Dos aparatos intentaron abrir este enlace');
+    expect(conClase(p, 'lede').textContent).toBe('Puede que el enlace le haya llegado a otra persona.');
+    expect(p.textContent).toContain('Es lo más seguro; luego creas otro.');
+    expect(todos(p).filter((x) => x.tag === 'input')).toHaveLength(0);
+    expect(aprobar(p)).toBeUndefined();
+    expect(botonCon(p, 'Anular el enlace')!.attrs.class).toBe('btn');
+    expect(botonCon(conClase(p, 'aparte'), 'Seguir: estoy hablando con la persona correcta')!.attrs.class).toBe('btn btn-b');
+    await botonCon(p, 'Anular el enlace')!.click();
+    expect(hoja(p)!.textContent).toContain('¿Anular este enlace?');
+    expect(hechos).toEqual([]);
+    await botonCon(p, 'No, dejarlo')!.click();
+    expect(hoja(p)).toBeUndefined();
+    await botonCon(p, 'Anular el enlace')!.click();
+    await botonCon(p, 'Sí, anular')!.click();
+    expect(hechos).toEqual(['cancelar']);
+  }));
+
+  it('dos aparatos: «Seguir» lleva a la pantalla normal, lo avisa y no aprueba nada', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones(hechos), alSeguir: () => void hechos.push('seguir') }));
+    await botonCon(p, 'Seguir: estoy hablando con la persona correcta')!.click();
+    expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe('Ya abrieron tu enlace');
+    expect(aprobar(p).disabled).toBe(true);
+    expect(hechos).toEqual(['seguir']);
+    escribir(campoDe(p), '0042');
+    await aprobar(p).click();
+    expect(hechos).toEqual(['seguir', 'aprobar 0042']);
+  }));
+
+  it('dos aparatos ya contestado con «Seguir»: al repintar sale la normal; sin el, se pregunta de nuevo', conDom(() => {
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones([]), sigue: true }));
+    expect(campoDe(p)).toBeDefined();
+    const otra = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones([]) }));
+    expect(todos(otra).filter((x) => x.tag === 'input')).toHaveLength(0);
+  }));
+
+  it('dos aparatos para un compañero: «No aprobar» en vez de anular', conDom(async () => {
+    const hechos: string[] = [];
+    const p = ena(E.pantallaAprobarEnlace({ e: pendiente(true, true), ...acciones(hechos), alCancelar: null, porQuien: 'Ana', porQuienHuella: 'AAAA 0001' }));
+    expect(p.textContent).toContain('Vas a aprobar por Ana (llave AAAA 0001)');
+    expect(botonCon(p, 'Anular el enlace')).toBeUndefined();
+    expect(p.textContent).toContain('Es lo más seguro.');
+    expect(p.textContent).not.toContain('luego creas otro');
+    await botonCon(p, 'No aprobar')!.click();
+    expect(botonCon(p, 'No aprobar')!.attrs.class).toBe('btn');
+    expect(hechos).toEqual(['rechazar']);
+  }));
+});
+
+describe('E: «Entregado»', () => {
+  const ver = (o: { archivo: boolean; porCompanero: boolean }, hechos: string[] = []): Elemento => ena(E.pantallaEntregado({ ...o, alListo: () => void hechos.push('listo') }));
+
+  it('texto, archivo y compañero, con un solo boton «Listo»', conDom(async () => {
+    const casos = [
+      [{ archivo: false, porCompanero: false }, 'Entregado', 'La otra persona ya lo tiene. Aquí no queda copia.'],
+      [{ archivo: true, porCompanero: false }, 'Aprobado', 'Todavía lo están bajando. Cuando termine, en «Mis enlaces» dirá «Entregado».'],
+      // quien aprueba por otro no sabe si lleva archivo: no se afirma que ya lo tiene
+      [{ archivo: false, porCompanero: true }, 'Aprobado', 'Falta que la otra persona termine de abrirlo.'],
+    ] as const;
+    for (const [o, titulo, texto] of casos) {
+      const hechos: string[] = [];
+      const p = ver(o, hechos);
+      expect(buscar(p, (x) => x.tag === 'h1')!.textContent).toBe(titulo);
+      expect(conClase(p, 'lede').textContent).toBe(texto);
+      const botones = todos(p).filter((x) => x.tag === 'button');
+      expect(botones.map((x) => [x.textContent, x.attrs.class])).toEqual([['Listo', 'btn']]);
+      await botones[0]!.click();
+      expect(hechos).toEqual(['listo']);
+    }
+  }));
+
+  it('nada de afuera la interrumpe ni la repinta: se queda hasta «Listo»', () => {
+    expect(noSeInterrumpe({ v: 'entregado' })).toBe(true);
+    let pintadas = 0;
+    repintadoLibre({ vista: () => 'entregado', editado: () => false, pintar: () => void pintadas++ })();
+    expect(pintadas).toBe(0);
+  });
 });
 
 describe('R: la pagina', () => {

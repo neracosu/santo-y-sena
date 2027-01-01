@@ -515,52 +515,47 @@ describe('respaldos: quien aprueba por un companero', () => {
     sinEstilos(p);
   }));
 
-  it('quien aprueba por otro no lee «donde mandaste el enlace»', conDom(() => {
-    const o = { e: enlace(), alAprobar: nada, alRechazar: nada, alDescartar: nada, alCancelar: null, alVolver: () => undefined };
+  it('quien aprueba por otro lee la misma frase de la llamada, sin «respaldo» ni «tu enlace»', conDom(() => {
+    const o = { e: enlace(), alAprobar: nada, alRechazar: nada, alCancelar: null, alVolver: () => undefined };
     const respaldo = ena(E.pantallaAprobarEnlace({ ...o, porQuien: 'Ana' }));
-    expect(respaldo.textContent).toContain('El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por chat.');
-    expect(respaldo.textContent).not.toContain('donde mandaste el enlace');
-    expect(ena(E.pantallaAprobarEnlace(o)).textContent).toContain(E.TEXTO_LLAMADA);
+    expect(respaldo.textContent).toContain('Escribe el código que te dicte por teléfono. Si no te ha llamado, no apruebes.');
+    expect(respaldo.textContent).not.toContain('tu enlace');
+    expect(respaldo.textContent.toLowerCase()).not.toContain('respaldo');
   }));
 
   it('la MISMA pantalla de aprobar de quien envia, diciendo por quien se aprueba y sin «Anular el enlace»', conDom(async () => {
     const hechos: unknown[] = [];
-    const o = {
-      alAprobar: async (c: string) => void hechos.push(['aprobar', c]), alRechazar: async () => void hechos.push('rechazar'),
-      alDescartar: async () => void hechos.push('descartar'), alVolver: () => undefined,
-    };
-    const pendiente = enlace({ solicitud: { navegador: 'Firefox', desde: AHORA, lista: true, filtrada: true } });
+    const o = { alAprobar: async (c: string) => void hechos.push(['aprobar', c]), alRechazar: async () => void hechos.push('rechazar'), alVolver: () => undefined };
+    const pendiente = enlace({ solicitud: { navegador: 'Firefox', desde: AHORA, lista: true, filtrada: false } });
     const p = ena(E.pantallaAprobarEnlace({ e: pendiente, porQuien: 'Ana', porQuienHuella: 'AAAA 0001', alCancelar: null, ...o }));
-    expect(p.textContent).toContain('Vas a aprobar por Ana (llave AAAA 0001)');
-    expect(p.textContent).toContain('Alguien abrió un enlace de Ana');
-    expect(p.textContent).not.toContain('Alguien abrió tu enlace');
+    expect(p.textContent).toContain('Vas a aprobar por Ana (llave AAAA 0001). Hazlo solo si la persona que llama es quien Ana esperaba.');
+    expect(p.textContent).toContain('Abrieron un enlace de Ana');
+    expect(p.textContent).not.toContain('Ya abrieron tu enlace');
     expect(botonCon(p, 'Anular el enlace')).toBeUndefined();
     const escribir = (valor: string): void => {
       conClase(p, 'campo-codigo').value = valor;
       conClase(p, 'campo-codigo').dispatchEvent({ type: 'input' });
     };
-    // el respaldo tiene la misma regla: apagado hasta los 4 digitos
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
-    for (const malo of ['123', '12345']) {
-      escribir(malo);
-      expect(botonCon(p, 'Aprobar')!.disabled).toBe(true);
-    }
+    // el compañero tiene la misma regla: apagado hasta los 4 digitos
+    const aprobar = botonCon(p, 'Aprobar y entregar')!;
+    expect(aprobar.disabled).toBe(true);
+    escribir('123');
+    expect(aprobar.disabled).toBe(true);
     escribir('1 2-3 4');
-    expect(botonCon(p, 'Aprobar')!.disabled).toBe(false);
-    await botonCon(p, 'Aprobar')!.click();
-    await botonCon(p, 'Rechazar')!.click();
-    await botonCon(p, 'Descartar esta solicitud')!.click();
-    expect(hechos).toEqual([['aprobar', '1234'], 'rechazar', 'descartar']);
+    expect(aprobar.disabled).toBe(false);
+    await aprobar.click();
+    await botonCon(p, 'No es quien yo esperaba')!.click();
+    expect(hechos).toEqual([['aprobar', '1234'], 'rechazar']);
     // tras un intento fallido: campo vacio y boton apagado otra vez
     const falla = ena(E.pantallaAprobarEnlace({ e: pendiente, porQuien: 'Ana', alCancelar: null, ...o, alAprobar: async () => { throw new Error('El código no coincide.'); } }));
     conClase(falla, 'campo-codigo').value = '1111';
     conClase(falla, 'campo-codigo').dispatchEvent({ type: 'input' });
-    await botonCon(falla, 'Aprobar')!.click();
+    await botonCon(falla, 'Aprobar y entregar')!.click();
     expect(conClase(falla, 'campo-codigo').value).toBe('');
-    expect(botonCon(falla, 'Aprobar')!.disabled).toBe(true);
+    expect(botonCon(falla, 'Aprobar y entregar')!.disabled).toBe(true);
     // la de quien envia sigue igual
-    const propia = ena(E.pantallaAprobarEnlace({ e: enlace(), alCancelar: nada, ...o }));
-    expect(propia.textContent).toContain('Alguien abrió tu enlace');
+    const propia = ena(E.pantallaAprobarEnlace({ e: enlace({ solicitud: { navegador: 'Firefox', desde: AHORA, lista: true, filtrada: false } }), alCancelar: nada, ...o }));
+    expect(propia.textContent).toContain('Ya abrieron tu enlace');
     expect(propia.textContent).not.toContain('Vas a aprobar por');
   }));
 });

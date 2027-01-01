@@ -5,14 +5,10 @@ import { boton, cajaError, cerrarHoja, conHoja, el } from './dom.js';
 import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 import type { Avance } from './subida.js';
-import { cuerpoDelMensaje, enlaceRecortado, fechaHora, mensajeConEnlace, textoMaximo, TRES_LINEAS } from './textos-enlace.js';
+import { cuerpoDelMensaje, enlaceRecortado, fechaHora, FRASE_ENVIA, mensajeConEnlace, textoMaximo, TRES_LINEAS } from './textos-enlace.js';
 
 export { textoMaximo };
 
-export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
-export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
-/** Lo mismo para quien aprueba por otro: el enlace no lo mando el. */
-export const TEXTO_LLAMADA_RESPALDO = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por chat.';
 export const TEXTO_OPCION_RESPALDO = 'Un compañero puede aprobar por mí';
 /** Los limites de un respaldo, dichos en pantalla (asi lo pide el diseno de la fase 3). */
 export const TEXTO_RESPALDO_PERSONA = 'Un compañero de respaldo es una persona más que puede aprobar este enlace: elige solo a alguien en quien confíes. Después no se le puede retirar el permiso; sí puedes anular el enlace.';
@@ -456,7 +452,10 @@ function anularConHoja(abrir: string, clase: string, accion: () => Promise<void>
 
 export function pantallaEnlaces(o: {
   enlaces: EnlaceVisto[];
+  /** se puede ofrecer activar los avisos */
   avisos: boolean;
+  /** ya estan activos: a quien nadie le ha abierto se le dice que le avisaremos */
+  avisosActivos?: boolean;
   /** el id del enlace cuyo archivo esta subiendo esta misma app; los demas 'subiendo' quedaron a medias */
   subidaEnCurso?: string;
   alAbrir: (id: string) => void;
@@ -471,39 +470,44 @@ export function pantallaEnlaces(o: {
   alVolver?: () => void;
 }): HTMLElement {
   const err = cajaError();
+  // un solo boton destacado: el primero que espera aprobacion
+  const primero = o.enlaces.find(esperaAprobacion)?.id;
+  const accionDe = (e: EnlaceVisto): HTMLElement =>
+    e.estado === 'aprobada' && e.texto === TEXTO_APROBADA_ARCHIVO
+      ? anularConHoja('Anular y enviar de nuevo', 'btn btn-r btn-fila', () => o.alCancelar(e.id, true), err)
+      : e.estado === 'subiendo' && e.id === o.subidaEnCurso
+        ? // nunca anula: la subida pudo terminar entre que se dibujo la fila y el toque
+          detenerConHoja('btn btn-r btn-fila', () => o.alDetener(e.id), err)
+        : e.viva || e.estado === 'cancelando'
+          ? anularConHoja('Anular el enlace', 'btn btn-r btn-fila', () => o.alCancelar(e.id), err)
+          : boton('Quitar de la lista', 'btn btn-b btn-fila', () => o.alQuitar(e.id), err);
   const fila = (e: EnlaceVisto): HTMLElement =>
     el(
       'li',
       { class: 'caja enlace' },
-      el('p', { class: 't' }, e.nota === '' ? 'Sin nota' : e.nota),
+      el('p', { class: 't' }, e.nota === '' ? 'Sin nombre' : e.nota),
       el('p', {}, el('span', { class: esperaAprobacion(e) ? 'est esp' : e.estado === 'usada' ? 'est ok' : 'est' }, e.estado === 'subiendo' && e.id === o.subidaEnCurso ? 'Subiendo…' : e.texto)),
       e.archivo ? el('p', { class: 's' }, `${e.archivo.nombre} · ${textoTamano(e.archivo.tamano)}`) : null,
-      el('p', { class: 's' }, `Creado el ${fechaHora(e.creada * 1000)}${e.viva ? ` · vence el ${fechaHora(e.vence * 1000)}` : ''}`),
+      e.viva ? el('p', { class: 's' }, `Vence el ${fechaHora(e.vence * 1000)}`) : null,
+      o.avisosActivos && e.estado === 'abierta' ? el('p', { class: 's' }, 'Te avisamos cuando lo abran.') : null,
       e.fallos > 0 ? el('p', { class: 's' }, `${e.fallos} de 5 intentos fallidos`) : null,
       e.respaldos > 0
         ? el('p', { class: 's' }, e.respaldos === 1 ? 'Puede aprobarlo 1 compañero de respaldo' : `Pueden aprobarlo ${e.respaldos} compañeros de respaldo`)
         : null,
-      esperaAprobacion(e) ? boton('Revisar y aprobar', 'btn', () => o.alAbrir(e.id)) : null,
-      e.estado === 'aprobada' && e.texto === TEXTO_APROBADA_ARCHIVO
-        ? anularConHoja('Anular y enviar de nuevo', 'btn btn-r btn-chico', () => o.alCancelar(e.id, true), err)
-        : e.estado === 'subiendo' && e.id === o.subidaEnCurso
-          ? // nunca anula: la subida pudo terminar entre que se dibujo la fila y el toque
-            detenerConHoja('btn btn-r btn-chico', () => o.alDetener(e.id), err)
-          : e.viva || e.estado === 'cancelando'
-            ? anularConHoja('Anular el enlace', 'btn btn-r btn-chico', () => o.alCancelar(e.id), err)
-            : boton('Quitar de la lista', 'btn btn-b btn-chico', () => o.alQuitar(e.id), err),
+      esperaAprobacion(e) ? boton('Revisar y aprobar', e.id === primero ? 'btn' : 'btn btn-b', () => o.alAbrir(e.id)) : null,
+      // lo delicado no va pegado al boton de aprobar
+      esperaAprobacion(e) ? el('div', { class: 'aparte' }, accionDe(e)) : accionDe(e),
     );
   return el(
     'section',
     { class: 'botones' },
     o.alVolver ? volver(o.alVolver) : null,
-    el('p', { class: 'eti' }, 'Enviar una clave'),
     el('h1', {}, 'Mis enlaces'),
-    o.enlaces.length === 0 ? el('p', { class: 'vacio' }, 'Todavía no has enviado ninguna clave.') : el('ul', { class: 'lista' }, ...o.enlaces.map(fila)),
+    o.enlaces.length === 0 ? el('p', { class: 'vacio' }, 'Todavía no has mandado nada.') : el('ul', { class: 'lista' }, ...o.enlaces.map(fila)),
     err,
-    boton('Enviar otra clave', 'btn', o.alCrear),
-    o.avisos ? boton('Activar avisos', 'btn btn-b', o.alAvisos, err) : null,
-    el('p', { class: 'nota' }, 'Los enlaces viven en este navegador: si borras sus datos, los pendientes se pierden.'),
+    boton('Mandar otra cosa', primero === undefined ? 'btn' : 'btn btn-b', o.alCrear),
+    o.avisos ? boton('Avisarme cuando abran mis enlaces', 'btn btn-b', o.alAvisos, err) : null,
+    el('p', { class: 'nota' }, 'Tus enlaces se guardan en este teléfono. Si borras los datos del navegador, los que estén pendientes se pierden.'),
   );
 }
 
@@ -512,81 +516,143 @@ export function soloDigitos(escrito: string): string {
   return escrito.replace(/[^0-9]/g, '');
 }
 
+/** «Hoy 10:40 a. m.», o con la fecha si no fue hoy. */
+function cuando(ms: number, ahora: number): string {
+  const f = new Date(ms);
+  if (f.toDateString() !== new Date(ahora).toDateString()) return fechaHora(ms);
+  return `Hoy ${f.toLocaleTimeString('es-VE', { hour: 'numeric', minute: '2-digit' })}`;
+}
+
+/** Pone en una seccion lo que haya: los huecos (null) no cuentan. */
+const poner = (seccion: HTMLElement, ...hijos: Array<HTMLElement | null>): void => {
+  seccion.replaceChildren(...hijos.filter((h): h is HTMLElement => h !== null));
+};
+
 export function pantallaAprobarEnlace(o: {
   e: EnlaceVisto;
   alAprobar: (codigo: string) => Promise<void>;
   alRechazar: () => Promise<void>;
-  alDescartar: () => Promise<void>;
-  /** null para un respaldo: el enlace no es suyo y no lo puede anular */
+  /** null para un companero: el enlace no es suyo y no lo puede anular */
   alCancelar: (() => Promise<void>) | null;
   alVolver: () => void;
-  /** Cuando aprueba un respaldo: el nombre (de la nomina verificada) de quien envio el enlace, y la huella de su llave. */
+  /** Cuando aprueba un companero: el nombre (de la nomina verificada) de quien envio el enlace, y la huella de su llave. */
   porQuien?: string;
   porQuienHuella?: string;
+  /** con dos aparatos: ya toco «Seguir» para esta misma solicitud */
+  sigue?: boolean;
+  alSeguir?: () => void;
+  /** milisegundos, para las pruebas */
+  ahora?: number;
 }): HTMLElement {
-  const err = cajaError();
   const s = o.e.solicitud;
   if (!s) {
     return el('section', { class: 'botones' }, volver(o.alVolver), el('h1', {}, 'No hay nada que aprobar'), el('p', { class: 'lede' }, o.e.texto));
   }
-  const codigo = el('input', {
-    type: 'text', class: 'campo-codigo codigo-escrito', inputmode: 'numeric', autocomplete: 'off', maxlength: '9', 'aria-label': 'Código de 4 dígitos',
-  });
-  let aprobando = false;
-  // «Aprobar» solo se enciende con los 4 digitos, y nunca mientras ya se esta aprobando
-  const alDia = (): void => {
-    aprobar.disabled = aprobando || soloDigitos(codigo.value).length !== 4;
+  const err = cajaError();
+  const seccion = el('section', { class: 'botones' });
+  const porQuien = (): HTMLElement | null =>
+    o.porQuien === undefined
+      ? null
+      : el('p', { class: 'aviso por-quien' }, `Vas a aprobar por ${o.porQuien}${o.porQuienHuella ? ` (llave ${o.porQuienHuella})` : ''}. Hazlo solo si la persona que llama es quien ${o.porQuien} esperaba.`);
+
+  const normal = (): void => {
+    const codigo = el('input', {
+      type: 'text', class: 'campo-codigo codigo-escrito', inputmode: 'numeric', autocomplete: 'off', maxlength: '9', 'aria-label': 'Código de 4 dígitos',
+    });
+    // solo dibujan lo escrito en el unico campo, que va encima de ellas
+    const casillas = [0, 1, 2, 3].map(() => el('span', { class: 'digito', 'aria-hidden': 'true' }));
+    let aprobando = false;
+    // «Aprobar» solo se enciende con los 4 digitos, y nunca mientras ya se esta aprobando
+    const alDia = (): void => {
+      const digitos = soloDigitos(codigo.value);
+      casillas.forEach((c, i) => {
+        c.textContent = digitos[i] ?? '';
+      });
+      aprobar.disabled = aprobando || digitos.length !== 4;
+    };
+    const aprobar = boton(
+      'Aprobar y entregar',
+      'btn',
+      async () => {
+        const escrito = soloDigitos(codigo.value);
+        // esta pantalla entrega un secreto: la regla se revisa aqui tambien, no solo al encender el boton
+        if (escrito.length !== 4) return;
+        codigo.value = '';
+        aprobando = true;
+        alDia();
+        try {
+          await o.alAprobar(escrito);
+        } finally {
+          aprobando = false;
+        }
+      },
+      err,
+      alDia,
+    );
+    codigo.addEventListener('input', () => {
+      // el campo queda con lo mismo que muestran las casillas y que se va a mandar: los 4 primeros numeros
+      const digitos = soloDigitos(codigo.value).slice(0, 4);
+      if (codigo.value !== digitos) codigo.value = digitos;
+      alDia();
+    });
+    // el cursor no se ve: que siempre escriba y borre al final
+    const alFinal = (): void => codigo.setSelectionRange?.(codigo.value.length, codigo.value.length);
+    codigo.addEventListener('focus', alFinal);
+    codigo.addEventListener('click', alFinal);
+    alDia();
+    const quedan = 5 - o.e.fallos;
+    poner(
+      seccion,
+      volver(o.alVolver),
+      el('p', { class: 'eti' }, 'Paso 2 de 3'),
+      el('h1', {}, o.porQuien === undefined ? 'Ya abrieron tu enlace' : `Abrieron un enlace de ${o.porQuien}`),
+      porQuien(),
+      o.e.nota === '' ? null : el('p', { class: 'nombre-enlace' }, `«${o.e.nota}»`),
+      el('p', { class: 'nota' }, `${cuando(s.desde, o.ahora ?? Date.now())} · ${s.navegador} (dato sin confirmar)`),
+      el('p', { class: 'lede' }, FRASE_ENVIA),
+      s.lista ? el('div', { class: 'codigo-casillas' }, ...casillas, codigo) : el('p', { class: 'espera' }, 'Preparando… Aprovecha y llámalo.'),
+      el('p', { class: 'nota' }, 'Si te lo manda por chat, no lo aceptes: pídeselo de viva voz.'),
+      o.e.fallos === 0 || quedan <= 1 ? null : el('p', { class: 'nota' }, `Código errado. Te quedan ${quedan} intentos.`),
+      quedan === 1 ? el('p', { class: 'alerta' }, 'Último intento: si el código vuelve a fallar, el enlace se anula solo.') : null,
+      err,
+      s.lista ? aprobar : null,
+      el('div', { class: 'aparte' }, boton('No es quien yo esperaba', 'btn btn-b', o.alRechazar, err)),
+    );
   };
-  const aprobar = boton(
-    'Aprobar',
-    'btn',
-    async () => {
-      const escrito = soloDigitos(codigo.value);
-      // esta pantalla entrega un secreto: la regla se revisa aqui tambien, no solo al encender el boton
-      if (escrito.length !== 4) return;
-      codigo.value = '';
-      aprobando = true;
-      try {
-        await o.alAprobar(escrito);
-      } finally {
-        aprobando = false;
-      }
-    },
-    err,
-    alDia,
-  );
-  codigo.addEventListener('input', alDia);
-  alDia();
-  return el(
-    'section',
-    { class: 'botones' },
-    volver(o.alVolver),
-    el('p', { class: 'eti' }, o.porQuien === undefined ? 'Enviar una clave' : 'Respaldo'),
-    el('h1', {}, o.porQuien === undefined ? 'Alguien abrió tu enlace' : `Alguien abrió un enlace de ${o.porQuien}`),
-    o.porQuien === undefined ? null : el('p', { class: 'aviso por-quien' }, `Vas a aprobar por ${o.porQuien}${o.porQuienHuella ? ` (llave ${o.porQuienHuella})` : ''}. Hazlo solo si la persona que llama es quien ${o.porQuien} esperaba.`),
-    el(
-      'dl',
-      { class: 'filas caja' },
-      o.e.nota === '' ? null : el('div', {}, el('dt', {}, 'Tu nota'), el('dd', {}, o.e.nota)),
-      el('div', {}, el('dt', {}, 'Navegador (según el servidor)'), el('dd', {}, s.navegador)),
-      el('div', {}, el('dt', {}, 'Lo abrió el'), el('dd', {}, fechaHora(s.desde))),
-    ),
-    s.filtrada
-      ? el(
-          'div',
-          { class: 'alerta botones filtrada' },
-          el('p', {}, TEXTO_FILTRADA),
-          boton('Descartar esta solicitud', 'btn btn-b', o.alDescartar, err),
-          o.alCancelar ? anularConHoja('Anular el enlace', 'btn btn-r', o.alCancelar, err) : null,
-        )
-      : null,
-    el('p', { class: 'aviso' }, o.porQuien === undefined ? TEXTO_LLAMADA : TEXTO_LLAMADA_RESPALDO),
-    s.lista
-      ? el('label', { class: 'campo' }, el('span', {}, 'El código que te dictó'), codigo)
-      : el('p', { class: 'espera' }, 'Esperando al navegador de la otra persona…'),
-    o.e.fallos > 0 ? el('p', { class: 'nota' }, `Intentos fallidos: ${o.e.fallos} de 5. Al quinto el enlace se destruye.`) : null,
-    err,
-    s.lista ? aprobar : null,
-    boton('Rechazar', 'btn btn-r', o.alRechazar, err),
-  );
+
+  if (s.filtrada && !o.sigue) {
+    // antes del codigo, y sola: que nadie apruebe por inercia
+    poner(
+      seccion,
+      volver(o.alVolver),
+      el('h1', {}, 'Dos aparatos intentaron abrir este enlace'),
+      porQuien(),
+      el('p', { class: 'lede' }, 'Puede que el enlace le haya llegado a otra persona.'),
+      err,
+      o.alCancelar ? anularConHoja('Anular el enlace', 'btn', o.alCancelar, err) : boton('No aprobar', 'btn', o.alRechazar, err),
+      el('p', { class: 'nota' }, o.alCancelar ? 'Es lo más seguro; luego creas otro.' : 'Es lo más seguro.'),
+      el(
+        'div',
+        { class: 'aparte' },
+        boton('Seguir: estoy hablando con la persona correcta', 'btn btn-b', () => {
+          o.alSeguir?.();
+          err.hidden = true;
+          err.textContent = '';
+          normal();
+        }),
+      ),
+    );
+  } else normal();
+  return seccion;
+}
+
+/** Despues de aprobar: se queda hasta «Listo». */
+export function pantallaEntregado(o: { archivo: boolean; porCompanero: boolean; alListo: () => void }): HTMLElement {
+  // quien aprueba por otro no sabe si lleva archivo, ni tiene ese enlace en «Mis enlaces»
+  const [titulo, texto] = o.porCompanero
+    ? ['Aprobado', 'Falta que la otra persona termine de abrirlo.']
+    : o.archivo
+      ? ['Aprobado', 'Todavía lo están bajando. Cuando termine, en «Mis enlaces» dirá «Entregado».']
+      : ['Entregado', 'La otra persona ya lo tiene. Aquí no queda copia.'];
+  return el('section', { class: 'botones' }, el('h1', {}, titulo!), el('p', { class: 'lede' }, texto!), boton('Listo', 'btn', o.alListo));
 }
