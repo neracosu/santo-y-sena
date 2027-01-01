@@ -172,8 +172,8 @@ export class Telefono {
     const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
     if (!ant) return;
     await this.borrarBuzon(ant);
-    // los avisos de la puerta tambien: si quedaran, volverian a probar una puerta que es del anterior
-    for (const k of ['solicitudes', 'resueltas', 'estado', 'generadas', 'avisosPuerta', 'puertaVista']) await this.d.almacen.borrar(k);
+    // los avisos de la puerta y el equipo leido tambien: si quedaran, volverian a probar una puerta que es del anterior
+    for (const k of ['solicitudes', 'resueltas', 'estado', 'generadas', 'avisosPuerta', 'equipoCache', 'puertaVista']) await this.d.almacen.borrar(k);
     await this.d.almacen.borrar('telAnterior');
   }
 
@@ -218,8 +218,8 @@ export class Telefono {
   /** Si este telefono ya vio la puerta configurada: entonces «Mi negocio» tiene su pestana. */
   async puertaVista(): Promise<boolean> {
     if ((await this.d.almacen.leer<boolean>('puertaVista')) === true) return true;
-    // un aviso guardado de antes tambien prueba que hay puerta
-    if ((await this.avisosPuerta()).length === 0) return false;
+    // un aviso guardado de antes, o un equipo leido con alguien dentro, tambien prueban que hay puerta
+    if ((await this.avisosPuerta()).length === 0 && !(await this.equipoCache())?.personas.length) return false;
     await this.anotarPuerta();
     return true;
   }

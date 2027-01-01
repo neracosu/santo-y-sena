@@ -662,7 +662,7 @@ mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`,
   de Apache la IP es la última de `X-Forwarded-For`, que solo se cree si el par del socket es `127.0.0.1`). Un buzón
   que su dueño no lee (ni registra) en **30 días** se borra.
 - **Aviso push.** El relevo manda el aviso solo cuando llega una `solicitud` (carga `{"t":"hay-algo"}`, «Hay algo
-  que aprobar») o una `generada` (carga `{"t":"generada"}`, «Llegó una clave generada»); lo distingue por el `t`
+  que aprobar») o una `generada` (carga `{"t":"generada"}`, «Llegó una clave nueva»); lo distingue por el `t`
   en claro. `estado`, `resuelta` y `ktel` no avisan.
 
 ### 11.9 Bóveda v2
@@ -696,7 +696,7 @@ llave_tel        = K_tel                                       (32 bytes, direct
 El relevo ve los ids de los buzones, tamaños y horas de los mensajes, `pkLecturaP256`, la clave Ed25519 del agente,
 las suscripciones de Web Push, los `id` de `resuelta`, el tipo `t` de cada mensaje, la IP de quien deja o lee y
 cuándo lee cada dueño. No ve el detalle de las solicitudes, `K_tel`, `DK`, las credenciales, la clave generada ni
-el código de emparejamiento. El aviso push solo dice «Hay algo que aprobar» (o «Llegó una clave generada»).
+el código de emparejamiento. El aviso push solo dice «Hay algo que aprobar» (o «Llegó una clave nueva»).
 
 No cubre:
 

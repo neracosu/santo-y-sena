@@ -15,6 +15,8 @@ export interface DatosInicio {
   alVerGenerada: (id: string) => void;
   alEnviar: () => void;
   alConectar: (() => void) | null;
+  /** los avisos de la puerta sin descartar: se informan, no esperan respuesta */
+  avisosNegocio?: { n: number; alVer: () => void } | null;
 }
 
 const clase = (destacado: boolean): string => (destacado ? 'btn' : 'btn btn-b');
@@ -113,6 +115,10 @@ function clavesNuevas(generadas: DatosInicio['generadas'], alVer: (id: string) =
   );
 }
 
+function avisosNegocio({ n, alVer }: NonNullable<DatosInicio['avisosNegocio']>): HTMLElement {
+  return el('section', { class: 'botones' }, el('p', {}, n === 1 ? 'Hay 1 aviso de tu negocio' : `Hay ${n} avisos de tu negocio`), boton('Ver', 'btn btn-b', alVer));
+}
+
 function miTrabajo(trabajo: NonNullable<DatosInicio['trabajo']>, destacado: boolean): HTMLElement {
   const err = cajaError();
   return el(
@@ -139,8 +145,9 @@ export function pantallaInicio(d: DatosInicio): HTMLElement {
     'div',
     { class: 'botones' },
     el('h1', {}, titulo),
-    enReposo && !hay ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
+    enReposo && !hay && !d.avisosNegocio ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
     hay ? el('ul', { class: 'lista' }, ...d.esperas.map((e) => tarjeta(e, e === primera, d.alAbrir))) : null,
+    d.avisosNegocio ? avisosNegocio(d.avisosNegocio) : null,
     d.conectado ? boveda(d) : null,
     permisos.length > 0 ? abiertoAhora(permisos, d.alQuitar) : null,
     d.generadas.length > 0 ? clavesNuevas(d.generadas, d.alVerGenerada) : null,

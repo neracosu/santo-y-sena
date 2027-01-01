@@ -223,3 +223,35 @@ describe('claves nuevas y trabajo', () => {
     expect(destacados(r)).toEqual(['Enviar una clave']);
   });
 });
+
+describe('avisos del negocio', () => {
+  const NADA = 'No hay nada esperando';
+  const avisos = (n: number, alVer: () => void = () => undefined) => ({ avisosNegocio: { n, alVer } });
+
+  it('una linea con su «Ver», que no es el destacado', async () => {
+    const vistos = vi.fn();
+    const r = inicio(avisos(1, vistos));
+    expect(r.textContent).toContain('Hay 1 aviso de tu negocio');
+    expect(botonCon(r, 'Ver')!.attrs.class).toBe('btn btn-b');
+    expect(destacados(r)).toEqual(['Enviar una clave']);
+    await botonCon(r, 'Ver')!.click();
+    expect(vistos).toHaveBeenCalledTimes(1);
+    expect(inicio(avisos(2)).textContent).toContain('Hay 2 avisos de tu negocio');
+  });
+
+  it('no cuenta en «Te esperan», y solos quitan el «No hay nada esperando»', () => {
+    const solo = inicio(avisos(2));
+    expect(titulo(solo)).toBe('Inicio');
+    expect(solo.textContent).not.toContain(NADA);
+    const con = inicio({ ...avisos(2), esperas: [viva('a')] });
+    expect(titulo(con)).toBe('Te esperan (1)');
+    expect(destacados(con)).toEqual(['Revisar y aprobar']);
+  });
+
+  it('sin avisos no hay linea', () => {
+    for (const r of [inicio(), inicio({ avisosNegocio: null })]) {
+      expect(r.textContent).not.toContain('de tu negocio');
+      expect(r.textContent).toContain(NADA);
+    }
+  });
+});

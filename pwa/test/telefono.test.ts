@@ -450,6 +450,7 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     const { tel, almacen } = await emparejados();
     await tel.recibir(0);
     await almacen.guardar('avisosPuerta', [{ clase: 'ritmo', persona: 'Ana', sistema: 'Panel', hora: new Date().toISOString(), recibido: 1 }]);
+    await tel.guardarEquipoCache({ hora: 1, personas: [{ id: 'p1', nombre: 'Ana' }] });
     expect(await tel.puertaVista()).toBe(true);
     const otroAgente = await agenteNuevo();
     const idSesion = azar(16);
@@ -523,6 +524,17 @@ describe('la puerta vista', () => {
     await almacen.guardar('avisosPuerta', [{ clase: 'ritmo', persona: 'Ana', sistema: 'Panel', hora: new Date().toISOString(), recibido: 1 }]);
     expect(await tel.puertaVista()).toBe(true);
     await tel.descartarAvisosPuerta();
+    expect(await tel.puertaVista()).toBe(true);
+  });
+
+  it('un equipo leido antes con alguien dentro prueba que hay puerta', async () => {
+    const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas().c });
+    await tel.guardarEquipoCache({ hora: 1, personas: [] });
+    expect(await tel.puertaVista()).toBe(false);
+    await tel.guardarEquipoCache({ hora: 2, personas: [{ id: 'p1', nombre: 'Ana' }] });
+    expect(await tel.puertaVista()).toBe(true);
+    // queda anotada: no depende de que el equipo guardado siga ahi
+    await tel.guardarEquipoCache({ hora: 3, personas: [] });
     expect(await tel.puertaVista()).toBe(true);
   });
 });

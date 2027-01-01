@@ -56,6 +56,20 @@ describe('la barra de pestanas', () => {
     expect(inicioDe(0)).toBeUndefined();
   }));
 
+  it('Mi negocio lleva la cuenta de sus avisos y se lee entera', conDom(() => {
+    const negocioDe = (avisos?: number) => botones(ena(barra({ avisos })))[2]!;
+    const con = negocioDe(3);
+    expect(conClase(con, 'cuenta').textContent).toBe('3');
+    expect(con.attrs['aria-label']).toBe('Mi negocio, 3 avisos');
+    expect(negocioDe(1).attrs['aria-label']).toBe('Mi negocio, 1 aviso');
+    for (const sin of [negocioDe(0), negocioDe()]) {
+      expect(buscar(sin, (x) => x.attrs.class === 'cuenta')).toBeUndefined();
+      expect(sin.attrs['aria-label']).toBeUndefined();
+    }
+    // los avisos no se suman a lo que espera en Inicio
+    expect(buscar(botones(ena(barra({ avisos: 3 })))[0]!, (x) => x.attrs.class === 'cuenta')).toBeUndefined();
+  }));
+
   it('al tocar una pestana, la pantalla empieza arriba', conDom(async () => {
     const hechos: unknown[] = [];
     vi.stubGlobal('scrollTo', (x: number, y: number) => void hechos.push([x, y]));

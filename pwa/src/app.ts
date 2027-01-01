@@ -615,6 +615,7 @@ function vistaDeEspera(e: Espera): Vista {
 async function pintarInicio(): Promise<HTMLElement> {
   const conectado = (await tel.fase()) === 'listo';
   const dominio = await miembro.dominio();
+  const avisos = conectado ? (await tel.avisosPuerta()).length : 0;
   return pantallaInicio({
     conectado,
     esperas: await reunirEsperas(),
@@ -630,6 +631,7 @@ async function pintarInicio(): Promise<HTMLElement> {
     alVerGenerada: (id) => ir({ v: 'generada', id }),
     alEnviar: () => ir({ v: 'enviar' }),
     alConectar: !conectado && (await miembro.fase()) !== 'listo' ? () => ir({ v: 'conectar' }) : null,
+    avisosNegocio: avisos > 0 ? { n: avisos, alVer: () => ir({ v: 'negocio' }) } : null,
   });
 }
 
@@ -693,6 +695,7 @@ async function armarBarra(v: Vista): Promise<HTMLElement | null> {
     pestanas,
     activa: pestanaDe(v.v),
     esperan: (await reunirEsperas()).filter((e) => e.t !== 'solicitud' || e.viva).length,
+    avisos: (await tel.avisosPuerta()).length,
     // volver a Inicio saca lo que esperaba (una subida lo aplaza). RAIZ solo nombra vistas sin datos
     alIr: (p) => (p === 'inicio' ? void inicioSegunFase() : ir({ v: RAIZ[p] } as Vista)),
   });

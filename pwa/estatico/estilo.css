@@ -132,7 +132,7 @@ div.espera.vencida .t,div.espera.vencida .s{color:var(--mut)}
 p.espera{display:flex;gap:10px;align-items:center;color:var(--mut);font-size:15px}
 p.espera::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--acento);animation:late 1.2s ease-in-out infinite}
 @keyframes late{50%{opacity:.25}}
-.volver{background:none;border:0;color:var(--suave);padding:0;cursor:pointer;font-weight:600;justify-self:start}
+.volver{background:none;border:0;color:var(--suave);padding:0;min-height:48px;cursor:pointer;font-weight:600;justify-self:start}
 .pie{border-top:1px solid var(--line);padding-top:18px;font:500 12.5px/1.7 'Red Hat Text',system-ui,sans-serif;color:var(--mut);display:grid;gap:10px}
 .pie button{justify-self:start}
 .toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:528px;margin:0 auto;z-index:10;background:var(--pan2);border:1px solid var(--line);border-radius:8px;padding:12px 16px;font-weight:600}

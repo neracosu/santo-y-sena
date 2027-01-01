@@ -6,7 +6,7 @@ import type { DestinoPanel } from './pantallas-panel.js';
 
 const ROTULO: Record<Pestana, string> = { inicio: 'Inicio', enviar: 'Enviar', negocio: 'Mi negocio', mas: 'Más' };
 
-export function barra(o: { pestanas: Pestana[]; activa: Pestana | null; esperan: number; alIr: (p: Pestana) => void }): HTMLElement | null {
+export function barra(o: { pestanas: Pestana[]; activa: Pestana | null; esperan: number; avisos?: number; alIr: (p: Pestana) => void }): HTMLElement | null {
   if (o.pestanas.length === 0) return null;
   return el(
     'nav',
@@ -19,10 +19,12 @@ export function barra(o: { pestanas: Pestana[]; activa: Pestana | null; esperan:
       });
       b.setAttribute('data-pestana', p);
       if (p === o.activa) b.setAttribute('aria-current', 'page');
-      if (p === 'inicio' && o.esperan > 0) {
-        b.append(el('span', { class: 'cuenta' }, String(o.esperan)));
+      const n = p === 'inicio' ? o.esperan : p === 'negocio' ? (o.avisos ?? 0) : 0;
+      if (n > 0) {
+        b.append(el('span', { class: 'cuenta' }, String(n)));
+        const que = p === 'inicio' ? (n === 1 ? 'espera' : 'esperan') : n === 1 ? 'aviso' : 'avisos';
         // sin esto un lector de pantalla diria «Inicio3»
-        b.setAttribute('aria-label', `${ROTULO[p]}, ${o.esperan} ${o.esperan === 1 ? 'espera' : 'esperan'}`);
+        b.setAttribute('aria-label', `${ROTULO[p]}, ${n} ${que}`);
       }
       return b;
     }),
