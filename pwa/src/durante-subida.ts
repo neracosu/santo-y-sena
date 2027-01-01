@@ -1,5 +1,6 @@
 // Lo que decide la navegacion de app.ts mientras sube un archivo, y cuando se puede repintar. Aparte, para poder probarlo.
 import { trasLaHoja } from './dom.js';
+import type { Retroceso } from './navegacion.js';
 
 interface ConVista {
   v: string;
@@ -73,4 +74,29 @@ export function repintadoPropio(pintar: (alEsperar: () => void) => Promise<void>
   const repintar = (): Promise<void> => pintar(alEsperar);
   const alEsperar = (): void => void repintar();
   return repintar;
+}
+
+/**
+ * El atras del telefono. Con una hoja a la vista, o en una pantalla que protege su salida, no se navega: se repone la
+ * entrada y se cierra la hoja o se abre la pregunta. `resultado` es una funcion porque pedirlo ya mueve el recorrido.
+ */
+export function retroceder<V>(o: {
+  resultado: () => Retroceso<V>;
+  /** cierra la hoja que esta a la vista; null si no hay ninguna */
+  hoja: (() => void) | null;
+  guardia: { click(): void } | null;
+  quedarse: () => void;
+  mostrar: (v: V) => void;
+  reiniciar: () => void;
+}): void {
+  if (o.hoja || o.guardia) {
+    // primero se repone: al cerrar la hoja corre lo que esperaba, y eso puede navegar
+    o.quedarse();
+    if (o.hoja) o.hoja();
+    else o.guardia?.click();
+    return;
+  }
+  const r = o.resultado();
+  if (r.t === 'vista') o.mostrar(r.v);
+  else if (r.t === 'desconocida') o.reiniciar();
 }

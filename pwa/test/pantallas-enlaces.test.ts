@@ -4,7 +4,7 @@ import { etiquetaAviso, opcionesAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
 import { cortarSubidaAlSalir, detenerOAvisar, responderReintento, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
 import { TEXTO_SUBIDA_CANCELADA } from '../src/subida.js';
-import { hojaAbierta, olvidarHojas } from '../src/dom.js';
+import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja } from '../src/dom.js';
 import * as E from '../src/pantallas-enlaces.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
@@ -783,5 +783,59 @@ describe('R: la pagina', () => {
     const sin = ena(pantallaReceptor({ t: 'abierto', secreto, borrado: false, porRespaldo: false }, o));
     expect(sin.textContent).not.toContain('Ya se borró del servidor.');
     expect(sin.textContent).toContain('Si cierras esta página no podrás volver a verlo.');
+  }));
+});
+
+describe('E: el boton de atras', () => {
+  beforeEach(() => olvidarHojas());
+  const protegido = (p: Elemento): Elemento | undefined => buscar(p, (x) => x.attrs['data-al-salir'] !== undefined);
+
+  it('Subiendo: el boton de detener lleva data-al-salir', conDom(() => {
+    const p = ena(E.pantallaSubiendo({ nombre: 'a.pdf', avance: { hechos: 0, total: 1 }, alCancelar: () => undefined }));
+    expect(protegido(p)?.textContent).toBe('Detener la subida');
+  }));
+
+  it('en la lista, detener la subida no protege la salida', conDom(() => {
+    const p = ena(E.pantallaEnlaces({
+      enlaces: [enlace({ estado: 'subiendo', archivo: { nombre: 'a.pdf', tamano: 10 } })], subidaEnCurso: 'AAAAAAAAAAAAAAAAAAAAAA',
+      avisos: false, alAbrir: () => undefined, alCancelar: async () => undefined, alDetener: async () => undefined, alQuitar: async () => undefined, alCrear: () => undefined, alAvisos: async () => undefined,
+    }));
+    expect(botonCon(p, 'Detener la subida')).toBeDefined();
+    expect(protegido(p)).toBeUndefined();
+  }));
+
+  it('Enlace creado: Ir a mis enlaces lleva data-al-salir hasta que se copia; despues no', conDom(async () => {
+    const p = ena(E.pantallaEnlaceCreado({ enlace: 'https://ejemplo.test/i/x#y', vence: 0, alCompartir: null, alCopiar: async () => undefined, alListo: () => undefined }));
+    expect(protegido(p)?.textContent).toBe('Ir a mis enlaces');
+    await protegido(p)!.click();
+    await botonCon(p, 'No, volver')!.click();
+    expect(protegido(p)?.textContent).toBe('Ir a mis enlaces');
+    await botonCon(p, 'Copiar')!.click();
+    expect(protegido(p)).toBeUndefined();
+    expect(botonCon(p, 'Ir a mis enlaces')).toBeDefined();
+  }));
+
+  it('atras con una pregunta a la vista la cierra como el «No» y corre lo que esperaba', conDom(async () => {
+    let salio = 0;
+    let repintados = 0;
+    const p = ena(E.pantallaSubiendo({ nombre: 'a.pdf', avance: { hechos: 0, total: 1 }, alCancelar: () => void salio++ }));
+    await protegido(p)!.click();
+    trasLaHoja(() => void repintados++);
+    cancelarHojas();
+    expect(hoja(p)).toBeUndefined();
+    expect(hojaAbierta()).toBe(false);
+    expect([salio, repintados]).toEqual([0, 1]);
+  }));
+
+  it('atras con la accion de la hoja en marcha no la cierra', conDom(async () => {
+    let soltar: () => void = () => undefined;
+    const p = ena(E.pantallaSubiendo({ nombre: 'a.pdf', avance: { hechos: 0, total: 1 }, alCancelar: () => new Promise<void>((ok) => { soltar = ok; }) }));
+    await protegido(p)!.click();
+    const enMarcha = botonCon(p, 'Sí, detener')!.click();
+    cancelarHojas();
+    expect(hojaAbierta()).toBe(true);
+    soltar();
+    await enMarcha;
+    expect(hojaAbierta()).toBe(false);
   }));
 });

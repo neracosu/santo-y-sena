@@ -247,7 +247,7 @@ export function pantallaSubiendo(o: {
     el('h1', {}, `Subiendo ${o.nombre}`),
     barra,
     el('p', { class: 'aviso' }, 'No cierres la app hasta que termine.'),
-    detenerConHoja('btn btn-r', o.alCancelar),
+    detenerConHoja('btn btn-r', o.alCancelar, undefined, true),
   );
 }
 
@@ -267,7 +267,7 @@ export function pantallaEnlaceCreado(o: {
   const listo = o.textos?.listo ?? 'Ir a mis enlaces';
   // sin la caja de errores de «Copiar»: abrir la hoja la vaciaria, y con ella el «copialo a mano»
   const salida = conHoja({
-    abrir: listo, clase: 'btn btn-b', titulo: '¿Salir sin enviar el enlace?', texto: 'El enlace solo se muestra ahora. Si sales, se pierde y tendrás que crear otro.', si: 'Sí, salir', no: 'No, volver', accion: o.alListo,
+    abrir: listo, clase: 'btn btn-b', alSalir: true, titulo: '¿Salir sin enviar el enlace?', texto: 'El enlace solo se muestra ahora. Si sales, se pierde y tendrás que crear otro.', si: 'Sí, salir', no: 'No, volver', accion: o.alListo,
   });
   let enviado = false;
   const marcarEnviado = (): void => {
@@ -312,8 +312,8 @@ export function pantallaEnlaceCreado(o: {
 }
 
 /** La hoja de detener la subida: la misma en la pantalla de avance y en la lista. */
-function detenerConHoja(clase: string, accion: () => Promise<void> | void, err?: HTMLElement): HTMLElement {
-  return conHoja({ abrir: 'Detener la subida', clase, titulo: '¿Detener la subida?', texto: 'Se pierde lo que ya subió.', si: 'Sí, detener', no: 'No, seguir', accion }, err);
+function detenerConHoja(clase: string, accion: () => Promise<void> | void, err?: HTMLElement, alSalir = false): HTMLElement {
+  return conHoja({ abrir: 'Detener la subida', clase, alSalir, titulo: '¿Detener la subida?', texto: 'Se pierde lo que ya subió.', si: 'Sí, detener', no: 'No, seguir', accion }, err);
 }
 
 /** La hoja de anular un enlace: la misma en la lista y en la pantalla de aprobar. */

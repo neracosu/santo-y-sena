@@ -4,8 +4,8 @@ import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
-import { hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento } from './durante-subida.js';
+import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, type Espera } from './inicio.js';
@@ -15,7 +15,7 @@ import {
   agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
   leerRegistro, leerSalud, pedirAprobacion, sistemaConReceta, textoSalud, type CampoVisto, type FilaVista, type Resumen, type SistemaGuardado,
 } from './panel.js';
-import { conBarra, pestanaDe, pestanasDe, RAIZ, type QueTelefono } from './navegacion.js';
+import { conBarra, pestanaDe, pestanasDe, RAIZ, Recorrido, type QueTelefono } from './navegacion.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
 import * as PE from './pantallas-enlaces.js';
@@ -87,6 +87,8 @@ let hayEquipos = false;
 const raiz = document.getElementById('app')!;
 const lugarBarra = document.getElementById('barra')!;
 let vista: Vista = { v: 'sin-enlace' };
+// lo que el boton de atras recuerda: las vistas, al paso del historial del navegador
+const recorrido = new Recorrido<Vista>(history);
 const edicion = P.vigilarEdicion(raiz);
 
 const GENERICO = 'Algo salió mal. Vuelve a intentar.';
@@ -519,6 +521,25 @@ function irSolo(v: Vista): void {
 }
 
 function ir(v: Vista): void {
+  recorrido.ir(v);
+  mostrar(v);
+}
+
+/** Una pantalla que no sirve y manda a otra sin que nadie toque nada: atras no debe volver a ella. */
+function redirigir(v: Vista): void {
+  recorrido.reemplazar(v);
+  mostrar(v);
+}
+
+/** El atras del telefono y todos los «‹ Volver». Sin nada detras (recarga, llegada por un enlace), a `porDefecto` o al inicio. */
+function atras(porDefecto?: Vista): void {
+  if (recorrido.hayAnterior()) history.back();
+  else if (porDefecto) ir(porDefecto);
+  else void inicioSegunFase();
+}
+
+/** Pone la vista en pantalla sin tocar el recorrido. */
+function mostrar(v: Vista): void {
   cortarSubidaAlSalir(vista, v);
   olvidarHojas();
   vista = v;
@@ -670,7 +691,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = await pintarNegocio();
       break;
     case 'conectar':
-      n = P.pantallaSinEnlace(() => void inicioSegunFase());
+      n = P.pantallaSinEnlace(() => atras());
       break;
     case 'invalido':
       n = P.pantallaEnlaceInvalido();
@@ -715,6 +736,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       break;
     case 'detalle': {
       const p = await tel.solicitud(v.id);
+      if (vista !== v) return;
       if (!p) {
         P.avisar(AVISO_RESUELTA);
         return ir({ v: 'inicio' });
@@ -722,7 +744,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = P.pantallaDetalle({
         p,
         ahora: Date.now(),
-        alVolver: () => ir({ v: 'inicio' }),
+        alVolver: () => atras({ v: 'inicio' }),
         alAprobar: accion(async () => {
           const r = await tel.aprobar(v.id);
           if (r === 'ok') P.avisar('Aprobado. Ya se lo dije a tu servidor.');
@@ -747,7 +769,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           await tel.olvidarGenerada(v.id);
           ir({ v: 'inicio' });
         }),
-        alVolver: () => ir({ v: 'inicio' }),
+        alVolver: () => atras({ v: 'inicio' }),
       });
       break;
     case 'equipo': {
@@ -763,12 +785,12 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         }),
         alAbrirPersona: (id) => ir({ v: 'persona', id }),
         alCortar: cortarPersona,
-        alVolver: () => ir({ v: 'negocio' }),
+        alVolver: () => atras({ v: 'negocio' }),
       });
       break;
     }
     case 'invitacion':
-      n = PP.pantallaInvitacion({ nombre: v.nombre, enlace: v.enlace, vence: v.vence, alVolver: () => ir({ v: 'equipo' }) });
+      n = PP.pantallaInvitacion({ nombre: v.nombre, enlace: v.enlace, vence: v.vence, alVolver: () => atras({ v: 'equipo' }) });
       break;
     case 'persona': {
       raiz.replaceChildren(P.el('p', { class: 'espera' }, 'Leyendo…'));
@@ -787,7 +809,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'persona', detalleCambiarPersona(p, c)), 'Listo: el cambio quedó aplicado.')(),
         alCortar: () => cortarPersona(p.id, p.nombre),
         alQuitar: pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'persona', { accion: 'quitar', id: p.id, nombre: p.nombre }), 'Listo: la persona se quitó.'),
-        alVolver: () => ir({ v: 'equipo' }),
+        alVolver: () => atras({ v: 'equipo' }),
       });
       break;
     }
@@ -813,7 +835,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         }),
         alQuitar: (s) =>
           pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'sistema', { accion: 'quitar', id: s.id, nombre: s.nombre }), 'Listo: el sistema se quitó.')(),
-        alVolver: () => ir({ v: 'negocio' }),
+        alVolver: () => atras({ v: 'negocio' }),
         falla: vistaFallaAgregar(),
       });
       break;
@@ -824,7 +846,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = PP.pantallaSistemaNuevo({
         validar: (f) => void armarSistemaNuevo(f, existentes),
         alEnviar: (f) => agregarEnSegundoPlano(() => agregarSistema(tel, f, existentes))(),
-        alVolver: () => ir({ v: 'sistemas' }),
+        alVolver: () => atras({ v: 'sistemas' }),
         falla: vistaFallaAgregar(),
       });
       break;
@@ -842,7 +864,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         campos: v.campos,
         alElegir: (r) =>
           pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'sistema', { accion: 'guardar', sistema: sistemaConReceta(s, r) }), 'Listo: la entrada quedó guardada.')(),
-        alVolver: () => ir({ v: 'sistemas' }),
+        alVolver: () => atras({ v: 'sistemas' }),
       });
       break;
     }
@@ -853,7 +875,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         resumen,
         mensaje,
         alDar: (ids) => pedirYVolver(PEDIDO_APROBAR, () => pedirAprobacion(tel, 'jornada', { sistemas: ids }), 'Listo: el permiso de hoy está dado.')(),
-        alVolver: () => ir({ v: 'negocio' }),
+        alVolver: () => atras({ v: 'negocio' }),
       });
       break;
     }
@@ -878,7 +900,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         persona: v.persona,
         sistema: v.sistema,
         alFiltrar: async (persona, sistema) => ir({ v: 'registro', persona, sistema }),
-        alVolver: () => ir({ v: 'negocio' }),
+        alVolver: () => atras({ v: 'negocio' }),
       });
       break;
     }
@@ -931,7 +953,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     case 'entrada':
       n = M.pantallaEntrada({
         p: v.p,
-        alVolver: () => void inicioSegunFase(),
+        alVolver: () => atras(),
         alElegir: async (numero) => {
           try {
             await miembro.aprobar(v.id, v.p, numero);
@@ -945,7 +967,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       });
       break;
     case 'resultado':
-      n = M.pantallaResultado({ ok: v.ok, texto: v.texto, alVolver: () => void inicioSegunFase() });
+      n = M.pantallaResultado({ ok: v.ok, texto: v.texto, alVolver: () => atras() });
       break;
     case 'enviar': {
       if (v.formulario) {
@@ -962,7 +984,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'enlace-creado', enlace: r.enlace, vence: r.vence });
           void bucleEnlaces();
         }),
-        alVolver: () => void inicioSegunFase(),
+        alVolver: () => atras(),
       });
       v.formulario = formulario;
       n = formulario;
@@ -1011,12 +1033,13 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           await pintar();
         }),
         // es la raiz de «Enviar». Sin barra (no quedan enlaces ni nada mas) si hace falta el «Volver»
-        ...(pestanasDe(await queTelefono()).length > 0 ? {} : { alVolver: () => void inicioSegunFase() }),
+        ...(pestanasDe(await queTelefono()).length > 0 ? {} : { alVolver: () => atras() }),
       });
       break;
     }
     case 'aprobar-enlace': {
       const e = await emisor.enlace(v.id);
+      if (vista !== v) return;
       if (!e || !e.solicitud) return ir({ v: 'enlaces' });
       /** Si la solicitud ya se cerro (fallo contado, vencio...), el motivo se dice en un aviso y se vuelve a la lista. */
       const oVolver = async (err: unknown): Promise<never | void> => {
@@ -1046,13 +1069,16 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'enlaces' });
         }),
         alCancelar: () => cancelarEnlace(v.id),
-        alVolver: () => ir({ v: 'enlaces' }),
+        alVolver: () => atras({ v: 'enlaces' }),
       });
       break;
     }
     case 'equipo-nuevo':
       if (!hayEquipos) return void inicioSegunFase();
-      if (await equipos.ver()) return ir({ v: 'mi-equipo' });
+      if (await equipos.ver()) {
+        if (vista === v) ir({ v: 'mi-equipo' });
+        return;
+      }
       n = PQ.pantallaEquipoNuevo({
         alCrear: accion(async (nombre: string) => {
           await equipos.crear(nombre);
@@ -1065,12 +1091,13 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'mi-equipo' });
           void bucleRespaldos();
         }),
-        alVolver: () => ir({ v: 'mas' }),
+        alVolver: () => atras({ v: 'mas' }),
       });
       break;
     case 'mi-equipo': {
       let eq = await equipos.ver();
-      if (!hayEquipos || !eq) return ir({ v: 'equipo-nuevo' });
+      if (vista !== v) return;
+      if (!hayEquipos || !eq) return redirigir({ v: 'equipo-nuevo' });
       // todo lo que se muestra sale de la nomina verificada; si S no cuadra o no contesta, se dice y no se cambia nada
       let problema: string | null = null;
       let altas: AltaVista[] = [];
@@ -1105,7 +1132,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         alRepetirAlta: enEquipo(() => equipos.repetirAlta(), 'Solicitud enviada de nuevo.'),
         alActualizar: accion(() => pintar()),
         alAuditoria: () => ir({ v: 'auditoria-equipo' }),
-        alVolver: () => ir({ v: 'mas' }),
+        alVolver: () => atras({ v: 'mas' }),
       });
       break;
     }
@@ -1133,7 +1160,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         if (e instanceof ErrorEquipos && e.codigo === 'auditoria-cabeza') {
           // lo que da S no contiene lo que este telefono ya habia visto: se dice, y aceptar lo nuevo lo decide la persona
           n = PQ.pantallaAuditoria({
-            filas: [], dias: null, alExportar: null, alVolver: () => ir({ v: 'mi-equipo' }),
+            filas: [], dias: null, alExportar: null, alVolver: () => atras({ v: 'mi-equipo' }),
             problema: {
               texto: e.message,
               alAceptar: accion(async () => {
@@ -1160,7 +1187,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         filas: a.filas,
         dias: (await equipos.ver())?.plan?.diasAuditoria ?? null,
         alExportar: a.filas.length > 0 ? () => descargar('auditoria-equipo.csv', csv) : null,
-        alVolver: () => ir({ v: 'mi-equipo' }),
+        alVolver: () => atras({ v: 'mi-equipo' }),
       });
       break;
     }
@@ -1172,12 +1199,13 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'aprobar-respaldo', id });
         }),
         alAbrir: (id) => ir({ v: 'aprobar-respaldo', id }),
-        alVolver: () => ir({ v: 'mas' }),
+        alVolver: () => atras({ v: 'mas' }),
       });
       break;
     case 'aprobar-respaldo': {
       // la MISMA pantalla y las mismas reglas que quien envia; solo cambia quien firma y que se dice por quien
       const s = await respaldos.solicitud(v.id);
+      if (vista !== v) return;
       if (!s || !s.e || !s.e.solicitud) return ir({ v: 'respaldos' });
       n = PE.pantallaAprobarEnlace({
         e: s.e,
@@ -1205,7 +1233,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'respaldos' });
         }),
         alCancelar: null,
-        alVolver: () => ir({ v: 'respaldos' }),
+        alVolver: () => atras({ v: 'respaldos' }),
       });
       break;
     }
@@ -1292,7 +1320,9 @@ async function desdeEnlace(): Promise<boolean> {
   // un enlace nuevo deja sin sentido lo que esperaba
   aplazada.tomar();
   // el secreto no se queda en la barra ni en el historial
-  history.replaceState(null, '', location.pathname + location.search);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  // con la app ya abierta, el navegador apilo una entrada para el enlace: se suelta y la pantalla la apila el recorrido
+  recorrido.soltarEntrada();
   const c = clasificarEnlace(h);
   switch (c.tipo) {
     case 'emparejar':
@@ -1325,6 +1355,7 @@ async function iniciar(): Promise<void> {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => undefined);
   }
+  recorrido.arrancar(history.state, history.length);
   if (!(await desdeEnlace())) {
     const f = await tel.fase();
     const mf = await miembro.fase();
@@ -1354,6 +1385,32 @@ async function iniciar(): Promise<void> {
     void bucleRespaldos();
   });
 }
+
+// las pantallas de las que el atras no saca sin preguntar (marcan su boton con data-al-salir)
+const PROTEGEN_LA_SALIDA = ['subiendo', 'enlace-creado', 'invitacion-equipo'];
+
+window.addEventListener('popstate', (e) => {
+  // abrir un enlace en la app tambien dispara popstate: de ese se encarga `hashchange`
+  if (location.hash || recorrido.replegado(e.state)) return;
+  retroceder<Vista>({
+    resultado: () => recorrido.alRetroceder(e.state),
+    hoja: hojaAbierta() ? cancelarHojas : null,
+    // todavia sin pintar, el boton no existe: la pantalla se queda igual
+    guardia: pintada === vista ? raiz.querySelector<HTMLElement>('[data-al-salir]') : PROTEGEN_LA_SALIDA.includes(vista.v) ? { click: () => undefined } : null,
+    quedarse: () => recorrido.quedarse(),
+    mostrar: (v) => {
+      mostrar(v);
+      // como al tocar «Inicio»: sale lo que se aplazo mientras subia un archivo
+      if (v.v !== 'inicio' && v.v !== 'miembro' && v.v !== 'sin-enlace') return;
+      const pendiente = aplazada.tomar();
+      if (pendiente) ir(pendiente);
+    },
+    reiniciar: () => {
+      recorrido.reiniciar();
+      void inicioSegunFase();
+    },
+  });
+});
 
 window.addEventListener('hashchange', () => void desdeEnlace());
 void iniciar();

@@ -43,7 +43,13 @@ interface Historial {
   pushState(e: unknown, t: string): void;
   replaceState(e: unknown, t: string): void;
   back(): void;
+  go(pasos: number): void;
 }
+
+const indice = (estado: unknown): number | null => {
+  const n = (estado as { n?: unknown } | null | undefined)?.n;
+  return typeof n === 'number' ? n : null;
+};
 
 // Las vistas se quedan en memoria (llevan secretos y datos que no se serializan);
 // al historial del navegador solo va el indice. Una pantalla sin barra solo puede
@@ -54,12 +60,21 @@ export class Recorrido<V extends { v: string }> {
 
   constructor(private readonly h: Historial) {}
 
+  // back() y go() son asincronos: hasta que llega su popstate no se toca el historial, y lo que se pida se encola.
+  private replegando = false;
+  private cola: Array<{ v: V; reemplaza: boolean }> = [];
+
   actual(): V | null {
-    return this.vistas[this.i] ?? null;
+    return this.cola[this.cola.length - 1]?.v ?? this.vistas[this.i] ?? null;
   }
 
   ir(v: V): void {
-    const actual = this.actual();
+    if (this.replegando) {
+      this.cola.push({ v, reemplaza: false });
+      return;
+    }
+    // no actual(): al aplicar la cola, ahi todavia estaria lo que falta por entrar
+    const actual = this.vistas[this.i];
     if (!actual) {
       this.vistas = [v];
       this.i = 0;
@@ -68,7 +83,7 @@ export class Recorrido<V extends { v: string }> {
       this.vistas.length = this.i;
       this.i -= 1;
       this.vistas[this.i] = v;
-      this.h.back();
+      this.replegar(() => this.h.back());
     } else if (!conBarra(actual.v) || actual.v === v.v) {
       this.vistas[this.i] = v;
       this.h.replaceState({ n: this.i }, '');
@@ -80,13 +95,57 @@ export class Recorrido<V extends { v: string }> {
     }
   }
 
+  // Para una pantalla que manda sola a otra: ocupa su sitio, asi atras no vuelve a ella (y de ahi otra vez adelante).
+  reemplazar(v: V): void {
+    if (this.replegando) this.cola.push({ v, reemplaza: true });
+    else if (!this.vistas[this.i]) this.ir(v);
+    else {
+      this.vistas.length = this.i + 1;
+      this.vistas[this.i] = v;
+      this.h.replaceState({ n: this.i }, '');
+    }
+  }
+
+  // Un enlace abierto con la app ya en marcha llega en una entrada que apilo el navegador: se suelta.
+  soltarEntrada(): void {
+    if (!this.replegando && this.actual()) this.replegar(() => this.h.back());
+  }
+
+  // Tras una recarga el navegador guarda las entradas de antes y la memoria no: se rebobina, para que no queden atras muertos.
+  arrancar(estado: unknown, largo: number): void {
+    const pasos = Math.min(indice(estado) ?? 0, largo - 1);
+    if (!this.replegando && !this.actual() && pasos > 0) this.replegar(() => this.h.go(-pasos));
+  }
+
+  // true si este popstate es el del repliegue que se pidio (no es un atras de la persona). Aplica lo encolado.
+  replegado(estado: unknown): boolean {
+    if (!this.replegando) return false;
+    this.replegando = false;
+    if (this.vistas.length > 0 && indice(estado) !== this.i) {
+      this.cola = [];
+      return false;
+    }
+    while (!this.replegando) {
+      const o = this.cola.shift();
+      if (!o) break;
+      if (o.reemplaza) this.reemplazar(o.v);
+      else this.ir(o.v);
+    }
+    return true;
+  }
+
   hayAnterior(): boolean {
-    return this.i > 0;
+    return !this.replegando && this.i > 0;
+  }
+
+  private replegar(mover: () => void): void {
+    this.replegando = true;
+    mover();
   }
 
   alRetroceder(estado: unknown): Retroceso<V> {
-    const n = (estado as { n?: unknown } | null | undefined)?.n;
-    if (typeof n !== 'number') return { t: 'desconocida' };
+    const n = indice(estado);
+    if (n === null) return { t: 'desconocida' };
     const v = this.vistas[n];
     if (!v) return { t: 'desconocida' };
     if (n === this.i) return { t: 'nada' };
@@ -96,7 +155,8 @@ export class Recorrido<V extends { v: string }> {
     return { t: 'vista', v };
   }
 
-  // Deshace un atras que hay que confirmar: el navegador ya retrocedio, se vuelve a apilar.
+  // Para un atras que hay que confirmar. Se llama EN LUGAR de alRetroceder, nunca despues (alRetroceder ya mueve el
+  // recorrido): el navegador retrocedio pero la memoria no, y se vuelve a apilar la entrada de la pantalla actual.
   quedarse(): void {
     if (this.actual()) this.h.pushState({ n: this.i }, '');
   }
@@ -104,5 +164,7 @@ export class Recorrido<V extends { v: string }> {
   reiniciar(): void {
     this.vistas = [];
     this.i = 0;
+    this.replegando = false;
+    this.cola = [];
   }
 }

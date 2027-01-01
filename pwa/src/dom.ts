@@ -55,6 +55,7 @@ export function cajaError(): HTMLElement {
 const hojas = new Set<HTMLElement>();
 const enEspera = new Set<() => void>();
 const cierres = new WeakMap<HTMLElement, () => void>();
+const negativas = new WeakMap<HTMLElement, () => void>();
 
 export function hojaAbierta(): boolean {
   return hojas.size > 0;
@@ -78,9 +79,18 @@ export function cerrarHoja(caja: HTMLElement): void {
   cierres.get(caja)?.();
 }
 
+/** El atras del telefono con una pregunta a la vista: como tocar el «No» (con la accion en marcha, que esta apagado, nada). */
+export function cancelarHojas(): void {
+  for (const caja of [...hojas]) negativas.get(caja)?.();
+}
+
 /** La unica forma de confirmar: el boton se convierte en una hoja con la pregunta, el «No» primero y el «Si» debajo. */
 export function conHoja(
-  o: { abrir: string; clase: string; titulo: string; texto: string; si: string; no: string; accion: () => Promise<void> | void },
+  o: {
+    abrir: string; clase: string; titulo: string; texto: string; si: string; no: string; accion: () => Promise<void> | void;
+    /** la pregunta protege la salida de la pantalla: el atras del telefono toca este boton en vez de irse */
+    alSalir?: boolean;
+  },
   errores?: HTMLElement,
 ): HTMLElement {
   const caja = el('div', { class: 'con-hoja' });
@@ -112,6 +122,9 @@ export function conHoja(
         },
         fallo,
       );
+      negativas.set(caja, () => {
+        if (!no.disabled) cerrar();
+      });
       hojas.add(caja);
       caja.replaceChildren(
         el('div', { class: 'hoja', role: 'alertdialog', 'aria-label': o.titulo }, el('h2', {}, o.titulo), el('p', {}, o.texto), fallo, no, si),
@@ -119,6 +132,7 @@ export function conHoja(
     },
     errores,
   );
+  if (o.alSalir) abrir.setAttribute('data-al-salir', '');
   cierres.set(caja, cerrar);
   cerrar();
   return caja;

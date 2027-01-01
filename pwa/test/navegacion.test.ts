@@ -48,6 +48,7 @@ describe('Recorrido', () => {
       pushState: (e) => { llamadas.push(['push', e]); },
       replaceState: (e) => { llamadas.push(['replace', e]); },
       back: () => { llamadas.push(['back']); },
+      go: (n) => { llamadas.push(['go', n]); },
     });
   });
 
@@ -176,5 +177,113 @@ describe('Recorrido', () => {
     llamadas.length = 0;
     r.ir({ v: 'mas' });
     expect(llamadas).toEqual([['replace', { n: 0 }]]);
+  });
+
+  it('quedarse y otro atras: vuelve a la anterior una sola vez', () => {
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'enviar' });
+    r.quedarse();
+    expect(r.alRetroceder({ n: 0 })).toEqual({ t: 'vista', v: { v: 'inicio' } });
+    expect(r.alRetroceder({ n: 1 })).toEqual({ t: 'desconocida' });
+  });
+
+  it('quedarse y despues ir sigue desde la pantalla que se quedo', () => {
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'subiendo' });
+    r.quedarse();
+    llamadas.length = 0;
+    r.ir({ v: 'enviar' });
+    expect(llamadas).toEqual([['replace', { n: 1 }]]);
+    expect(r.alRetroceder({ n: 0 })).toEqual({ t: 'vista', v: { v: 'inicio' } });
+  });
+
+  it('un ir justo despues de replegar espera al popstate y luego apila', () => {
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'detalle' });
+    r.ir({ v: 'inicio' });
+    llamadas.length = 0;
+    r.ir({ v: 'enlaces' });
+    expect(llamadas).toEqual([]);
+    expect(r.actual()).toEqual({ v: 'enlaces' });
+    expect(r.hayAnterior()).toBe(false);
+    expect(r.replegado({ n: 0 })).toBe(true);
+    expect(llamadas).toEqual([['push', { n: 1 }]]);
+    expect(r.hayAnterior()).toBe(true);
+    expect(r.alRetroceder({ n: 0 })).toEqual({ t: 'vista', v: { v: 'inicio' } });
+  });
+
+  it('varios ir en espera se aplican en orden, aunque uno vuelva a replegar', () => {
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'detalle' });
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'generada' });
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'mas' });
+    llamadas.length = 0;
+    expect(r.replegado({ n: 0 })).toBe(true);
+    expect(llamadas).toEqual([['push', { n: 1 }], ['back']]);
+    expect(r.replegado({ n: 0 })).toBe(true);
+    expect(llamadas).toEqual([['push', { n: 1 }], ['back'], ['push', { n: 1 }]]);
+    expect(r.actual()).toEqual({ v: 'mas' });
+  });
+
+  it('sin repliegue pendiente un popstate no se traga', () => {
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'enlaces' });
+    expect(r.replegado({ n: 0 })).toBe(false);
+  });
+
+  it('si en vez del popstate esperado llega otro, es un atras de la persona y lo encolado se olvida', () => {
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'enlaces' });
+    r.ir({ v: 'detalle' });
+    r.ir({ v: 'enlaces' });
+    r.ir({ v: 'mas' });
+    expect(r.replegado({ n: 0 })).toBe(false);
+    expect(r.alRetroceder({ n: 0 })).toEqual({ t: 'vista', v: { v: 'inicio' } });
+    expect(r.replegado({ n: 0 })).toBe(false);
+  });
+
+  it('soltarEntrada descarta la entrada que abrio el navegador y apila despues', () => {
+    r.ir({ v: 'inicio' });
+    llamadas.length = 0;
+    r.soltarEntrada();
+    r.ir({ v: 'emparejar' });
+    expect(llamadas).toEqual([['back']]);
+    expect(r.replegado({ n: 0 })).toBe(true);
+    expect(llamadas).toEqual([['back'], ['push', { n: 1 }]]);
+  });
+
+  it('soltarEntrada sin ninguna vista no retrocede', () => {
+    r.soltarEntrada();
+    expect(llamadas).toEqual([]);
+  });
+
+  it('arrancar despues de una recarga rebobina hasta la primera entrada', () => {
+    r.arrancar({ n: 3 }, 5);
+    r.ir({ v: 'inicio' });
+    expect(llamadas).toEqual([['go', -3]]);
+    expect(r.replegado({ n: 0 })).toBe(true);
+    expect(llamadas).toEqual([['go', -3], ['replace', { n: 0 }]]);
+  });
+
+  it('arrancar no pide mas pasos de los que hay', () => {
+    r.arrancar({ n: 60 }, 50);
+    expect(llamadas).toEqual([['go', -49]]);
+  });
+
+  it('arrancar sin nada que rebobinar no toca el historial', () => {
+    for (const e of [null, undefined, {}, { n: 0 }, { n: '2' }]) r.arrancar(e, 5);
+    r.arrancar({ n: 2 }, 1);
+    expect(llamadas).toEqual([]);
+  });
+
+  it('reemplazar cambia la vista sin apilar, y atras salta la reemplazada', () => {
+    r.ir({ v: 'mas' });
+    r.ir({ v: 'mi-equipo' });
+    llamadas.length = 0;
+    r.reemplazar({ v: 'equipo-nuevo' });
+    expect(llamadas).toEqual([['replace', { n: 1 }]]);
+    expect(r.alRetroceder({ n: 0 })).toEqual({ t: 'vista', v: { v: 'mas' } });
   });
 });
