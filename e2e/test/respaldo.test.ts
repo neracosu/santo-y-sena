@@ -66,9 +66,18 @@ async function secretoDe(p: Page): Promise<string> {
   return (await p.locator('.secreto').textContent()) ?? '';
 }
 
+const pestana = (p: Page, nombre: RegExp) => p.locator('nav.barra').getByRole('button', { name: nombre });
+
+/** Abre la app y espera a que sepa que el servidor ofrece equipos (aparece la pestana «Más»). Queda en Inicio. */
 const aPortada = async (p: Page): Promise<void> => {
   await p.goto(`${ORIGEN}/app/`);
-  await p.getByRole('heading', { name: 'Equipo', exact: true }).waitFor({ timeout: ESPERA });
+  await pestana(p, /^Más$/).waitFor({ timeout: ESPERA });
+};
+
+/** La pestana «Más», donde viven los companeros de respaldo. */
+const aMas = async (p: Page): Promise<void> => {
+  await pestana(p, /^Más$/).click({ timeout: ESPERA });
+  await p.getByRole('heading', { name: 'Compañeros de respaldo' }).waitFor({ timeout: ESPERA });
 };
 
 describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punta', () => {
@@ -120,6 +129,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
 
   it('1. la administradora crea el equipo y la invitacion viaja por un enlace', async () => {
     await aPortada(pagA);
+    await aMas(pagA);
     await pagA.getByRole('button', { name: 'Crear un equipo o unirme a uno' }).click();
     await pagA.locator('.campo-nombre').fill('Ana');
     await pagA.getByRole('button', { name: 'Crear un equipo', exact: true }).click();
@@ -150,6 +160,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
 
     // Beto pega la invitacion en su app y queda esperando a la administradora
     await aPortada(pagB);
+    await aMas(pagB);
     await pagB.getByRole('button', { name: 'Crear un equipo o unirme a uno' }).click();
     await pagB.locator('.campo-nombre').fill('Beto');
     await pagB.locator('.campo-invitacion').fill(invitacion);
@@ -159,6 +170,9 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
 
   it('2. la administradora ve el alta con el nombre y lo incorpora; el companero ve la lista verificada', async () => {
     await aPortada(pagA);
+    // el alta se anuncia en Inicio y en «Más»
+    await pagA.getByText('1 persona quiere entrar a tu grupo').waitFor({ timeout: ESPERA });
+    await aMas(pagA);
     await pagA.getByText('Hay 1 persona esperando para entrar al equipo.').waitFor({ timeout: ESPERA });
     await pagA.getByRole('button', { name: 'Mi equipo (1)' }).click();
     const alta = pagA.locator('li.alta', { hasText: 'Beto' });
@@ -197,6 +211,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
 
     // a Beto le aparece el enlace de Ana, sin nada de su contenido
     await aPortada(pagB);
+    await aMas(pagB);
     await pagB.getByRole('button', { name: 'Enlaces de mis compañeros (1)' }).click({ timeout: ESPERA });
     await pagB.locator('li.custodia', { hasText: 'Enlace de Ana' }).getByText('Nadie lo ha abierto').waitFor({ timeout: ESPERA });
   });
@@ -231,9 +246,9 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     pagA = await ctxA.newPage();
     vigilar(pagA, 'Ana');
     await aPortada(pagA);
-    await pagA.getByRole('button', { name: /^Mis enlaces/ }).click();
+    await pestana(pagA, /^Enviar$/).click();
     await pagA.locator('li.enlace', { hasText: 'para el contador' }).getByText('Abierto con la aprobación de un respaldo y borrado del servidor').waitFor({ timeout: ESPERA });
-    await pagA.getByRole('button', { name: '‹ Volver' }).click();
+    await aMas(pagA);
     await pagA.getByRole('button', { name: 'Mi equipo (2)' }).click();
     await pagA.getByRole('button', { name: 'Ver la auditoría' }).click({ timeout: ESPERA });
     const aprobacion = pagA.locator('li.registro', { hasText: 'Aprobó un enlace' }).first();

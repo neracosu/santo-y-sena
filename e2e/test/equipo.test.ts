@@ -241,9 +241,9 @@ async function autenticador(p: Page, prf: boolean): Promise<{ cdp: CDPSession; i
 
 /** Abre la tarjeta de la solicitud con ese titulo y devuelve cuando el detalle esta a la vista. */
 async function abrirSolicitud(titulo: string): Promise<void> {
-  const tarjeta = dueno.locator('button.tarjeta', { hasText: titulo });
+  const tarjeta = dueno.locator('div.espera', { hasText: titulo });
   await tarjeta.waitFor({ timeout: ESPERA });
-  await tarjeta.click();
+  await tarjeta.getByRole('button', { name: 'Revisar y aprobar' }).click();
   await dueno.getByRole('heading', { name: titulo }).waitFor({ timeout: ESPERA });
 }
 
@@ -251,11 +251,30 @@ async function abrirSolicitud(titulo: string): Promise<void> {
 async function aprobar(titulo: string): Promise<void> {
   await abrirSolicitud(titulo);
   await dueno.getByRole('button', { name: 'Aprobar con mi huella' }).click();
-  await dueno.getByRole('heading', { name: 'Solicitudes' }).waitFor({ timeout: ESPERA });
+  await enInicio();
 }
 
+/** El h1 del inicio: «Inicio», o «Te esperan (n)» si queda algo por responder. */
+async function enInicio(): Promise<void> {
+  await dueno.getByRole('heading', { level: 1, name: /^(Inicio|Te esperan \(\d+\))$/ }).waitFor({ timeout: ESPERA });
+}
+
+const pestana = (nombre: RegExp) => dueno.locator('nav.barra').getByRole('button', { name: nombre });
+
+async function aInicio(): Promise<void> {
+  await pestana(/^Inicio/).click();
+  await enInicio();
+}
+
+/** Al panel se llega por la pestana «Mi negocio»; la primera vez (aun sin pestana), por «Más». */
 async function irAlPanel(boton: 'Equipo' | 'Sistemas', titulo: string): Promise<void> {
-  await dueno.getByRole('heading', { name: 'Solicitudes' }).waitFor({ timeout: ESPERA });
+  await pestana(/^Más$/).waitFor({ timeout: ESPERA });
+  if ((await pestana(/^Mi negocio$/).count()) > 0) await pestana(/^Mi negocio$/).click();
+  else {
+    await pestana(/^Más$/).click();
+    await dueno.getByRole('main').getByRole('button', { name: 'Mi negocio', exact: true }).click();
+  }
+  await dueno.getByRole('heading', { name: 'Mi negocio', exact: true }).waitFor({ timeout: ESPERA });
   await dueno.getByRole('button', { name: boton, exact: true }).click();
   await dueno.getByRole('heading', { name: titulo, exact: true }).waitFor({ timeout: ESPERA });
 }
@@ -436,8 +455,8 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     alCodigo(((await nodo.textContent()) ?? '').trim());
     expect(await corre).toBe(0);
     await dueno.getByRole('heading', { name: 'Listo: este teléfono ya aprueba' }).waitFor({ timeout: ESPERA });
-    await dueno.getByRole('button', { name: 'Ir a las solicitudes' }).click();
-    await dueno.getByRole('heading', { name: 'Solicitudes' }).waitFor({ timeout: ESPERA });
+    await dueno.getByRole('button', { name: 'Ir al inicio' }).click();
+    await enInicio();
     const tels = JSON.parse(readFileSync(r.telefonos, 'utf8')) as Array<{ id: string }>;
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: tels[0]!.id }]);
 
@@ -484,7 +503,8 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     expect(enlace.startsWith(`${ORIGEN}/app/#m=`)).toBe(true);
     expect(enlace.endsWith(`.${DOMINIO}`)).toBe(true);
     await volver('Tu equipo');
-    await volver('Solicitudes');
+    await volver('Mi negocio');
+    await aInicio();
 
     await ana.goto(enlace);
     await ana.getByText(`Dominio de tu equipo: ${DOMINIO}`).waitFor({ timeout: ESPERA });
@@ -501,9 +521,10 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     await abrirSolicitud('Dar de alta a Ana');
     await dueno.locator('dd', { hasText: codigoAna }).waitFor({ timeout: ESPERA });
     await dueno.getByRole('button', { name: 'Aprobar con mi huella' }).click();
-    await dueno.getByRole('heading', { name: 'Solicitudes' }).waitFor({ timeout: ESPERA });
+    await enInicio();
     // el telefono de Ana sondea su alta y queda como miembro
-    await ana.getByRole('heading', { name: 'Tu equipo' }).waitFor({ timeout: ESPERA });
+    await ana.getByRole('heading', { name: 'Mi trabajo' }).waitFor({ timeout: ESPERA });
+    await ana.getByRole('heading', { name: 'Inicio', exact: true, level: 1 }).waitFor({ timeout: ESPERA });
     // la passkey del dueño y la de Ana son distintas, cada una en su telefono
     const delDueno = (await cdpDueno.send('WebAuthn.getCredentials', { authenticatorId: autDueno })).credentials;
     expect(delDueno.map((c) => c.credentialId)).not.toContain(creds[0]!.credentialId);
@@ -520,7 +541,8 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     await aprobar('Cambiar el acceso de Ana');
     await irAlPanel('Equipo', 'Tu equipo');
     await dueno.locator('li.fila-persona', { hasText: 'Ana' }).locator('p.s', { hasText: '1 sistema' }).waitFor({ timeout: ESPERA });
-    await volver('Solicitudes');
+    await volver('Mi negocio');
+    await aInicio();
   });
 
   it('5. la computadora abre el portal, Ana escanea y toca el número, el dueño da el permiso de hoy: la computadora entra', async () => {
@@ -552,7 +574,7 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     await abrirSolicitud('Permiso de hoy para la puerta');
     await dueno.locator('dd', { hasText: ID_SISTEMA }).waitFor({ timeout: ESPERA });
     await dueno.getByRole('button', { name: 'Aprobar con mi huella' }).click();
-    await dueno.getByRole('heading', { name: 'Solicitudes' }).waitFor({ timeout: ESPERA });
+    await enInicio();
 
     await hasta(async () => {
       await compu.reload();
@@ -608,7 +630,8 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     // nada de la computadora llego al panel despues del corte
     expect(panel!.vistos.length).toBe(antes);
     await dueno.locator('li.fila-persona', { hasText: 'Ana' }).locator('p.s', { hasText: 'Acceso cortado' }).waitFor({ timeout: ESPERA });
-    await volver('Solicitudes');
+    await volver('Mi negocio');
+    await aInicio();
   });
 
   it('9. Ana intenta entrar otra vez: su teléfono dice que el acceso fue cortado', async () => {

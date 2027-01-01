@@ -155,11 +155,13 @@ async function credencialesVirtuales() {
   return (await cdp.send('WebAuthn.getCredentials', { authenticatorId: idAutenticador })).credentials;
 }
 
+const NADA_ESPERA = 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.';
+
 /** Abre la tarjeta de la solicitud con ese titulo y devuelve cuando el detalle esta a la vista. */
 async function abrirSolicitud(titulo: string) {
-  const tarjeta = pagina.locator('button.tarjeta', { hasText: titulo });
+  const tarjeta = pagina.locator('div.espera', { hasText: titulo });
   await tarjeta.waitFor({ timeout: ESPERA });
-  await tarjeta.click();
+  await tarjeta.getByRole('button', { name: 'Revisar y aprobar' }).click();
   await pagina.getByRole('heading', { name: titulo }).waitFor({ timeout: ESPERA });
 }
 
@@ -328,8 +330,8 @@ describe('telefono en Chromium con autenticador virtual', () => {
 
     // la K_tel llega por el buzon y la PWA la guarda con el PRF de la creacion
     await pagina.getByRole('heading', { name: 'Listo: este teléfono ya aprueba' }).waitFor({ timeout: ESPERA });
-    await pagina.getByRole('button', { name: 'Ir a las solicitudes' }).click();
-    await pagina.getByRole('heading', { name: 'Solicitudes' }).waitFor({ timeout: ESPERA });
+    await pagina.getByRole('button', { name: 'Ir al inicio' }).click();
+    await pagina.getByRole('heading', { name: 'Inicio', exact: true, level: 1 }).waitFor({ timeout: ESPERA });
 
     const tels = JSON.parse(readFileSync(r.telefonos, 'utf8')) as Array<{ id: string; credId: string; nombre: string }>;
     expect(tels).toHaveLength(1);
@@ -369,7 +371,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
       isError?: boolean;
     }>;
     await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
-    await pagina.getByText('Dice venir de la IA (', { exact: false }).waitFor({ timeout: ESPERA });
+    await pagina.getByText('Dice ser la IA (', { exact: false }).waitFor({ timeout: ESPERA });
     await pagina.getByText('Este origen lo declara quien pide; si no lo esperabas, rechaza.').waitFor({ timeout: ESPERA });
     // mientras la solicitud esta abierta, nada corrio
     expect(usos).toEqual([]);
@@ -401,7 +403,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(registro().filter((f) => f.resultado === 'rechazada')).toMatchObject([{ alias: 'web', uso: 'permiso', origen: 'mcp' }]);
     // rechazar no usa la passkey
     expect((await credencialesVirtuales())[0]!.signCount).toBe(firmasAntes);
-    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
   });
 
   it('revocar desde el telefono quita el permiso de «api»', async () => {
@@ -409,7 +411,9 @@ describe('telefono en Chromium con autenticador virtual', () => {
     await pagina.getByRole('button', { name: 'Sí, quitar' }).click();
     await hasta(async () => (await estado()).permisos.length === 0);
     expect(registro().filter((f) => f.uso === 'revocar' && f.resultado === 'ok')).toMatchObject([{ alias: 'api', origen: 'tel' }]);
-    await pagina.getByText('No hay permisos vigentes.').waitFor({ timeout: ESPERA });
+    // sin permisos, la seccion «Abierto ahora» desaparece entera
+    await pagina.getByRole('heading', { name: 'Abierto ahora' }).waitFor({ state: 'detached', timeout: ESPERA });
+    expect(await pagina.locator('div.permiso').count()).toBe(0);
     expect((await estado()).desbloqueada).toBe(true);
 
     // el efecto se sostiene: un uso nuevo de «api» vuelve a pedir aprobacion y no corre mientras tanto
@@ -427,7 +431,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(res.isError).toBe(true);
     expect(res.content[0]!.text).toContain('Rechazaste el uso de «api» en el teléfono.');
     expect(usos.length).toBe(antes);
-    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
   });
 
   it('bloquear desde el telefono cierra la boveda', async () => {
@@ -485,7 +489,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(await principal(['politica', 'web'], y)).toBe(0);
     expect(y.salida.texto()).toBe('Política de «web»: hasta 2 usos por hora\n');
     expect(await politicaDe('web')).toEqual({ tope: 2 });
-    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
   });
 
   it('politica: con tope 2, dos usos corren y el tercero pide otra tanda al telefono', async () => {
@@ -521,7 +525,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(otro.isError).toBeFalsy();
     expect(usos.at(-1)).toEqual({ alias: 'web', args: ['GET', '/v1/t4'] });
     expect(usos.length).toBe(antes + 4);
-    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
   });
 
   it('politica: con «pedir siempre», cada uso pide «solo este uso» y no deja permiso', async () => {
@@ -577,7 +581,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(rech.isError).toBe(true);
     expect(rech.content[0]!.text).toContain('Rechazaste el uso de «api» en el teléfono.');
     expect(usos.length).toBe(antes + 1);
-    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
   });
 
   it('politica: fuera del horario el uso se rechaza sin sonar el telefono, tambien con la boveda bloqueada', async () => {
@@ -613,8 +617,8 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(usos.length).toBe(antes);
     // el telefono no recibio nada que aprobar
     await dormir(1500);
-    expect(await pagina.locator('button.tarjeta').count()).toBe(0);
-    await pagina.getByText('No hay nada que aprobar ahora.').waitFor({ timeout: ESPERA });
+    expect(await pagina.locator('div.espera').count()).toBe(0);
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
   });
 
   it('la pagina no tuvo errores ni violaciones de CSP', () => {

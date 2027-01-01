@@ -22,6 +22,8 @@ Necesita `openssl` y el Chromium de Playwright en
 
 ## Qué recorre
 
+Las solicitudes se abren desde Inicio: cada una es una tarjeta con «Revisar y aprobar».
+
 1. **Emparejar**: corre `santo emparejar` (la `principal()` de la CLI con una terminal de mentira),
    abre en Chromium el enlace que imprime, toca «Crear la llave», lee el código de 6 dígitos de la
    página y lo escribe en la CLI. Comprueba la ranura `tel:<id>`, que la passkey del agente es la del
@@ -29,7 +31,7 @@ Necesita `openssl` y el Chromium de Playwright en
 2. **Desbloquear**: con la bóveda bloqueada, `santo desbloquear` sin frase; la página aprueba con la huella.
 3. **Permiso**: la IA usa `api` por el servidor MCP del agente; la página muestra «Dice ser la IA (…)» y el aviso de que el origen lo declara quien pide, y aprueba.
 4. **Rechazo**: la IA usa `web`; la página rechaza (sin tocar la passkey: el contador no sube).
-5. **Revocar** el permiso de `api` desde la página; un uso nuevo de `api` vuelve a pedir aprobación,
+5. **Revocar** el permiso de `api` desde «Abierto ahora», en Inicio; un uso nuevo de `api` vuelve a pedir aprobación,
    no corre mientras espera y, rechazado, falla.
 6. **Bloquear** la bóveda desde la página; un uso de `web` pide abrir la bóveda, no corre y, rechazado,
    falla con la bóveda todavía bloqueada.
@@ -129,7 +131,7 @@ Tarda de 60 a 150 s según la carga del servidor (el límite que la prueba se po
 
 1. El dueño empareja su teléfono (como `telefono.test.ts`) y abre la bóveda: `santo desbloquear` sin frase, aprobado
    con la huella.
-2. Desde el panel agrega el sistema («Sistemas» → «Agregar un sistema») y aprueba las dos solicitudes: «Guardar
+2. Desde el panel (pestaña «Mi negocio»; la primera vez, «Más» → «Mi negocio») agrega el sistema («Sistemas» → «Agregar un sistema») y aprueba las dos solicitudes: «Guardar
    «web-panel-de-pruebas»» (la credencial `web`) y «Guardar el sistema «Panel de pruebas»». El sistema llega a la
    puerta por el socket.
 3. Invita a «Ana»: el teléfono de Ana abre el enlace `#m=…`, crea su llave y muestra el código; el dueño ve «Dar de
@@ -194,7 +196,8 @@ Tarda de 40 a 70 s. Usa el certificado de `test/tls-global.ts` y el terminador T
 
 ## Qué recorre
 
-1. Sin emparejar nada, la portada ofrece «Enviar una clave» y sigue explicando cómo emparejar.
+1. Sin emparejar nada, Inicio ofrece «Enviar una clave», explica cómo emparejar tras «Conectar este teléfono» y, sin
+   servidor de equipos, no muestra la pestaña «Más» ni nada de compañeros de respaldo.
 2. **Recorrido feliz:** quien envía crea el enlace (la prueba lo lee de la pantalla «Enlace creado»); quien recibe
    lo abre y ve el código; quien envía ve «Navegador (según el servidor)» y la advertencia de la llamada, teclea el
    código y aprueba; quien recibe ve el secreto (dos líneas, con acentos) y «Ya se borró del servidor». El archivo
@@ -235,6 +238,8 @@ la lógica de la app contra el servidor de verdad (planes, topes y pases incluid
 servidor.
 
 ## Qué recorre
+
+Lo de compañeros de respaldo está en la pestaña «Más»; «Mis enlaces», en la pestaña «Enviar».
 
 1. La administradora crea el equipo e invita: la invitación viaja por un enlace de la fase 2, que su compañero abre
    y ella aprueba con el código. El compañero pega la invitación en su app y queda esperando.
@@ -290,9 +295,12 @@ Y además:
 - a. «Cancelar» a media subida: vuelve el formulario con el archivo y las notas, el relevo queda como antes, y desde
   ahí mismo se envía.
 - b. Salir de la pantalla de avance (abrir un enlace `#…` de la app): corta la subida y no deja nada en el relevo.
-- b2. «Atrás» del navegador a media subida: la página muere sin poder avisar, así que el relevo conserva la subida a
+- b2. «Atrás» del navegador a media subida: la app pregunta «¿Detener la subida?»; con «No, seguir» la subida termina y
+  el archivo llega igual.
+- b3. «Atrás» y «Sí, detener»: vuelve el formulario y no queda nada en el relevo.
+- b4. La página muere a media subida (se cierra la pestaña): no llega a avisar, así que el relevo conserva la subida a
   medias (la borra a la hora), pero responde 404 a quien pida ese enlace. Al volver, la app la muestra como «Subida
-  incompleta» y «Cancelar» la borra.
+  incompleta» y «Anular el enlace» la borra.
 - c. Un archivo que pasa el tope por poco: «Crear el enlace» deshabilitado y un mensaje que no repite la misma cifra.
 - d. Todos los trozos responden 500: tras los reintentos vuelve el formulario con el motivo y no queda nada en el relevo.
 - e. «Denunciar este enlace» con un motivo: se confirma en la página y sale en la lista del operador.

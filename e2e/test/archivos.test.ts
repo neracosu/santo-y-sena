@@ -177,10 +177,11 @@ async function enlaceCreado(p: Page, espera = ESPERA): Promise<{ enlace: string;
 const fila = (p: Page, etiqueta: string) => p.locator('li.enlace', { hasText: etiqueta });
 
 /** Detiene los PUT de los trozos desde `desde` en adelante, y espera a que la subida este ahi. */
-async function detenerSubida(p: Page, desde: number): Promise<{ detenida: () => Promise<void>; soltar: () => Promise<void> }> {
+async function detenerSubida(p: Page, desde: number): Promise<{ detenida: () => Promise<void>; soltar: () => Promise<void>; seguir: () => Promise<void> }> {
   const retenidos: Route[] = [];
+  let libre = false;
   const manejador = async (r: Route): Promise<void> => {
-    if (Number(r.request().url().split('/').pop()) < desde) return r.continue();
+    if (libre || Number(r.request().url().split('/').pop()) < desde) return r.continue();
     retenidos.push(r);
   };
   await p.route(RUTA_TROZO, manejador);
@@ -193,6 +194,11 @@ async function detenerSubida(p: Page, desde: number): Promise<{ detenida: () => 
       await p.unroute(RUTA_TROZO, manejador);
       // la app ya aborto esas peticiones: no queda a quien contestarle
       for (const r of retenidos) await r.abort().catch(() => undefined);
+    },
+    // la subida sigue viva: lo retenido continua hacia S
+    seguir: async () => {
+      libre = true;
+      for (const r of retenidos) await r.continue();
     },
   };
 }
@@ -387,16 +393,52 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     await freno.soltar();
   });
 
-  it('b2. «atras» del navegador a media subida: nadie puede abrir ese enlace, y al volver la app lo muestra para cancelarlo', async () => {
+  it('b2. «atras» del navegador a media subida pregunta, y con «No, seguir» la subida termina', async () => {
+    const a = archivoDe('audio.ogg', randomBytes(600_000));
     const e = await abrirFormulario(s, 'Eb2');
-    const antes = todoEnS(s);
-    await llenar(e, archivoDe('audio.ogg', randomBytes(600_000)), 'caso b2');
+    await llenar(e, a, 'caso b2');
     const freno = await detenerSubida(e, 1);
     await botonCrear(e).click();
     await freno.detenida();
     await e.goBack();
-    expect(e.url()).toBe('about:blank');
+    const hoja = e.getByRole('alertdialog', { name: '¿Detener la subida?' });
+    await hoja.waitFor({ timeout: ESPERA });
+    expect(e.url()).toBe(`${ORIGEN}/app/`);
+    await hoja.getByRole('button', { name: 'No, seguir' }).click();
+    await hoja.waitFor({ state: 'detached', timeout: ESPERA });
+    await e.getByRole('heading', { name: 'Subiendo audio.ogg' }).waitFor();
+
+    await freno.seguir();
+    const { enlace, id } = await enlaceCreado(e);
+    await guardarYComparar(s, await abrirYAprobar(s, e, enlace, 'caso b2', 'Rb2'), id, a);
+  });
+
+  it('b3. «atras» del navegador a media subida y «Sí, detener»: la corta, vuelve el formulario y no queda nada en el servidor', async () => {
+    const e = await abrirFormulario(s, 'Eb3');
+    const antes = todoEnS(s);
+    await llenar(e, archivoDe('voz.ogg', randomBytes(600_000)), 'caso b3');
+    const freno = await detenerSubida(e, 1);
+    await botonCrear(e).click();
+    await freno.detenida();
+    await e.goBack();
+    const hoja = e.getByRole('alertdialog', { name: '¿Detener la subida?' });
+    await hoja.getByRole('button', { name: 'Sí, detener' }).click({ timeout: ESPERA });
+    await e.getByRole('alert').filter({ hasText: 'Subida detenida.' }).waitFor({ timeout: ESPERA });
+    expect(await e.locator('.archivo-elegido .t').textContent()).toBe('voz.ogg');
+    expect(await e.locator('.campo-nota').inputValue()).toBe('caso b3');
+    expect(todoEnS(s)).toEqual(antes);
     await freno.soltar();
+  });
+
+  it('b4. la pagina muere a media subida: nadie puede abrir ese enlace, y al volver la app lo muestra para cancelarlo', async () => {
+    let e = await abrirFormulario(s, 'Eb4');
+    const antes = todoEnS(s);
+    await llenar(e, archivoDe('disco.iso', randomBytes(600_000)), 'caso b4');
+    const freno = await detenerSubida(e, 1);
+    await botonCrear(e).click();
+    await freno.detenida();
+    // cerrar la pestana: la app no llega a avisar al servidor
+    await e.close();
 
     // la pagina murio sin poder avisar: S lo conserva a medias (lo borra a la hora), pero no se lo sirve a nadie
     const nuevos = todoEnS(s).enlaces.filter((x) => !antes.enlaces.includes(x));
@@ -404,12 +446,14 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     expect(enDisco(s)[nuevos[0]!]!.archivo!.completo).toBe(false);
     expect((await fetch(`http://127.0.0.1:${s.puertoRelevo}/api/enlaces/${nuevos[0]}`)).status).toBe(404);
 
+    e = await s.ctxE.newPage();
+    await vigilar(e, 'Eb4 (vuelve)');
     await e.goto(`${ORIGEN}/app/`);
-    await e.getByRole('button', { name: /^Mis enlaces/ }).click({ timeout: ESPERA });
-    await fila(e, 'caso b2').getByText('Subida incompleta').waitFor({ timeout: ESPERA });
-    await fila(e, 'caso b2').getByRole('button', { name: 'Anular el enlace' }).click();
+    await e.locator('nav.barra').getByRole('button', { name: 'Enviar', exact: true }).click({ timeout: ESPERA });
+    await fila(e, 'caso b4').getByText('Subida incompleta').waitFor({ timeout: ESPERA });
+    await fila(e, 'caso b4').getByRole('button', { name: 'Anular el enlace' }).click();
     await e.getByRole('button', { name: 'Sí, anular' }).click();
-    await fila(e, 'caso b2').waitFor({ state: 'detached', timeout: ESPERA });
+    await fila(e, 'caso b4').waitFor({ state: 'detached', timeout: ESPERA });
     expect(todoEnS(s)).toEqual(antes);
   });
 
@@ -494,6 +538,8 @@ describe('archivos adjuntos de punta a punta, con el pase de un equipo', () => {
       equipo = /\/api\/equipos\/([A-Za-z0-9_-]{22})(?:\/|$)/.exec(new URL(r.url()).pathname)?.[1] ?? equipo;
     });
     await p.goto(`${ORIGEN}/app/`);
+    // lo de equipos vive en la pestana «Más», que sale cuando el servidor dice que los ofrece
+    await p.locator('nav.barra').getByRole('button', { name: 'Más', exact: true }).click({ timeout: ESPERA });
     await p.getByRole('button', { name: 'Crear un equipo o unirme a uno' }).click({ timeout: ESPERA });
     await p.locator('.campo-nombre').fill('Ana');
     await p.getByRole('button', { name: 'Crear un equipo', exact: true }).click();
