@@ -29,7 +29,7 @@ const equipo = (x: Partial<EquipoVisto> = {}): EquipoVisto => ({
   plan: { plan: 'base', miembros: 6, diasAuditoria: 11, respaldosPorEnlace: 2, hasta: null, siguienteDesde: null }, altas: 0, salidas: 0, ...x,
 });
 const enlace = (x: Partial<EnlaceVisto> = {}): EnlaceVisto => ({
-  id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: '', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'pendiente', texto: 'Alguien lo abrió: falta tu aprobación',
+  id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: '', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'pendiente', texto: 'Ya lo abrieron: falta que lo apruebes',
   fallos: 0, viva: true, respaldos: 0, porRespaldo: false, solicitud: { navegador: 'Chrome en Android', desde: AHORA - 5000, lista: true, filtrada: false }, ...x,
 });
 const solicitud = (x: Partial<SolicitudRespaldo> = {}): SolicitudRespaldo => ({
@@ -469,15 +469,15 @@ describe('respaldos: al crear el enlace', () => {
   it('la lista de quien envia dice cuantos respaldos tiene el enlace y si lo atiende o lo aprobo uno', conDom(() => {
     const p = ena(E.pantallaEnlaces({
       enlaces: [
-        enlace({ estado: 'abierta', texto: 'Nadie lo ha abierto', respaldos: 2, solicitud: undefined }),
-        enlace({ id: 'B'.repeat(22), estado: 'respaldo', texto: 'Alguien lo abrió: lo está atendiendo un respaldo', respaldos: 1, solicitud: undefined }),
+        enlace({ estado: 'abierta', texto: 'Todavía nadie lo ha abierto', respaldos: 2, solicitud: undefined }),
+        enlace({ id: 'B'.repeat(22), estado: 'respaldo', texto: 'Ya lo abrieron: lo está atendiendo un compañero', respaldos: 1, solicitud: undefined }),
       ],
       avisos: false, alAbrir: () => undefined, alDetener: nada, alCancelar: nada, alQuitar: nada, alCrear: () => undefined, alAvisos: nada, alVolver: () => undefined,
     }));
     const filas = todos(p).filter((e) => (e.attrs.class ?? '').split(' ').includes('enlace'));
     expect(filas[0]!.textContent).toContain('Pueden aprobarlo 2 compañeros de respaldo');
     expect(filas[1]!.textContent).toContain('Puede aprobarlo 1 compañero de respaldo');
-    expect(filas[1]!.textContent).toContain('lo está atendiendo un respaldo');
+    expect(filas[1]!.textContent).toContain('lo está atendiendo un compañero');
     // lo atiende otro: aqui no se ofrece aprobar
     expect(botonCon(filas[1]!, 'Revisar y aprobar')).toBeUndefined();
     expect(botonCon(filas[1]!, 'Anular el enlace')).toBeDefined();

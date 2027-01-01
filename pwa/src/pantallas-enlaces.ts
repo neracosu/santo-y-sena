@@ -5,6 +5,7 @@ import { boton, cajaError, cerrarHoja, conHoja, el } from './dom.js';
 import { TEXTO_APROBADA_ARCHIVO, VIGENCIA_POR_OMISION, type EnlaceVisto, type Vigencia } from './enlaces.js';
 import { TEXTO_MISMO_NOMBRE, type MiembroVisto } from './equipos.js';
 import type { Avance } from './subida.js';
+import { fechaHora } from './textos-enlace.js';
 
 export const TEXTO_FILTRADA = 'Alguien más intentó abrir este enlace mientras esperabas. Puede que el enlace se haya filtrado.';
 export const TEXTO_LLAMADA = 'El código prueba qué aparato abrió el enlace. Pídelo por llamada, no por el mismo chat donde mandaste el enlace.';
@@ -24,18 +25,14 @@ function volver(alVolver: () => void): HTMLButtonElement {
   return b;
 }
 
-function fechaHora(ms: number): string {
-  return new Date(ms).toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-}
+const MB = 1_000_000;
 
-const KIB = 1024;
-const MIB = 1024 * KIB;
-
-/** '812 KiB', '3,4 MiB'. Con coma puesta a mano: no depende de los idiomas que traiga el navegador. */
+/** 'menos de 1 MB', '3,6 MB', '25 MB'. Con coma puesta a mano: no depende de los idiomas que traiga el navegador. */
 export function textoTamano(bytes: number): string {
-  if (bytes < KIB) return `${bytes} bytes`;
-  if (bytes < MIB) return `${Math.round(bytes / KIB)} KiB`;
-  return `${String(Math.round((bytes / MIB) * 10) / 10).replace('.', ',')} MiB`;
+  if (bytes < MB) return 'menos de 1 MB';
+  const n = bytes / MB;
+  const redondeado = n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
+  return `${String(redondeado).replace('.', ',')} MB`;
 }
 
 const esperaAprobacion = (e: EnlaceVisto): boolean => e.estado === 'pendiente' || e.estado === 'filtrada';
@@ -57,12 +54,12 @@ const TEXTO_CAMPO_MENSAJE = 'Nota para quien lo recibe (opcional)';
 
 /**
  * El peso de un archivo que no cabe, redondeado hacia arriba para que nunca se lea la misma cifra que el tope; si aun
- * asi coincide, en KiB.
+ * asi coincide, «más de» el tope.
  */
 function pesoDeMas(tamano: number, tope: number): string {
-  const paso = tamano < MIB ? KIB : MIB / 10;
+  const paso = tamano < 10 * MB ? MB / 10 : MB;
   const texto = textoTamano(Math.ceil(tamano / paso) * paso);
-  return texto === textoTamano(tope) ? `${Math.ceil(tamano / KIB)} KiB` : texto;
+  return texto === textoTamano(tope) ? `más de ${texto}` : texto;
 }
 
 /** Por que no se puede enviar un archivo de ese tamano, o null. La misma regla del Emisor: cuenta el tamano relleno. */

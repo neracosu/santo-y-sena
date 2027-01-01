@@ -29,11 +29,11 @@ const escribir = (campo: Elemento, valor: string): void => {
   campo.dispatchEvent({ type: 'input' });
 };
 const enlace = (x: Partial<EnlaceVisto> = {}): EnlaceVisto => ({
-  id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: 'para Santiago', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'abierta', texto: 'Nadie lo ha abierto',
+  id: 'AAAAAAAAAAAAAAAAAAAAAA', nota: 'para Santiago', creada: AHORA / 1000 - 60, vence: AHORA / 1000 + 3600, estado: 'abierta', texto: 'Todavía nadie lo ha abierto',
   fallos: 0, viva: true, respaldos: 0, porRespaldo: false, ...x,
 });
 const pendiente = (lista: boolean, filtrada = false): EnlaceVisto =>
-  enlace({ estado: filtrada ? 'filtrada' : 'pendiente', texto: 'Alguien lo abrió: falta tu aprobación', solicitud: { navegador: 'Chrome en Android', desde: AHORA - 5000, lista, filtrada } });
+  enlace({ estado: filtrada ? 'filtrada' : 'pendiente', texto: 'Ya lo abrieron: falta que lo apruebes', solicitud: { navegador: 'Chrome en Android', desde: AHORA - 5000, lista, filtrada } });
 
 describe('aviso push de los enlaces', () => {
   it('{"t":"enlace"} dice «Alguien abrió tu enlace» y no pisa a los otros avisos', () => {
@@ -87,10 +87,10 @@ const MIB = 1024 * 1024;
 const archivo = (name: string, size: number): File => ({ name, size, type: '' }) as File;
 
 describe('E: el tamano en palabras', () => {
-  it('bytes, KiB enteros y MiB con una decimal y coma, sin «,0»', () => {
+  it('en MB: menos de 1 MB, un decimal con coma sin «,0», y sin decimales desde 10 MB', () => {
     const casos: Array<[number, string]> = [
-      [0, '0 bytes'], [1023, '1023 bytes'], [1024, '1 KiB'], [812 * 1024 + 100, '812 KiB'], [MIB - 1, '1024 KiB'],
-      [MIB, '1 MiB'], [Math.round(3.4 * MIB), '3,4 MiB'], [64 * MIB, '64 MiB'],
+      [0, 'menos de 1 MB'], [999_999, 'menos de 1 MB'], [1_000_000, '1 MB'], [3_565_158, '3,6 MB'],
+      [9_940_000, '9,9 MB'], [10_400_000, '10 MB'], [25_000_000, '25 MB'],
     ];
     for (const [n, t] of casos) expect(E.textoTamano(n)).toBe(t);
   });
@@ -104,8 +104,8 @@ describe('E: crear con archivo', () => {
   it('el boton dice el tope, y si viene del plan del equipo', conDom(() => {
     const p = crear();
     expect(botonCon(p, 'Adjuntar un archivo')).toBeDefined();
-    expect(p.textContent).toContain('Hasta 1 MiB por archivo.');
-    expect(crear({ tope: { tope: 12 * MIB, conPlan: true } }).textContent).toContain('Hasta 12 MiB por archivo (plan de tu equipo).');
+    expect(p.textContent).toContain('Hasta 1 MB por archivo.');
+    expect(crear({ tope: { tope: 12 * MIB, conPlan: true } }).textContent).toContain('Hasta 13 MB por archivo (plan de tu equipo).');
   }));
 
   it('sin tope, mientras se pregunta o si la pregunta falla no hay boton y el texto se envia igual', conDom(async () => {
@@ -156,7 +156,7 @@ describe('E: crear con archivo', () => {
 
   it('un archivo que no se puede enviar, elegido mientras se envia, sigue bloqueado cuando el envio termina', conDom(async () => {
     for (const falla of [false, true]) {
-      for (const [size, texto] of [[3 * MIB, 'Este archivo pesa 3 MiB. El máximo es 1 MiB.'], [0, 'El archivo está vacío.']] as const) {
+      for (const [size, texto] of [[3 * MIB, 'Este archivo pesa 3,2 MB. El máximo es 1 MB.'], [0, 'El archivo está vacío.']] as const) {
         let veces = 0;
         let termina!: () => void;
         const p = crear({
@@ -189,10 +189,12 @@ describe('E: crear con archivo', () => {
       conClase(p, 'campo-archivo').elegir(archivo('a.bin', size));
       return conClase(p, 'adjunto').hijos.at(-1)!.textContent;
     };
-    expect(motivo(1_048_577, MIB)).toBe('Este archivo pesa 1,1 MiB. El máximo es 1 MiB.');
-    expect(motivo(1_100_000, MIB)).toBe('Este archivo pesa 1,1 MiB. El máximo es 1 MiB.');
-    // redondeado hacia arriba todavia coincide con el tope: en KiB
-    expect(motivo(1.08 * MIB, 1.07 * MIB)).toBe('Este archivo pesa 1106 KiB. El máximo es 1,1 MiB.');
+    expect(motivo(1_048_577, MIB)).toBe('Este archivo pesa 1,1 MB. El máximo es 1 MB.');
+    expect(motivo(1_100_000, MIB)).toBe('Este archivo pesa 1,1 MB. El máximo es 1 MB.');
+    // desde 10 MB se redondea hacia arriba al MB entero
+    expect(motivo(25_000_001, 25_000_000)).toBe('Este archivo pesa 26 MB. El máximo es 25 MB.');
+    // redondeado hacia arriba todavia coincide con el tope: «más de»
+    expect(motivo(1_150_001, 1_150_000)).toBe('Este archivo pesa más de 1,2 MB. El máximo es 1,2 MB.');
   }));
 
   it('el boton abre el selector de archivos', conDom(async () => {
@@ -212,7 +214,7 @@ describe('E: crear con archivo', () => {
     expect(p.textContent).toContain('La clave o el texto (hasta 64 KiB)');
     conClase(p, 'campo-archivo').elegir(f);
     expect(p.textContent).toContain('contrato.pdf');
-    expect(p.textContent).toContain('812 KiB');
+    expect(p.textContent).toContain('menos de 1 MB');
     expect(p.textContent).toContain(NOTA);
     expect(p.textContent).not.toContain('La clave o el texto');
     await botonCon(p, 'Crear el enlace')!.click();
@@ -237,7 +239,7 @@ describe('E: crear con archivo', () => {
   it('mayor que el tope, o vacio: se dice al elegirlo y no se puede enviar hasta quitarlo', conDom(async () => {
     const enviados: E.FormEnlace[] = [];
     for (const [f, texto] of [
-      [archivo('video.mp4', Math.round(3.4 * MIB)), 'Este archivo pesa 3,4 MiB. El máximo es 1 MiB.'],
+      [archivo('video.mp4', Math.round(3.4 * MIB)), 'Este archivo pesa 3,6 MB. El máximo es 1 MB.'],
       [archivo('nada.txt', 0), 'El archivo está vacío.'],
     ] as const) {
       const p = crear({}, enviados);
@@ -304,7 +306,7 @@ describe('E: subiendo', () => {
 
 describe('E: textos sin «cancelar»', () => {
   it('el estado y el aviso de respaldo dicen «anular»', () => {
-    expect(TEXTO_ESTADO.cancelando).toBe('Anulado: falta avisarle al servidor');
+    expect(TEXTO_ESTADO.cancelando).toBe('Anulado');
     expect(E.TEXTO_RESPALDO_PERSONA).toContain('sí puedes anular el enlace.');
     expect(TEXTO_SUBIDA_CANCELADA).toBe('Subida detenida.');
   });
@@ -389,11 +391,11 @@ describe('E: la lista con archivos', () => {
   const botones = (f: Elemento): string[] => todos(f).filter((x) => x.tag === 'button').map((x) => x.textContent);
   const adjunto = { nombre: 'contrato.pdf', tamano: 812 * 1024 };
 
-  it('una subida que quedo a medias: «Subida incompleta» y solo «Anular el enlace»', conDom(async () => {
+  it('una subida que quedo a medias: «La subida no terminó» y solo «Anular el enlace»', conDom(async () => {
     const hechos: string[] = [];
     const f = lista(enlace({ id: ID, estado: 'subiendo', texto: TEXTO_ESTADO.subiendo, archivo: adjunto }), hechos);
-    expect(f.textContent).toContain('Subida incompleta');
-    expect(f.textContent).toContain('contrato.pdf · 812 KiB');
+    expect(f.textContent).toContain('La subida no terminó');
+    expect(f.textContent).toContain('contrato.pdf · menos de 1 MB');
     expect(botones(f)).toEqual(['Anular el enlace']);
     await botonCon(f, 'Anular el enlace')!.click();
     expect(hechos).toEqual([]);
@@ -411,7 +413,7 @@ describe('E: la lista con archivos', () => {
     const hechos: string[] = [];
     const f = lista(enlace({ id: ID, estado: 'subiendo', texto: TEXTO_ESTADO.subiendo, archivo: adjunto }), hechos, ID);
     expect(f.textContent).toContain('Subiendo…');
-    expect(f.textContent).not.toContain('Subida incompleta');
+    expect(f.textContent).not.toContain('La subida no terminó');
     expect(botones(f)).toEqual(['Detener la subida']);
     await botonCon(f, 'Detener la subida')!.click();
     expect(hechos).toEqual([]);
@@ -428,7 +430,7 @@ describe('E: la lista con archivos', () => {
   it('aprobado sin terminar la descarga: «Anular y enviar de nuevo»; uno de texto sigue con «Anular el enlace»', conDom(async () => {
     const hechos: string[] = [];
     const f = lista(enlace({ id: ID, estado: 'aprobada', texto: TEXTO_APROBADA_ARCHIVO, archivo: adjunto }), hechos);
-    expect(f.textContent).toContain('Aprobado: la descarga no terminó');
+    expect(f.textContent).toContain('Aprobado: todavía lo están bajando');
     expect(botones(f)).toEqual(['Anular y enviar de nuevo']);
     await botonCon(f, 'Anular y enviar de nuevo')!.click();
     expect(hechos).toEqual([]);
@@ -568,7 +570,7 @@ describe('E: la lista', () => {
     const lista = [
       pendiente(true),
       enlace({ id: 'BBBBBBBBBBBBBBBBBBBBBB', nota: '', fallos: 2 }),
-      enlace({ id: 'CCCCCCCCCCCCCCCCCCCCCC', estado: 'usada', texto: 'Abierto y borrado del servidor', viva: false }),
+      enlace({ id: 'CCCCCCCCCCCCCCCCCCCCCC', estado: 'usada', texto: 'Entregado', viva: false }),
     ];
     const p = ena(E.pantallaEnlaces({
       enlaces: lista, avisos: true,
@@ -578,11 +580,11 @@ describe('E: la lista', () => {
     const filas = todos(p).filter((x) => (x.attrs.class ?? '').split(' ').includes('enlace'));
     expect(filas).toHaveLength(3);
     expect(filas[0]!.textContent).toContain('para Santiago');
-    expect(filas[0]!.textContent).toContain('Alguien lo abrió: falta tu aprobación');
+    expect(filas[0]!.textContent).toContain('Ya lo abrieron: falta que lo apruebes');
     expect(filas[1]!.textContent).toContain('Sin nota');
-    expect(filas[1]!.textContent).toContain('Nadie lo ha abierto');
+    expect(filas[1]!.textContent).toContain('Todavía nadie lo ha abierto');
     expect(filas[1]!.textContent).toContain('2 de 5 intentos fallidos');
-    expect(filas[2]!.textContent).toContain('Abierto y borrado del servidor');
+    expect(filas[2]!.textContent).toContain('Entregado');
     await botonCon(filas[0]!, 'Revisar y aprobar')!.click();
     expect(botonCon(filas[1]!, 'Revisar y aprobar')).toBeUndefined();
     await botonCon(filas[1]!, 'Anular el enlace')!.click();

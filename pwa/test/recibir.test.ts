@@ -805,7 +805,7 @@ describe('R: pantallas de un archivo', () => {
 
   it('bajando: que es, cuanto falta y que no se cierre la pagina', conDom(() => {
     const p = ena(pantallaReceptor(bajando({ nota: 'para ti', porRespaldo: true }), acciones()));
-    for (const t of ['informe.pdf', '800 KiB', 'para ti', 'No cierres esta página hasta guardar el archivo.', TEXTO_POR_RESPALDO]) expect(p.textContent).toContain(t);
+    for (const t of ['informe.pdf', 'menos de 1 MB', 'para ti', 'No cierres esta página hasta guardar el archivo.', TEXTO_POR_RESPALDO]) expect(p.textContent).toContain(t);
     expect(buscar(p, (x) => x.tag === 'progress')!.attrs).toMatchObject({ max: '4', value: '1' });
     expect(botonCon(p, 'Guardar archivo')).toBeUndefined();
     expect(botonCon(p, DENUNCIAR)).toBeDefined();
@@ -818,7 +818,7 @@ describe('R: pantallas de un archivo', () => {
     const p = ena(pantallaReceptor(archivo({ nota: 'la clave es 123', datos }), acciones({
       alGuardar: (...a) => void hechos.push(a), alCopiar: async (t) => void hechos.push(t),
     })));
-    for (const t of ['informe.pdf', '800 KiB', 'application/pdf', 'la clave es 123', TEXTO_BORRADO,
+    for (const t of ['informe.pdf', 'menos de 1 MB', 'application/pdf', 'la clave es 123', TEXTO_BORRADO,
       'Santo y Seña no puede revisar este archivo. Ábrelo solo si confías en quien te lo envió.']) expect(p.textContent).toContain(t);
     expect(p.textContent).not.toContain(TEXTO_POR_RESPALDO);
     await botonCon(p, 'Guardar archivo')!.click();

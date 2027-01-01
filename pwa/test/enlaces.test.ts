@@ -7,7 +7,7 @@ import {
   type GuardadoEmisor, type IdentidadEmisor,
 } from '@santo-y-sena/nucleo/enlaces';
 import { AlmacenMemoria, type Almacen } from '../src/almacen.js';
-import { Emisor, ErrorEnvio, TEXTO_APROBADA_ARCHIVO, type Avance, type Candado, type EnlaceVisto } from '../src/enlaces.js';
+import { Emisor, ErrorEnvio, TEXTO_APROBADA_ARCHIVO, TEXTO_APROBADA_RESPALDO, TEXTO_ESTADO, TEXTO_USADA_RESPALDO, type Avance, type Candado, type EnlaceVisto } from '../src/enlaces.js';
 import { ErrorRelevo } from '../src/relevo.js';
 import { PLAZO_SUBIDA_MS, TEXTO_SUBIDA_CANCELADA, TEXTO_TOPE_ARCHIVOS } from '../src/subida.js';
 import { PLAZO_PETICION_MS } from '../../relevo/src/servidor.js';
@@ -88,7 +88,7 @@ describe('E: identidad y creacion', () => {
     expect(escrito).toContain('para Santiago');
 
     expect(await e.lista()).toEqual([
-      { id, nota: 'para Santiago', creada: Math.floor(T0 / 1000), vence, estado: 'abierta', texto: 'Nadie lo ha abierto', fallos: 0, viva: true, respaldos: 0, porRespaldo: false },
+      { id, nota: 'para Santiago', creada: Math.floor(T0 / 1000), vence, estado: 'abierta', texto: 'Todavía nadie lo ha abierto', fallos: 0, viva: true, respaldos: 0, porRespaldo: false },
     ]);
   });
 
@@ -133,7 +133,7 @@ describe('E: recorrido feliz', () => {
     expect(uno.nuevas).toEqual([id]);
     expect((await r.paso()).paso).toBe(1);
     let v = await visto(e, id);
-    expect(v).toMatchObject({ estado: 'pendiente', texto: 'Alguien lo abrió: falta tu aprobación' });
+    expect(v).toMatchObject({ estado: 'pendiente', texto: 'Ya lo abrieron: falta que lo apruebes' });
     expect(v.solicitud).toEqual({ navegador: 'Navegador desconocido', desde: T0, lista: false, filtrada: false });
     // sin la revelacion no hay nada que aprobar todavia
     await expect(e.aprobar(id, '1234')).rejects.toThrow(ErrorEnvio);
@@ -151,7 +151,7 @@ describe('E: recorrido feliz', () => {
     expect(await r.abrir()).toBe(secreto);
     await e.sincronizar();
     v = await visto(e, id);
-    expect(v).toMatchObject({ estado: 'usada', texto: 'Abierto y borrado del servidor', viva: false });
+    expect(v).toMatchObject({ estado: 'usada', texto: 'Entregado', viva: false });
     expect(v.solicitud).toBeUndefined();
     const g = (await guardadoDe(almacen, id))!;
     expect(g.kAprob).toHaveLength(0);
@@ -229,7 +229,7 @@ describe('E: codigo equivocado y quinto fallo', () => {
       await expect(e.aprobar(id, otroCodigo(codigo))).rejects.toThrow(n < 5 ? 'El código no coincide.' : 'Se agotaron los intentos');
       expect((await visto(e, id)).fallos).toBe(n);
     }
-    expect(await visto(e, id)).toMatchObject({ estado: 'destruida', texto: 'Destruido por intentos fallidos', viva: false });
+    expect(await visto(e, id)).toMatchObject({ estado: 'destruida', texto: 'Se anuló solo por demasiados códigos errados', viva: false });
     const g = (await guardadoDe(almacen, id))!;
     expect(g.kAprob).toHaveLength(0);
     expect(g.agotada).toBe(true);
@@ -411,7 +411,7 @@ describe('E: rechazo manual, cancelacion y vencimiento', () => {
     const { codigo } = await hastaElCodigo(s, e, enlace);
     s.reloj.t += 86_400_000;
     await e.sincronizar();
-    expect(await visto(e, id)).toMatchObject({ estado: 'vencida', texto: 'Venció', viva: false });
+    expect(await visto(e, id)).toMatchObject({ estado: 'vencida', texto: 'Venció sin abrirse', viva: false });
     expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(0);
     await expect(e.aprobar(id, codigo)).rejects.toThrow(ErrorEnvio);
   });
@@ -851,7 +851,7 @@ describe('E: lo que diga S no manda', () => {
     const ik = await identidadDe(almacen);
     expect((await firmada(s, ik, 'DELETE', `/api/enlaces/${id}`)).status).toBe(204);
     await e.sincronizar();
-    expect(await visto(e, id)).toMatchObject({ estado: 'ausente', texto: 'El servidor ya no lo tiene' });
+    expect(await visto(e, id)).toMatchObject({ estado: 'ausente', texto: 'Ya no existe' });
     expect((await guardadoDe(almacen, id))!.kAprob).toHaveLength(32);
     await e.cancelar(id);
     expect(await e.lista()).toEqual([]);
@@ -1300,7 +1300,7 @@ describe('E: enviar con archivo', () => {
     });
     await expect(e.crearConArchivo(archivo(), { nota: 'n' })).rejects.toThrow(new ErrorEnvio(FALLO));
     const [v] = await e.lista();
-    expect(v).toMatchObject({ nota: 'n', estado: 'subiendo', texto: 'Subida incompleta', viva: true });
+    expect(v).toMatchObject({ nota: 'n', estado: 'subiendo', texto: 'La subida no terminó', viva: true });
 
     // la app se abre de nuevo, con red: sigue igual tras sincronizar y solo admite cancelar
     const e2 = new Emisor({ almacen, base: s.base, origen: ORIGEN, reloj: () => s.reloj.t });
@@ -1330,5 +1330,26 @@ describe('E: enviar con archivo', () => {
     const { id } = await otro.crearConArchivo(archivo(), {});
     expect(durante).toBe('subiendo');
     expect((await visto(otro, id)).estado).toBe('abierta');
+  });
+});
+
+describe('los estados, dichos desde la persona', () => {
+  it('ninguno nombra al servidor', () => {
+    expect(TEXTO_ESTADO).toEqual({
+      subiendo: 'La subida no terminó',
+      abierta: 'Todavía nadie lo ha abierto',
+      pendiente: 'Ya lo abrieron: falta que lo apruebes',
+      filtrada: 'Lo abrieron dos aparatos: revísalo antes de aprobar',
+      respaldo: 'Ya lo abrieron: lo está atendiendo un compañero',
+      aprobada: 'Aprobado: falta que termine de abrirse',
+      usada: 'Entregado',
+      destruida: 'Se anuló solo por demasiados códigos errados',
+      vencida: 'Venció sin abrirse',
+      cancelando: 'Anulado',
+      ausente: 'Ya no existe',
+    });
+    expect(TEXTO_APROBADA_RESPALDO).toBe('Lo aprobó un compañero: falta que termine de abrirse');
+    expect(TEXTO_USADA_RESPALDO).toBe('Entregado con la aprobación de un compañero');
+    expect(TEXTO_APROBADA_ARCHIVO).toBe('Aprobado: todavía lo están bajando');
   });
 });

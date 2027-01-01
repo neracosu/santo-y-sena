@@ -1,0 +1,60 @@
+// Los textos que viajan con un enlace y los que se repiten en las pantallas de quien envia y de quien recibe.
+// Puro: sin DOM, sin red y sin estado.
+
+/** '30 dic, 12:00 p. m.', para «Vence el …». */
+export function fechaHora(ms: number): string {
+  return new Date(ms).toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+/** 'miércoles 30'. */
+function diaDelMes(ms: number): string {
+  const f = new Date(ms);
+  return `${f.toLocaleDateString('es-VE', { weekday: 'long' })} ${f.getDate()}`;
+}
+
+/** El cuerpo por omision (sin el enlace), que la persona puede cambiar. */
+export function cuerpoDelMensaje(vence: number): string {
+  return [
+    'Te mando algo privado por Santo y Seña.',
+    '1. Abre este enlace (no hay que instalar nada).',
+    '2. Te va a salir un código de 4 números.',
+    '3. Llámame y me lo dictas. Ahí se abre.',
+    `Sirve una sola vez y vence el ${diaDelMes(vence * 1000)}.`,
+  ].join('\n');
+}
+
+/** El texto que acompana al enlace; `vence` en segundos Unix. El enlace va al final, en su propia linea. */
+export function mensajeConEnlace(o: { enlace: string; vence: number; cuerpo?: string }): string {
+  const cuerpo = (o.cuerpo ?? cuerpoDelMensaje(o.vence)).trim();
+  if (cuerpo.includes(o.enlace)) return cuerpo;
+  return cuerpo === '' ? o.enlace : `${cuerpo}\n\n${o.enlace}`;
+}
+
+/** «app.ejemplo/i/QLxF…ndK3»: dominio, principio y final; nunca el fragmento. */
+export function enlaceRecortado(enlace: string): string {
+  const sinFragmento = enlace.split('#')[0]!;
+  if (!/^https?:\/\//i.test(sinFragmento) || !URL.canParse(sinFragmento)) {
+    return sinFragmento.length > 24 ? `${sinFragmento.slice(0, 24)}…` : sinFragmento;
+  }
+  const { host, pathname } = new URL(sinFragmento);
+  const partes = pathname.split('/');
+  const id = partes.pop()!;
+  partes.push(id.length > 8 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id);
+  return host + partes.join('/');
+}
+
+export const TRES_LINEAS = (vence: number): [string, string, string] => [
+  'Se abre una sola vez',
+  `Vence el ${fechaHora(vence * 1000)}`,
+  'Nadie lo abre sin que tú lo apruebes',
+];
+
+export const TRES_PASOS: [string, string, string] = [
+  'Esperas un código de 4 números',
+  'Llamas a quien te lo mandó y se lo dictas',
+  'Aparece lo que te mandó',
+];
+
+export const MENSAJE_PEDIR_OTRO = 'Hola. El enlace que me mandaste por Santo y Seña ya no sirve. ¿Me puedes mandar uno nuevo?';
+export const FRASE_RECIBE = 'Llama a quien te lo mandó y díctale este código. Así sabe que eres tú quien lo va a abrir.';
+export const FRASE_ENVIA = 'Escribe el código que te dicte por teléfono. Si no te ha llamado, no apruebes.';

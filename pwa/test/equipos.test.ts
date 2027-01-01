@@ -484,7 +484,7 @@ describe('aprobadores de respaldo: quien recibe y quien envia', () => {
     expect((await postB('reto', { ...codificarReto(id, nB), compromiso: sol.compromiso })).status).toBe(204);
     // quien envio ve que lo atiende un respaldo y NO genera un reto propio para esa solicitud
     expect((await e.sincronizar()).nuevas).toEqual([]);
-    expect(await e.enlace(id)).toMatchObject({ estado: 'respaldo', texto: 'Alguien lo abrió: lo está atendiendo un respaldo' });
+    expect(await e.enlace(id)).toMatchObject({ estado: 'respaldo', texto: 'Ya lo abrieron: lo está atendiendo un compañero' });
     expect((await almacenDe(e)).guardado.solicitudActiva).toBeNull();
     await hasta(() => x.ultimo()?.t === 'codigo');
     const codigo = (x.ultimo() as { codigo: string }).codigo;

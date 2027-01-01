@@ -38,24 +38,24 @@ export interface ArchivoElegido { nombre: string; tipo: string; datos: Uint8Arra
 export type EstadoVisto = 'subiendo' | 'abierta' | 'pendiente' | 'filtrada' | 'respaldo' | 'aprobada' | 'usada' | 'destruida' | 'vencida' | 'cancelando' | 'ausente';
 
 export const TEXTO_ESTADO: Record<EstadoVisto, string> = {
-  subiendo: 'Subida incompleta',
-  abierta: 'Nadie lo ha abierto',
-  pendiente: 'Alguien lo abrió: falta tu aprobación',
-  filtrada: 'Alguien lo abrió: revisa el aviso antes de aprobar',
-  respaldo: 'Alguien lo abrió: lo está atendiendo un respaldo',
+  subiendo: 'La subida no terminó',
+  abierta: 'Todavía nadie lo ha abierto',
+  pendiente: 'Ya lo abrieron: falta que lo apruebes',
+  filtrada: 'Lo abrieron dos aparatos: revísalo antes de aprobar',
+  respaldo: 'Ya lo abrieron: lo está atendiendo un compañero',
   aprobada: 'Aprobado: falta que termine de abrirse',
-  usada: 'Abierto y borrado del servidor',
-  destruida: 'Destruido por intentos fallidos',
-  vencida: 'Venció',
-  cancelando: 'Anulado: falta avisarle al servidor',
-  ausente: 'El servidor ya no lo tiene',
+  usada: 'Entregado',
+  destruida: 'Se anuló solo por demasiados códigos errados',
+  vencida: 'Venció sin abrirse',
+  cancelando: 'Anulado',
+  ausente: 'Ya no existe',
 };
 /** Cuando quien aprobo fue un respaldo (lo dice S; R lo comprueba por su cuenta con la delegacion firmada). */
-export const TEXTO_APROBADA_RESPALDO = 'Lo aprobó un respaldo: falta que termine de abrirse';
-export const TEXTO_USADA_RESPALDO = 'Abierto con la aprobación de un respaldo y borrado del servidor';
+export const TEXTO_APROBADA_RESPALDO = 'Lo aprobó un compañero: falta que termine de abrirse';
+export const TEXTO_USADA_RESPALDO = 'Entregado con la aprobación de un compañero';
 
 /** Un enlace con archivo sigue aprobado hasta que quien recibe confirma que lo guardo. */
-export const TEXTO_APROBADA_ARCHIVO = 'Aprobado: la descarga no terminó';
+export const TEXTO_APROBADA_ARCHIVO = 'Aprobado: todavía lo están bajando';
 
 /** Lo que E hace con un enlace que tiene respaldos, para la auditoria del equipo. */
 export type AccionEmisor = 'aprobar' | 'rechazar' | 'cancelar';
