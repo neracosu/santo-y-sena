@@ -10,9 +10,9 @@ import { AccionesEnMarcha, AccionesPorVista, cortarSubidaAlSalir, NavegacionApla
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, mensajeFijo, type Espera } from './inicio.js';
-import { crearInstalador } from './instalar.js';
+import { crearInstalador, TEXTO_NO_INSTALO } from './instalar.js';
 import { crearSondeo, Lecturas, PLAZO_TOQUE_MS } from './lecturas.js';
-import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarTexto, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
+import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarPegado, clasificarTexto, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
   agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
@@ -160,6 +160,11 @@ const activarAvisos = accion(async () => {
 
 /** El navegador deja instalarla ahora y no esta instalada. */
 const ofrecerInstalar = (): boolean => instalador.sePuede() && !instalador.instalada();
+
+/** El dialogo de instalar del navegador. Si no se pudo mostrar, se dice como hacerlo a mano. */
+async function instalarApp(): Promise<void> {
+  if ((await instalador.instalar()) === 'fallo') P.avisar(TEXTO_NO_INSTALO);
+}
 
 /**
  * Lo que sigue a quedar conectado, en orden: pedir los avisos si todavia se puede (paso 4), ofrecer instalar la app y el
@@ -748,7 +753,7 @@ async function pintarMas(): Promise<HTMLElement> {
     alInstalar: ofrecerInstalar()
       ? accion(async () => {
           const v = vista;
-          await instalador.instalar();
+          await instalarApp();
           // el dialogo sirve una sola vez: la entrada se va, haya aceptado o no
           if (vista === v) await pintar();
         })
@@ -842,7 +847,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = PC.pantallaAntesDeEmpezar({
         alVolver: () => atras(),
         alPegar: accion(async (texto: string) => {
-          const c = clasificarTexto(texto);
+          const c = clasificarPegado(texto, location.origin);
           if (c.tipo !== 'emparejar') throw new ErrorTelefono('Ese enlace no sirve. Cópialo completo otra vez.');
           ir(trasAbrirConexion(c.enlace, texto));
         }),
@@ -953,11 +958,13 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       });
       break;
     case 'instalar-android':
+      // con el dialogo del navegador abierto ya no se puede ofrecer otra vez: se queda asi hasta que la persona conteste
+      if (pintada === v && acciones.ocupada(v)) return;
       // pudo esperar a que terminara una subida, o instalarse desde el menu del navegador mientras tanto
       if (!ofrecerInstalar()) return redirigir({ v: 'emparejado' });
       n = PC.pantallaInstalarAndroid({
         alInstalar: accion(async () => {
-          await instalador.instalar();
+          await instalarApp();
           if (vista === v) ir({ v: 'emparejado' });
         }),
         alAhoraNo: () => ir({ v: 'emparejado' }),

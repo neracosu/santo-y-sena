@@ -86,19 +86,21 @@ describe('instalar en iPhone', () => {
   const pinta = (o: Partial<Parameters<typeof PC.pantallaInstalarIphone>[0]> = {}) =>
     el_(PC.pantallaInstalarIphone({ alCopiar: async () => undefined, alSeguirSinInstalar: () => undefined, ...o }));
 
-  it('explica los tres pasos, con sus dibujos', () => {
+  it('explica los pasos en el orden en que se hacen, con sus dibujos', () => {
     const p = pinta();
     expect(h1(p)).toBe('En iPhone, primero instala la app');
     expect(parrafo(p, 'En iPhone los avisos solo llegan a la app instalada.')).toBeDefined();
     const lista = conClase(p, 'pasos');
     expect(lista.tag).toBe('ol');
     expect(deTag(lista, 'li').map((x) => x.textContent)).toEqual([
+      'Toca «Copiar el enlace de conexión», aquí abajo.',
       'Toca Compartir',
       'Toca «Agregar a inicio»',
       'Abre Santo y Seña desde el icono nuevo, toca «Conectar este teléfono» y pega el enlace.',
     ]);
     expect(deTag(lista, 'img').map((x) => [x.attrs.src, x.attrs.alt])).toEqual([['compartir.svg', ''], ['agregar-a-inicio.svg', '']]);
     expect(botones(p)).toEqual([['Copiar el enlace de conexión', 'btn'], ['Seguir sin instalar', 'btn btn-b']]);
+    expect(parrafo(p, 'El enlace sirve durante 10 minutos. ¿Ya tienes la app instalada? Copia el enlace y pégalo en ella.')!.attrs.class).toBe('nota');
     const aparte = conClase(p, 'aparte');
     expect(botones(aparte)).toEqual([['Seguir sin instalar', 'btn btn-b']]);
     expect(conClase(aparte, 'nota').textContent).toBe('Podrás aprobar, pero no te llegarán avisos.');
@@ -177,6 +179,8 @@ describe('paso 1: crear la llave', () => {
       'Enciende Google (Chrome) como proveedor de contraseñas.',
       'Vuelve aquí y toca «Crear mi llave».',
     ]);
+    // el li es una rejilla de numero y contenido: con mas de un hijo, lo que sobra cae en la columna del numero
+    for (const li of deTag(caja, 'li')) expect(li.hijos, li.textContent).toHaveLength(1);
     expect(sinOrden(p)).not.toMatch(PROHIBIDAS);
   });
 

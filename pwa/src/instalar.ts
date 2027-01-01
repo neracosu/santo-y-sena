@@ -1,5 +1,10 @@
 // Instalar la app: lo que dice el navegador sobre ella. Sin DOM: la ventana se inyecta para probar.
 
+export const TEXTO_NO_INSTALO = 'No se pudo instalar desde aquí. Prueba con el menú de tu navegador, «Instalar app».';
+
+/** `fallo`: el navegador no pudo mostrar su dialogo, asi que la persona no contesto nada. */
+export type ResultadoInstalar = 'aceptada' | 'rechazada' | 'fallo';
+
 /** El evento de Chrome (no esta en los tipos del DOM): lo minimo que se usa. */
 interface EventoInstalar {
   preventDefault(): void;
@@ -18,8 +23,8 @@ export function crearInstalador(v: Ventana): {
   instalada(): boolean;
   /** el navegador disparo beforeinstallprompt y no se ha usado */
   sePuede(): boolean;
-  /** muestra el dialogo del navegador; true si la persona acepto */
-  instalar(): Promise<boolean>;
+  /** muestra el dialogo del navegador y dice que contesto la persona */
+  instalar(): Promise<ResultadoInstalar>;
 } {
   // cada evento sirve para un solo dialogo
   let evento: EventoInstalar | null = null;
@@ -38,13 +43,13 @@ export function crearInstalador(v: Ventana): {
     sePuede: () => evento !== null,
     async instalar() {
       const e = evento;
-      if (!e) return false;
+      if (!e) return 'rechazada';
       evento = null;
       try {
         await e.prompt();
-        return (await e.userChoice).outcome === 'accepted';
+        return (await e.userChoice).outcome === 'accepted' ? 'aceptada' : 'rechazada';
       } catch {
-        return false;
+        return 'fallo';
       }
     },
   };

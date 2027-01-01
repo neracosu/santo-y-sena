@@ -34,7 +34,7 @@ describe('crearInstalador', () => {
     const i = crearInstalador(ventana());
     expect(i.sePuede()).toBe(false);
     expect(i.instalada()).toBe(false);
-    expect(await i.instalar()).toBe(false);
+    expect(await i.instalar()).toBe('rechazada');
   });
 
   it('con el evento si, y frena el aviso del navegador', () => {
@@ -47,7 +47,7 @@ describe('crearInstalador', () => {
   });
 
   it('«instalar» muestra el dialogo una sola vez y dice que contesto', async () => {
-    for (const [outcome, si] of [['accepted', true], ['dismissed', false]] as const) {
+    for (const [outcome, si] of [['accepted', 'aceptada'], ['dismissed', 'rechazada']] as const) {
       const v = ventana();
       const i = crearInstalador(v);
       const e = evento(outcome);
@@ -56,7 +56,7 @@ describe('crearInstalador', () => {
       // ya se gasto, aunque la persona no haya contestado todavia
       expect(i.sePuede()).toBe(false);
       expect(await uno).toBe(si);
-      expect(await i.instalar()).toBe(false);
+      expect(await i.instalar()).toBe('rechazada');
       expect(e.hechos).toEqual(['preventDefault', 'prompt']);
     }
   });
@@ -68,14 +68,19 @@ describe('crearInstalador', () => {
     await i.instalar();
     v.emitir('beforeinstallprompt', evento('accepted'));
     expect(i.sePuede()).toBe(true);
-    expect(await i.instalar()).toBe(true);
+    expect(await i.instalar()).toBe('aceptada');
   });
 
-  it('si el navegador no deja mostrar el dialogo, es un no', async () => {
-    const v = ventana();
-    const i = crearInstalador(v);
-    v.emitir('beforeinstallprompt', { ...evento('accepted'), prompt: async () => Promise.reject(new Error('no')) });
-    expect(await i.instalar()).toBe(false);
+  it('si el navegador no deja mostrar el dialogo, es un fallo y no un no', async () => {
+    const lanza = () => {
+      throw new Error('no');
+    };
+    for (const prompt of [async () => lanza(), lanza]) {
+      const v = ventana();
+      const i = crearInstalador(v);
+      v.emitir('beforeinstallprompt', { ...evento('accepted'), prompt });
+      expect(await i.instalar()).toBe('fallo');
+    }
   });
 
   it('tras «appinstalled» esta instalada y ya no se ofrece', () => {

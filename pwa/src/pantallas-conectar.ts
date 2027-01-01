@@ -106,7 +106,8 @@ export function pantallaCrearLlave(o: { yaConectado: boolean; iphone: boolean; a
           el(
             'ol',
             { class: 'pasos' },
-            el('li', {}, 'Abre ', el('span', { class: 'ruta' }, 'Ajustes › Contraseñas › Opciones de contraseñas'), '.'),
+            // en un solo span: cada hijo del li ocupa una celda de la rejilla
+            el('li', {}, el('span', {}, 'Abre ', el('span', { class: 'ruta' }, 'Ajustes › Contraseñas › Opciones de contraseñas'), '.')),
             el('li', {}, 'Enciende Google (Chrome) como proveedor de contraseñas.'),
             el('li', {}, 'Vuelve aquí y toca «Crear mi llave».'),
           ),
@@ -207,10 +208,12 @@ export function pantallaInstalarIphone(o: { alCopiar: () => Promise<void>; alSeg
     el(
       'ol',
       { class: 'pasos' },
+      el('li', {}, 'Toca «Copiar el enlace de conexión», aquí abajo.'),
       conIcono('Toca Compartir', 'compartir.svg'),
       conIcono('Toca «Agregar a inicio»', 'agregar-a-inicio.svg'),
       el('li', {}, 'Abre Santo y Seña desde el icono nuevo, toca «Conectar este teléfono» y pega el enlace.'),
     ),
+    el('p', { class: 'nota' }, 'El enlace sirve durante 10 minutos. ¿Ya tienes la app instalada? Copia el enlace y pégalo en ella.'),
     err,
     boton('Copiar el enlace de conexión', 'btn', o.alCopiar, err),
     el(

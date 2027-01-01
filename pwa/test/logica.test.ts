@@ -15,6 +15,7 @@ import { minutos,
   cabeceraFirma,
   infoRelevo,
   leerEnlace,
+  clasificarPegado,
   clasificarTexto,
   leerEstado,
   leerMensajeEntrante,
@@ -373,6 +374,45 @@ describe('clasificarTexto (el enlace de la barra o pegado)', () => {
   it('lo demas es invalido', () => {
     for (const t of ['', '   ', 'hola', 'https://ejemplo.test/app/', frag.slice(1), frag.slice(0, -1), `${frag}#x`, `${frag} mas`, frag.replace('.', '.\n')]) {
       expect(clasificarTexto(t), JSON.stringify(t)).toEqual({ tipo: 'invalido' });
+    }
+  });
+});
+
+describe('clasificarPegado (solo lo que se pega)', () => {
+  const ORIGEN_APP = 'https://app.ejemplo.test';
+  const p = (n: number, b: number) => b64u(new Uint8Array(n).fill(b));
+  const frag = `#p=${p(16, 1)}.${p(32, 2)}.${p(32, 3)}`;
+
+  it('acepta el fragmento suelto o el enlace completo de la propia app', () => {
+    for (const t of [frag, `${ORIGEN_APP}/app/${frag}`, `  \n${ORIGEN_APP}/app/${frag} \r\n`]) {
+      expect(clasificarPegado(t, ORIGEN_APP), t).toEqual({ tipo: 'emparejar', enlace: leerEnlace(frag) });
+    }
+  });
+
+  it.each([
+    ['otro sitio', `https://otro.ejemplo.test/app/${frag}`],
+    ['un dominio que empieza igual', `${ORIGEN_APP}.otro.test/app/${frag}`],
+    ['otro puerto', `${ORIGEN_APP}:8443/app/${frag}`],
+    ['sin https', `http://app.ejemplo.test/app/${frag}`],
+    ['el dominio puesto como usuario', `${ORIGEN_APP}@otro.test/${frag}`],
+    ['un blob del mismo origen', `blob:${ORIGEN_APP}/${frag}`],
+    ['texto delante', `hola${frag}`],
+    ['texto delante del enlace', `Abre ${ORIGEN_APP}/app/${frag}`],
+    ['espacios dentro', `${ORIGEN_APP}/app/ mira ${frag}`],
+    ['incompleto', `${ORIGEN_APP}/app/${frag.slice(0, -1)}`],
+    ['sin fragmento', `${ORIGEN_APP}/app/`],
+    ['vacio', '  '],
+  ])('no sirve: %s', (_n, t) => {
+    expect(clasificarPegado(t, ORIGEN_APP)).toEqual({ tipo: 'invalido' });
+  });
+
+  it('no sirve: un enlace de otra clase, aunque sea bueno', () => {
+    const entrada = `#e=${p(16, 4)}`;
+    expect(clasificarTexto(entrada).tipo).toBe('entrada');
+    const miembro = `#m=${p(16, 1)}.${p(32, 2)}.${p(32, 3)}.puerta.test`;
+    expect(clasificarTexto(miembro).tipo).toBe('miembro');
+    for (const t of [entrada, miembro, `${ORIGEN_APP}/app/${entrada}`, `${ORIGEN_APP}/app/${miembro}`]) {
+      expect(clasificarPegado(t, ORIGEN_APP), t).toEqual({ tipo: 'invalido' });
     }
   });
 });

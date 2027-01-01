@@ -577,6 +577,26 @@ export function clasificarTexto(texto: string): EnlaceClasificado {
   return i < 0 ? { tipo: 'invalido' } : clasificarEnlace(t.slice(i));
 }
 
+/**
+ * Lo que se pega para conectar: solo el fragmento, o el enlace completo de esta app (`origen`, su location.origin). Un
+ * enlace de otro sitio, uno de otra clase o un texto con el enlace dentro no sirven.
+ */
+export function clasificarPegado(texto: string, origen: string): EnlaceClasificado {
+  const invalido = { tipo: 'invalido' } as const;
+  const t = texto.trim();
+  if (!t.startsWith('#')) {
+    if (/\s/.test(t)) return invalido;
+    try {
+      // ya normalizado: un blob: o un usuario delante del dominio no pasan por la propia app
+      if (!new URL(t).href.startsWith(`${origen}/`)) return invalido;
+    } catch {
+      return invalido;
+    }
+  }
+  const c = clasificarTexto(t);
+  return c.tipo === 'emparejar' ? c : invalido;
+}
+
 const TEXTO_MOTIVO: Record<string, string> = {
   desconocida: 'Esa entrada ya no existe. Pide otro código en la computadora.',
   cortada: 'Tu acceso fue cortado. Habla con quien administra tu equipo.',
