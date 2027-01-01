@@ -162,6 +162,7 @@ Modelo de la §11 de la especificación: emparejar el teléfono y aprobar solici
 | `mutantes/local-sin-codigo.pv` | El agente no pide el código de 6 dígitos. | `false` | `false` | `false` | `false` | `false` |
 | `mutantes/local-sin-un-solo-uso.pv` | El agente acepta varias respuestas por solicitud. | `true` | `true` | `true` | `false` (la no inyectiva sigue `true`) | `true` |
 | `mutantes/local-sin-autenticar-solicitud.pv` | La solicitud va en HPKE base: el teléfono no sabe si la mandó el agente. | `false` | `false` | (sin consulta) | `true` | `true` |
+| `mutantes/local-registro-sin-separar.pv` | La prueba de alta usa el `info` de una solicitud. | `false` | `false` | (sin consulta) | `true` | `true` |
 | `mutantes/local-sin-id-en-desbloqueo.pv` | El `info` del HPKE de `K_tel` sin `id`. | `true` | `true` | `true` | `true` | `true` |
 | `alcance-local.pv` | Control de alcance: empareja, aprueba, acepta y desbloquea. | | | | | |
 
@@ -196,6 +197,13 @@ Cada archivo tarda menos de 2 segundos.
   y manda `K_tel` en HPKE auth para la llave de entrega. Después atiende solicitudes sin límite para ese teléfono:
   `pk_efimera` nueva, solicitud en HPKE auth para la llave de lectura, **una** respuesta, verificación de la firma de
   la passkey sobre el `challenge`, y según el tipo abre la ranura con `K_tel` o genera, guarda y entrega la clave.
+- **Prueba de alta en el relevo** (`Registrar`): para probar quién es, el agente sella su llave Ed25519 en HPKE modo
+  auth, con su `skAgente`, hacia una llave que le da el relevo. El relevo es el atacante, así que es un **oráculo**:
+  elige la llave destino (`pkR`) y también el contenido (`pkEd`, más de lo que puede en la realidad) y recibe el
+  sellado, cuantas veces quiera. Lo único que lo separa de una solicitud es el `info` (`et_registro`, «SyS v1
+  registro»). El oráculo está también en `alcance-local.pv`, `puerta-miembros.pv` y `alcance-puerta.pv`: es el mismo
+  agente y la misma `skAgente`, y los controles de alcance tienen que ser el mismo sistema que comprueban. En los de
+  la puerta el modo auth se declara solo para este oráculo.
 - **Teléfono**: recibe el enlace por `qr`, crea passkey, `credId`, llaves de lectura (X25519 y P-256) y de entrega,
   manda la transcripción con el `mac`, muestra el código, abre `K_tel` (solo si viene del `pkAgente` del enlace) y
   aprueba toda solicitud autenticada por el agente (aprobar todo le da más al atacante que rechazar).
@@ -218,6 +226,9 @@ Cada archivo tarda menos de 2 segundos.
 - **HPKE**: el modo auth se modela ideal (sin compromiso de la llave del receptor, KCI: ver §11.10 de la
   especificación). La clave generada va en HPKE base en el modelo (la especificación usa auth; para el secreto da
   igual).
+- **Acuse, respaldo y depósitos firmados del relevo** no se modelan: son disponibilidad y abuso (que no se pierdan
+  solicitudes y que nadie ajeno ocupe o llene buzones), no secreto ni autenticidad, y el relevo ya es el canal del
+  atacante.
 - **Primitivas ideales** como en la apertura aprobada; Argon2id es una función `argon(frase)` y la frase no se adivina.
 
 ### Mutantes: qué consulta cae
@@ -228,6 +239,7 @@ Cada archivo tarda menos de 2 segundos.
 | `local-sin-codigo` | La correspondencia del emparejamiento, y con ella todo. | El relevo tiene el enlace filtrado: manda su propia transcripción con un `mac` válido y el agente la empareja. El `mac` solo protege si el enlace no se filtró. |
 | `local-sin-un-solo-uso` | Solo la inyectiva. | El relevo repite la respuesta del teléfono y el agente acepta dos veces una sola aprobación (dos permisos, dos generaciones). La no inyectiva sigue cierta. |
 | `local-sin-autenticar-solicitud` | `k_tel` y `dk`. | El relevo conoce `pkLecturaX25519` y fabrica un `desbloquear` con su propia `pk_efimera`: el teléfono, al aprobarlo, le sella `K_tel`. Por eso la solicitud va en HPKE auth desde `pkAgente` (§11.5). La consulta de la clave generada se quitó de este mutante: no termina (la saturación no converge cuando el atacante puede hacer firmar al teléfono solicitudes arbitrarias) y no hace falta, porque con `dk` el atacante abre la clave guardada en la bóveda. |
+| `local-registro-sin-separar` | `k_tel` y `dk`. | El relevo pide una prueba de alta hacia `pkLecturaX25519` y pone como «llave» un `desbloquear` con su propia `pk_efimera`: con el `info` de una solicitud, el teléfono la toma por auténtica (viene del agente) y, al aprobarla, le sella `K_tel`. Por eso la prueba de alta lleva su propio `info`. Sin la consulta de la clave generada, por lo mismo que en `local-sin-autenticar-solicitud`. |
 | `local-sin-id-en-desbloqueo` | Ninguna. | `pk_efimera` es nueva en cada solicitud: un `K_tel` sellado para una solicitud no se abre en otra aunque el `info` no lleve `id`. El `id` queda como defensa en profundidad (separación de dominios), igual que `sin-id-en-info` en la apertura aprobada. Lo que impide la repetición de `K_tel` entre solicitudes es la `pk_efimera` de un solo uso (§11.5) y el «un solo uso» de la respuesta. |
 
 ### Control de alcance

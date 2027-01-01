@@ -93,6 +93,7 @@ verificar mutantes/local-sin-frase-al-emparejar.pv  "$(esperado_local false fals
 verificar mutantes/local-sin-codigo.pv              "$(esperado_local false false false false false false)"
 verificar mutantes/local-sin-un-solo-uso.pv         "$(esperado_local true true true false true true)"
 verificar mutantes/local-sin-autenticar-solicitud.pv "$(esperado_local false false - true true true)"
+verificar mutantes/local-registro-sin-separar.pv     "$(esperado_local false false - true true true)"
 # defensa en profundidad: no cae ninguna consulta (ver LEEME.md)
 verificar mutantes/local-sin-id-en-desbloqueo.pv    "$(esperado_local true true true true true true)"
 

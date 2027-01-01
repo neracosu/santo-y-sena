@@ -82,6 +82,7 @@ const et_miembro: bitstring.    (* "SyS v1 miembro" *)
 const et_sol: bitstring.        (* "SyS v1 relevo" || "solicitud" *)
 const dominio: bitstring.       (* el que la puerta declaro en puerta.hola *)
 const cab_boveda: bitstring.
+const et_registro: bitstring.       (* "SyS v1 registro": prueba de alta en el relevo *)
 const vacio: bitstring.
 const t_ok: bitstring.
 const t_numero: bitstring.
@@ -119,6 +120,12 @@ fun hpke_sellar_b(pkey, bitstring, bitstring): bitstring.
 fun hpke_abrir_b(skey, bitstring, bitstring): bitstring
 reduc forall sk: skey, i: bitstring, p: bitstring;
   hpke_abrir_b(sk, i, hpke_sellar_b(pk(sk), i, p)) = p.
+
+(* HPKE modo auth: solo quien tiene skS sella algo que abre con pk(skS) *)
+fun hpke_a_sellar(pkey, skey, bitstring, bitstring): bitstring.
+fun hpke_a_abrir(skey, pkey, bitstring, bitstring): bitstring
+reduc forall skR: skey, skS: skey, i: bitstring, p: bitstring;
+  hpke_a_abrir(skR, pk(skS), i, hpke_a_sellar(pk(skR), skS, i, p)) = p.
 
 (* mac = HMAC-SHA256(secreto, "SyS v1 miembro" || transcripcion) *)
 fun mac_alta(bitstring, bitstring): bitstring.
@@ -408,6 +415,17 @@ let AgentePanel(skA: skey, pkL: ppkey) =
      sistema real por TLS *)
   ! out(sistema_real, clave).
 
+(* ---------- Agente: prueba de alta en el relevo ---------- *)
+
+(* El agente sella su llave Ed25519 en HPKE modo auth, desde su llave
+   X25519, hacia la llave que le de el relevo, que aqui es el atacante: el
+   elige pkR y tambien pkEd. El info es propio: con el de una solicitud cae
+   el secreto (mutante local-registro-sin-separar). *)
+let Registrar(skA: skey) =
+  in(c, pkR: pkey);
+  in(c, pkEd: bitstring);
+  out(c, hpke_a_sellar(pkR, skA, et_registro, pkEd)).
+
 (* ---------- Sistema ---------- *)
 
 process
@@ -431,7 +449,8 @@ process
   insert acceso(eva, portal);
   event DuenoDaSistema(eva, s_eva);
   insert acceso(eva, s_eva);
-  ( (! Invitar(ppk(skD), skA, pk(skLD)))
+  ( (! Registrar(skA))
+  | (! Invitar(ppk(skD), skA, pk(skLD)))
   | (! Dueno(skD, skLD))
   | (! Miembro)
   | (! Navegador)

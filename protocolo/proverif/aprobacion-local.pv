@@ -58,6 +58,7 @@ const et_ktel: bitstring.           (* "SyS v1 relevo" || "ktel" ; el info lleva
 const et_relevo: bitstring.         (* "SyS v1 relevo" || "solicitud" (o "generada") *)
 const et_ranura: bitstring.         (* "SyS v1 ranura" *)
 const et_webauthn: bitstring.       (* rpIdHash, marcas UP y UV, tipo y origen fijos *)
+const et_registro: bitstring.       (* "SyS v1 registro": prueba de alta en el relevo *)
 const vacio: bitstring.
 const cab_boveda: bitstring.        (* cabecera de la boveda v2; en el aad de las
                                        ranuras va su descriptor: aqui da igual *)
@@ -223,6 +224,17 @@ let Telefono =
       out(c, (id, firma, vacio))
   ) ) ).
 
+(* ---------- Agente: prueba de alta en el relevo ---------- *)
+
+(* El agente sella su llave Ed25519 en HPKE modo auth, desde su llave
+   X25519, hacia la llave que le de el relevo, que aqui es el atacante: el
+   elige pkR y tambien pkEd. El info es propio: con el de una solicitud cae
+   el secreto (mutante local-registro-sin-separar). *)
+let Registrar(skA: skey) =
+  in(c, pkR: pkey);
+  in(c, pkEd: bitstring);
+  out(c, hpke_a_sellar(pkR, skA, et_registro, pkEd)).
+
 (* ---------- Sistema ---------- *)
 
 process
@@ -231,7 +243,8 @@ process
   (* ranura de la frase, en disco *)
   new n_frase: bitstring;
   out(c, (n_frase, aead_cifrar(argon(frase), n_frase, kb(dk), (et_ranura, cab_boveda))));
-  ( (! Emparejar(skA))
+  ( (! Registrar(skA))
+  | (! Emparejar(skA))
   | (! out(conexion, (sock, terminal)))
   | (! out(conexion, (c, c)))
   | (! Persona)
