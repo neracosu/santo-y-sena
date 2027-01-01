@@ -8,7 +8,7 @@
   `https://app.santoysena.app/app/`.
 
 Los ejecutores del agente (ssh, mysql, http) son de mentira: anotan el uso y responden `hecho-<alias>`.
-Los avisos push no se prueban; la PWA sondea su buzón mientras está a la vista.
+Los avisos push no se prueban (en la conexión se dice «Ahora no»); la PWA sondea su buzón mientras está a la vista.
 
 ## Cómo correrla
 
@@ -22,15 +22,20 @@ Necesita `openssl` y el Chromium de Playwright en
 
 ## Qué recorre
 
-Las solicitudes se abren desde Inicio: cada una es una tarjeta con «Revisar y aprobar».
+Las solicitudes se abren desde Inicio: cada una es una tarjeta con «Revisar y aprobar». Aprobar o decir «No fui yo»
+termina en una pantalla de resultado que se queda hasta tocar «Listo», que lleva a Inicio.
 
-1. **Emparejar**: corre `santo emparejar` (la `principal()` de la CLI con una terminal de mentira),
-   abre en Chromium el enlace que imprime, toca «Crear la llave», lee el código de 6 dígitos de la
-   página y lo escribe en la CLI. Comprueba la ranura `tel:<id>`, que la passkey del agente es la del
-   autenticador virtual (residente, `rpId = app.santoysena.app`) y que el `#p=…` sale de la barra.
+1. **Conectar**: corre `santo emparejar` (la `principal()` de la CLI con una terminal de mentira),
+   abre en Chromium el enlace que imprime, toca «Crear mi llave» (paso 1 de 4), lee el código de 6 dígitos de la
+   página (paso 2) y lo escribe en la CLI. En el paso 4 dice «Ahora no» a los avisos y de «Listo. Este teléfono ya
+   aprueba.» va al inicio (`terminarConexion`, en `test/comun.ts`). Comprueba la ranura `tel:<id>`, que la passkey
+   del agente es la del autenticador virtual (residente, `rpId = app.santoysena.app`) y que el `#p=…` sale de la
+   barra. Después, el atrás del navegador desde «Más», también tras recargar.
+- **Vencida**: una solicitud que nace con el reloj del agente atrasado (le quedan unos 15 s) solo ofrece «Quitar de
+  la lista»; quitada, no reaparece ni al recargar.
 2. **Desbloquear**: con la bóveda bloqueada, `santo desbloquear` sin frase; la página aprueba con la huella.
 3. **Permiso**: la IA usa `api` por el servidor MCP del agente; la página muestra «Dice ser la IA (…)» y el aviso de que el origen lo declara quien pide, y aprueba.
-4. **Rechazo**: la IA usa `web`; la página rechaza (sin tocar la passkey: el contador no sube).
+4. **Rechazo**: la IA usa `web`; la página toca «No fui yo» (sin tocar la passkey: el contador no sube).
 5. **Revocar** el permiso de `api` desde «Abierto ahora», en Inicio; un uso nuevo de `api` vuelve a pedir aprobación,
    no corre mientras espera y, rechazado, falla.
 6. **Bloquear** la bóveda desde la página; un uso de `web` pide abrir la bóveda, no corre y, rechazado,
@@ -40,7 +45,7 @@ El reloj del agente se adelanta 21 s antes de esos dos usos para no esperar los 
 entre pedidos del mismo alias.
 7. **Cambiar una política** (sección 18 de la especificación): el reloj del agente salta los 10 minutos de
    pausa que dejaron los tres rechazos de arriba, se abre la bóveda con la frase y `santo politica web --tope 2`
-   sin frase hace aparecer «Cambiar la política de «web»» con lo que queda y lo que había; aprobada, la bóveda
+   sin frase hace aparecer «Cambiar cuándo se pide permiso para «web»» con lo que queda y lo que había; aprobada, la bóveda
    pasa a la magia `SYSB3` y `santo politica web` la muestra.
 8. **Tope**: con permiso, dos usos de `web` corren; el tercero hace aparecer ««web» pasó de su tope», no corre
    mientras espera y, aprobado, corre; el cuarto corre sin preguntar (tanda nueva).
@@ -49,7 +54,12 @@ entre pedidos del mismo alias.
    antes de 20 s, choca con el freno y no corre; el otro, rechazado, tampoco.
 10. **Horario**: una franja que deja fuera hoy y mañana (así vale a cualquier hora, también cerca de medianoche);
     el uso se rechaza sin solicitud en la página, también con la bóveda bloqueada (decide `horarios.json`).
-11. La página no tuvo errores de consola ni violaciones de la CSP.
+11. **Pantalla de resultado** (con `api`, que ahora pide siempre): aprobar termina en «Aprobado» y «Listo» lleva a
+    Inicio; el atrás del navegador desde el resultado no vuelve al detalle; «No fui yo» con la bóveda abierta ofrece
+    «Cerrar la bóveda», que pide confirmación antes de cerrar.
+12. **Cancelar la conexión**: un segundo teléfono (otro contexto, con su autenticador) cancela en el paso 2, queda en
+    la portada sin conectar, también al recargar y aunque después se escriba el código en el servidor.
+13. La página no tuvo errores de consola ni violaciones de la CSP.
 
 El proxy presenta al teléfono ante el relevo con la IP `192.0.2.7` en `X-Forwarded-For`, como haría Apache:
 si no, el agente y el teléfono comparten el tope del relevo de 30 mensajes por minuto por IP y, con tantas
@@ -73,7 +83,7 @@ funcionan igual; se prefiere la huella porque no relaja nada más.
 
 El autenticador virtual de Chromium 1243 (`ctap2_1`, `hasPrf: true`) **sí da PRF**: en `create` trae
 `prf.enabled` y `prf.results`, y en `get` trae los 32 bytes. Por eso la página pasa directo a
-«Listo: este teléfono ya aprueba» (sin «Falta un paso») y el desbloqueo abre la ranura del teléfono con
+el paso 4 (sin el paso 3, «Confirma con tu huella») y el desbloqueo abre la ranura del teléfono con
 la K_tel guardada bajo el PRF. No hizo falta el autenticador de software de la Task 2.
 
 # Prueba de la puerta con un navegador real
@@ -140,8 +150,8 @@ Tarda de 60 a 150 s según la carga del servidor (el límite que la prueba se po
 5. La computadora abre `https://puerta.test/` y ve el QR. Ana «escanea»: la prueba lee el `idEntrada` de la cookie
    `__Host-sys-espera` de la computadora (el mismo que va en el QR) y abre `…/app/#e=<id>` en el teléfono de Ana.
    La computadora pasa a mostrar el número; Ana toca el que coincide de sus tres botones. La computadora ve «Tus
-   sistemas», entra a «Panel de pruebas», recibe «Falta el permiso de hoy…» y al dueño le llega «Permiso de hoy para
-   la puerta»; lo aprueba y la computadora queda dentro del panel. La puerta entró con la clave que el dueño guardó,
+   sistemas», entra a «Panel de pruebas», recibe «Falta el permiso de hoy…» y al dueño le llega «Abrir por hoy tu
+   negocio»; lo aprueba y la computadora queda dentro del panel. La puerta entró con la clave que el dueño guardó,
    sacada de la bóveda por el socket de la puerta.
 6. Barrido de fugas sobre lo que vio la computadora: la clave (con todas las formas de `puerta/src/entrada/fuga.ts`)
    y los valores de la cookie de sesión real, en todas las cabeceras y cuerpos de texto, en las tramas de WebSocket,
@@ -196,7 +206,7 @@ Tarda de 40 a 70 s. Usa el certificado de `test/tls-global.ts` y el terminador T
 
 ## Qué recorre
 
-1. Sin emparejar nada, Inicio ofrece «Enviar una clave», explica cómo emparejar tras «Conectar este teléfono» y, sin
+1. Sin conectar nada, Inicio ofrece «Enviar una clave», explica cómo conectar tras «Conectar este teléfono» y, sin
    servidor de equipos, no muestra la pestaña «Más» ni nada de compañeros de respaldo.
 2. **Recorrido feliz:** quien envía crea el enlace (la prueba lo lee de la pantalla «Enlace creado»); quien recibe
    lo abre y ve el código; quien envía ve «Navegador (según el servidor)» y la advertencia de la llamada, teclea el

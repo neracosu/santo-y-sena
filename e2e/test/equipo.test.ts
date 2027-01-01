@@ -25,7 +25,7 @@ import { crearPuerta } from '../../puerta/src/servidor.js';
 import type { Clave, Sistema } from '../../puerta/src/tipos.js';
 import { asegurarCalce, CHROME, DIR_CALCE, DOMINIO } from '../../puerta/test/ayuda.js';
 import { CLAVE, panelClasico, USUARIO, type SistemaDeMentira } from '../../puerta/test/fijos/sistemas.js';
-import { cerrarServidor, certificadoDe, levantarTerminador } from './comun.js';
+import { cerrarServidor, certificadoDe, levantarTerminador, terminarConexion } from './comun.js';
 
 const DIST = fileURLToPath(new URL('../../pwa/dist', import.meta.url));
 const ORIGEN = 'https://app.santoysena.app';
@@ -247,11 +247,18 @@ async function abrirSolicitud(titulo: string): Promise<void> {
   await dueno.getByRole('heading', { name: titulo }).waitFor({ timeout: ESPERA });
 }
 
+/** Con el detalle a la vista: aprueba con la huella, y de la pantalla «Aprobado» vuelve al inicio con «Listo». */
+async function confirmarConHuella(): Promise<void> {
+  await dueno.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+  await dueno.getByRole('heading', { level: 1, name: 'Aprobado', exact: true }).waitFor({ timeout: ESPERA });
+  await dueno.getByRole('button', { name: 'Listo', exact: true }).click();
+  await enInicio();
+}
+
 /** Aprueba con la huella la solicitud con ese titulo; vuelve cuando la app regreso al inicio. */
 async function aprobar(titulo: string): Promise<void> {
   await abrirSolicitud(titulo);
-  await dueno.getByRole('button', { name: 'Aprobar con mi huella' }).click();
-  await enInicio();
+  await confirmarConHuella();
 }
 
 /** El h1 del inicio: «Inicio», o «Te esperan (n)» si queda algo por responder. */
@@ -449,13 +456,12 @@ describe('el equipo entra por la puerta de punta a punta', () => {
       }),
     ]);
     await dueno.goto(enlace);
-    await dueno.getByRole('button', { name: 'Crear la llave' }).click();
+    await dueno.getByRole('button', { name: 'Crear mi llave' }).click();
     const nodo = dueno.locator('p.codigo');
     await nodo.waitFor({ timeout: ESPERA });
     alCodigo(((await nodo.textContent()) ?? '').trim());
     expect(await corre).toBe(0);
-    await dueno.getByRole('heading', { name: 'Listo: este teléfono ya aprueba' }).waitFor({ timeout: ESPERA });
-    await dueno.getByRole('button', { name: 'Ir al inicio' }).click();
+    await terminarConexion(dueno, ESPERA);
     await enInicio();
     const tels = JSON.parse(readFileSync(r.telefonos, 'utf8')) as Array<{ id: string }>;
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: tels[0]!.id }]);
@@ -520,8 +526,7 @@ describe('el equipo entra por la puerta de punta a punta', () => {
 
     await abrirSolicitud('Dar de alta a Ana');
     await dueno.locator('dd', { hasText: codigoAna }).waitFor({ timeout: ESPERA });
-    await dueno.getByRole('button', { name: 'Aprobar con mi huella' }).click();
-    await enInicio();
+    await confirmarConHuella();
     // el telefono de Ana sondea su alta y queda como miembro
     await ana.getByRole('heading', { name: 'Mi trabajo' }).waitFor({ timeout: ESPERA });
     await ana.getByRole('heading', { name: 'Inicio', exact: true, level: 1 }).waitFor({ timeout: ESPERA });
@@ -571,10 +576,9 @@ describe('el equipo entra por la puerta de punta a punta', () => {
     await compu.getByRole('heading', { name: `Falta el permiso de hoy para ${NOMBRE_SISTEMA}`, exact: false }).waitFor({ timeout: ESPERA });
     expect(new URL(compu.url()).host).toBe(hostSistema);
     expect(clavesRecibidas).toEqual([]);
-    await abrirSolicitud('Permiso de hoy para la puerta');
+    await abrirSolicitud('Abrir por hoy tu negocio');
     await dueno.locator('dd', { hasText: ID_SISTEMA }).waitFor({ timeout: ESPERA });
-    await dueno.getByRole('button', { name: 'Aprobar con mi huella' }).click();
-    await enInicio();
+    await confirmarConHuella();
 
     await hasta(async () => {
       await compu.reload();

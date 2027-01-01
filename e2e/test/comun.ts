@@ -7,6 +7,7 @@ import { request as pedirHttp } from 'node:http';
 import { createServer as crearHttps, type Server as ServidorHttps } from 'node:https';
 import { connect } from 'node:net';
 import { join } from 'node:path';
+import type { Page } from 'playwright-core';
 
 export interface Certificado {
   llave: Buffer;
@@ -79,4 +80,17 @@ export function cerrarServidor(srv: ServidorHttps | undefined): Promise<void> {
   if (!srv) return Promise.resolve();
   srv.closeAllConnections();
   return new Promise<void>((ok) => srv.close(() => ok()));
+}
+
+/**
+ * Del codigo confirmado a Inicio: en el paso 4 se dice «Ahora no» a los avisos y de «Listo. Este telefono ya
+ * aprueba.» se va al inicio.
+ */
+export async function terminarConexion(p: Page, espera: number): Promise<void> {
+  await p.getByText('Paso 4 de 4', { exact: true }).waitFor({ timeout: espera });
+  await p.getByRole('heading', { name: 'Deja que te avisemos', exact: true }).waitFor({ timeout: espera });
+  await p.getByRole('button', { name: 'Activar avisos', exact: true }).waitFor({ timeout: espera });
+  await p.getByRole('button', { name: 'Ahora no', exact: true }).click();
+  await p.getByRole('heading', { name: 'Listo. Este teléfono ya aprueba.', exact: true }).waitFor({ timeout: espera });
+  await p.getByRole('button', { name: 'Ir al inicio', exact: true }).click();
 }

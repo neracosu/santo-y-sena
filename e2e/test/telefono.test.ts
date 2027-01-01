@@ -18,11 +18,13 @@ import { InMemoryTransport } from '../../local/node_modules/@modelcontextprotoco
 import { crearRelevo } from '../../relevo/src/servidor.js';
 import { Agente, ESPERANDO_TELEFONO, type Ejecutores } from '../../local/src/agente.js';
 import { ENTRE_ALIAS_MS, PAUSA_MS } from '../../local/src/aprobaciones.js';
+import { VIGENCIA_LOCAL_MS } from '../../nucleo/src/constantes.js';
 import { opcionesArgon, ranuras, type Entrada } from '../../local/src/boveda.js';
 import { pedir, type Pedido, type Respuesta } from '../../local/src/protocolo.js';
 import { leerRegistro } from '../../local/src/registro.js';
 import { crearServidorMcp } from '../../local/src/mcp.js';
 import { principal, type Io } from '../../local/src/cli.js';
+import { terminarConexion } from './comun.js';
 
 const CHROMIUM = join(process.env.HOME ?? '', '.cache/ms-playwright/chromium-1243/chrome-linux64/chrome');
 const DIST = fileURLToPath(new URL('../../pwa/dist', import.meta.url));
@@ -165,14 +167,82 @@ async function abrirSolicitud(titulo: string) {
   await pagina.getByRole('heading', { name: titulo }).waitFor({ timeout: ESPERA });
 }
 
-/** Las filas (etiqueta -> valor) del detalle de la solicitud abierta, tal como las muestra la pagina. */
+/** Las filas (etiqueta -> valor) de la solicitud abierta, las de arriba y las de «Detalle», como las muestra la pagina. */
 async function filasDetalle(): Promise<Record<string, string>> {
   return pagina
-    .locator('section dl.filas')
-    .first()
-    .evaluate((dl) =>
-      Object.fromEntries([...dl.querySelectorAll('div')].map((d) => [d.querySelector('dt')?.textContent ?? '', d.querySelector('dd')?.textContent ?? ''])),
-    );
+    .locator('section dl.filas > div')
+    .evaluateAll((divs) => Object.fromEntries(divs.map((d) => [d.querySelector('dt')?.textContent ?? '', d.querySelector('dd')?.textContent ?? ''])));
+}
+
+const h1 = (nombre: string | RegExp) => pagina.getByRole('heading', { name: nombre, exact: true, level: 1 });
+const enInicio = () => h1(/^(Inicio|Te esperan \(\d+\))$/).waitFor({ timeout: ESPERA });
+
+/** Con el detalle a la vista, aprueba con la huella y vuelve cuando la pantalla de resultado esta a la vista. */
+async function tocarAprobar(): Promise<void> {
+  await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+  await h1('Aprobado').waitFor({ timeout: ESPERA });
+}
+
+/** Con el detalle a la vista, dice que no y vuelve cuando la pantalla de resultado esta a la vista. */
+async function tocarNoFuiYo(): Promise<void> {
+  await pagina.getByRole('button', { name: 'No fui yo', exact: true }).click();
+  await h1('No se aprobó nada').waitFor({ timeout: ESPERA });
+}
+
+/** «Listo» en la pantalla de resultado: lleva al inicio. */
+async function listo(): Promise<void> {
+  await pagina.getByRole('button', { name: 'Listo', exact: true }).click();
+  await enInicio();
+}
+
+const aprobar = async (): Promise<void> => (await tocarAprobar(), await listo());
+const rechazar = async (): Promise<void> => (await tocarNoFuiYo(), await listo());
+
+/** Un autenticador virtual con PRF para esa pagina. */
+async function autenticador(p: Page): Promise<{ cdp: CDPSession; id: string }> {
+  const c = await p.context().newCDPSession(p);
+  await c.send('WebAuthn.enable', { enableUI: false });
+  const v = await c.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      ctap2Version: 'ctap2_1',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      hasPrf: true,
+    },
+  });
+  return { cdp: c, id: v.authenticatorId };
+}
+
+function vigilar(p: Page): void {
+  p.on('pageerror', (e) => erroresPagina.push(`pageerror: ${e.message}`));
+  p.on('console', (m) => {
+    if (m.type() === 'error') erroresPagina.push(`console: ${m.text()}`);
+  });
+}
+
+/** Corre `santo emparejar` y devuelve el enlace que imprime; `preguntar` contesta el codigo. */
+async function correrEmparejar(nombre: string, preguntar: (p: string) => Promise<string>) {
+  let alEnlace!: (e: string) => void;
+  const enlaceP = new Promise<string>((ok) => (alEnlace = ok));
+  const salida = new (class extends Recolector {
+    override _write(c: Buffer | string, e: BufferEncoding, cb: () => void) {
+      super._write(c, e, cb);
+      const m = /https:\/\/app\.santoysena\.app\/app\/#p=\S+/.exec(this.texto());
+      if (m) alEnlace(m[0]);
+    }
+  })();
+  const x = io({ salida, preguntar });
+  const corre = principal(['emparejar', nombre], x);
+  const enlace = await Promise.race([
+    enlaceP,
+    corre.then((c) => {
+      throw new Error(`santo emparejar termino antes del enlace (${c}): ${x.error.texto()}`);
+    }),
+  ]);
+  return { enlace, corre, x };
 }
 
 type ResultadoMcp = { content: { text: string }[]; isError?: boolean };
@@ -250,24 +320,8 @@ beforeAll(async () => {
     ],
   });
   pagina = await navegador.newPage();
-  pagina.on('pageerror', (e) => erroresPagina.push(`pageerror: ${e.message}`));
-  pagina.on('console', (m) => {
-    if (m.type() === 'error') erroresPagina.push(`console: ${m.text()}`);
-  });
-  cdp = await pagina.context().newCDPSession(pagina);
-  await cdp.send('WebAuthn.enable', { enableUI: false });
-  const v = await cdp.send('WebAuthn.addVirtualAuthenticator', {
-    options: {
-      protocol: 'ctap2',
-      ctap2Version: 'ctap2_1',
-      transport: 'internal',
-      hasResidentKey: true,
-      hasUserVerification: true,
-      isUserVerified: true,
-      hasPrf: true,
-    },
-  });
-  idAutenticador = v.authenticatorId;
+  vigilar(pagina);
+  ({ cdp, id: idAutenticador } = await autenticador(pagina));
 });
 
 afterAll(async () => {
@@ -292,31 +346,17 @@ describe('telefono en Chromium con autenticador virtual', () => {
   let idTel = '';
 
   it('emparejar: el codigo de la pagina se escribe en santo emparejar', async () => {
-    let alEnlace!: (e: string) => void;
-    const enlaceP = new Promise<string>((ok) => (alEnlace = ok));
     let alCodigo!: (c: string) => void;
     const codigoP = new Promise<string>((ok) => (alCodigo = ok));
-    const salida = new (class extends Recolector {
-      override _write(c: Buffer | string, e: BufferEncoding, cb: () => void) {
-        super._write(c, e, cb);
-        const m = /https:\/\/app\.santoysena\.app\/app\/#p=\S+/.exec(this.texto());
-        if (m) alEnlace(m[0]);
-      }
-    })();
     const preguntas: string[] = [];
-    const x = io({ salida, preguntar: async (p) => (preguntas.push(p), codigoP) });
-    const corre = principal(['emparejar', 'Teléfono de prueba'], x);
-    const enlace = await Promise.race([
-      enlaceP,
-      corre.then((c) => {
-        throw new Error(`santo emparejar termino antes del enlace (${c}): ${x.error.texto()}`);
-      }),
-    ]);
+    const { enlace, corre, x } = await correrEmparejar('Teléfono de prueba', async (p) => (preguntas.push(p), codigoP));
 
     await pagina.goto(enlace);
-    await pagina.getByRole('button', { name: 'Crear la llave' }).click();
+    await pagina.getByText('Paso 1 de 4', { exact: true }).waitFor({ timeout: ESPERA });
+    await pagina.getByRole('button', { name: 'Crear mi llave' }).click();
     const nodo = pagina.locator('p.codigo');
     await nodo.waitFor({ timeout: ESPERA });
+    await pagina.getByText('Paso 2 de 4', { exact: true }).waitFor({ timeout: ESPERA });
     // el secreto del enlace ya no esta en la barra
     expect(pagina.url()).toBe(`${ORIGEN}/app/`);
     const codigo = ((await nodo.textContent()) ?? '').trim();
@@ -329,9 +369,8 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(x.error.texto()).toBe('');
 
     // la K_tel llega por el buzon y la PWA la guarda con el PRF de la creacion
-    await pagina.getByRole('heading', { name: 'Listo: este teléfono ya aprueba' }).waitFor({ timeout: ESPERA });
-    await pagina.getByRole('button', { name: 'Ir al inicio' }).click();
-    await pagina.getByRole('heading', { name: 'Inicio', exact: true, level: 1 }).waitFor({ timeout: ESPERA });
+    await terminarConexion(pagina, ESPERA);
+    await h1('Inicio').waitFor({ timeout: ESPERA });
 
     const tels = JSON.parse(readFileSync(r.telefonos, 'utf8')) as Array<{ id: string; credId: string; nombre: string }>;
     expect(tels).toHaveLength(1);
@@ -370,6 +409,37 @@ describe('telefono en Chromium con autenticador virtual', () => {
     await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
   });
 
+  it('vencida: la solicitud solo ofrece «Quitar de la lista» y, quitada, no vuelve', async () => {
+    const antes = desfase;
+    // nace con el reloj del agente atrasado: al telefono le quedan unos segundos de vigencia
+    desfase = antes - (VIGENCIA_LOCAL_MS - 15_000);
+    let llamada: Promise<ResultadoMcp>;
+    try {
+      llamada = usarMcp('web', '/v1/v');
+      await abrirSolicitud('Usar «web» (http · https://web.ejemplo.test/v1)');
+      await pagina
+        .getByText('Esta solicitud venció. Si todavía hace falta, hay que pedirla otra vez.', { exact: true })
+        .waitFor({ timeout: ESPERA });
+      expect(await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).count()).toBe(0);
+      expect(await pagina.getByRole('button', { name: 'No fui yo' }).count()).toBe(0);
+    } finally {
+      desfase = antes;
+    }
+    // con su reloj otra vez en hora, el agente tambien la da por vencida y el uso no corre
+    expect((await llamada).isError).toBe(true);
+    expect(usos).toEqual([]);
+
+    await pagina.getByRole('button', { name: 'Quitar de la lista' }).click();
+    await h1('Inicio').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
+    expect(await pagina.locator('div.espera').count()).toBe(0);
+    // tampoco reaparece al recargar
+    await pagina.reload();
+    await h1('Inicio').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
+    expect(await pagina.locator('div.espera').count()).toBe(0);
+  });
+
   it('desbloquear: santo desbloquear sin frase, aprobado con la huella', async () => {
     expect((await op({ op: 'bloquear' })).ok).toBe(true);
     // la pantalla muestra la boveda bloqueada en cuanto llega el estado
@@ -379,7 +449,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     const x = io({ leerOculto: async (p) => (preguntas.push(p), FRASE) });
     const corre = principal(['desbloquear'], x);
     await abrirSolicitud('Abrir la bóveda');
-    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+    await aprobar();
 
     expect(await corre).toBe(0);
     expect(preguntas).toEqual([]);
@@ -397,10 +467,10 @@ describe('telefono en Chromium con autenticador virtual', () => {
     }>;
     await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
     await pagina.getByText('Dice ser la IA (', { exact: false }).waitFor({ timeout: ESPERA });
-    await pagina.getByText('Este origen lo declara quien pide; si no lo esperabas, rechaza.').waitFor({ timeout: ESPERA });
+    await pagina.getByText('Esto lo dice quien pide: el teléfono no puede comprobarlo.').waitFor({ timeout: ESPERA });
     // mientras la solicitud esta abierta, nada corrio
     expect(usos).toEqual([]);
-    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+    await aprobar();
 
     const res = await llamada;
     expect(res.isError).toBeFalsy();
@@ -419,7 +489,9 @@ describe('telefono en Chromium con autenticador virtual', () => {
       isError?: boolean;
     }>;
     await abrirSolicitud('Usar «web» (http · https://web.ejemplo.test/v1)');
-    await pagina.getByRole('button', { name: 'Rechazar' }).click();
+    await tocarNoFuiYo();
+    await pagina.getByText('Si no sabes quién lo pidió, cierra la bóveda y revisa tu servidor.', { exact: true }).waitFor({ timeout: ESPERA });
+    await listo();
 
     const res = await llamada;
     expect(res.isError).toBe(true);
@@ -451,7 +523,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
     await dormir(500);
     expect(usos.length).toBe(antes);
-    await pagina.getByRole('button', { name: 'Rechazar' }).click();
+    await rechazar();
     const res = await llamada;
     expect(res.isError).toBe(true);
     expect(res.content[0]!.text).toContain('Rechazaste el uso de «api» en el teléfono.');
@@ -477,7 +549,11 @@ describe('telefono en Chromium con autenticador virtual', () => {
     await dormir(500);
     expect(usos.length).toBe(antes);
     expect((await estado()).desbloqueada).toBe(false);
-    await pagina.getByRole('button', { name: 'Rechazar' }).click();
+    await tocarNoFuiYo();
+    // con la boveda cerrada no hay nada que cerrar
+    await pagina.getByText('Si no sabes quién lo pidió, revisa tu servidor. La bóveda está cerrada.', { exact: true }).waitFor({ timeout: ESPERA });
+    expect(await pagina.getByRole('button', { name: 'Cerrar la bóveda' }).count()).toBe(0);
+    await listo();
     const res = await llamada;
     expect(res.isError).toBe(true);
     expect(usos.length).toBe(antes);
@@ -495,11 +571,11 @@ describe('telefono en Chromium con autenticador virtual', () => {
     const preguntas: string[] = [];
     const x = io({ leerOculto: async (p) => (preguntas.push(p), FRASE) });
     const corre = principal(['politica', 'web', '--tope', '2'], x);
-    await abrirSolicitud('Cambiar la política de «web»');
+    await abrirSolicitud('Cambiar cuándo se pide permiso para «web»');
     expect(await filasDetalle()).toMatchObject({ Queda: 'hasta 2 usos por hora', Antes: 'sin política' });
     // mientras espera, la politica no cambio
     expect(await politicaDe('web')).toBeNull();
-    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+    await aprobar();
 
     expect(await corre).toBe(0);
     // con el telefono no se pidio la frase
@@ -537,7 +613,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(await filasDetalle()).toMatchObject({ Tope: '2 usos por hora', Lleva: '2 en la última hora', 'Al aprobar': 'se permiten otros 2' });
     await dormir(500);
     expect(usos.length).toBe(antes + 2);
-    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+    await aprobar();
 
     const res = await llamada;
     expect(res.isError).toBeFalsy();
@@ -557,9 +633,9 @@ describe('telefono en Chromium con autenticador virtual', () => {
     saltarAntifatiga();
     const x = io();
     const corre = principal(['politica', 'api', '--siempre-telefono'], x);
-    await abrirSolicitud('Cambiar la política de «api»');
+    await abrirSolicitud('Cambiar cuándo se pide permiso para «api»');
     expect(await filasDetalle()).toMatchObject({ Queda: 'pide siempre al teléfono', Antes: 'sin política' });
-    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+    await aprobar();
     expect(await corre).toBe(0);
     expect(x.salida.texto()).toContain('Política de «api»: pide siempre al teléfono');
 
@@ -575,7 +651,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(await filasDetalle()).toMatchObject({ 'Vale para': 'solo este uso' });
     await dormir(500);
     expect(usos.length).toBe(antes);
-    await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).click();
+    await aprobar();
 
     const res = await llamada;
     expect(res.isError).toBeFalsy();
@@ -601,7 +677,7 @@ describe('telefono en Chromium con autenticador virtual', () => {
     const otra = usarMcp('api', '/v1/s3');
     await abrirSolicitud('Usar «api» (http · https://api.ejemplo.test/v1)');
     expect(await filasDetalle()).toMatchObject({ 'Vale para': 'solo este uso' });
-    await pagina.getByRole('button', { name: 'Rechazar' }).click();
+    await rechazar();
     const rech = await otra;
     expect(rech.isError).toBe(true);
     expect(rech.content[0]!.text).toContain('Rechazaste el uso de «api» en el teléfono.');
@@ -644,6 +720,105 @@ describe('telefono en Chromium con autenticador virtual', () => {
     await dormir(1500);
     expect(await pagina.locator('div.espera').count()).toBe(0);
     await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
+  });
+
+  // ---- la pantalla de resultado (api pide siempre: cada uso es una solicitud y no queda permiso) ----
+
+  const TITULO_API = 'Usar «api» (http · https://api.ejemplo.test/v1)';
+
+  it('aprobar termina en «Aprobado» y «Listo» lleva al inicio', async () => {
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    saltarAntifatiga();
+    const llamada = usarMcp('api', '/v1/r1');
+    await abrirSolicitud(TITULO_API);
+    await tocarAprobar();
+    await pagina.getByText('Tu servidor ya puede usar la clave «api».', { exact: true }).waitFor({ timeout: ESPERA });
+    expect((await llamada).isError).toBeFalsy();
+    // se queda en pantalla hasta que la persona toca «Listo»
+    await dormir(1500);
+    expect(await h1('Aprobado').count()).toBe(1);
+    await listo();
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
+  });
+
+  it('despues de aprobar, «atras» no vuelve al detalle: queda en el inicio', async () => {
+    saltarAntifatiga();
+    const llamada = usarMcp('api', '/v1/r2');
+    await abrirSolicitud(TITULO_API);
+    await tocarAprobar();
+    expect((await llamada).isError).toBeFalsy();
+    await pagina.goBack();
+    await h1('Inicio').waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
+    expect(pagina.url()).toBe(`${ORIGEN}/app/`);
+    expect(await h1(TITULO_API).count()).toBe(0);
+    expect(await pagina.getByRole('button', { name: 'Aprobar con mi huella' }).count()).toBe(0);
+  });
+
+  it('«No fui yo» con la boveda abierta ofrece «Cerrar la bóveda», que pide confirmacion', async () => {
+    saltarAntifatiga();
+    const llamada = usarMcp('api', '/v1/r3');
+    await abrirSolicitud(TITULO_API);
+    await tocarNoFuiYo();
+    expect((await llamada).isError).toBe(true);
+    const cerrar = pagina.getByRole('button', { name: 'Cerrar la bóveda', exact: true });
+    const hoja = pagina.getByRole('alertdialog', { name: '¿Cerrar la bóveda?' });
+    await cerrar.click();
+    await hoja.waitFor({ timeout: ESPERA });
+    expect((await estado()).desbloqueada).toBe(true);
+    await pagina.getByRole('button', { name: 'No, dejarla abierta' }).click();
+    await hoja.waitFor({ state: 'hidden', timeout: ESPERA });
+    expect((await estado()).desbloqueada).toBe(true);
+    expect(await h1('No se aprobó nada').count()).toBe(1);
+
+    // el agente solo atiende ordenes del telefono de hace menos de 2 minutos y su reloj va adelantado por las pruebas
+    // de arriba: vuelve a la hora real
+    desfase = 0;
+    await cerrar.click();
+    await pagina.getByRole('button', { name: 'Sí, cerrar' }).click();
+    await hasta(async () => (await estado()).desbloqueada === false);
+    await enInicio();
+  });
+
+  it('un segundo telefono que cancela en el paso 2 queda en la portada, sin conectar, tambien al recargar', async () => {
+    const telefonos = () => (JSON.parse(readFileSync(r.telefonos, 'utf8')) as unknown[]).length;
+    const antes = telefonos();
+    let alCodigo!: (c: string) => void;
+    const codigoP = new Promise<string>((ok) => (alCodigo = ok));
+    const { enlace, corre } = await correrEmparejar('Otro teléfono', () => codigoP);
+    const ctx = await navegador!.newContext();
+    try {
+      const otro = await ctx.newPage();
+      vigilar(otro);
+      await autenticador(otro);
+      await otro.goto(enlace);
+      await otro.getByText('Paso 1 de 4', { exact: true }).waitFor({ timeout: ESPERA });
+      await otro.getByRole('button', { name: 'Crear mi llave' }).click();
+      await otro.getByText('Paso 2 de 4', { exact: true }).waitFor({ timeout: ESPERA });
+      const codigo = ((await otro.locator('p.codigo').textContent()) ?? '').trim();
+
+      await otro.getByRole('button', { name: 'Cancelar', exact: true }).click();
+      await otro.getByRole('alertdialog', { name: '¿Cancelar la conexión?' }).waitFor({ timeout: ESPERA });
+      await otro.getByRole('button', { name: 'Sí, cancelar' }).click();
+      const portada = otro.getByRole('heading', { name: '¿Qué quieres hacer?', exact: true, level: 1 });
+      const conectar = otro.getByRole('button', { name: 'Conectar este teléfono', exact: true });
+      await portada.waitFor({ timeout: ESPERA });
+      await conectar.waitFor({ timeout: ESPERA });
+      await otro.reload();
+      await portada.waitFor({ timeout: ESPERA });
+      await conectar.waitFor({ timeout: ESPERA });
+      expect(await otro.getByRole('heading', { name: 'La conexión quedó a medias' }).count()).toBe(0);
+
+      // aunque el codigo se escriba despues en el servidor, el telefono no queda conectado
+      alCodigo(codigo);
+      await corre;
+      await otro.reload();
+      await portada.waitFor({ timeout: ESPERA });
+      expect(telefonos()).toBe(antes);
+    } finally {
+      alCodigo('000000');
+      await ctx.close();
+    }
   });
 
   it('la pagina no tuvo errores ni violaciones de CSP', () => {

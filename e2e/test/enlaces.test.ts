@@ -137,11 +137,11 @@ afterAll(async () => {
 });
 
 describe('enlaces de punta a punta', () => {
-  it('sin emparejar nada, la app ofrece «Enviar una clave» y sigue explicando como emparejar', async () => {
+  it('sin conectar nada, la app ofrece «Enviar una clave» y sigue explicando como conectar', async () => {
     await pagE.getByRole('button', { name: 'Enviar una clave' }).waitFor({ timeout: ESPERA });
-    // como emparejar se explica tras «Conectar este teléfono»
+    // como conectar se explica tras «Conectar este teléfono»
     await pagE.getByRole('button', { name: 'Conectar este teléfono' }).click();
-    await pagE.getByRole('heading', { name: 'Este teléfono todavía no está emparejado' }).waitFor({ timeout: ESPERA });
+    await pagE.getByRole('heading', { name: 'Necesitas el código QR de tu servidor' }).waitFor({ timeout: ESPERA });
     await pagE.getByRole('button', { name: '‹ Volver' }).click();
     await pagE.getByRole('button', { name: 'Enviar una clave' }).waitFor({ timeout: ESPERA });
     // este relevo no tiene servidor de equipos: la app se lo pregunta al arrancar y no muestra nada de equipos
