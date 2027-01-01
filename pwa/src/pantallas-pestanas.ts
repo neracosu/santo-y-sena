@@ -92,25 +92,27 @@ function seccionTrabajo(alOlvidar: () => Promise<void>): HTMLElement {
   );
 }
 
-function pie(alDesconectar: () => Promise<void>): HTMLElement {
+function pie(alDesconectar: () => Promise<void>, alConectarOtraVez: (() => void) | null): HTMLElement {
   const err = cajaError();
+  const desconectar = conHoja(
+    {
+      abrir: 'Desconectar este teléfono',
+      clase: 'btn btn-b',
+      titulo: '¿Desconectar este teléfono?',
+      texto: 'Dejará de aprobar. Para volver a usarlo tendrás que conectarlo otra vez desde tu servidor. La llave guardada en el Gestor de contraseñas de Google se borra aparte.',
+      si: 'Sí, desconectar',
+      no: 'No',
+      accion: alDesconectar,
+    },
+    err,
+  );
   return el(
     'footer',
     { class: 'pie' },
     el('p', {}, 'Cerrar la bóveda y quitar un permiso no piden huella: solo quitan permisos, nunca los dan.'),
+    alConectarOtraVez ? boton('Conectar este teléfono otra vez', 'btn btn-b', alConectarOtraVez) : null,
     err,
-    conHoja(
-      {
-        abrir: 'Desconectar este teléfono',
-        clase: 'btn btn-b',
-        titulo: '¿Desconectar este teléfono?',
-        texto: 'Dejará de aprobar. Para volver a usarlo tendrás que conectarlo otra vez desde tu servidor. La llave guardada en el Gestor de contraseñas de Google se borra aparte.',
-        si: 'Sí, desconectar',
-        no: 'No',
-        accion: alDesconectar,
-      },
-      err,
-    ),
+    el('div', { class: 'aparte' }, desconectar),
   );
 }
 
@@ -122,6 +124,8 @@ export function pantallaMas(o: {
   alNegocio: (() => void) | null;
   alCerrar: (() => Promise<void>) | null;
   alOlvidarTrabajo: (() => Promise<void>) | null;
+  /** a «Antes de empezar»: en iPhone el codigo QR abre Safari, y el enlace se pega en la app */
+  alConectarOtraVez: (() => void) | null;
   alDesconectar: (() => Promise<void>) | null;
   /** null si el navegador no deja instalarla o ya lo esta */
   alInstalar: (() => Promise<void>) | null;
@@ -136,7 +140,7 @@ export function pantallaMas(o: {
     o.alNegocio ? boton('Mi negocio', 'btn btn-b', o.alNegocio) : null,
     o.alCerrar ? seccionBoveda(o.alCerrar) : null,
     o.alOlvidarTrabajo ? seccionTrabajo(o.alOlvidarTrabajo) : null,
-    o.alDesconectar ? pie(o.alDesconectar) : null,
+    o.alDesconectar ? pie(o.alDesconectar, o.alConectarOtraVez) : null,
   );
 }
 

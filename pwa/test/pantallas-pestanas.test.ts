@@ -111,13 +111,13 @@ describe('la barra de pestanas', () => {
   }));
 });
 
-const nadaAplica = { avisos: null, respaldo: null, alNegocio: null, alCerrar: null, alOlvidarTrabajo: null, alDesconectar: null, alInstalar: null };
+const nadaAplica = { avisos: null, respaldo: null, alNegocio: null, alCerrar: null, alOlvidarTrabajo: null, alConectarOtraVez: null, alDesconectar: null, alInstalar: null };
 const respaldo = () => {
   const s = new Elemento('section');
   s.append('Companeros');
   return s as unknown as HTMLElement;
 };
-const todoAplica = () => ({ avisos: nada, respaldo: respaldo(), alNegocio: () => undefined, alCerrar: nada, alOlvidarTrabajo: nada, alDesconectar: nada, alInstalar: nada });
+const todoAplica = () => ({ avisos: nada, respaldo: respaldo(), alNegocio: () => undefined, alCerrar: nada, alOlvidarTrabajo: nada, alConectarOtraVez: () => undefined, alDesconectar: nada, alInstalar: nada });
 
 describe('Mas', () => {
   it('Mas: cada cosa aparece solo si aplica', conDom(() => {
@@ -129,7 +129,7 @@ describe('Mas', () => {
 
     const llena = ena(P.pantallaMas(todoAplica()));
     const texto = llena.textContent;
-    const orden = ['Activar avisos', 'Instalar la app', 'Companeros', 'Mi negocio', 'Cerrar la bóveda ahora', 'Olvidar mi equipo en este teléfono', 'Desconectar este teléfono'];
+    const orden = ['Activar avisos', 'Instalar la app', 'Companeros', 'Mi negocio', 'Cerrar la bóveda ahora', 'Olvidar mi equipo en este teléfono', 'Conectar este teléfono otra vez', 'Desconectar este teléfono'];
     const lugares = orden.map((t) => texto.indexOf(t));
     expect(lugares.every((i) => i >= 0)).toBe(true);
     expect(lugares).toEqual([...lugares].sort((a, b) => a - b));
@@ -176,6 +176,18 @@ describe('Mas', () => {
     expect(b.attrs.class).toBe('btn btn-b');
     await b.click();
     expect(accion).toHaveBeenCalledTimes(1);
+  }));
+
+  it('Mas: «Conectar este teléfono otra vez» va antes de desconectar, separado, y llama a lo suyo', conDom(async () => {
+    const accion = vi.fn();
+    const p = ena(P.pantallaMas({ ...nadaAplica, alConectarOtraVez: accion, alDesconectar: nada }));
+    expect(botones(p).map((x) => x.textContent)).toEqual(['Conectar este teléfono otra vez', 'Desconectar este teléfono']);
+    expect(botones(conClase(p, 'aparte')).map((x) => x.textContent)).toEqual(['Desconectar este teléfono']);
+    const b = botonCon(p, 'Conectar este teléfono otra vez')!;
+    expect(b.attrs.class).toBe('btn btn-b');
+    await b.click();
+    expect(accion).toHaveBeenCalledTimes(1);
+    expect(botonCon(ena(P.pantallaMas(nadaAplica)), 'Conectar este teléfono otra vez')).toBeUndefined();
   }));
 
   it('Mas no tiene boton destacado', conDom(() => {

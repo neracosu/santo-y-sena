@@ -760,6 +760,7 @@ async function pintarMas(): Promise<HTMLElement> {
       : null,
     alCerrar: conectado ? cerrarBoveda : null,
     alOlvidarTrabajo: (await miembro.dominio()) ? olvidarMiembro : null,
+    alConectarOtraVez: conectado ? () => ir({ v: 'conectar' }) : null,
     alDesconectar: conectado
       ? accion(async () => {
           await tel.olvidar();

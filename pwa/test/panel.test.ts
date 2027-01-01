@@ -711,7 +711,7 @@ describe('pantallas del panel', () => {
 
   it('olvidar el equipo del miembro y desconectar el telefono piden la hoja antes de hacer nada', conDom(async () => {
     const hechos: string[] = [];
-    const nadaEnMas = { avisos: null, respaldo: null, alNegocio: null, alCerrar: null, alOlvidarTrabajo: null, alDesconectar: null, alInstalar: null };
+    const nadaEnMas = { avisos: null, respaldo: null, alNegocio: null, alCerrar: null, alOlvidarTrabajo: null, alConectarOtraVez: null, alDesconectar: null, alInstalar: null };
     const casos = [
       {
         raiz: ena(PT.pantallaMas({ ...nadaEnMas, alOlvidarTrabajo: async () => void hechos.push('equipo') })),
