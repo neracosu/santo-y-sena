@@ -184,9 +184,9 @@ describe('«Detalle»', () => {
     const d = deTag(r, 'details');
     expect(d).toHaveLength(1);
     expect(deTag(d[0]!, 'summary')[0]!.textContent).toBe('Ver el resto del detalle');
-    expect(rotulos(deTag(r, 'dl')[1]!)).toEqual(['Dirección', 'Clave', 'Entrada', 'Otros dominios', 'Descargas']);
+    expect(rotulos(deTag(r, 'dl')[1]!)).toEqual(['Id', 'Dirección', 'Clave', 'Entrada', 'Otros dominios', 'Rutas sensibles', 'Descargas']);
     expect(plegadas(r)).toEqual([
-      'Id', 'Plantilla', 'Rutas sensibles', 'Ritmo máximo', 'Ruta de salida',
+      'Plantilla', 'Ritmo máximo', 'Ruta de salida',
       'Campo del usuario', 'Campo de la clave', 'Botón', 'Campo del código del autenticador',
     ]);
   });
@@ -203,8 +203,8 @@ describe('«Detalle»', () => {
   });
 
   it('una fila con un rotulo desconocido no se pliega', () => {
-    const lineas: Array<[string, string]> = [['Id', 'a'], ['Algo nuevo', 'b']];
-    expect(P.repartirDetalle(lineas, true)).toEqual({ vista: [['Algo nuevo', 'b']], plegadas: [['Id', 'a']] });
+    const lineas: Array<[string, string]> = [['Plantilla', 'a'], ['Algo nuevo', 'b']];
+    expect(P.repartirDetalle(lineas, true)).toEqual({ vista: [['Algo nuevo', 'b']], plegadas: [['Plantilla', 'a']] });
     expect(P.repartirDetalle(lineas, false)).toEqual({ vista: lineas, plegadas: [] });
   });
 
@@ -245,6 +245,13 @@ describe('estados que no aprueban', () => {
     const r = detalle(s);
     expect(r.textContent).not.toContain(textoSolicitud(s).nota!);
     expect(r.textContent).not.toContain('al aprobar');
+  });
+
+  it('tope: la fila de lo que pasa al aprobar solo sale mientras esta viva', () => {
+    const datos = { alias: 'x', tipo: 'mysql', destino: 'd', tope: 30, usos: 30 };
+    const filas = (s: Solicitud) => filasDe(deTag(detalle(s), 'dl')[1]!);
+    expect(filas(sol('tope', datos))).toContainEqual(['Al aprobar', 'se permiten otros 30']);
+    expect(filas(sol('tope', datos, AHORA - 1))).toEqual([['Tope', '30 usos por hora'], ['Lleva', '30 en la última hora']]);
   });
 
   it('no entendida y viva: no se aprueba y «No fui yo» es el destacado', () => {

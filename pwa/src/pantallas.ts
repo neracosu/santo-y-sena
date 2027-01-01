@@ -33,11 +33,15 @@ const TEXTO_NO_ENTENDIDA = 'Este teléfono no sabe explicar lo que pide esta sol
 // en estos la nota de textoSolicitud dice lo mismo que «Si apruebas» (tambien en quitar un sistema)
 const NOTA_REPETIDA: ReadonlySet<string> = new Set(['persona', 'jornada', 'ruta-web']);
 
-// al guardar un sistema, lo unico que se puede plegar. Lo que da acceso, y cualquier rotulo nuevo, queda a la vista
+// al guardar un sistema, lo unico que se puede plegar. Lo que da acceso, el Id (decide que sistema se reemplaza) y
+// cualquier rotulo nuevo quedan a la vista
 const PLEGABLES: ReadonlySet<string> = new Set([
-  'Id', 'Plantilla', 'Rutas sensibles', 'Ritmo máximo', 'Ruta de salida',
+  'Plantilla', 'Ritmo máximo', 'Ruta de salida',
   'Campo del usuario', 'Campo de la clave', 'Botón', 'Campo del código del autenticador',
 ]);
+
+// dice lo que pasaria al aprobar: en una vencida no va
+const FILA_AL_APROBAR = 'Al aprobar';
 
 type Filas = Array<[string, string]>;
 
@@ -105,7 +109,7 @@ export function pantallaDetalle(o: {
     cuadro(filas),
     el('p', { class: 'nota' }, AVISO_ORIGEN),
     t.nota && conNota ? el('p', { class: 'aviso' }, t.nota) : null,
-    seccionDetalle(s, t.lineas),
+    seccionDetalle(s, viva ? t.lineas : t.lineas.filter(([k]) => k !== FILA_AL_APROBAR)),
     aprobable ? el('p', { class: 'lede' }, otra ? FRASE_FIJA_OTRA : FRASE_FIJA) : null,
     viva ? null : el('p', { class: 'alerta' }, TEXTO_VENCIDA),
     viva && !t.entendida ? el('p', { class: 'alerta' }, TEXTO_NO_ENTENDIDA) : null,
