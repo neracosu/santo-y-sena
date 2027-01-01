@@ -133,8 +133,9 @@ main{max-width:560px;margin:0 auto;padding:24px 20px 48px;display:grid;gap:22px}
 /* panel del dueno */
 .campo{display:grid;gap:6px}
 .campo span{font-size:14px;color:var(--mut)}
-input[type=text],input[type=password],select,textarea{width:100%;min-height:48px;padding:10px 12px;border-radius:6px;border:1px solid #4a5f55;background:#0b1813;color:var(--ink);font:500 16px 'JetBrains Mono',ui-monospace,monospace}
+input[type=text],input[type=password],select,textarea{width:100%;min-height:48px;padding:10px 12px;border-radius:6px;border:1px solid #4a5f55;background:#0b1813;color:var(--ink);font:500 16px 'Red Hat Text',system-ui,sans-serif}
 textarea{min-height:84px;resize:vertical}
+.campo-secreto{font-family:'JetBrains Mono',ui-monospace,monospace}
 input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--acento);outline-offset:2px}
 .casilla{display:flex;align-items:center;gap:10px;min-height:44px}
 .casilla input{width:22px;height:22px;accent-color:var(--acento);flex:none}
@@ -156,7 +157,7 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .enlace .est{white-space:normal;border-radius:6px}
 .enlace-creado{overflow-wrap:anywhere}
 /* con .campo input delante para ganarle a input[type=text] */
-.campo input.codigo-escrito{font-size:30px;letter-spacing:.3em;text-align:center}
+.campo input.codigo-escrito{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:30px;letter-spacing:.3em;text-align:center}
 .secreto-recibido{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;max-height:50vh;overflow:auto}
 .filtrada .btn{background:#0b1813}
 /* equipos y aprobadores de respaldo (fase 3) */
@@ -167,6 +168,7 @@ section.enviar:first-child{margin-top:0;padding-top:0;border-top:0}
 .miembro,.alta,.custodia,.registro{display:grid;gap:8px}
 .miembro .t,.alta .t,.custodia .t,.registro .t{margin:0;font-weight:700;overflow-wrap:anywhere}
 .miembro .s,.alta .s,.custodia .s,.registro .s{margin:0;font-size:14px;color:var(--mut);overflow-wrap:anywhere}
+.huella{font-family:'JetBrains Mono',ui-monospace,monospace}
 .custodia .est{white-space:normal;border-radius:6px}
 .campo-invitacion,.campo-pase{overflow-wrap:anywhere}
 /* enviar un archivo */
