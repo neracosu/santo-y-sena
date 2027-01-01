@@ -89,7 +89,7 @@ const et_miembro: bitstring.    (* "SyS v1 miembro" *)
 const et_sol: bitstring.        (* "SyS v1 relevo" || "solicitud" *)
 const dominio: bitstring.       (* el que la puerta declaro en puerta.hola *)
 const cab_boveda: bitstring.
-const et_registro: bitstring.       (* "SyS v1 registro": prueba de alta en el relevo *)
+const et_registro: bitstring.       (* "SyS v1 relevo" || "registro": prueba de alta en el relevo *)
 const vacio: bitstring.
 const t_ok: bitstring.
 const t_numero: bitstring.

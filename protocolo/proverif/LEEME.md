@@ -201,9 +201,12 @@ Cada archivo tarda menos de 2 segundos.
   auth, con su `skAgente`, hacia una llave que le da el relevo. El relevo es el atacante, así que es un **oráculo**:
   elige la llave destino (`pkR`) y también el contenido (`pkEd`, más de lo que puede en la realidad) y recibe el
   sellado, cuantas veces quiera. Lo único que lo separa de una solicitud es el `info` (`et_registro`, «SyS v1
-  registro»). El oráculo está también en `alcance-local.pv`, `puerta-miembros.pv` y `alcance-puerta.pv`: es el mismo
+  relevo» ‖ «registro»). El oráculo está también en `alcance-local.pv`, `puerta-miembros.pv` y `alcance-puerta.pv`: es el mismo
   agente y la misma `skAgente`, y los controles de alcance tienen que ser el mismo sistema que comprueban. En los de
-  la puerta el modo auth se declara solo para este oráculo.
+  la puerta el modo auth se declara solo para este oráculo. Allí el oráculo no puede hacer caer ninguna consulta (nada
+  abre en modo auth: las solicitudes van en modo base), así que la evidencia de que la etiqueta separa está en los
+  modelos locales, donde el teléfono sí abre en modo auth: `aprobacion-local.pv` y su mutante (`alcance-local.pv` lleva
+  el mismo oráculo, pero solo comprueba alcanzabilidad).
 - **Teléfono**: recibe el enlace por `qr`, crea passkey, `credId`, llaves de lectura (X25519 y P-256) y de entrega,
   manda la transcripción con el `mac`, muestra el código, abre `K_tel` (solo si viene del `pkAgente` del enlace) y
   aprueba toda solicitud autenticada por el agente (aprobar todo le da más al atacante que rechazar).

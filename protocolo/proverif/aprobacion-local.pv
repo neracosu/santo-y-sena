@@ -58,7 +58,7 @@ const et_ktel: bitstring.           (* "SyS v1 relevo" || "ktel" ; el info lleva
 const et_relevo: bitstring.         (* "SyS v1 relevo" || "solicitud" (o "generada") *)
 const et_ranura: bitstring.         (* "SyS v1 ranura" *)
 const et_webauthn: bitstring.       (* rpIdHash, marcas UP y UV, tipo y origen fijos *)
-const et_registro: bitstring.       (* "SyS v1 registro": prueba de alta en el relevo *)
+const et_registro: bitstring.       (* "SyS v1 relevo" || "registro": prueba de alta en el relevo *)
 const vacio: bitstring.
 const cab_boveda: bitstring.        (* cabecera de la boveda v2; en el aad de las
                                        ranuras va su descriptor: aqui da igual *)
