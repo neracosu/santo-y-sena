@@ -345,6 +345,31 @@ describe('telefono en Chromium con autenticador virtual', () => {
     expect(Buffer.from(creds[0]!.credentialId, 'base64').toString('base64url')).toBe(tels[0]!.credId);
   });
 
+  it('atras: de «Más» vuelve a Inicio, y despues de recargar no saca de la app ni la deja en blanco', async () => {
+    const inicio = pagina.getByRole('heading', { name: 'Inicio', exact: true, level: 1 });
+    const mas = pagina.getByRole('heading', { name: 'Más', exact: true, level: 1 });
+    const pestanaMas = pagina.getByRole('navigation', { name: 'Secciones' }).getByRole('button', { name: 'Más' });
+    // sin lo que hubiera antes de la app en la pestana: desde su primera entrada atras no tiene adonde ir
+    await cdp.send('Page.resetNavigationHistory');
+
+    await pestanaMas.click();
+    await mas.waitFor({ timeout: ESPERA });
+    await pagina.goBack();
+    await inicio.waitFor({ timeout: ESPERA });
+    expect(pagina.url()).toBe(`${ORIGEN}/app/`);
+
+    await pestanaMas.click();
+    await mas.waitFor({ timeout: ESPERA });
+    await pagina.reload();
+    await inicio.waitFor({ timeout: ESPERA });
+    // la app rebobina hasta su primera entrada: no queda ningun atras muerto
+    await hasta(() => pagina.evaluate(() => (history.state as { n?: number } | null)?.n === 0));
+    await pagina.goBack();
+    expect(pagina.url()).toBe(`${ORIGEN}/app/`);
+    await inicio.waitFor({ timeout: ESPERA });
+    await pagina.getByText(NADA_ESPERA).waitFor({ timeout: ESPERA });
+  });
+
   it('desbloquear: santo desbloquear sin frase, aprobado con la huella', async () => {
     expect((await op({ op: 'bloquear' })).ok).toBe(true);
     // la pantalla muestra la boveda bloqueada en cuanto llega el estado
