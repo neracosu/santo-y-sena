@@ -5,7 +5,7 @@ import {
 } from './aprobar.js';
 import { detalleDe, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN } from './logica.js';
 import { HOJA_CERRAR_BOVEDA } from './pantallas-inicio.js';
-import type { Pendiente } from './telefono.js';
+import type { EstadoRespuesta, Pendiente } from './telefono.js';
 import { boton, cajaError, conHoja, el } from './dom.js';
 
 export { boton, el } from './dom.js';
@@ -29,6 +29,9 @@ export function vigilarEdicion(raiz: Pick<HTMLElement, 'addEventListener'>): { e
 
 const TEXTO_VENCIDA = 'Esta solicitud venció. Si todavía hace falta, hay que pedirla otra vez.';
 const TEXTO_NO_ENTENDIDA = 'Este teléfono no sabe explicar lo que pide esta solicitud, así que no te deja aprobarla.';
+
+const TEXTO_ENVIANDO = 'Enviando tu respuesta…';
+const TEXTO_SIN_SABER = 'Ya contestaste esta solicitud, pero no sabemos si tu respuesta llegó. Si todavía hace falta, hay que pedirla otra vez.';
 
 // en estos la nota de textoSolicitud dice lo mismo que «Si apruebas» (tambien en quitar un sistema)
 const NOTA_REPETIDA: ReadonlySet<string> = new Set(['persona', 'jornada', 'ruta-web']);
@@ -79,6 +82,8 @@ function seccionDetalle(s: Pendiente['solicitud'], lineas: Filas): HTMLElement |
 export function pantallaDetalle(o: {
   p: Pendiente;
   ahora: number;
+  /** con una respuesta ya en camino, o que no se sabe en que quedo, no se ofrece contestar */
+  respuesta: EstadoRespuesta;
   alAprobar: () => Promise<void>;
   alRechazar: () => Promise<void>;
   /** solo vencida: «Quitar de la lista» */
@@ -93,14 +98,33 @@ export function pantallaDetalle(o: {
   volver.addEventListener('click', o.alVolver);
   const pasa = siApruebas(s);
   const otra = laPideOtraPersona(s);
-  const aprobable = viva && t.entendida;
-  // vencida ya no se puede aprobar: nada de lo que hable de aprobarla
-  const conNota = viva && !NOTA_REPETIDA.has(s.tipo) && !(s.tipo === 'sistema' && detalleDe(s).accion === 'quitar');
+  const enviando = o.respuesta === 'enviando';
+  const abierta = viva && o.respuesta === 'ninguna';
+  const aprobable = abierta && t.entendida;
+  // vencida o contestada ya no se puede aprobar: nada de lo que hable de aprobarla
+  const conNota = abierta && !NOTA_REPETIDA.has(s.tipo) && !(s.tipo === 'sistema' && detalleDe(s).accion === 'quitar');
   const filas: Filas = [
     ['Quién lo pide', textoQuien(s.quien)],
     ['Cuándo', textoCuando(s, o.ahora)],
   ];
-  if (viva && pasa !== null) filas.push(['Si apruebas', pasa]);
+  if (abierta && pasa !== null) filas.push(['Si apruebas', pasa]);
+  const aviso = el('p', { class: 'nota', role: 'status' }, TEXTO_ENVIANDO);
+  aviso.hidden = !enviando;
+  // con una respuesta en marcha la otra queda apagada; si falla, vuelven las dos
+  const aprobar: HTMLButtonElement | null = aprobable ? boton('Aprobar con mi huella', 'btn', () => contestar(rechazar, o.alAprobar), err) : null;
+  const rechazar: HTMLButtonElement | null = abierta
+    ? boton(otra ? TEXTO_NO_APROBAR : TEXTO_NO_FUI_YO, aprobable ? 'btn btn-b' : 'btn', () => contestar(aprobar, o.alRechazar), err)
+    : null;
+  const contestar = async (laOtra: HTMLButtonElement | null, accion: () => Promise<void>): Promise<void> => {
+    if (laOtra) laOtra.disabled = true;
+    aviso.hidden = false;
+    try {
+      await accion();
+    } finally {
+      if (laOtra) laOtra.disabled = false;
+      aviso.hidden = true;
+    }
+  };
   return el(
     'section',
     { class: 'botones' },
@@ -109,15 +133,16 @@ export function pantallaDetalle(o: {
     cuadro(filas),
     el('p', { class: 'nota' }, AVISO_ORIGEN),
     t.nota && conNota ? el('p', { class: 'aviso' }, t.nota) : null,
-    seccionDetalle(s, viva ? t.lineas : t.lineas.filter(([k]) => k !== FILA_AL_APROBAR)),
+    seccionDetalle(s, abierta ? t.lineas : t.lineas.filter(([k]) => k !== FILA_AL_APROBAR)),
     aprobable ? el('p', { class: 'lede' }, otra ? FRASE_FIJA_OTRA : FRASE_FIJA) : null,
-    viva ? null : el('p', { class: 'alerta' }, TEXTO_VENCIDA),
-    viva && !t.entendida ? el('p', { class: 'alerta' }, TEXTO_NO_ENTENDIDA) : null,
+    viva || enviando ? null : el('p', { class: 'alerta' }, TEXTO_VENCIDA),
+    viva && o.respuesta === 'sin-saber' ? el('p', { class: 'alerta' }, TEXTO_SIN_SABER) : null,
+    abierta && !t.entendida ? el('p', { class: 'alerta' }, TEXTO_NO_ENTENDIDA) : null,
     err,
-    aprobable ? boton('Aprobar con mi huella', 'btn', o.alAprobar, err) : null,
-    viva
-      ? el('div', { class: 'aparte' }, boton(otra ? TEXTO_NO_APROBAR : TEXTO_NO_FUI_YO, aprobable ? 'btn btn-b' : 'btn', o.alRechazar, err))
-      : boton('Quitar de la lista', 'btn', o.alQuitar, err),
+    aviso,
+    aprobar,
+    rechazar ? el('div', { class: 'aparte' }, rechazar) : null,
+    viva || enviando ? null : boton('Quitar de la lista', 'btn', o.alQuitar, err),
   );
 }
 

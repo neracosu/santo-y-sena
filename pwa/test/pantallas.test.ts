@@ -68,10 +68,11 @@ const ID = 'AAAAAAAAAAA';
 const uso = sol('uso', { alias: 'x', tipo: 'mysql', destino: 'd' });
 const confirmar = sol('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '123456' });
 
-function detalle(s: Solicitud, hechos: string[] = []): Elemento {
+function detalle(s: Solicitud, hechos: string[] = [], respuesta: 'ninguna' | 'enviando' | 'sin-saber' = 'ninguna'): Elemento {
   return P.pantallaDetalle({
     p: { id: 'i', canonica: new Uint8Array(), solicitud: s, recibida: AHORA },
     ahora: AHORA,
+    respuesta,
     alAprobar: async () => void hechos.push('aprobar'),
     alRechazar: async () => void hechos.push('rechazar'),
     alQuitar: async () => void hechos.push('quitar'),
@@ -261,6 +262,52 @@ describe('estados que no aprueban', () => {
     expect(botonCon(r, TEXTO_NO_FUI_YO)!.attrs.class).toBe('btn');
     expect(r.textContent).not.toContain('Si apruebas');
     expect(r.textContent).not.toContain(FRASE_FIJA);
+  });
+});
+
+describe('con una respuesta en camino', () => {
+  it.each([
+    ['Aprobar con mi huella', TEXTO_NO_FUI_YO],
+    [TEXTO_NO_FUI_YO, 'Aprobar con mi huella'],
+  ])('tras tocar «%s», «%s» queda apagado y se dice; si falla, vuelven los dos', async (tocado, otro) => {
+    let caer: () => void = () => undefined;
+    const envio = () => new Promise<void>((_ok, mal) => (caer = () => mal(new Error('Sin red.'))));
+    const r = P.pantallaDetalle({
+      p: { id: 'i', canonica: new Uint8Array(), solicitud: uso, recibida: AHORA },
+      ahora: AHORA, respuesta: 'ninguna', alAprobar: envio, alRechazar: envio, alQuitar: envio, alVolver: () => undefined,
+    }) as unknown as Elemento;
+    const aviso = () => conTexto(r, 'p', 'Enviando tu respuesta…')!;
+    expect(aviso().hidden).toBe(true);
+    const toque = botonCon(r, tocado)!.click();
+    expect(botonCon(r, tocado)!.disabled).toBe(true);
+    expect(botonCon(r, otro)!.disabled).toBe(true);
+    expect(aviso().hidden).toBe(false);
+    caer();
+    await toque;
+    expect(botonCon(r, tocado)!.disabled).toBe(false);
+    expect(botonCon(r, otro)!.disabled).toBe(false);
+    expect(aviso().hidden).toBe(true);
+    expect(conClase(r, 'alerta').textContent).toBe('Sin red.');
+  });
+
+  it('reabierta con el envio en marcha: lo dice y no ofrece nada, aunque haya vencido', () => {
+    for (const s of [uso, sol('uso', { alias: 'x', tipo: 'mysql', destino: 'd' }, AHORA - 1)]) {
+      const r = detalle(s, [], 'enviando');
+      expect(conTexto(r, 'p', 'Enviando tu respuesta…')!.hidden).toBe(false);
+      expect(botones(r).map(([t]) => t)).toEqual(['‹ Volver']);
+      expect(r.textContent).not.toContain('Si apruebas');
+      expect(r.textContent).not.toContain(FRASE_FIJA);
+      expect(r.textContent).not.toContain('venció. Si');
+    }
+  });
+
+  it('si no se sabe en que quedo la respuesta, lo dice y no ofrece contestar', () => {
+    const r = detalle(uso, [], 'sin-saber');
+    expect(conClase(r, 'alerta').textContent).toBe('Ya contestaste esta solicitud, pero no sabemos si tu respuesta llegó. Si todavía hace falta, hay que pedirla otra vez.');
+    expect(botones(r).map(([t]) => t)).toEqual(['‹ Volver']);
+    // ya vencida, se puede quitar
+    const vieja = detalle(sol('uso', { alias: 'x', tipo: 'mysql', destino: 'd' }, AHORA - 1), [], 'sin-saber');
+    expect(botones(vieja).map(([t]) => t)).toEqual(['‹ Volver', 'Quitar de la lista']);
   });
 });
 

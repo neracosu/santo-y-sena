@@ -16,6 +16,7 @@ import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
 import { crearRelevo, type TopesRelevo } from '../../relevo/src/servidor.js';
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import { AlmacenMemoria } from '../src/almacen.js';
+import type { Candado } from '../src/enlaces.js';
 import { buzonDelAgente, bytesControl, infoRelevo, leerEnlace, AVISO_SIN_PRF } from '../src/logica.js';
 import { ENTRADA_PRF, type Credenciales } from '../src/passkey.js';
 import { Telefono } from '../src/telefono.js';
@@ -807,5 +808,164 @@ describe('cancelar una conexion a medias', () => {
       expect(await otra.fase(), `escritura ${n}`).toBe('listo');
       expect((await otra.datosPublicos())?.idTel).toBe(idTel);
     }
+  });
+});
+
+// ---------- una sola respuesta por solicitud ----------
+
+describe('una sola respuesta por solicitud', () => {
+  /** Retiene los envios al buzon del agente hasta que se decida que pasa con cada uno. */
+  function redRetenida() {
+    const envios: Array<{ seguir: () => void; caer: () => void }> = [];
+    const f: typeof fetch = async (u, init) => {
+      if (init?.method === 'POST' && String(u).endsWith('/mensajes')) {
+        await new Promise<void>((ok, mal) => envios.push({ seguir: ok, caer: () => mal(new TypeError('sin red')) }));
+      }
+      return fetch(u, init);
+    };
+    return { f, envios };
+  }
+
+  /** Candado compartido, como Web Locks entre dos ventanas. */
+  function candadoCompartido(): Candado {
+    let cola: Promise<unknown> = Promise.resolve();
+    return (_n, f) => {
+      const p = cola.then(f, f);
+      cola = p.catch(() => undefined);
+      return p;
+    };
+  }
+
+  async function conSolicitud(reloj?: () => number) {
+    const e = await emparejados();
+    await e.tel.recibir(0);
+    const { s } = await mandarSolicitud(e.agente, e.j, 'permiso', { alias: 'a', tipo: 'mysql', destino: 'd' });
+    await e.tel.recibir(0);
+    const red = redRetenida();
+    const candado = candadoCompartido();
+    const ventana = (o: { credenciales?: Credenciales; fetch?: typeof fetch } = {}) =>
+      new Telefono({ almacen: e.almacen, credenciales: e.cred.c, base, fetch: red.f, candado, ...(reloj ? { reloj } : {}), ...o });
+    const decisiones = async () => Promise.all((await e.agente.leer()).map(async (m) => (await e.agente.abrir(m)).decision));
+    return { ...e, s, id: b64u(s.id), red, ventana, decisiones };
+  }
+
+  it.each([
+    ['aprobar', 'rechazar'],
+    ['rechazar', 'aprobar'],
+    ['aprobar', 'aprobar'],
+  ] as const)('%s en camino y despues %s: la segunda no se envia', async (primera, segunda) => {
+    const { id, red, ventana, decisiones, cred } = await conSolicitud();
+    const tel = ventana();
+    expect(await tel.respuestaDe(id)).toBe('ninguna');
+    const a = tel[primera](id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    const huellas = cred.registro.gets.length;
+    expect(await tel.respuestaDe(id)).toBe('enviando');
+    expect(await tel[segunda](id)).toBe('contestada');
+    expect(cred.registro.gets).toHaveLength(huellas);
+    red.envios[0]!.seguir();
+    expect(await a).toBe('ok');
+    expect(await tel[segunda](id)).toBe('no-esta');
+    expect(red.envios).toHaveLength(1);
+    expect(await decisiones()).toEqual([primera]);
+  });
+
+  it('otra ventana de la app tampoco manda otra, ni al terminar la primera', async () => {
+    const { id, red, ventana, decisiones } = await conSolicitud();
+    const [una, otra] = [ventana(), ventana()];
+    const a = una.aprobar(id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    expect(await otra.respuestaDe(id)).toBe('sin-saber');
+    expect(await otra.rechazar(id)).toBe('contestada');
+    red.envios[0]!.seguir();
+    expect(await a).toBe('ok');
+    expect(await otra.rechazar(id)).toBe('no-esta');
+    expect(await decisiones()).toEqual(['aprobar']);
+  });
+
+  it('dos ventanas contestan a la vez: sale una', async () => {
+    const { id, red, ventana, decisiones } = await conSolicitud();
+    const juntas = Promise.all([ventana().rechazar(id), ventana().rechazar(id)]);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    red.envios[0]!.seguir();
+    expect((await juntas).filter((r) => r === 'ok')).toHaveLength(1);
+    expect(await decisiones()).toEqual(['rechazar']);
+  });
+
+  it('se rechaza en otra ventana mientras se pone la huella: la aprobacion no sale', async () => {
+    const { id, red, ventana, decisiones, cred } = await conSolicitud();
+    let poner: () => void = () => undefined;
+    const puesta = new Promise<void>((ok) => (poner = ok));
+    const a = ventana({ credenciales: { create: (o) => cred.c.create(o), get: async (o) => (await puesta, cred.c.get(o)) } }).aprobar(id);
+    const b = ventana().rechazar(id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    red.envios[0]!.seguir();
+    expect(await b).toBe('ok');
+    poner();
+    expect(await a).toBe('no-esta');
+    expect(await decisiones()).toEqual(['rechazar']);
+  });
+
+  it('si el envio falla, se puede contestar otra vez', async () => {
+    const { id, red, ventana, decisiones } = await conSolicitud();
+    const tel = ventana();
+    const a = tel.aprobar(id).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    red.envios[0]!.caer();
+    expect(await a).toMatchObject({ name: 'ErrorRelevo' });
+    expect(await tel.respuestaDe(id)).toBe('ninguna');
+    const b = tel.rechazar(id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(2));
+    red.envios[1]!.seguir();
+    expect(await b).toBe('ok');
+    expect(await decisiones()).toEqual(['rechazar']);
+  });
+
+  it('si la huella se cancela, no queda marcada', async () => {
+    const { id, ventana, cred } = await conSolicitud();
+    const tel = ventana({ credenciales: { create: (o) => cred.c.create(o), get: async () => Promise.reject(new Error('cancelada')) } });
+    await expect(tel.aprobar(id)).rejects.toThrow();
+    expect(await tel.respuestaDe(id)).toBe('ninguna');
+  });
+
+  it('la app se recarga con el envio en camino: no se contesta otra vez', async () => {
+    const { id, red, ventana, tel: otraVez } = await conSolicitud();
+    void ventana().aprobar(id).catch(() => undefined);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    const nueva = ventana();
+    expect(await nueva.respuestaDe(id)).toBe('sin-saber');
+    expect(await nueva.aprobar(id)).toBe('contestada');
+    expect(await nueva.rechazar(id)).toBe('contestada');
+    expect(red.envios).toHaveLength(1);
+    expect(await otraVez.solicitudes()).toHaveLength(1);
+  });
+
+  it('vence con el envio en camino: la respuesta cuenta y no se puede quitar mientras tanto', async () => {
+    const reloj = { t: Date.now() };
+    const { id, s, red, ventana, decisiones } = await conSolicitud(() => reloj.t);
+    const tel = ventana();
+    const a = tel.aprobar(id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    reloj.t = s.vence + 1;
+    expect(await tel.rechazar(id)).toBe('contestada');
+    expect(await tel.quitarVencida(id)).toBe(false);
+    expect(await tel.respuestaDe(id)).toBe('enviando');
+    red.envios[0]!.seguir();
+    expect(await a).toBe('ok');
+    expect(await tel.solicitudes()).toEqual([]);
+    expect(await decisiones()).toEqual(['aprobar']);
+  });
+
+  it('si salio pero no se pudo anotar, no se contesta otra vez', async () => {
+    const { id, red, ventana, almacen } = await conSolicitud();
+    const tel = ventana();
+    const a = tel.aprobar(id);
+    await vi.waitFor(() => expect(red.envios).toHaveLength(1));
+    const guardar = vi.spyOn(almacen, 'guardar').mockRejectedValue(new Error('sin espacio'));
+    red.envios[0]!.seguir();
+    expect(await a).toBe('ok');
+    guardar.mockRestore();
+    expect(await tel.rechazar(id)).toBe('contestada');
+    expect(red.envios).toHaveLength(1);
   });
 });

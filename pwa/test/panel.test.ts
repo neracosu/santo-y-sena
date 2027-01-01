@@ -868,7 +868,7 @@ describe('pantallas del panel', () => {
 
   it('el detalle de una solicitud que no se entiende no tiene boton de aprobar; una que si, lo tiene', conDom(async () => {
     const pendiente = (s: Solicitud) => ({ id: b64u(s.id), canonica: new Uint8Array(), solicitud: s, recibida: Date.now() });
-    const detalle = (s: Solicitud) => ena(P.pantallaDetalle({ p: pendiente(s), ahora: Date.now(), alAprobar: async () => undefined, alRechazar: async () => undefined, alQuitar: async () => undefined, alVolver: () => undefined }));
+    const detalle = (s: Solicitud) => ena(P.pantallaDetalle({ p: pendiente(s), ahora: Date.now(), respuesta: 'ninguna', alAprobar: async () => undefined, alRechazar: async () => undefined, alQuitar: async () => undefined, alVolver: () => undefined }));
     const mala = detalle(solicitudDe('jornada', { sistemas: ['panel'], extra: 1 }));
     expect(mala.textContent).toContain('Solicitud que este teléfono no entiende');
     expect(botonCon(mala, 'Aprobar con mi huella')).toBeUndefined();

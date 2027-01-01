@@ -11,6 +11,7 @@ import type { Almacen } from './almacen.js';
 import {
   aesNueva, cifrarAes, descifrarAes, firmarP256, llavePrfDe, p256Nueva, parX25519, publicaP256, x25519Nueva, type Cifrado,
 } from './cripto.js';
+import { candadoDelNavegador, SIN_CANDADO, type Candado } from './enlaces.js';
 import {
   armarControl, armarEmparejar, armarRespuestaAprobar, armarRespuestaRechazar, AVISO_SIN_PRF, buzonDelAgente, bytesControl,
   infoRelevo, leerEstado, neutralizar, leerMensajeEntrante, textoSolicitud, vigencia, type Enlace, type Estado, type MensajeEntrante, type TipoControl,
@@ -59,7 +60,14 @@ export type Evento =
   | { t: 'generada'; id: string }
   | { t: 'aviso' };
 
-export type ResultadoAprobar = 'ok' | 'vencida' | 'no-esta';
+/** `contestada`: ya hay una respuesta en camino, o una que no se sabe si llego; no se manda otra. */
+export type ResultadoRespuesta = 'ok' | 'vencida' | 'no-esta' | 'contestada';
+
+/**
+ * La respuesta de una solicitud que sigue en la lista: `enviando` desde esta ventana, o `sin-saber` en que quedo (la
+ * manda otra ventana, o la app se cerro con el envio en camino).
+ */
+export type EstadoRespuesta = 'ninguna' | 'enviando' | 'sin-saber';
 
 export type Dependencias = {
   almacen: Almacen;
@@ -73,10 +81,12 @@ export type Dependencias = {
   lecturas?: Lecturas;
   /** false con la app oculta: no se empiezan lecturas del buzon */
   aLaVista?: () => boolean;
+  /** exclusion con otras ventanas de la app; sin indicar, la del navegador */
+  candado?: Candado | null;
 };
 
 /** Las claves del almacen que son del telefono aprobador (el dueno). */
-export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache', 'puertaVista'] as const;
+export const CLAVES_TELEFONO = ['tel', 'telAnterior', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'respuestasEnviadas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache', 'puertaVista'] as const;
 
 const TOPE_PENDIENTES = 20;
 const TOPE_GENERADAS = 10;
@@ -99,6 +109,7 @@ export class ErrorTelefono extends Error {
   }
 }
 
+const CANDADO_SOLICITUDES = 'santo-y-sena:telefono:solicitudes';
 /** pausa entre lecturas del buzon tras un fallo de red mientras se espera un r-panel */
 const PAUSA_REINTENTO_MS = 500;
 /** cada cuanto mira si la app volvio a la vista */
@@ -129,10 +140,16 @@ export class Telefono {
   /** quienes pintan la app: reciben los eventos de las lecturas que hace `pedirPanel` por su cuenta */
   private readonly oyentes = new Set<(ev: Evento[]) => void>();
   private readonly lecturas: Lecturas;
+  private readonly candado: Candado;
+  /** turno para reservar y cerrar respuestas (ver `enLista`) */
+  private colaLista: Promise<unknown> = Promise.resolve();
+  /** ids que se estan contestando aqui, desde antes de la huella hasta que el envio termina */
+  private readonly contestando = new Set<string>();
 
   constructor(private readonly d: Dependencias) {
     this.reloj = d.reloj ?? (() => Date.now());
     this.lecturas = d.lecturas ?? new Lecturas();
+    this.candado = d.candado === undefined ? (candadoDelNavegador() ?? SIN_CANDADO) : (d.candado ?? SIN_CANDADO);
   }
 
   private async datos(): Promise<DatosTel | undefined> {
@@ -167,6 +184,17 @@ export class Telefono {
   private enTurno<R>(f: () => Promise<R>): Promise<R> {
     const r = this.turno.then(f);
     this.turno = r.catch(() => undefined);
+    return r;
+  }
+
+  /**
+   * De a uno, tambien entre ventanas: lo que lee las listas de solicitudes y respuestas y despues las cambia. Nunca con
+   * una espera de red dentro, ni una `enLista` dentro de otra.
+   */
+  private enLista<R>(f: () => Promise<R>): Promise<R> {
+    const conCandado = (): Promise<R> => this.candado(CANDADO_SOLICITUDES, f);
+    const r = this.colaLista.then(conCandado, conCandado);
+    this.colaLista = r.catch(() => undefined);
     return r;
   }
 
@@ -216,7 +244,7 @@ export class Telefono {
     const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
     if (!ant) return;
     // los avisos de la puerta y el equipo leido tambien: si quedaran, volverian a probar una puerta que es del anterior
-    for (const k of ['solicitudes', 'resueltas', 'estado', 'generadas', 'avisosPuerta', 'equipoCache', 'puertaVista']) await this.d.almacen.borrar(k);
+    for (const k of ['solicitudes', 'resueltas', 'respuestasEnviadas', 'estado', 'generadas', 'avisosPuerta', 'equipoCache', 'puertaVista']) await this.d.almacen.borrar(k);
     await this.d.almacen.borrar('telAnterior');
     return ant;
   }
@@ -625,14 +653,85 @@ export class Telefono {
   /** «Quitar de la lista»: solo una ya vencida; se anota como resuelta para que el relevo no la devuelva. */
   async quitarVencida(id: string): Promise<boolean> {
     const p = await this.solicitud(id);
-    if (!p || vigencia(p.solicitud, this.reloj()).viva) return false;
-    await this.anotarResuelta(id, p.solicitud.vence);
-    await this.quitar(id);
+    if (!p || this.contestando.has(id) || vigencia(p.solicitud, this.reloj()).viva) return false;
+    await this.enLista(() => this.cerrar(id, p.solicitud.vence));
     return true;
   }
 
+  // ---------- una sola respuesta por solicitud ----------
+  // El agente toma la primera que llega: si salieran dos distintas, la pantalla diria una cosa y el servidor haria otra.
+  // Aqui dentro lo impide `contestando`. Entre ventanas, y si la app se recarga con el envio en camino, lo impide
+  // 'respuestasEnviadas': se anota justo antes de enviar y solo se borra si el envio falla.
+
+  private async enviadas(): Promise<Array<{ id: string; hasta: number }>> {
+    const ahora = this.reloj();
+    return ((await this.d.almacen.leer<Array<{ id: string; hasta: number }>>('respuestasEnviadas')) ?? []).filter((r) => r.hasta >= ahora);
+  }
+
+  private async yaEnviada(id: string): Promise<boolean> {
+    return (await this.enviadas()).some((r) => r.id === id);
+  }
+
+  async respuestaDe(id: string): Promise<EstadoRespuesta> {
+    if (this.contestando.has(id)) return 'enviando';
+    return (await this.yaEnviada(id)) ? 'sin-saber' : 'ninguna';
+  }
+
+  /** Corre `f`, que contesta `id`, si no hay otra respuesta suya en marcha ni enviada. */
+  private async unaSola(id: string, f: () => Promise<ResultadoRespuesta>): Promise<ResultadoRespuesta> {
+    if (this.contestando.has(id)) return 'contestada';
+    this.contestando.add(id);
+    try {
+      return (await this.yaEnviada(id)) ? 'contestada' : await f();
+    } finally {
+      this.contestando.delete(id);
+    }
+  }
+
+  /** La unica salida de una respuesta. Si el envio falla se puede volver a contestar; si salio, ya no. */
+  private async responder(t: DatosTel, p: Pendiente, json: string): Promise<ResultadoRespuesta> {
+    const { id } = p;
+    const { vence } = p.solicitud;
+    const turno = await this.enLista(async (): Promise<ResultadoRespuesta> => {
+      // pudo contestarse en otra ventana, o resolverse, mientras se ponia la huella
+      if (await this.yaResuelta(id)) return 'no-esta';
+      const lista = await this.enviadas();
+      if (lista.some((r) => r.id === id)) return 'contestada';
+      await this.d.almacen.guardar('respuestasEnviadas', [...lista, { id, hasta: vence + GRACIA_VENCIDA_MS }]);
+      return 'ok';
+    });
+    if (turno !== 'ok') return turno;
+    try {
+      await this.mandarAlAgente(t, 'respuesta', json);
+    } catch (e) {
+      await this.enLista(() => this.soltarEnviada(id)).catch(() => undefined);
+      throw e;
+    }
+    try {
+      await this.enLista(() => this.cerrar(id, vence));
+    } catch {
+      // la respuesta ya salio: sigue anotada como enviada y no se contesta otra vez
+    }
+    return 'ok';
+  }
+
+  private async soltarEnviada(id: string): Promise<void> {
+    await this.d.almacen.guardar('respuestasEnviadas', (await this.enviadas()).filter((r) => r.id !== id));
+  }
+
+  /** La solicitud termino: fuera de la lista, y no vuelve aunque el relevo la repita. Solo dentro de `enLista`. */
+  private async cerrar(id: string, vence: number): Promise<void> {
+    await this.anotarResuelta(id, vence);
+    await this.quitar(id);
+    await this.soltarEnviada(id);
+  }
+
   /** Aprobar (11.6): una huella con PRF; en desbloquear, K_tel sellada para pk_efimera. */
-  async aprobar(id: string): Promise<ResultadoAprobar> {
+  aprobar(id: string): Promise<ResultadoRespuesta> {
+    return this.unaSola(id, () => this.mandarAprobacion(id));
+  }
+
+  private async mandarAprobacion(id: string): Promise<ResultadoRespuesta> {
     const t = await this.datosSeguro();
     if (!t.ktel) throw new ErrorTelefono('Este teléfono todavía no terminó de conectarse.');
     const p = await this.solicitud(id);
@@ -660,24 +759,22 @@ export class Telefono {
     }
     // la huella pudo tardar: si vencio en el medio, no se manda
     if (!vigencia(s, this.reloj()).viva) return 'vencida';
-    await this.mandarAlAgente(t, 'respuesta', armarRespuestaAprobar({ id: s.id, asercion, ktel }));
-    await this.anotarResuelta(id, s.vence);
-    await this.quitar(id);
-    return 'ok';
+    return this.responder(t, p, armarRespuestaAprobar({ id: s.id, asercion, ktel }));
   }
 
   /** Rechazar no cuesta huella: firma de la llave de lectura sobre el challenge. */
-  async rechazar(id: string): Promise<'ok' | 'no-esta' | 'vencida'> {
+  rechazar(id: string): Promise<ResultadoRespuesta> {
+    return this.unaSola(id, () => this.mandarRechazo(id));
+  }
+
+  private async mandarRechazo(id: string): Promise<ResultadoRespuesta> {
     const t = await this.datosSeguro();
     const p = await this.solicitud(id);
     if (!p) return 'no-esta';
     // vencida ya no se contesta: se queda en la lista para verla y quitarla
     if (!vigencia(p.solicitud, this.reloj()).viva) return 'vencida';
     const firmaLectura = await firmarP256(t.lecturaP256.privateKey, retoDeCanonica(p.canonica));
-    await this.mandarAlAgente(t, 'respuesta', armarRespuestaRechazar({ id: p.solicitud.id, firmaLectura }));
-    await this.anotarResuelta(id, p.solicitud.vence);
-    await this.quitar(id);
-    return 'ok';
+    return this.responder(t, p, armarRespuestaRechazar({ id: p.solicitud.id, firmaLectura }));
   }
 
   // ---------- control y estado ----------

@@ -12,7 +12,7 @@ import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, mensajeFijo, type Espera } from './inicio.js';
 import { crearInstalador, TEXTO_NO_INSTALO } from './instalar.js';
 import { crearSondeo, Lecturas, PLAZO_TOQUE_MS } from './lecturas.js';
-import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarPegado, clasificarTexto, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
+import { AVISO_RESUELTA, clasificarPegado, clasificarTexto, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
   agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
@@ -31,7 +31,7 @@ import { barra, cambiarBarra, pantallaMas, pantallaNegocio } from './pantallas-p
 import { ErrorRelevo } from './relevo.js';
 import { AVISO_RESPALDO, Respaldos } from './respaldos.js';
 import { TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
-import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
+import { ErrorTelefono, Telefono, type Evento, type ResultadoRespuesta } from './telefono.js';
 
 type Vista =
   | { v: 'invalido' }
@@ -976,6 +976,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = PC.pantallaConectado({ alSeguir: () => ir({ v: 'inicio' }) });
       break;
     case 'detalle': {
+      // primero la respuesta: si su envio termina entre las dos lecturas, la solicitud ya no sale en la lista
+      const respuesta = await tel.respuestaDe(v.id);
       const p = await tel.solicitud(v.id);
       if (vista !== v) return;
       if (!p) {
@@ -998,11 +1000,39 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           vive.restanteMs + 1,
         );
       }
+      // la misma solicitud sigue a la vista, aqui o reabierta desde Inicio
+      const aLaVistaEsta = (): boolean => vista.v === 'detalle' && vista.id === v.id;
+      const contestar = (enviar: () => Promise<ResultadoRespuesta>, o: { resultado: () => Promise<Resultado>; enviada: string }) =>
+        accion(() => enDetalle.correr(async () => {
+          let r: ResultadoRespuesta;
+          try {
+            r = await enviar();
+          } catch (e) {
+            if (vista === v) throw e;
+            // la caja de error de esa pantalla ya no se ve
+            P.avisar(`Tu respuesta no se envió. ${propio(e).message}`);
+            if (aLaVistaEsta()) void pintar();
+            return;
+          }
+          const resultado = r === 'ok' ? await o.resultado() : null;
+          // se fue a otra parte: no se la mueve de ahi
+          if (!aLaVistaEsta()) {
+            if (resultado) P.avisar(o.enviada);
+            return;
+          }
+          if (resultado) return ir({ v: 'resultado', r: resultado });
+          if (r === 'no-esta') {
+            P.avisar(AVISO_RESUELTA);
+            return ir({ v: 'inicio' });
+          }
+          // vencida, o ya contestada: lo dice la pantalla
+          void pintar();
+        }));
       n = P.pantallaDetalle({
         p,
         ahora: Date.now(),
+        respuesta,
         alVolver: () => atras({ v: 'inicio' }),
-        // en las tres, si al terminar la persona ya esta en otra pantalla, no se la mueve de ahi
         alQuitar: accion(() => enDetalle.correr(async () => {
           const quitada = await tel.quitarVencida(v.id);
           if (vista !== v) return;
@@ -1010,27 +1040,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           if (!quitada) return void pintar();
           ir({ v: 'inicio' });
         })),
-        alAprobar: accion(() => enDetalle.correr(async () => {
-          const r = await tel.aprobar(v.id);
-          if (vista !== v) return;
-          if (r === 'ok') return ir({ v: 'resultado', r: resultadoAprobar(s) });
-          if (r === 'vencida') {
-            P.avisar(AVISO_VENCIDA);
-            return void pintar();
-          }
-          P.avisar(AVISO_RESUELTA);
-          ir({ v: 'inicio' });
-        })),
-        alRechazar: accion(() => enDetalle.correr(async () => {
-          const r = await tel.rechazar(v.id);
-          const estado = r === 'ok' ? await tel.estado() : null;
-          if (vista !== v) return;
-          if (r === 'ok') return ir({ v: 'resultado', r: resultadoRechazar(s, estado) });
-          // no la pidio: no se le dice que la vuelva a pedir; la pantalla ya cuenta que vencio
-          if (r === 'vencida') return void pintar();
-          P.avisar(AVISO_RESUELTA);
-          ir({ v: 'inicio' });
-        })),
+        alAprobar: contestar(() => tel.aprobar(v.id), { resultado: async () => resultadoAprobar(s), enviada: 'Tu aprobación se envió.' }),
+        alRechazar: contestar(() => tel.rechazar(v.id), { resultado: async () => resultadoRechazar(s, await tel.estado()), enviada: 'Tu respuesta se envió.' }),
       });
       break;
     }
