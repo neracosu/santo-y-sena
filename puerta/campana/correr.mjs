@@ -26,7 +26,7 @@ import { CONTROLES } from './pasos.mjs';
 
 const PERSONA = 'prueba';
 const NOTA_FALLO = 'Falló: no se pudo medir este sistema.';
-const NOTA_PERMITIR_INTERNOS = 'La campaña no acepta «permitirInternos» en su archivo de configuración: es solo para un servidor aparte y nunca puede apuntar a este VPS.';
+const NOTA_PERMITIR_INTERNOS = 'La campaña no acepta «permitirInternos» en su archivo de configuración: es solo para un servidor aparte y nunca puede apuntar al servidor donde corre Santo y Seña.';
 const COLUMNAS = ['Sistema', 'Entró', '10 pantallas', 'Guardó', 'Archivos', 'En vivo', 'Entrada (s)', 'Chromium pico (MB)', 'Reentrada (s)', '+ms/petición', 'RSS reposo (MB)', 'RSS 1 ses. (MB)', 'RSS 10 ses. (MB)', 'Nota'];
 
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));

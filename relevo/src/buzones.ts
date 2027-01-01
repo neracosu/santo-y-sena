@@ -7,7 +7,7 @@ import { dirname, basename, join } from 'node:path';
 export const VENCE_MAX_MS = 86_400_000;
 
 /**
- * Topes del almacen: el relevo es publico y corre en un VPS compartido, asi que el disco que puede ocupar
+ * Topes del almacen: el relevo es publico y puede compartir servidor con otros sitios, asi que el disco que puede ocupar
  * queda acotado (64 x 256 KiB = 16 MiB). Un buzon que su dueno no lee en 30 dias se borra.
  */
 export interface TopesBuzones {
