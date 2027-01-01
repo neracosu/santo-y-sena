@@ -149,41 +149,82 @@ describe('detalle de una solicitud viva', () => {
   it('la nota de la solicitud se muestra si dice algo nuevo', () => {
     const reemplaza = sol('agregar', { alias: 'x', tipo: 'mysql', destino: 'd', reemplaza: true });
     expect(detalle(reemplaza).textContent).toContain(textoSolicitud(reemplaza).nota!);
-    const quitar = sol('sistema', { accion: 'quitar', id: 'panel', nombre: 'Panel' });
-    expect(detalle(quitar).textContent).toContain('Su clave guardada también se borra');
   });
 
+  // ocultas porque «Si apruebas» ya lo dice. El texto va fijado: si una nota cambia o crece, hay que decidir otra vez
+  const ruta = (clase: string) =>
+    sol('ruta-web', { persona: 'Ana', idPersona: ID, sistema: 'Panel', idSistema: 'panel', metodo: 'GET', ruta: '/a', clase });
+  const NOTA_RUTA = 'Si apruebas, esa ruta queda abierta para esa persona durante 10 minutos.';
   it.each([
-    ['persona confirmar', confirmar],
-    ['persona quitar', sol('persona', { accion: 'quitar', id: ID, nombre: 'Ana' })],
-    ['persona cambiar', sol('persona', { accion: 'cambiar', id: ID, nombre: 'Ana', sistemas: [], horario: null, maxMinutos: null })],
-    ['jornada', sol('jornada', { sistemas: ['panel'] })],
-    ['ruta-web', sol('ruta-web', { persona: 'Ana', idPersona: ID, sistema: 'Panel', idSistema: 'panel', metodo: 'GET', ruta: '/a', clase: 'sensible' })],
-  ])('la nota que repite «Si apruebas» no se muestra: %s', (_n, s) => {
-    const nota = textoSolicitud(s).nota!;
-    expect(nota).toBeTruthy();
+    ['persona confirmar', confirmar, 'Aprueba solo si Ana te dijo este mismo código.'],
+    ['persona quitar', sol('persona', { accion: 'quitar', id: ID, nombre: 'Ana' }), 'Pierde el acceso a todos los sistemas.'],
+    ['persona cambiar', sol('persona', { accion: 'cambiar', id: ID, nombre: 'Ana', sistemas: [], horario: null, maxMinutos: null }),
+      'Si esta persona estaba cortada, al aprobar recupera el acceso.'],
+    ['jornada', sol('jornada', { sistemas: ['panel'] }), 'La puerta podrá pedir la clave de estos sistemas hasta que la bóveda se cierre.'],
+    ['ruta-web sensible', ruta('sensible'), NOTA_RUTA],
+    ['ruta-web descarga', ruta('descarga'), NOTA_RUTA],
+    ['sistema quitar', sol('sistema', { accion: 'quitar', id: 'panel', nombre: 'Panel' }),
+      'Se borra el sistema y todas las personas lo pierden. Su clave guardada también se borra si ningún otro sistema la usa.'],
+  ])('la nota que repite «Si apruebas» no se muestra: %s', (_n, s, nota) => {
+    expect(textoSolicitud(s).nota).toBe(nota);
     expect(detalle(s).textContent).not.toContain(nota);
+  });
+
+  it('quitar un sistema dice la consecuencia una sola vez', () => {
+    const t = detalle(sol('sistema', { accion: 'quitar', id: 'panel', nombre: 'Panel' })).textContent;
+    expect(t.split('Su clave guardada también se borra')).toHaveLength(2);
+    expect(t.split('pierden')).toHaveLength(2);
+  });
+
+  it('las filas van en dos renglones, el rotulo encima', () => {
+    const r = detalle(sol('agregar', { alias: 'x', tipo: 'mysql', destino: 'd' }));
+    const filas = deTag(r, 'dl').flatMap((dl) => dl.children);
+    expect(filas).toHaveLength(5);
+    for (const f of filas) expect(f.attrs.class).toBe('pila');
   });
 });
 
 describe('«Detalle»', () => {
-  const sistemas = (n: number) => sol('jornada', { sistemas: Array.from({ length: n }, (_, i) => `s${i}`) });
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `s${i}`);
+  const guardar = sol('sistema', {
+    accion: 'guardar',
+    sistema: {
+      id: 'panel', nombre: 'Panel', inicio: 'https://panel.ejemplo.test/', alias: 'web-panel', permitidos: ['otro.ejemplo.test'],
+      plantilla: null, entrada: 'puerta', reglas: { sensibles: [], descargas: 'pedir', ritmoPorMin: 600, salir: null },
+      receta: { usuario: '#u', clave: '#c', boton: '#b', totp: '#t' },
+    },
+  });
+  const rotulos = (dl: Elemento) => filasDe(dl).map(([k]) => k);
+  const plegadas = (r: Elemento) => deTag(r, 'details').flatMap((d) => deTag(d, 'dl').flatMap(rotulos));
 
-  it('de 1 a 4 filas va a la vista', () => {
-    for (const n of [1, 4]) {
-      const r = detalle(sistemas(n));
-      expect(conTexto(r, 'h2', 'Detalle')).toBeDefined();
-      expect(deTag(r, 'details')).toEqual([]);
-      expect(filasDe(deTag(r, 'dl')[1]!)).toEqual(textoSolicitud(sistemas(n)).lineas);
-    }
+  it('guardar un sistema: lo que da acceso va a la vista y solo el resto se pliega', () => {
+    const r = detalle(guardar);
+    expect(conTexto(r, 'h2', 'Detalle')).toBeDefined();
+    const d = deTag(r, 'details');
+    expect(d).toHaveLength(1);
+    expect(deTag(d[0]!, 'summary')[0]!.textContent).toBe('Ver el resto del detalle');
+    expect(rotulos(deTag(r, 'dl')[1]!)).toEqual(['Dirección', 'Clave', 'Entrada', 'Otros dominios', 'Descargas']);
+    expect(plegadas(r)).toEqual([
+      'Id', 'Plantilla', 'Rutas sensibles', 'Ritmo máximo', 'Ruta de salida',
+      'Campo del usuario', 'Campo de la clave', 'Botón', 'Campo del código del autenticador',
+    ]);
   });
 
-  it('con mas de 4 se pliega bajo «Ver el detalle»', () => {
-    const r = detalle(sistemas(5));
-    expect(conTexto(r, 'h2', 'Detalle')).toBeUndefined();
-    const d = deTag(r, 'details')[0]!;
-    expect(deTag(d, 'summary')[0]!.textContent).toBe('Ver el detalle');
-    expect(filasDe(deTag(d, 'dl')[0]!)).toHaveLength(5);
+  it.each([
+    ['jornada', sol('jornada', { sistemas: ids(6) })],
+    ['desbloquear con jornada', sol('desbloquear', { jornada: ids(6) })],
+  ])('%s: todos los sistemas a la vista, sin plegar', (_n, s) => {
+    const r = detalle(s);
+    expect(deTag(r, 'details')).toEqual([]);
+    expect(conTexto(r, 'h2', 'Detalle')).toBeDefined();
+    expect(filasDe(deTag(r, 'dl')[1]!)).toEqual(textoSolicitud(s).lineas);
+    expect(textoSolicitud(s).lineas).toHaveLength(6);
+  });
+
+  it('una fila con un rotulo desconocido no se pliega', () => {
+    const lineas: Array<[string, string]> = [['Id', 'a'], ['Algo nuevo', 'b']];
+    expect(P.repartirDetalle(lineas, true)).toEqual({ vista: [['Algo nuevo', 'b']], plegadas: [['Id', 'a']] });
+    expect(P.repartirDetalle(lineas, false)).toEqual({ vista: lineas, plegadas: [] });
   });
 
   it('sin lineas, nada', () => {
@@ -211,9 +252,18 @@ describe('estados que no aprueban', () => {
       expect(botones(r).filter(([t]) => t !== '‹ Volver')).toEqual([['Quitar de la lista', 'btn']]);
       expect(r.textContent).not.toContain('no sabe explicar');
       expect(r.textContent).not.toContain(FRASE_FIJA);
+      expect(filasDe(deTag(r, 'dl')[0]!).map(([k]) => k)).toEqual(['Quién lo pide', 'Cuándo']);
+      expect(r.textContent).not.toContain('Si apruebas');
       await botonCon(r, 'Quitar de la lista')!.click();
       expect(hechos).toEqual(['quitar']);
     }
+  });
+
+  it('vencida: ninguna nota habla de lo que pasaria al aprobar', () => {
+    const s = sol('agregar', { alias: 'x', tipo: 'mysql', destino: 'd', reemplaza: true }, AHORA - 1);
+    const r = detalle(s);
+    expect(r.textContent).not.toContain(textoSolicitud(s).nota!);
+    expect(r.textContent).not.toContain('al aprobar');
   });
 
   it('no entendida y viva: no se aprueba y «No fui yo» es el destacado', () => {
@@ -245,6 +295,13 @@ describe('resultado', () => {
       alListo: () => void hechos.push('listo'),
       alCerrar: conCerrar ? async () => void hechos.push('cerrar') : null,
     }) as unknown as Elemento;
+
+  it('un nombre de 64 letras se puede partir en el titulo y en el texto', () => {
+    const alias = 'a'.repeat(64);
+    const p = resultado(resultadoAprobar(sol('uso', { alias, tipo: 'mysql', destino: 'd' })), []);
+    expect(conClase(p, 'lede').textContent).toContain(alias);
+    for (const e of [deTag(p, 'h1')[0]!, conClase(p, 'lede')]) expect(e.attrs.class!.split(' ')).toContain('corta');
+  });
 
   it('aprobada: titulo, texto y un solo «Listo»', async () => {
     const hechos: string[] = [];

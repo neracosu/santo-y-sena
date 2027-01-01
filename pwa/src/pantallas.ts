@@ -3,7 +3,7 @@
 import {
   FRASE_FIJA, FRASE_FIJA_OTRA, laPideOtraPersona, siApruebas, TEXTO_NO_APROBAR, TEXTO_NO_FUI_YO, textoCuando, type Resultado,
 } from './aprobar.js';
-import { textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN } from './logica.js';
+import { detalleDe, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN } from './logica.js';
 import { HOJA_CERRAR_BOVEDA } from './pantallas-inicio.js';
 import type { Pendiente } from './telefono.js';
 import { boton, cajaError, conHoja, el } from './dom.js';
@@ -144,23 +144,46 @@ export function pantallaEmparejado(o: { avisos: boolean; alAvisos: () => Promise
 const TEXTO_VENCIDA = 'Esta solicitud venció. Si todavía hace falta, hay que pedirla otra vez.';
 const TEXTO_NO_ENTENDIDA = 'Este teléfono no sabe explicar lo que pide esta solicitud, así que no te deja aprobarla.';
 
-// en estos la nota de textoSolicitud dice lo mismo que «Si apruebas»
+// en estos la nota de textoSolicitud dice lo mismo que «Si apruebas» (tambien en quitar un sistema)
 const NOTA_REPETIDA: ReadonlySet<string> = new Set(['persona', 'jornada', 'ruta-web']);
 
-/** Hasta 4 filas van a la vista; con mas, plegadas. */
-function seccionDetalle(s: Pendiente['solicitud'], lineas: Array<[string, string]>): HTMLElement | null {
-  if (lineas.length === 0) return null;
-  const dl = el(
+// al guardar un sistema, lo unico que se puede plegar. Lo que da acceso, y cualquier rotulo nuevo, queda a la vista
+const PLEGABLES: ReadonlySet<string> = new Set([
+  'Id', 'Plantilla', 'Rutas sensibles', 'Ritmo máximo', 'Ruta de salida',
+  'Campo del usuario', 'Campo de la clave', 'Botón', 'Campo del código del autenticador',
+]);
+
+type Filas = Array<[string, string]>;
+
+export function repartirDetalle(lineas: Filas, pliega: boolean): { vista: Filas; plegadas: Filas } {
+  const plegable = ([k]: [string, string]): boolean => pliega && PLEGABLES.has(k);
+  return { vista: lineas.filter((l) => !plegable(l)), plegadas: lineas.filter(plegable) };
+}
+
+/** Rotulo encima y valor debajo, a todo el ancho: en dos columnas no cabe en un telefono angosto. */
+function cuadro(filas: Filas, claseValor: (k: string) => string | null = () => null): HTMLElement {
+  return el(
     'dl',
     { class: 'filas caja' },
-    // el codigo de quien quiere entrar se compara de viva voz: grande, monoespaciado y en su propio renglon
-    ...lineas.map(([k, val]) => {
-      const esCodigo = s.tipo === 'persona' && k === 'Código';
-      return el('div', esCodigo ? { class: 'pila' } : {}, el('dt', {}, k), el('dd', esCodigo ? { class: 'codigo' } : {}, val));
+    ...filas.map(([k, val]) => {
+      const clase = claseValor(k);
+      return el('div', { class: 'pila' }, el('dt', {}, k), el('dd', clase ? { class: clase } : {}, val));
     }),
   );
-  if (lineas.length > 4) return el('details', {}, el('summary', {}, 'Ver el detalle'), dl);
-  return el('div', { class: 'botones' }, el('h2', {}, 'Detalle'), dl);
+}
+
+function seccionDetalle(s: Pendiente['solicitud'], lineas: Filas): HTMLElement | null {
+  if (lineas.length === 0) return null;
+  const { vista, plegadas } = repartirDetalle(lineas, s.tipo === 'sistema' && detalleDe(s).accion === 'guardar');
+  // el codigo de quien quiere entrar se compara de viva voz: grande y monoespaciado
+  const claseValor = (k: string): string | null => (s.tipo === 'persona' && k === 'Código' ? 'codigo' : null);
+  return el(
+    'div',
+    { class: 'botones' },
+    el('h2', {}, 'Detalle'),
+    cuadro(vista, claseValor),
+    plegadas.length > 0 ? el('details', {}, el('summary', {}, 'Ver el resto del detalle'), cuadro(plegadas, claseValor)) : null,
+  );
 }
 
 export function pantallaDetalle(o: {
@@ -181,19 +204,21 @@ export function pantallaDetalle(o: {
   const pasa = siApruebas(s);
   const otra = laPideOtraPersona(s);
   const aprobable = viva && t.entendida;
-  const filas: Array<[string, string]> = [
+  // vencida ya no se puede aprobar: nada de lo que hable de aprobarla
+  const conNota = viva && !NOTA_REPETIDA.has(s.tipo) && !(s.tipo === 'sistema' && detalleDe(s).accion === 'quitar');
+  const filas: Filas = [
     ['Quién lo pide', textoQuien(s.quien)],
     ['Cuándo', textoCuando(s, o.ahora)],
   ];
-  if (pasa !== null) filas.push(['Si apruebas', pasa]);
+  if (viva && pasa !== null) filas.push(['Si apruebas', pasa]);
   return el(
     'section',
     { class: 'botones' },
     volver,
     el('h1', { class: 'corta' }, t.titulo),
-    el('dl', { class: 'filas caja' }, ...filas.map(([k, val]) => el('div', {}, el('dt', {}, k), el('dd', {}, val)))),
+    cuadro(filas),
     el('p', { class: 'nota' }, AVISO_ORIGEN),
-    t.nota && !NOTA_REPETIDA.has(s.tipo) ? el('p', { class: 'aviso' }, t.nota) : null,
+    t.nota && conNota ? el('p', { class: 'aviso' }, t.nota) : null,
     seccionDetalle(s, t.lineas),
     aprobable ? el('p', { class: 'lede' }, otra ? FRASE_FIJA_OTRA : FRASE_FIJA) : null,
     viva ? null : el('p', { class: 'alerta' }, TEXTO_VENCIDA),
@@ -211,8 +236,8 @@ export function pantallaResultado(o: { r: Resultado; alListo: () => void; alCerr
   return el(
     'section',
     { class: 'botones' },
-    el('h1', {}, r.titulo),
-    el('p', { class: 'lede' }, r.texto),
+    el('h1', { class: 'corta' }, r.titulo),
+    el('p', { class: 'lede corta' }, r.texto),
     boton('Listo', 'btn', o.alListo),
     r.t === 'rechazada' && r.ofreceCerrar && alCerrar
       ? el(
