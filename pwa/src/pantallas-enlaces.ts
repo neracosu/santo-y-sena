@@ -403,6 +403,8 @@ export function pantallaEnlaceCreado(o: {
   const verCompleto = (si: boolean): void => {
     completo = si;
     ruta.textContent = si ? o.enlace : enlaceRecortado(o.enlace);
+    // entera se selecciona de un toque: una copia a mano a medias daria un enlace roto
+    ruta.setAttribute('class', si ? 'ruta enlace-invitacion' : 'ruta');
     ver.textContent = si ? 'Ver menos' : 'Ver completo';
   };
   const ver = el('button', { type: 'button', class: 'btn btn-b btn-fila' });

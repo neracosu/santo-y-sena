@@ -258,7 +258,7 @@ async function compartirEnlace(texto: string): Promise<boolean> {
   } catch (e) {
     // quien cierra la hoja de compartir no hizo nada malo, pero tampoco lo mando
     if ((e as { name?: string } | null)?.name === 'AbortError') return false;
-    throw new ErrorEnvio('No se pudo compartir. Usa «Copiar».');
+    throw new ErrorEnvio('No se pudo compartir. Usa el botón de copiar.');
   }
 }
 

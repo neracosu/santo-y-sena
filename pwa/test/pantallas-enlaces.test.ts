@@ -794,12 +794,17 @@ describe('E: «Tu enlace está listo»', () => {
     const { p } = montar();
     expect(ruta(p)).toBe(enlaceRecortado(url));
     expect(p.textContent).not.toContain('llave-secreta');
+    const clase = () => conClase(p, 'ruta').attrs.class;
+    expect(clase()).toBe('ruta');
     const ver = botonCon(p, 'Ver completo')!;
     await ver.click();
+    // entera: un toque largo la selecciona toda, para copiarla a mano sin cortarla
+    expect(clase()).toBe('ruta enlace-invitacion');
     expect([ruta(p), ver.textContent]).toEqual([url, 'Ver menos']);
     for (const e of todos(p)) expect(Object.values(e.attrs).join(' ')).not.toContain('llave-secreta');
     await ver.click();
     expect([ruta(p), ver.textContent]).toEqual([enlaceRecortado(url), 'Ver completo']);
+    expect(clase()).toBe('ruta');
   }));
 
   it('sin mandarlo, salir pregunta; cerrar la hoja de compartir no cuenta', conDom(async () => {
@@ -830,6 +835,7 @@ describe('E: «Tu enlace está listo»', () => {
       await tocar(p, texto);
       expect(conClase(p, 'alerta').textContent).toBe('No se pudo copiar.');
       expect(ruta(p)).toBe(url);
+      expect(conClase(p, 'ruta').attrs.class).toBe('ruta enlace-invitacion');
       expect(botonCon(p, 'Ver menos')).toBeDefined();
       await tocar(p, LISTO);
       expect(hoja(p)).toBeDefined();
