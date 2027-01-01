@@ -4,6 +4,8 @@ import type { Espera } from './inicio.js';
 import { hora, type Estado } from './logica.js';
 
 export interface DatosInicio {
+  /** lo que hay que decir al llegar desde un aviso; queda fijo hasta salir de la pantalla */
+  mensaje?: string | null;
   conectado: boolean;
   esperas: Espera[];
   estado: (Estado & { recibido: number }) | null;
@@ -146,7 +148,8 @@ export function pantallaInicio(d: DatosInicio): HTMLElement {
     'div',
     { class: 'botones' },
     el('h1', {}, titulo),
-    enReposo && !hay && !d.avisosNegocio ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
+    d.mensaje ? el('p', { class: 'aviso' }, d.mensaje) : null,
+    enReposo && !hay && !d.avisosNegocio && !d.mensaje ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
     hay ? el('ul', { class: 'lista' }, ...d.esperas.map((e) => tarjeta(e, e === primera, d.alAbrir))) : null,
     d.avisosNegocio ? avisosNegocio(d.avisosNegocio) : null,
     d.conectado ? boveda(d) : null,

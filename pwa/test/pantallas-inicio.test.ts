@@ -255,3 +255,21 @@ describe('avisos del negocio', () => {
     }
   });
 });
+
+describe('el mensaje de un aviso tocado', () => {
+  const MENSAJE = 'Esa solicitud ya se resolvió o venció.';
+
+  it('va fijo bajo el titulo y quita el «No hay nada esperando»', () => {
+    const r = inicio({ mensaje: MENSAJE });
+    const hijos = (r.children as unknown as Elemento[]);
+    expect(hijos[0]!.tag).toBe('h1');
+    expect(hijos[1]!.tag).toBe('p');
+    expect(hijos[1]!.attrs.class).toBe('aviso');
+    expect(hijos[1]!.textContent).toBe(MENSAJE);
+    expect(r.textContent).not.toContain('No hay nada esperando');
+  });
+
+  it('sin mensaje no hay parrafo de aviso', () => {
+    expect(buscar(inicio({ mensaje: null }), (x) => x.attrs.class === 'aviso')).toBeUndefined();
+  });
+});

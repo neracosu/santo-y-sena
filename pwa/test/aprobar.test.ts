@@ -202,4 +202,9 @@ describe('destinoDeAviso', () => {
       expect(ir(e, [], true)).toEqual({ t: 'nada' });
     }
   });
+
+  it('si no se puede afirmar que se resolvio, va al inicio sin decirlo', () => {
+    expect(destinoDeAviso({ etiqueta: 'santo-aprobar', vivas: [], enTarea: false, sinCerteza: true })).toEqual({ t: 'inicio', mensaje: null });
+    expect(destinoDeAviso({ etiqueta: 'santo-aprobar', vivas: ['a'], enTarea: false, sinCerteza: true })).toEqual({ t: 'detalle', id: 'a' });
+  });
 });

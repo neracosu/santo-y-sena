@@ -142,12 +142,16 @@ export type DestinoAviso = { t: 'detalle'; id: string } | { t: 'inicio'; mensaje
 
 export const MENSAJE_YA_RESUELTA = 'Esa solicitud ya se resolvió o venció.';
 
-export function destinoDeAviso(o: { etiqueta: string; vivas: string[]; enTarea: boolean }): DestinoAviso {
+/**
+ * `sinCerteza`: no se puede afirmar que la solicitud tocada se resolvio (no se pudo leer el buzon, o el aviso pudo ser
+ * el de una clave nueva, que lleva la misma etiqueta).
+ */
+export function destinoDeAviso(o: { etiqueta: string; vivas: string[]; enTarea: boolean; sinCerteza?: boolean }): DestinoAviso {
   if (o.enTarea) return { t: 'nada' };
   if (o.etiqueta === 'santo-aviso') return { t: 'negocio' };
   if (o.etiqueta === 'santo-aprobar') {
     const [id, ...otras] = o.vivas;
-    if (id === undefined) return { t: 'inicio', mensaje: MENSAJE_YA_RESUELTA };
+    if (id === undefined) return { t: 'inicio', mensaje: o.sinCerteza ? null : MENSAJE_YA_RESUELTA };
     if (otras.length === 0) return { t: 'detalle', id };
   }
   return { t: 'inicio', mensaje: null };

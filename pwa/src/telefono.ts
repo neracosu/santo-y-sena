@@ -576,10 +576,12 @@ export class Telefono {
   }
 
   /** Rechazar no cuesta huella: firma de la llave de lectura sobre el challenge. */
-  async rechazar(id: string): Promise<'ok' | 'no-esta'> {
+  async rechazar(id: string): Promise<'ok' | 'no-esta' | 'vencida'> {
     const t = await this.datosSeguro();
     const p = await this.solicitud(id);
     if (!p) return 'no-esta';
+    // vencida ya no se contesta: se queda en la lista para verla y quitarla
+    if (!vigencia(p.solicitud, this.reloj()).viva) return 'vencida';
     const firmaLectura = await firmarP256(t.lecturaP256.privateKey, retoDeCanonica(p.canonica));
     await this.mandarAlAgente(t, 'respuesta', armarRespuestaRechazar({ id: p.solicitud.id, firmaLectura }));
     await this.anotarResuelta(id, p.solicitud.vence);

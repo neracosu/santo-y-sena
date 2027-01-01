@@ -35,3 +35,35 @@ export function etiquetaAviso(carga: string | null): string {
 export function opcionesAviso(carga: string | null): { body: string; tag: string; renotify: true; icon: string } {
   return { body: textoAviso(carga), tag: etiquetaAviso(carga), renotify: true, icon: 'icono-192.png' };
 }
+
+// ---------- tocar un aviso ----------
+// Del service worker a la app solo viaja la etiqueta: por mensaje si la app esta abierta, o en el fragmento si no.
+
+const ETIQUETAS = ['santo-aprobar', 'santo-aviso', 'santo-enlace'];
+const TOCADO = 'aviso-tocado';
+export const FRAGMENTO_AVISO = '#aviso=';
+
+export interface VentanaApp {
+  url: string;
+  postMessage(m: unknown): void;
+  focus(): Promise<unknown>;
+}
+
+/** Con la app abierta se le avisa y se enfoca; si no hay ninguna, se abre. La pagina de recibir no cuenta. */
+export function atenderToque(etiqueta: string, ventanas: readonly VentanaApp[], abrir: (url: string) => Promise<unknown>): Promise<unknown> {
+  const abierta = ventanas.find((v) => new URL(v.url).pathname.startsWith('/app/'));
+  if (!abierta) return abrir(`/app/${FRAGMENTO_AVISO}${etiqueta}`);
+  abierta.postMessage({ t: TOCADO, etiqueta });
+  return abierta.focus();
+}
+
+const conocida = (e: unknown): string | null => (typeof e === 'string' && ETIQUETAS.includes(e) ? e : null);
+
+export function etiquetaDeHash(hash: string): string | null {
+  return hash.startsWith(FRAGMENTO_AVISO) ? conocida(hash.slice(FRAGMENTO_AVISO.length)) : null;
+}
+
+export function etiquetaDeMensaje(datos: unknown): string | null {
+  const m = datos as { t?: unknown; etiqueta?: unknown } | null | undefined;
+  return m?.t === TOCADO ? conocida(m.etiqueta) : null;
+}

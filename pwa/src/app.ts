@@ -3,14 +3,14 @@
 import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
-import { resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
-import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
+import { destinoDeAviso, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
+import { AVISO_ENLACE, AVISO_PUERTA, etiquetaDeHash, etiquetaDeMensaje, FRAGMENTO_AVISO } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
 import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, type Espera } from './inicio.js';
-import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, type Enlace } from './logica.js';
+import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
   agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
@@ -31,14 +31,14 @@ import { TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
 import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
 
 type Vista =
-  | { v: 'sin-enlace' }
   | { v: 'invalido' }
   | { v: 'emparejar'; enlace: Enlace }
   | { v: 'codigo'; codigo: string }
   | { v: 'esperando' }
   | { v: 'falta-huella' }
   | { v: 'emparejado' }
-  | { v: 'inicio' }
+  // `mensaje`: lo que se dice al llegar desde un aviso; se borra al salir
+  | { v: 'inicio' | 'miembro' | 'sin-enlace'; mensaje?: string | null }
   | { v: 'mas' }
   | { v: 'negocio' }
   // como conectar este telefono (se llega desde el inicio)
@@ -52,7 +52,6 @@ type Vista =
   | { v: 'alta-miembro'; invitacion: { idInv: Uint8Array; secreto: Uint8Array; pkAgente: Uint8Array; dominio: string } }
   | { v: 'codigo-miembro'; codigo: string; vencida?: boolean }
   | { v: 'alta-vencida'; texto: string }
-  | { v: 'miembro' }
   | { v: 'entrada'; id: string; p: ParaTelefono }
   // en que quedo la entrada desde una computadora
   | { v: 'resultado-entrada'; ok: boolean; texto: string }
@@ -575,9 +574,14 @@ function atras(porDefecto?: Vista): void {
   else void inicioSegunFase();
 }
 
+// el repintado de la solicitud que esta en pantalla, para cuando venza: nunca hay mas de uno
+let alVencer: ReturnType<typeof setTimeout> | undefined;
+
 /** Pone la vista en pantalla sin tocar el recorrido. */
 function mostrar(v: Vista): void {
   cortarSubidaAlSalir(vista, v);
+  if (vista !== v && 'mensaje' in vista) delete vista.mensaje;
+  clearTimeout(alVencer);
   olvidarHojas();
   vista = v;
   edicion.limpiar();
@@ -617,11 +621,12 @@ function vistaDeEspera(e: Espera): Vista {
 }
 
 /** El mismo inicio para todos: dueno, miembro o quien solo envia claves. */
-async function pintarInicio(): Promise<HTMLElement> {
+async function pintarInicio(mensaje?: string | null): Promise<HTMLElement> {
   const conectado = (await tel.fase()) === 'listo';
   const dominio = await miembro.dominio();
   const avisos = conectado ? (await tel.avisosPuerta()).length : 0;
   return pantallaInicio({
+    mensaje,
     conectado,
     esperas: await reunirEsperas(),
     estado: conectado ? await tel.estado() : null,
@@ -733,7 +738,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     case 'sin-enlace':
     case 'inicio':
     case 'miembro':
-      n = await pintarInicio();
+      n = await pintarInicio(v.mensaje);
       break;
     case 'mas':
       n = await pintarMas();
@@ -793,6 +798,10 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         return ir({ v: 'inicio' });
       }
       const s = p.solicitud;
+      clearTimeout(alVencer);
+      const vive = vigencia(s, Date.now());
+      // vence pasado `vence`: un milisegundo despues
+      if (vive.viva) alVencer = setTimeout(() => void (vista === v && repintarSiLibre()), vive.restanteMs + 1);
       n = P.pantallaDetalle({
         p,
         ahora: Date.now(),
@@ -812,7 +821,12 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           ir({ v: 'inicio' });
         }),
         alRechazar: accion(async () => {
-          if ((await tel.rechazar(v.id)) === 'ok') return ir({ v: 'resultado', r: resultadoRechazar(s, await tel.estado()) });
+          const r = await tel.rechazar(v.id);
+          if (r === 'ok') return ir({ v: 'resultado', r: resultadoRechazar(s, await tel.estado()) });
+          if (r === 'vencida') {
+            P.avisar(AVISO_VENCIDA);
+            return void pintar();
+          }
           P.avisar(AVISO_RESUELTA);
           ir({ v: 'inicio' });
         }),
@@ -1337,6 +1351,17 @@ tel.alRecibirEventos((ev) => void alEventos(ev));
 let sondeo: AbortController | null = null;
 const dormir = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
+// la lectura del buzon en marcha, hasta que se termina de procesar lo que trajo
+let lectura: Promise<void> = Promise.resolve();
+
+function leerBuzon(espera: number, senal: AbortSignal): Promise<void> {
+  lectura = (async () => {
+    const ev = await tel.recibir(espera, senal);
+    if (ev.length > 0) await alEventos(ev);
+  })();
+  return lectura;
+}
+
 async function bucle(): Promise<void> {
   if (sondeo) return;
   const ctl = new AbortController();
@@ -1344,11 +1369,10 @@ async function bucle(): Promise<void> {
   let pausa = 0;
   try {
     while (!ctl.signal.aborted && document.visibilityState === 'visible') {
-      if ((await tel.fase()) === 'nuevo') break;
+      if ((await tel.fase()) === 'nuevo' || ctl.signal.aborted) break;
       try {
-        const ev = await tel.recibir(25, ctl.signal);
+        await leerBuzon(25, ctl.signal);
         pausa = 0;
-        if (ev.length > 0) await alEventos(ev);
       } catch {
         if (ctl.signal.aborted) break;
         pausa = Math.min(pausa ? pausa * 2 : 2000, 30_000);
@@ -1359,6 +1383,58 @@ async function bucle(): Promise<void> {
     if (sondeo === ctl) sondeo = null;
   }
 }
+
+// ---------- el toque de un aviso ----------
+
+/** Lo que haya en el buzon, ya procesado; false si no se pudo leer. El sondeo largo se corta y despues sigue. */
+async function traerLoNuevo(): Promise<boolean> {
+  sondeo?.abort();
+  const ctl = new AbortController();
+  // ocupa el sitio del sondeo: nadie mas lee el buzon mientras tanto
+  sondeo = ctl;
+  try {
+    // lo que el sondeo ya habia recibido se termina de procesar
+    await lectura.catch(() => undefined);
+    if ((await tel.fase()) !== 'nuevo') await leerBuzon(0, ctl.signal);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (sondeo === ctl) sondeo = null;
+    void bucle();
+  }
+}
+
+// un aviso tocado espera a que la app tenga su primera pantalla
+let arrancada: () => void = () => undefined;
+const primeraPantalla = new Promise<void>((ok) => (arrancada = ok));
+
+async function atenderAviso(etiqueta: string): Promise<void> {
+  await primeraPantalla;
+  const leido = await traerLoNuevo();
+  const vivas = (await tel.solicitudes()).filter((p) => vigencia(p.solicitud, Date.now()).viva).map((p) => p.id);
+  const hayGeneradas = (await tel.generadas()).length > 0;
+  const conNegocio = pestanasDe(await queTelefono()).includes('negocio');
+  const portada = await vistaDeFase();
+  // desde aqui sin esperas: lo que la persona tiene a la vista no cambia entre mirarlo y moverla
+  const destino = destinoDeAviso({
+    etiqueta,
+    vivas,
+    enTarea: !conBarra(vista.v) || hojaAbierta() || subida !== null || edicion.editado(),
+    sinCerteza: !leido || hayGeneradas,
+  });
+  if (destino.t === 'nada') return;
+  if (destino.t === 'detalle') return ir({ v: 'detalle', id: destino.id });
+  if (destino.t === 'negocio' && conNegocio) return ir({ v: 'negocio' });
+  if (portada.v === 'inicio' || portada.v === 'miembro' || portada.v === 'sin-enlace') {
+    ir({ v: portada.v, mensaje: destino.t === 'inicio' ? destino.mensaje : null });
+  }
+}
+
+const tocado = (etiqueta: string | null): void => {
+  // si algo falla, la app se queda donde esta: el sondeo normal la pone al dia
+  if (etiqueta !== null) void atenderAviso(etiqueta).catch(() => undefined);
+};
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -1382,12 +1458,18 @@ document.addEventListener('visibilitychange', () => {
 async function desdeEnlace(): Promise<boolean> {
   const h = location.hash;
   if (!h) return false;
+  // un aviso tocado no es un enlace: se limpia igual y lo demas sigue como si no hubiera fragmento
+  const deAviso = h.startsWith(FRAGMENTO_AVISO);
   // un enlace nuevo deja sin sentido lo que esperaba
-  aplazada.tomar();
+  if (!deAviso) aplazada.tomar();
   // el secreto no se queda en la barra ni en el historial
   history.replaceState(history.state, '', location.pathname + location.search);
   // con la app ya abierta, el navegador apilo una entrada para el enlace: se suelta y la pantalla la apila el recorrido
   recorrido.soltarEntrada();
+  if (deAviso) {
+    tocado(etiquetaDeHash(h));
+    return false;
+  }
   const c = clasificarEnlace(h);
   switch (c.tipo) {
     case 'emparejar':
@@ -1419,6 +1501,7 @@ async function abrirEntrada(id: string): Promise<void> {
 async function iniciar(): Promise<void> {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => undefined);
+    navigator.serviceWorker.addEventListener('message', (e) => tocado(etiquetaDeMensaje(e.data)));
   }
   recorrido.arrancar(history.state, history.length);
   if (!(await desdeEnlace())) {
@@ -1430,6 +1513,7 @@ async function iniciar(): Promise<void> {
       suscribir(false).catch(() => undefined);
     }
   }
+  arrancada();
   void bucle();
   if (await emisor.hayVivos()) {
     // S pudo perder la suscripcion (solo la guarda mientras haya enlaces): se vuelve a mandar sin preguntar

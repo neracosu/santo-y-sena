@@ -1,7 +1,7 @@
 // Service worker: solo los avisos Web Push. No guarda nada en cache: cada apertura trae la PWA del relevo.
 // El aviso nunca dice que se pide: solo "Hay algo que aprobar", "Llego una clave nueva" o "Hay un aviso de la
 // puerta" (el relevo tampoco sabe mas).
-import { opcionesAviso } from './aviso.js';
+import { atenderToque, opcionesAviso, type VentanaApp } from './aviso.js';
 
 interface EventoExtensible extends Event {
   waitUntil(p: Promise<unknown>): void;
@@ -10,16 +10,12 @@ interface EventoAviso extends EventoExtensible {
   notification: Notification;
   data?: { text(): string } | null;
 }
-interface ClienteVentana {
-  url: string;
-  focus(): Promise<unknown>;
-}
 interface AmbitoSw {
   skipWaiting(): Promise<void>;
   registration: ServiceWorkerRegistration;
   clients: {
     claim(): Promise<void>;
-    matchAll(o: { type: 'window'; includeUncontrolled: boolean }): Promise<ClienteVentana[]>;
+    matchAll(o: { type: 'window'; includeUncontrolled: boolean }): Promise<VentanaApp[]>;
     openWindow(url: string): Promise<unknown>;
   };
   addEventListener(tipo: 'install' | 'activate' | 'push' | 'notificationclick', f: (e: EventoAviso) => void): void;
@@ -43,9 +39,8 @@ sw.addEventListener('push', (e) => {
 sw.addEventListener('notificationclick', (e) => {
   e.notification.close();
   e.waitUntil(
-    sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ventanas) => {
-      const abierta = ventanas.find((v) => new URL(v.url).pathname.startsWith('/app/'));
-      return abierta ? abierta.focus() : sw.clients.openWindow('/app/');
-    }),
+    sw.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((ventanas) => atenderToque(e.notification.tag, ventanas, (url) => sw.clients.openWindow(url))),
   );
 });

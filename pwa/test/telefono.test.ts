@@ -309,6 +309,16 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(await agente.leer()).toEqual([]);
   });
 
+  it('vencida: «No fui yo» no manda nada y la solicitud sigue para quitarla', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const { s } = await mandarSolicitud(agente, j, 'permiso', { alias: 'a', tipo: 'mysql', destino: 'd' }, Date.now() - 300_001);
+    await tel.recibir(0);
+    expect(await tel.rechazar(b64u(s.id))).toBe('vencida');
+    expect(await agente.leer()).toEqual([]);
+    expect(await tel.solicitudes()).toHaveLength(1);
+  });
+
   it('quitarVencida: saca de la lista solo la vencida, y no vuelve aunque el relevo la repita', async () => {
     const { agente, tel, j } = await emparejados();
     await tel.recibir(0);
