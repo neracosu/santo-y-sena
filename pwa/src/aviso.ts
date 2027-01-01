@@ -25,10 +25,16 @@ export function textoAviso(carga: string | null): string {
   return AVISO_SOLICITUD;
 }
 
-/** Los avisos de la puerta y los de los enlaces no pisan a una solicitud sin leer: cada clase tiene su propia notificacion. */
+const ETIQUETA_DE: Record<string, string> = { generada: 'santo-clave', aviso: 'santo-aviso', enlace: 'santo-enlace' };
+const ETIQUETA_SOLICITUD = 'santo-aprobar';
+
+/**
+ * Cada clase tiene su propia notificacion: ninguna pisa a una solicitud sin leer, y tocar la de una clave nueva no abre
+ * una solicitud. La elige el telefono, con el `t` que el relevo ya manda.
+ */
 export function etiquetaAviso(carga: string | null): string {
   const t = tipoDe(carga);
-  return t === 'aviso' ? 'santo-aviso' : t === 'enlace' ? 'santo-enlace' : 'santo-aprobar';
+  return t !== null && Object.hasOwn(ETIQUETA_DE, t) ? ETIQUETA_DE[t]! : ETIQUETA_SOLICITUD;
 }
 
 /** Opciones de la notificacion. Con renotify, la segunda de una misma etiqueta reemplaza a la primera y vuelve a sonar. */
@@ -39,7 +45,7 @@ export function opcionesAviso(carga: string | null): { body: string; tag: string
 // ---------- tocar un aviso ----------
 // Del service worker a la app solo viaja la etiqueta: por mensaje si la app esta abierta, o en el fragmento si no.
 
-const ETIQUETAS = ['santo-aprobar', 'santo-aviso', 'santo-enlace'];
+const ETIQUETAS = [ETIQUETA_SOLICITUD, ...Object.values(ETIQUETA_DE)];
 const TOCADO = 'aviso-tocado';
 export const FRAGMENTO_AVISO = '#aviso=';
 

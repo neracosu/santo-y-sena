@@ -198,13 +198,14 @@ describe('destinoDeAviso', () => {
     expect(ir('santo-aprobar', ['a', 'b'])).toEqual({ t: 'inicio', mensaje: null });
     expect(MENSAJE_NADA_ESPERA).toBe('No hay ninguna solicitud esperando.');
     expect(ir('santo-aprobar', [])).toEqual({ t: 'inicio', mensaje: MENSAJE_NADA_ESPERA });
+    for (const vivas of [[], ['a'], ['a', 'b']]) expect(ir('santo-clave', vivas)).toEqual({ t: 'inicio', mensaje: null });
     expect(ir('santo-aviso', ['a'])).toEqual({ t: 'negocio' });
     expect(ir('santo-enlace', ['a'])).toEqual({ t: 'inicio', mensaje: null });
     expect(ir('otra', [])).toEqual({ t: 'inicio', mensaje: null });
   });
 
   it('con una tarea a medias no mueve nada', () => {
-    for (const e of ['santo-aprobar', 'santo-aviso', 'santo-enlace', 'otra']) {
+    for (const e of ['santo-aprobar', 'santo-clave', 'santo-aviso', 'santo-enlace', 'otra']) {
       expect(ir(e, ['a'], true)).toEqual({ t: 'nada' });
       expect(ir(e, [], true)).toEqual({ t: 'nada' });
     }

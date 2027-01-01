@@ -150,6 +150,7 @@ export function destinoDeAviso(o: { etiqueta: string; vivas: string[]; enTarea: 
     if (id === undefined) return { t: 'inicio', mensaje: o.leido ? MENSAJE_NADA_ESPERA : null };
     if (otras.length === 0) return { t: 'detalle', id };
   }
+  // 'santo-clave' y 'santo-enlace': lo que llego esta en Inicio. Nunca a una solicitud, que no es lo que se toco
   return { t: 'inicio', mensaje: null };
 }
 
