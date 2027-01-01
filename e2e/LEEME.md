@@ -27,7 +27,7 @@ Necesita `openssl` y el Chromium de Playwright en
    página y lo escribe en la CLI. Comprueba la ranura `tel:<id>`, que la passkey del agente es la del
    autenticador virtual (residente, `rpId = app.santoysena.app`) y que el `#p=…` sale de la barra.
 2. **Desbloquear**: con la bóveda bloqueada, `santo desbloquear` sin frase; la página aprueba con la huella.
-3. **Permiso**: la IA usa `api` por el servidor MCP del agente; la página muestra «Dice venir de la IA (…)» y el aviso de que el origen lo declara quien pide, y aprueba.
+3. **Permiso**: la IA usa `api` por el servidor MCP del agente; la página muestra «Dice ser la IA (…)» y el aviso de que el origen lo declara quien pide, y aprueba.
 4. **Rechazo**: la IA usa `web`; la página rechaza (sin tocar la passkey: el contador no sube).
 5. **Revocar** el permiso de `api` desde la página; un uso nuevo de `api` vuelve a pedir aprobación,
    no corre mientras espera y, rechazado, falla.

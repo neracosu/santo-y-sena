@@ -28,7 +28,7 @@ function tarjeta(e: Espera, destacado: boolean, alAbrir: (e: Espera) => void): H
       ? [el('p', { class: 't' }, e.n === 1 ? '1 persona quiere entrar a tu grupo' : `${e.n} personas quieren entrar a tu grupo`)]
       : [el('p', { class: 't' }, e.titulo), el('p', { class: 's' }, e.linea)];
   const accion = e.t === 'altas' ? 'Revisar' : vencida(e) ? 'Ver' : 'Revisar y aprobar';
-  return el('li', {}, el('div', { class: 'espera' }, ...texto, boton(accion, clase(destacado), () => alAbrir(e))));
+  return el('li', {}, el('div', { class: vencida(e) ? 'espera vencida' : 'espera' }, ...texto, boton(accion, clase(destacado), () => alAbrir(e))));
 }
 
 function boveda(d: DatosInicio): HTMLElement {
@@ -129,7 +129,8 @@ export function pantallaInicio(d: DatosInicio): HTMLElement {
   const hay = d.esperas.length > 0;
   // las vencidas se siguen viendo, pero ya no se cuentan
   const porResponder = d.esperas.filter((e) => !vencida(e)).length;
-  const titulo = porResponder > 0 ? `Te esperan (${porResponder})` : !d.conectado && !d.trabajo ? '¿Qué quieres hacer?' : 'Inicio';
+  const enReposo = porResponder === 0 && (d.conectado || d.trabajo !== null);
+  const titulo = porResponder > 0 ? `Te esperan (${porResponder})` : enReposo ? 'Inicio' : '¿Qué quieres hacer?';
   // un solo boton destacado: la primera espera viva; si no, entrar al trabajo (sin conectar); si no, enviar
   const primera = d.esperas.find((e) => !vencida(e));
   const destacaTrabajo = !primera && d.trabajo !== null && !d.conectado;
@@ -138,7 +139,7 @@ export function pantallaInicio(d: DatosInicio): HTMLElement {
     'div',
     { class: 'botones' },
     el('h1', {}, titulo),
-    titulo === 'Inicio' && !hay ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
+    enReposo && !hay ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
     hay ? el('ul', { class: 'lista' }, ...d.esperas.map((e) => tarjeta(e, e === primera, d.alAbrir))) : null,
     d.conectado ? boveda(d) : null,
     permisos.length > 0 ? abiertoAhora(permisos, d.alQuitar) : null,

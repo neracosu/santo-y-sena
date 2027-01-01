@@ -30,6 +30,22 @@ describe('conHoja', () => {
     expect(hoja(r)!.textContent).toContain(O.texto);
   });
 
+  it('al abrirse, la hoja se lleva a la vista', async () => {
+    const llevadas: Array<[string, unknown]> = [];
+    const proto = Elemento.prototype as unknown as { scrollIntoView?: (o: unknown) => void };
+    proto.scrollIntoView = function (this: Elemento, o: unknown) {
+      llevadas.push([this.attrs.class ?? '', o]);
+    };
+    try {
+      const r = armar(vi.fn());
+      expect(llevadas).toEqual([]);
+      await abrir(r);
+      expect(llevadas).toEqual([['hoja', { block: 'nearest' }]]);
+    } finally {
+      delete proto.scrollIntoView;
+    }
+  });
+
   it('el primer boton de la hoja es el No', async () => {
     const r = armar(vi.fn());
     await abrir(r);

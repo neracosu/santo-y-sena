@@ -23,7 +23,7 @@ import * as PQ from './pantallas-equipos.js';
 import { pantallaInicio } from './pantallas-inicio.js';
 import * as M from './pantallas-miembro.js';
 import * as PP from './pantallas-panel.js';
-import { barra, pantallaMas, pantallaNegocio } from './pantallas-pestanas.js';
+import { barra, cambiarBarra, pantallaMas, pantallaNegocio } from './pantallas-pestanas.js';
 import { ErrorRelevo } from './relevo.js';
 import { AVISO_RESPALDO, Respaldos } from './respaldos.js';
 import { TEXTO_SUBIDA_CANCELADA, type Avance } from './subida.js';
@@ -293,6 +293,7 @@ async function bucleEnlaces(): Promise<void> {
         pausa = 0;
         if (r.nuevas.length > 0 && vista.v !== 'aprobar-enlace') P.avisar(AVISO_ENLACE);
         if (r.cambio && (VISTAS_PORTADA.includes(vista.v) || vista.v === 'enlaces' || vista.v === 'aprobar-enlace')) repintarSiLibre();
+        if (r.cambio) void repintarBarra();
         // si S contesto sin esperar, no se le pregunta sin parar
         if (Date.now() - desde < 1000) await dormir(1000);
       } catch {
@@ -335,11 +336,15 @@ async function bucleRespaldos(): Promise<void> {
         // entrega algo que no cuadra no se acepta nada: el motivo se lee en «Mi equipo».
         const antes = JSON.stringify(await equipos.ver());
         await equipos.actualizar().catch(() => undefined);
-        if (JSON.stringify(await equipos.ver()) !== antes && VISTAS_PORTADA.includes(vista.v)) repintarSiLibre();
+        if (JSON.stringify(await equipos.ver()) !== antes) {
+          if (VISTAS_PORTADA.includes(vista.v)) repintarSiLibre();
+          void repintarBarra();
+        }
         const r = await respaldos.sincronizar(25, ctl.signal);
         pausa = 0;
         if (r.nuevas.length > 0 && vista.v !== 'aprobar-respaldo') P.avisar(AVISO_RESPALDO);
         if (r.cambio && (VISTAS_PORTADA.includes(vista.v) || VISTAS_RESPALDO.includes(vista.v))) repintarSiLibre();
+        if (r.cambio) void repintarBarra();
         if (Date.now() - desde < 1000) await dormir(1000);
       } catch {
         if (ctl.signal.aborted) break;
@@ -424,7 +429,7 @@ const pedirYVolver = (pedido: string, trabajo: () => Promise<unknown>, listo: st
     ir({ v: 'inicio' });
   });
 
-const PEDIDO_APROBAR = 'Te pedí la aprobación. Ábrela en Solicitudes y aprueba con tu huella.';
+const PEDIDO_APROBAR = 'Te pedí la aprobación. Ábrela en Inicio y aprueba con tu huella.';
 
 // El ultimo «Agregar un sistema» que fallo: su motivo queda fijo en «Sistemas» y en el formulario hasta que se termine,
 // se vuelva a intentar o se descarte. `sistema` (sin secretos) si la clave ya quedo guardada.
@@ -665,13 +670,22 @@ async function armarBarra(v: Vista): Promise<HTMLElement | null> {
 }
 
 function ponerBarra(b: HTMLElement | null): void {
-  lugarBarra.replaceChildren(...(b ? [b] : []));
+  cambiarBarra(lugarBarra, b, document.activeElement);
   lugarBarra.hidden = b === null;
   document.body.classList.toggle('con-barra', b !== null);
 }
 
 /** La vista que esta en la pantalla: distingue repintarla de navegar a otra. */
 let pintada: Vista | null = null;
+
+/** Cambiaron las esperas: la cuenta de la barra se pone al dia sin tocar la pantalla, este donde este. */
+async function repintarBarra(): Promise<void> {
+  const v = vista;
+  // a medio navegar no: la barra la pone `pintar` junto con la pantalla
+  if (pintada !== v) return;
+  const b = await armarBarra(v);
+  if (vista === v) ponerBarra(b);
+}
 
 /** `alEsperar`: el repintado que queda encargado si hay una hoja a la vista. */
 async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
@@ -1262,6 +1276,7 @@ async function alEventos(ev: Evento[]): Promise<void> {
     }
   }
   if (VISTAS_PORTADA.includes(vista.v)) repintarSiLibre();
+  void repintarBarra();
 }
 
 // lo que lee pedirPanel por su cuenta llega a la app por el mismo camino que el sondeo

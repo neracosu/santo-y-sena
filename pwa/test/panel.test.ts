@@ -215,7 +215,7 @@ describe('avisos de la puerta', () => {
   it('el push dice «Hay un aviso de la puerta» y no pisa a una solicitud', () => {
     expect(textoAviso('{"t":"aviso"}')).toBe('Hay un aviso de la puerta');
     expect(textoAviso('{"t":"hay-algo"}')).toBe('Hay algo que aprobar');
-    expect(textoAviso('{"t":"generada"}')).toBe('Llegó una clave generada');
+    expect(textoAviso('{"t":"generada"}')).toBe('Llegó una clave nueva');
     expect(etiquetaAviso('{"t":"aviso"}')).toBe('santo-aviso');
     expect(etiquetaAviso('{"t":"hay-algo"}')).toBe('santo-aprobar');
     expect(etiquetaAviso(null)).toBe('santo-aprobar');

@@ -1,6 +1,6 @@
 // Pantallas del telefono (spec 4.1). Solo DOM con textContent: nada del agente se interpreta como HTML.
 // Sin estilos en linea (la CSP no los permite): todo por clases de estilo.css.
-import { hora, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN, AVISO_VENCIDA } from './logica.js';
+import { hora, minutos, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN, AVISO_VENCIDA } from './logica.js';
 import type { Pendiente } from './telefono.js';
 import { boton, cajaError, conHoja, el } from './dom.js';
 
@@ -19,11 +19,6 @@ export function vigilarEdicion(raiz: Pick<HTMLElement, 'addEventListener'>): { e
   raiz.addEventListener('input', marcar);
   raiz.addEventListener('change', marcar);
   return { editado: () => tocado, limpiar: () => void (tocado = false) };
-}
-
-function minutos(ms: number): string {
-  const m = Math.ceil(ms / 60_000);
-  return m <= 1 ? 'menos de 1 minuto' : `${m} minutos`;
 }
 
 // ---------- emparejar ----------
@@ -182,7 +177,7 @@ export function pantallaDetalle(o: {
   );
 }
 
-// ---------- clave generada ----------
+// ---------- clave nueva ----------
 
 export function pantallaGenerada(o: {
   alMostrar: () => Promise<string>;
@@ -220,7 +215,7 @@ export function pantallaGenerada(o: {
     'section',
     { class: 'botones' },
     volver,
-    el('p', { class: 'eti' }, 'Clave generada'),
+    el('p', { class: 'eti' }, 'Clave nueva'),
     el('h1', {}, 'Una clave nueva solo para ti'),
     el('p', { class: 'lede' }, 'Llegó cifrada para este teléfono. A la IA solo le llegó el nombre, nunca la clave.'),
     err,

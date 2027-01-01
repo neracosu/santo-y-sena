@@ -1,6 +1,6 @@
 // Que espera respuesta en el inicio, y en que orden. Sin DOM: se prueba en Node.
 import type { EnlaceVisto } from './enlaces.js';
-import { textoQuien, textoSolicitud, vigencia } from './logica.js';
+import { minutos, textoQuien, textoSolicitud, vigencia } from './logica.js';
 import type { SolicitudRespaldo } from './respaldos.js';
 import type { Pendiente } from './telefono.js';
 
@@ -9,11 +9,6 @@ export type Espera =
   | { t: 'enlace'; id: string; titulo: string; linea: string }
   | { t: 'respaldo'; id: string; titulo: string; linea: string }
   | { t: 'altas'; n: number };
-
-function minutos(ms: number): string {
-  const m = Math.ceil(ms / 60_000);
-  return m <= 1 ? 'menos de 1 minuto' : `${m} minutos`;
-}
 
 function solicitud(p: Pendiente, ahora: number): Espera {
   const s = p.solicitud;

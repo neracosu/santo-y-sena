@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { olvidarHojas } from '../src/dom.js';
 import type { Espera } from '../src/inicio.js';
+import { hora } from '../src/logica.js';
 import { pantallaInicio, type DatosInicio } from '../src/pantallas-inicio.js';
 import { botonCon, buscar, documentoFalso, Elemento, todos } from './dom-falso.js';
 
@@ -86,6 +87,16 @@ describe('lo que espera', () => {
 });
 
 describe('las vencidas no cuentan', () => {
+  it('la tarjeta vencida se ve atenuada y la viva no', () => {
+    const r = inicio({ esperas: [viva('a'), vencida] });
+    const clases = todos(r).filter((x) => (x.attrs.class ?? '').split(' ').includes('espera')).map((x) => x.attrs.class);
+    expect(clases).toEqual(['espera', 'espera vencida']);
+  });
+
+  it('con solo una vencida no se dice que no hay nada esperando', () => {
+    expect(inicio({ esperas: [vencida] }).textContent).not.toContain('No hay nada esperando');
+  });
+
   it('una viva y una vencida: Te esperan (1)', () => {
     const r = inicio({ esperas: [viva('a'), vencida] });
     expect(titulo(r)).toBe('Te esperan (1)');
@@ -149,6 +160,13 @@ describe('la boveda', () => {
     });
   });
 
+  it('un permiso con vencimiento dice hasta que hora', () => {
+    const vence = '2026-12-31T18:30:00.000Z';
+    const r = inicio({ estado: { ...abierta, permisos: [{ alias: 'correo', vence }] } });
+    expect(r.textContent).toContain(`Hasta las ${hora(Date.parse(vence))}`);
+    expect(r.textContent).not.toContain('Hasta que la bóveda se cierre');
+  });
+
   it('Abierto ahora solo aparece con permisos, y su «Quitar» pregunta con el nombre', async () => {
     expect(inicio({ estado: abierta }).textContent).not.toContain('Abierto ahora');
     const hechos: unknown[] = [];
@@ -177,6 +195,15 @@ describe('claves nuevas y trabajo', () => {
     expect(botonCon(r, 'Ver')!.attrs.class).toBe('btn btn-b');
     await botonCon(r, 'Ver')!.click();
     expect(vistas).toEqual(['g1']);
+  });
+
+  it('si entrar falla, el error se ve', async () => {
+    const r = inicio({ conectado: false, trabajo: { dominio: 'd', alEntrar: async () => { throw new Error('La puerta no responde.'); } } });
+    const err = buscar(r, (x) => x.attrs.role === 'alert')!;
+    expect(err.hidden).toBe(true);
+    await botonCon(r, 'Entrar desde este teléfono')!.click();
+    expect(err.hidden).toBe(false);
+    expect(err.textContent).toBe('La puerta no responde.');
   });
 
   it('miembro sin conectar: Mi trabajo, y Entrar desde este telefono es el destacado', async () => {

@@ -49,6 +49,46 @@ describe('la barra de pestanas', () => {
     expect(buscar(sin, (x) => x.attrs.class === 'cuenta')).toBeUndefined();
   }));
 
+  it('con cuenta, la pestana Inicio se lee entera', conDom(() => {
+    const inicioDe = (esperan: number) => botones(ena(barra({ esperan })))[0]!.attrs['aria-label'];
+    expect(inicioDe(3)).toBe('Inicio, 3 esperan');
+    expect(inicioDe(1)).toBe('Inicio, 1 espera');
+    expect(inicioDe(0)).toBeUndefined();
+  }));
+
+  it('al tocar una pestana, la pantalla empieza arriba', conDom(async () => {
+    const hechos: unknown[] = [];
+    vi.stubGlobal('scrollTo', (x: number, y: number) => void hechos.push([x, y]));
+    await botones(ena(barra({ alIr: (p) => void hechos.push(p) })))[1]!.click();
+    expect(hechos).toEqual([[0, 0], 'enviar']);
+  }));
+
+  it('repintar la barra deja el foco en la pestana que lo tenia', conDom(() => {
+    const lugar = new Elemento('div');
+    const enfocadas: string[] = [];
+    const proto = Elemento.prototype as unknown as { focus?: () => void };
+    proto.focus = function (this: Elemento) {
+      enfocadas.push(this.textContent);
+    };
+    try {
+      const vieja = ena(barra());
+      const nueva = ena(barra({ activa: 'mas' }));
+      const cambiar = (b: Elemento | null, enfocado: Elemento | null) =>
+        P.cambiarBarra(lugar as unknown as HTMLElement, b as unknown as HTMLElement | null, enfocado as unknown as Element | null);
+      cambiar(nueva, botones(vieja)[3]!);
+      expect(lugar.hijos).toEqual([nueva]);
+      expect(enfocadas).toEqual(['Más']);
+      // sin foco en la barra, o sin barra nueva, no se enfoca nada
+      cambiar(ena(barra()), new Elemento('input'));
+      cambiar(ena(barra()), null);
+      cambiar(null, botones(vieja)[3]!);
+      expect(lugar.hijos).toEqual([]);
+      expect(enfocadas).toEqual(['Más']);
+    } finally {
+      delete proto.focus;
+    }
+  }));
+
   it('tocar una pestana llama alIr con ella', conDom(async () => {
     const idas: Pestana[] = [];
     const b = ena(barra({ alIr: (p) => void idas.push(p) }));
@@ -70,6 +110,8 @@ describe('Mas', () => {
     const vacia = ena(P.pantallaMas(nadaAplica));
     expect(vacia.textContent).toBe('Más');
     expect(titulos(vacia, 'h1')).toEqual(['Más']);
+    // sus secciones van separadas como las demas de la app (estilo.css)
+    expect(vacia.attrs.class).toBe('botones mas');
 
     const llena = ena(P.pantallaMas(todoAplica()));
     const texto = llena.textContent;

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { olvidarHojas } from '../src/dom.js';
 import * as P from '../src/pantallas.js';
+import { TEXTO_ES_INVITACION } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, documentoFalso, Elemento } from './dom-falso.js';
 
 beforeEach(() => {
@@ -37,7 +38,12 @@ describe('conectar este telefono', () => {
   });
 });
 
-describe('clave generada', () => {
+describe('clave nueva', () => {
+  it('la pantalla de la clave lleva la etiqueta «Clave nueva»', () => {
+    const p = P.pantallaGenerada({ alMostrar: async () => 'x', alOlvidar: async () => undefined, alVolver: () => undefined }) as unknown as Elemento;
+    expect(buscar(p, (x) => x.attrs.class === 'eti')!.textContent).toBe('Clave nueva');
+  });
+
   it('«Borrarla de este teléfono» pregunta antes', async () => {
     const hechos: unknown[] = [];
     const p = P.pantallaGenerada({ alMostrar: async () => 'x', alOlvidar: async () => void hechos.push('borrar'), alVolver: () => undefined }) as unknown as Elemento;
@@ -45,5 +51,12 @@ describe('clave generada', () => {
       abrir: 'Borrarla de este teléfono', titulo: '¿Borrar esta clave del teléfono?',
       texto: 'No se puede volver a ver. Cópiala antes si la necesitas.', si: 'Sí, borrar', no: 'No', hecho: 'borrar',
     });
+  });
+});
+
+describe('los textos que mandan a una pantalla', () => {
+  it('la invitacion pegada por error manda a «Más», donde se pega', () => {
+    expect(TEXTO_ES_INVITACION).toContain('entra en «Más», toca «Crear un equipo o unirme a uno» y pégala en «La invitación».');
+    expect(TEXTO_ES_INVITACION).not.toContain('«Equipo»');
   });
 });

@@ -277,8 +277,8 @@ santo olvidar <id>             # frase; ese teléfono ya no abre la bóveda
 - **Generar**: `santo generar mysql <alias-cpanel> [<alias-nuevo>] --usuario <n> --base <b> [--solo-lectura]`
   crea el usuario MySQL por cPanel tras tu aprobación; la clave la ves **una sola vez** en el teléfono
   que aprobó (con tu huella) y queda guardada en la bóveda.
-- **Mira de dónde dice venir.** Cada solicitud muestra «Dice venir de la terminal en …» o «Dice venir de
-  la IA (…)»: lo declara quien pide y la IA puede decir que es la terminal. Si no esperabas esa
+- **Mira quién dice ser.** Cada solicitud muestra «Dice ser tu servidor (…)» o «Dice ser la IA
+  (…)»: lo declara quien pide y la IA puede decir que es tu servidor. Si no esperabas esa
   solicitud, recházala.
 - Abre la app del teléfono al menos una vez al mes: el relevo borra los buzones que nadie lee en 30 días
   (al abrirla, el teléfono lo registra de nuevo). Si el teléfono no recibe nada, ábrela.
@@ -573,12 +573,12 @@ Con el teléfono aprobador (fase 1b):
   teléfonos y la frase, pierdes la bóveda.
 - **Olvidar un teléfono no cambia la llave de la bóveda.** `santo olvidar` quita su ranura de la bóveda y
   del `.bak`, pero tus respaldos anteriores la conservan: si perdiste el teléfono, bórralos.
-- **El origen de una solicitud lo declara quien pide.** «Dice venir de la terminal» puede ser la IA.
+- **El origen de una solicitud lo declara quien pide.** «Dice ser tu servidor» puede ser la IA.
   Rechaza lo que no esperabas.
 - **El relevo ve metadatos.** No ve qué se pide, las claves ni el código de emparejar, pero sí cuándo llega
   cada mensaje y a qué buzón, de qué tipo es (solicitud, respuesta, estado...), desde qué IP, cuándo lee
   cada dueño y las suscripciones de avisos. Los avisos que leen Google o Apple solo dicen «Hay algo que
-  aprobar» o «Llegó una clave generada».
+  aprobar» o «Llegó una clave nueva».
 - **Disponibilidad.** El relevo es público y tiene topes (64 buzones, 50 mensajes por buzón, 30 mensajes
   por minuto por IP): alguien que los llene puede dejar sin avisos al teléfono un rato. La frase sigue
   funcionando siempre.

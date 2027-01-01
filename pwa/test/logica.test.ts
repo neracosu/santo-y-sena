@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { b64u, deB64u, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { codificarSolicitud, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import { bytesFirmados } from '../../relevo/src/auth.js';
-import {
+import { minutos,
   AVISO_ORIGEN,
   armarControl,
   armarEmparejar,
@@ -342,11 +342,19 @@ describe('ida y vuelta con la solicitud canonica de nucleo', () => {
 });
 
 describe('texto del aviso push (sw)', () => {
-  it('una solicitud dice «Hay algo que aprobar»; una clave generada, su propio texto', async () => {
+  it('una solicitud dice «Hay algo que aprobar»; una clave nueva, su propio texto', async () => {
     const { textoAviso } = await import('../src/aviso.js');
     expect(textoAviso('{"t":"hay-algo"}')).toBe('Hay algo que aprobar');
-    expect(textoAviso('{"t":"generada"}')).toBe('Llegó una clave generada');
+    expect(textoAviso('{"t":"generada"}')).toBe('Llegó una clave nueva');
     // cualquier otra cosa (o nada) se toma como solicitud
     for (const x of [null, '', 'roto', '{"t":"otro"}', '[]', 'null']) expect(textoAviso(x)).toBe('Hay algo que aprobar');
+  });
+});
+
+describe('minutos', () => {
+  it('redondea hacia arriba y no baja de «menos de 1 minuto»', () => {
+    expect(minutos(1)).toBe('menos de 1 minuto');
+    expect(minutos(60_000)).toBe('menos de 1 minuto');
+    expect(minutos(60_001)).toBe('2 minutos');
   });
 });

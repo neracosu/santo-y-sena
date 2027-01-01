@@ -31,7 +31,7 @@ const TEXTO_FALLO: Record<Extract<PasoR, { t: 'fallo' }>['motivo'], [string, str
 };
 
 export const TEXTO_POR_RESPALDO = 'Aprobado por un respaldo de quien te lo envió';
-export const TEXTO_ES_INVITACION = 'Es una invitación a un equipo de Santo y Seña. Cópiala, abre la app en tu teléfono, entra en «Equipo» y pégala en «La invitación».';
+export const TEXTO_ES_INVITACION = 'Es una invitación a un equipo de Santo y Seña. Cópiala, abre la app en tu teléfono, entra en «Más», toca «Crear un equipo o unirme a uno» y pégala en «La invitación».';
 /** Como empieza una invitacion a un equipo (especificacion, «Alta de un miembro»). */
 const RE_INVITACION = /^sys-equipo\.1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 

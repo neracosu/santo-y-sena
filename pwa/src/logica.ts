@@ -515,6 +515,12 @@ export function textoQuien(quien: string): string {
   return m[1] === 'mcp' ? `Dice ser la IA (${m[2]})` : `Dice ser tu servidor (${m[2]})`;
 }
 
+/** Lo que le queda a una solicitud, redondeado hacia arriba. */
+export function minutos(ms: number): string {
+  const m = Math.ceil(ms / 60_000);
+  return m <= 1 ? 'menos de 1 minuto' : `${m} minutos`;
+}
+
 export type Vigencia = { viva: true; restanteMs: number } | { viva: false; aviso: string };
 
 /** Viva mientras ahora <= vence (reloj del telefono). */

@@ -446,6 +446,24 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect((await dejarEn(viejo)).status).toBe(404);
   });
 
+  it('al emparejar de nuevo sin desconectar se olvida la puerta del emparejamiento anterior', async () => {
+    const { tel, almacen } = await emparejados();
+    await tel.recibir(0);
+    await almacen.guardar('avisosPuerta', [{ clase: 'ritmo', persona: 'Ana', sistema: 'Panel', hora: new Date().toISOString(), recibido: 1 }]);
+    expect(await tel.puertaVista()).toBe(true);
+    const otroAgente = await agenteNuevo();
+    const idSesion = azar(16);
+    await tel.emparejar(leerEnlace(`#p=${b64u(idSesion)}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`), 'x');
+    // todavia no se confirmo: si falla, vuelve el anterior con su puerta
+    expect(await tel.puertaVista()).toBe(true);
+    const [m] = await otroAgente.leer();
+    const jn = await otroAgente.abrir(m!);
+    const sobre = await hpkeSellarAuth(deB64u(jn.pkEntregaX25519 as string), otroAgente.par, infoRelevo('ktel', concatenar(idSesion, utf8('nuevoIdTel1'))), vacio, azar(32));
+    await otroAgente.dejar(jn.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel: 'nuevoIdTel1', enc: b64u(sobre.enc), ct: b64u(sobre.ct) });
+    expect(await tel.recibir(0)).toEqual([{ t: 'emparejado' }]);
+    expect(await tel.puertaVista()).toBe(false);
+  });
+
   it('si al volver a emparejar falla la creacion del buzon nuevo, el emparejamiento anterior sigue intacto', async () => {
     const { tel } = await emparejados();
     await tel.recibir(0);

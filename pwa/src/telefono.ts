@@ -172,7 +172,8 @@ export class Telefono {
     const ant = await this.d.almacen.leer<DatosTel>('telAnterior');
     if (!ant) return;
     await this.borrarBuzon(ant);
-    for (const k of ['solicitudes', 'resueltas', 'estado', 'generadas']) await this.d.almacen.borrar(k);
+    // los avisos de la puerta tambien: si quedaran, volverian a probar una puerta que es del anterior
+    for (const k of ['solicitudes', 'resueltas', 'estado', 'generadas', 'avisosPuerta', 'puertaVista']) await this.d.almacen.borrar(k);
     await this.d.almacen.borrar('telAnterior');
   }
 
@@ -714,7 +715,7 @@ export class Telefono {
     return lista.map((g) => ({ id: b64u(g.id), recibida: g.recibida })).reverse();
   }
 
-  /** Abre una clave generada tras una huella (la llave de entrega vive bajo llavePrf). */
+  /** Abre una clave nueva tras una huella (la llave de entrega vive bajo llavePrf). */
   async verGenerada(id: string): Promise<string> {
     const t = await this.datosSeguro();
     const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];

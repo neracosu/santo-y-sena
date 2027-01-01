@@ -24,6 +24,9 @@ export class Elemento {
   getAttribute(k: string): string | null {
     return this.attrs[k] ?? null;
   }
+  get children(): Elemento[] {
+    return this.hijos.filter((h): h is Elemento => h instanceof Elemento);
+  }
   append(...n: Array<Elemento | NodoTexto | string>): void {
     for (const x of n) this.hijos.push(typeof x === 'string' ? new NodoTexto(x) : x);
   }

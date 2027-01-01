@@ -12,12 +12,30 @@ export function barra(o: { pestanas: Pestana[]; activa: Pestana | null; esperan:
     'nav',
     { class: 'barra', 'aria-label': 'Secciones' },
     ...o.pestanas.map((p) => {
-      const b = boton(ROTULO[p], '', () => o.alIr(p));
+      const b = boton(ROTULO[p], '', () => {
+        // cada pestana empieza arriba
+        globalThis.scrollTo?.(0, 0);
+        o.alIr(p);
+      });
+      b.setAttribute('data-pestana', p);
       if (p === o.activa) b.setAttribute('aria-current', 'page');
-      if (p === 'inicio' && o.esperan > 0) b.append(el('span', { class: 'cuenta' }, String(o.esperan)));
+      if (p === 'inicio' && o.esperan > 0) {
+        b.append(el('span', { class: 'cuenta' }, String(o.esperan)));
+        // sin esto un lector de pantalla diria «Inicio3»
+        b.setAttribute('aria-label', `${ROTULO[p]}, ${o.esperan} ${o.esperan === 1 ? 'espera' : 'esperan'}`);
+      }
       return b;
     }),
   );
+}
+
+/** Cambia la barra que esta puesta. Si el foco estaba en una pestana, pasa a la misma de la barra nueva. */
+export function cambiarBarra(lugar: HTMLElement, nueva: HTMLElement | null, enfocado: Element | null): void {
+  const pestana = enfocado?.getAttribute('data-pestana');
+  lugar.replaceChildren(...(nueva ? [nueva] : []));
+  if (!pestana || !nueva) return;
+  const b = Array.from(nueva.children).find((x) => x.getAttribute('data-pestana') === pestana);
+  (b as HTMLElement | undefined)?.focus({ preventScroll: true });
 }
 
 function seccionAvisos(avisos: () => Promise<void>): HTMLElement {
@@ -103,7 +121,7 @@ export function pantallaMas(o: {
 }): HTMLElement {
   return el(
     'div',
-    { class: 'botones' },
+    { class: 'botones mas' },
     el('h1', {}, 'Más'),
     o.avisos ? seccionAvisos(o.avisos) : null,
     o.respaldo,

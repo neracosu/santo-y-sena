@@ -1,9 +1,9 @@
 // Texto del aviso push segun la carga que manda el relevo: {"t":"hay-algo"} (una solicitud), {"t":"generada"} (llego una
-// clave generada), {"t":"aviso"} (un aviso de la puerta, 13.3) o {"t":"enlace"} (alguien abrio un enlace tuyo, 14.3).
+// clave nueva), {"t":"aviso"} (un aviso de la puerta, 13.3) o {"t":"enlace"} (alguien abrio un enlace tuyo, 14.3).
 // Nada mas: el relevo no sabe que se pide.
 
 export const AVISO_SOLICITUD = 'Hay algo que aprobar';
-export const AVISO_GENERADA = 'Llegó una clave generada';
+export const AVISO_GENERADA = 'Llegó una clave nueva';
 export const AVISO_PUERTA = 'Hay un aviso de la puerta';
 export const AVISO_ENLACE = 'Alguien abrió tu enlace';
 

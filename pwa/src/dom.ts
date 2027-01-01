@@ -126,9 +126,10 @@ export function conHoja(
         if (!no.disabled) cerrar();
       });
       hojas.add(caja);
-      caja.replaceChildren(
-        el('div', { class: 'hoja', role: 'alertdialog', 'aria-label': o.titulo }, el('h2', {}, o.titulo), el('p', {}, o.texto), fallo, no, si),
-      );
+      const hoja = el('div', { class: 'hoja', role: 'alertdialog', 'aria-label': o.titulo }, el('h2', {}, o.titulo), el('p', {}, o.texto), fallo, no, si);
+      caja.replaceChildren(hoja);
+      // que «No» y «Si» no queden detras de la barra fija (el scroll-padding de estilo.css le hace el sitio)
+      hoja.scrollIntoView?.({ block: 'nearest' });
     },
     errores,
   );
