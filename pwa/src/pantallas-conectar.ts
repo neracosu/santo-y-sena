@@ -19,7 +19,23 @@ function pegarEnlace(alPegar: (enlace: string) => Promise<void>): HTMLElement {
     'details',
     {},
     el('summary', {}, '¿Tienes el enlace de conexión? Pégalo aquí'),
-    el('div', { class: 'botones' }, campo, err, boton('Seguir', 'btn btn-b', () => alPegar(campo.value.trim()), err)),
+    el(
+      'div',
+      { class: 'botones' },
+      campo,
+      err,
+      boton(
+        'Seguir',
+        'btn btn-b',
+        () => {
+          const texto = campo.value.trim();
+          // el enlace lleva un secreto: no se queda en el campo
+          campo.value = '';
+          return alPegar(texto);
+        },
+        err,
+      ),
+    ),
   );
 }
 
@@ -173,6 +189,49 @@ export function pantallaDejarAvisar(o: { alActivar: () => Promise<void>; alAhora
     ),
     err,
     boton('Activar avisos', 'btn', o.alActivar, err),
+    el('div', { class: 'aparte' }, boton('Ahora no', 'btn btn-b', o.alAhoraNo)),
+  );
+}
+
+/** En iPhone, antes del paso 1: los avisos solo llegan a la app instalada, y ella no comparte nada con Safari. */
+export function pantallaInstalarIphone(o: { alCopiar: () => Promise<void>; alSeguirSinInstalar: () => void }): HTMLElement {
+  const err = cajaError();
+  // el texto y su dibujo van juntos en una sola celda de la lista
+  const conIcono = (texto: string, dibujo: string): HTMLElement =>
+    el('li', {}, el('span', { class: 'con-icono' }, texto, el('img', { src: dibujo, alt: '' })));
+  return el(
+    'section',
+    { class: 'botones' },
+    el('h1', {}, 'En iPhone, primero instala la app'),
+    el('p', { class: 'lede' }, 'En iPhone los avisos solo llegan a la app instalada.'),
+    el(
+      'ol',
+      { class: 'pasos' },
+      conIcono('Toca Compartir', 'compartir.svg'),
+      conIcono('Toca «Agregar a inicio»', 'agregar-a-inicio.svg'),
+      el('li', {}, 'Abre Santo y Seña desde el icono nuevo, toca «Conectar este teléfono» y pega el enlace.'),
+    ),
+    err,
+    boton('Copiar el enlace de conexión', 'btn', o.alCopiar, err),
+    el(
+      'div',
+      { class: 'aparte botones' },
+      boton('Seguir sin instalar', 'btn btn-b', o.alSeguirSinInstalar),
+      el('p', { class: 'nota' }, 'Podrás aprobar, pero no te llegarán avisos.'),
+    ),
+  );
+}
+
+/** En Android, con el telefono ya conectado y si el navegador lo permite. */
+export function pantallaInstalarAndroid(o: { alInstalar: () => Promise<void>; alAhoraNo: () => void }): HTMLElement {
+  const err = cajaError();
+  return el(
+    'section',
+    { class: 'botones' },
+    el('h1', {}, 'Instala la app'),
+    el('p', { class: 'lede' }, 'Así la abres desde tu pantalla de inicio, como cualquier otra app.'),
+    err,
+    boton('Instalar en este teléfono', 'btn', o.alInstalar, err),
     el('div', { class: 'aparte' }, boton('Ahora no', 'btn btn-b', o.alAhoraNo)),
   );
 }

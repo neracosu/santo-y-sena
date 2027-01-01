@@ -68,6 +68,67 @@ describe('antes de empezar', () => {
     expect(seguir.attrs.class).toBe('btn btn-b');
     await seguir.click();
     expect(pegado).toEqual(['https://ejemplo/#p=abc']);
+    // el enlace lleva un secreto: no se queda en el campo
+    expect(campo.value).toBe('');
+  });
+
+  it('un enlace que no sirve lo dice y tambien vacia el campo', async () => {
+    const p = pinta(async () => Promise.reject(new Error('Ese enlace no sirve. Cópialo completo otra vez.')));
+    const campo = deTag(p, 'textarea')[0]!;
+    campo.value = 'cualquier cosa';
+    await botonCon(p, 'Seguir')!.click();
+    expect(buscar(deTag(p, 'details')[0]!, (x) => x.attrs.role === 'alert')!.textContent).toBe('Ese enlace no sirve. Cópialo completo otra vez.');
+    expect(campo.value).toBe('');
+  });
+});
+
+describe('instalar en iPhone', () => {
+  const pinta = (o: Partial<Parameters<typeof PC.pantallaInstalarIphone>[0]> = {}) =>
+    el_(PC.pantallaInstalarIphone({ alCopiar: async () => undefined, alSeguirSinInstalar: () => undefined, ...o }));
+
+  it('explica los tres pasos, con sus dibujos', () => {
+    const p = pinta();
+    expect(h1(p)).toBe('En iPhone, primero instala la app');
+    expect(parrafo(p, 'En iPhone los avisos solo llegan a la app instalada.')).toBeDefined();
+    const lista = conClase(p, 'pasos');
+    expect(lista.tag).toBe('ol');
+    expect(deTag(lista, 'li').map((x) => x.textContent)).toEqual([
+      'Toca Compartir',
+      'Toca «Agregar a inicio»',
+      'Abre Santo y Seña desde el icono nuevo, toca «Conectar este teléfono» y pega el enlace.',
+    ]);
+    expect(deTag(lista, 'img').map((x) => [x.attrs.src, x.attrs.alt])).toEqual([['compartir.svg', ''], ['agregar-a-inicio.svg', '']]);
+    expect(botones(p)).toEqual([['Copiar el enlace de conexión', 'btn'], ['Seguir sin instalar', 'btn btn-b']]);
+    const aparte = conClase(p, 'aparte');
+    expect(botones(aparte)).toEqual([['Seguir sin instalar', 'btn btn-b']]);
+    expect(conClase(aparte, 'nota').textContent).toBe('Podrás aprobar, pero no te llegarán avisos.');
+    expect(sinOrden(p)).not.toMatch(PROHIBIDAS);
+  });
+
+  it('los botones hacen lo suyo y un fallo al copiar queda en la pantalla', async () => {
+    const hechos: string[] = [];
+    const p = pinta({ alCopiar: async () => void hechos.push('copiar'), alSeguirSinInstalar: () => void hechos.push('seguir') });
+    await botonCon(p, 'Copiar el enlace de conexión')!.click();
+    await botonCon(p, 'Seguir sin instalar')!.click();
+    expect(hechos).toEqual(['copiar', 'seguir']);
+
+    const q = pinta({ alCopiar: async () => Promise.reject(new Error('No se pudo.')) });
+    await botonCon(q, 'Copiar el enlace de conexión')!.click();
+    expect(buscar(q, (x) => x.attrs.role === 'alert')!.textContent).toBe('No se pudo.');
+  });
+});
+
+describe('instalar en Android', () => {
+  it('ofrece instalar, y «Ahora no» aparte', async () => {
+    const hechos: string[] = [];
+    const p = el_(PC.pantallaInstalarAndroid({ alInstalar: async () => void hechos.push('instalar'), alAhoraNo: () => void hechos.push('no') }));
+    expect(h1(p)).toBe('Instala la app');
+    expect(parrafo(p, 'Así la abres desde tu pantalla de inicio, como cualquier otra app.')).toBeDefined();
+    expect(botones(p)).toEqual([['Instalar en este teléfono', 'btn'], ['Ahora no', 'btn btn-b']]);
+    expect(botones(conClase(p, 'aparte'))).toEqual([['Ahora no', 'btn btn-b']]);
+    await botonCon(p, 'Instalar en este teléfono')!.click();
+    await botonCon(p, 'Ahora no')!.click();
+    expect(hechos).toEqual(['instalar', 'no']);
   });
 });
 
@@ -239,6 +300,8 @@ describe('ninguna pantalla de conectar usa las palabras de antes', () => {
     ['paso 2', () => PC.pantallaCodigo({ codigo: '123456', alCancelar: () => undefined })],
     ['paso 3', () => PC.pantallaConfirmar({ alTerminar: nada, alEmpezarDeNuevo: () => undefined })],
     ['paso 4', () => PC.pantallaDejarAvisar({ alActivar: nada, alAhoraNo: () => undefined })],
+    ['instalar en iPhone', () => PC.pantallaInstalarIphone({ alCopiar: nada, alSeguirSinInstalar: () => undefined })],
+    ['instalar en Android', () => PC.pantallaInstalarAndroid({ alInstalar: nada, alAhoraNo: () => undefined })],
     ['a medias', () => PC.pantallaConexionAMedias({ alEmpezarDeNuevo: () => undefined })],
     ['conectado', () => PC.pantallaConectado({ alSeguir: () => undefined })],
   ];

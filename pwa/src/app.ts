@@ -10,8 +10,9 @@ import { AccionesEnMarcha, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrum
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, mensajeFijo, type Espera } from './inicio.js';
+import { crearInstalador } from './instalar.js';
 import { Lecturas, PLAZO_TOQUE_MS } from './lecturas.js';
-import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
+import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarTexto, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
   agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
@@ -34,12 +35,15 @@ import { ErrorTelefono, Telefono, type Evento } from './telefono.js';
 
 type Vista =
   | { v: 'invalido' }
+  // en iPhone, antes del paso 1; `completo` es el enlace tal como llego, para copiarlo (lleva un secreto: solo vive aqui)
+  | { v: 'instalar-iphone'; enlace: Enlace; completo: string }
   | { v: 'emparejar'; enlace: Enlace }
   // `buzon`: el del intento, para saber si fue ese el que termino de conectarse
   | { v: 'codigo'; codigo: string; buzon: string | undefined }
   | { v: 'esperando' }
   | { v: 'falta-huella' }
   | { v: 'dejar-avisar' }
+  | { v: 'instalar-android' }
   | { v: 'emparejado' }
   // `mensaje`: lo que se dice al llegar desde un aviso; se borra al salir
   | { v: 'inicio' | 'miembro' | 'sin-enlace'; mensaje?: string | null }
@@ -97,6 +101,8 @@ let vista: Vista = { v: 'sin-enlace' };
 // lo que el boton de atras recuerda: las vistas, al paso del historial del navegador
 const recorrido = new Recorrido<Vista>(history);
 const edicion = P.vigilarEdicion(raiz);
+// desde el arranque: el navegador avisa que se puede instalar cuando quiere, una sola vez
+const instalador = crearInstalador(window as Parameters<typeof crearInstalador>[0]);
 
 const GENERICO = 'Algo salió mal. Vuelve a intentar.';
 
@@ -147,9 +153,21 @@ const activarAvisos = accion(async () => {
   if (vista === v && v.v !== 'dejar-avisar') await pintar();
 });
 
-/** Lo que sigue a quedar conectado: pedir los avisos si todavia se puede (paso 4), o el final. */
-function trasConectar(): Vista {
-  return avisosPosibles() ? { v: 'dejar-avisar' } : { v: 'emparejado' };
+/** El navegador deja instalarla ahora y no esta instalada. */
+const ofrecerInstalar = (): boolean => instalador.sePuede() && !instalador.instalada();
+
+/**
+ * Lo que sigue a quedar conectado, en orden: pedir los avisos si todavia se puede (paso 4), ofrecer instalar la app y el
+ * final. `avisosHechos`: ya se paso por el paso 4, con permiso o sin el.
+ */
+function trasConectar(avisosHechos = false): Vista {
+  if (!avisosHechos && avisosPosibles()) return { v: 'dejar-avisar' };
+  return ofrecerInstalar() ? { v: 'instalar-android' } : { v: 'emparejado' };
+}
+
+/** Lo que abre un enlace de conexion, venga de la barra o pegado. En iPhone sin instalar, primero como instalarla. */
+function trasAbrirConexion(enlace: Enlace, completo: string): Vista {
+  return esIphone() && !instalador.instalada() ? { v: 'instalar-iphone', enlace, completo } : { v: 'emparejar', enlace };
 }
 
 /** El buzon de lo que este guardado ahora: distingue un intento de conexion de otro. */
@@ -722,6 +740,14 @@ async function pintarMas(): Promise<HTMLElement> {
     avisos: conectado && avisosPosibles() ? activarAvisos : null,
     respaldo,
     alNegocio: conectado && !(await tel.puertaVista()) ? () => ir({ v: 'negocio' }) : null,
+    alInstalar: ofrecerInstalar()
+      ? accion(async () => {
+          const v = vista;
+          await instalador.instalar();
+          // el dialogo sirve una sola vez: la entrada se va, haya aceptado o no
+          if (vista === v) await pintar();
+        })
+      : null,
     alCerrar: conectado ? cerrarBoveda : null,
     alOlvidarTrabajo: (await miembro.dominio()) ? olvidarMiembro : null,
     alDesconectar: conectado
@@ -808,10 +834,30 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       n = await pintarNegocio();
       break;
     case 'conectar':
-      n = PC.pantallaAntesDeEmpezar({ alVolver: () => atras(), alPegar: null });
+      n = PC.pantallaAntesDeEmpezar({
+        alVolver: () => atras(),
+        alPegar: accion(async (texto: string) => {
+          const c = clasificarTexto(texto);
+          if (c.tipo !== 'emparejar') throw new ErrorTelefono('Ese enlace no sirve. Cópialo completo otra vez.');
+          ir(trasAbrirConexion(c.enlace, texto));
+        }),
+      });
       break;
     case 'invalido':
       n = PC.pantallaEnlaceInvalido({ alInicio: () => void inicioSegunFase() });
+      break;
+    case 'instalar-iphone':
+      n = PC.pantallaInstalarIphone({
+        alCopiar: accion(async () => {
+          try {
+            await navigator.clipboard.writeText(v.completo);
+          } catch {
+            throw new ErrorTelefono('No se pudo copiar el enlace. Puedes seguir sin instalar.');
+          }
+          P.avisar('Copiado. Ahora instala la app y pégalo ahí.');
+        }),
+        alSeguirSinInstalar: () => ir({ v: 'emparejar', enlace: v.enlace }),
+      });
       break;
     case 'emparejar':
       n = PC.pantallaCrearLlave({
@@ -887,7 +933,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     }
     case 'dejar-avisar':
       // pudo esperar a que terminara una subida, y los avisos activarse mientras tanto
-      if (!avisosPosibles()) return redirigir({ v: 'emparejado' });
+      if (!avisosPosibles()) return redirigir(trasConectar(true));
       n = PC.pantallaDejarAvisar({
         alActivar: async () => {
           try {
@@ -896,8 +942,19 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
             // sin avisos el telefono igual aprueba: se dice el motivo y se sigue
             P.avisar(propio(e).message);
           }
-          if (vista === v) ir({ v: 'emparejado' });
+          if (vista === v) ir(trasConectar(true));
         },
+        alAhoraNo: () => ir(trasConectar(true)),
+      });
+      break;
+    case 'instalar-android':
+      // pudo esperar a que terminara una subida, o instalarse desde el menu del navegador mientras tanto
+      if (!ofrecerInstalar()) return redirigir({ v: 'emparejado' });
+      n = PC.pantallaInstalarAndroid({
+        alInstalar: accion(async () => {
+          await instalador.instalar();
+          if (vista === v) ir({ v: 'emparejado' });
+        }),
         alAhoraNo: () => ir({ v: 'emparejado' }),
       });
       break;
@@ -1474,11 +1531,14 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
   }
 }
 
+// las pantallas que ya van despues de conectar: el aviso de que quedo conectado no las repite
+const TRAS_CONECTAR = ['dejar-avisar', 'instalar-android', 'emparejado'];
+
 async function alEventos(ev: Evento[]): Promise<void> {
   for (const e of ev) {
     if (e.t === 'aviso') P.avisar(AVISO_PUERTA);
     // puede que ya este ahi (la respuesta llego mientras se cancelaba)
-    if (e.t === 'emparejado') return vista.v === 'dejar-avisar' || vista.v === 'emparejado' ? undefined : irSolo(trasConectar());
+    if (e.t === 'emparejado') return TRAS_CONECTAR.includes(vista.v) ? undefined : irSolo(trasConectar());
     if (e.t === 'falta-huella') return irSolo({ v: 'falta-huella' });
     if (e.t === 'resuelta' && vista.v === 'detalle' && vista.id === e.id) {
       P.avisar(AVISO_RESUELTA);
@@ -1615,6 +1675,7 @@ async function desdeEnlace(): Promise<boolean> {
   const deAviso = h.startsWith(FRAGMENTO_AVISO);
   // un enlace nuevo deja sin sentido lo que esperaba
   if (!deAviso) aplazada.tomar();
+  const completo = location.href;
   // el secreto no se queda en la barra ni en el historial
   history.replaceState(history.state, '', location.pathname + location.search);
   // con la app ya abierta, el navegador apilo una entrada para el enlace: se suelta y la pantalla la apila el recorrido
@@ -1623,10 +1684,10 @@ async function desdeEnlace(): Promise<boolean> {
     tocado(etiquetaDeHash(h));
     return false;
   }
-  const c = clasificarEnlace(h);
+  const c = clasificarTexto(h);
   switch (c.tipo) {
     case 'emparejar':
-      ir({ v: 'emparejar', enlace: c.enlace });
+      ir(trasAbrirConexion(c.enlace, completo));
       break;
     case 'miembro':
       ir({ v: 'alta-miembro', invitacion: c.invitacion });
@@ -1716,4 +1777,10 @@ window.addEventListener('popstate', (e) => {
 });
 
 window.addEventListener('hashchange', () => void desdeEnlace());
+// lo que ofrece instalar se pone al dia si el navegador avisa despues de pintar (el instalador ya lo anoto)
+for (const t of ['beforeinstallprompt', 'appinstalled']) {
+  window.addEventListener(t, () => {
+    if (vista.v === 'mas' || vista.v === 'instalar-android') repintarSiLibre();
+  });
+}
 void iniciar();

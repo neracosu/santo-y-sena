@@ -570,6 +570,13 @@ export function clasificarEnlace(hash: string): EnlaceClasificado {
   return { tipo: 'invalido' };
 }
 
+/** El enlace entero o solo su fragmento, venga de la barra o pegado, con espacios alrededor. */
+export function clasificarTexto(texto: string): EnlaceClasificado {
+  const t = texto.trim();
+  const i = t.indexOf('#');
+  return i < 0 ? { tipo: 'invalido' } : clasificarEnlace(t.slice(i));
+}
+
 const TEXTO_MOTIVO: Record<string, string> = {
   desconocida: 'Esa entrada ya no existe. Pide otro código en la computadora.',
   cortada: 'Tu acceso fue cortado. Habla con quien administra tu equipo.',

@@ -15,6 +15,7 @@ import { minutos,
   cabeceraFirma,
   infoRelevo,
   leerEnlace,
+  clasificarTexto,
   leerEstado,
   leerMensajeEntrante,
   textoQuien,
@@ -356,5 +357,22 @@ describe('minutos', () => {
     expect(minutos(1)).toBe('menos de 1 minuto');
     expect(minutos(60_000)).toBe('menos de 1 minuto');
     expect(minutos(60_001)).toBe('2 minutos');
+  });
+});
+
+describe('clasificarTexto (el enlace de la barra o pegado)', () => {
+  const p = (n: number, b: number) => b64u(new Uint8Array(n).fill(b));
+  const frag = `#p=${p(16, 1)}.${p(32, 2)}.${p(32, 3)}`;
+
+  it('acepta el enlace entero o solo el fragmento, con espacios y saltos alrededor', () => {
+    for (const t of [frag, `https://ejemplo.test/app/${frag}`, `  \n https://ejemplo.test/app/${frag} \r\n `]) {
+      expect(clasificarTexto(t), t).toEqual({ tipo: 'emparejar', enlace: leerEnlace(frag) });
+    }
+  });
+
+  it('lo demas es invalido', () => {
+    for (const t of ['', '   ', 'hola', 'https://ejemplo.test/app/', frag.slice(1), frag.slice(0, -1), `${frag}#x`, `${frag} mas`, frag.replace('.', '.\n')]) {
+      expect(clasificarTexto(t), JSON.stringify(t)).toEqual({ tipo: 'invalido' });
+    }
   });
 });

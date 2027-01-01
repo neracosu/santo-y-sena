@@ -111,13 +111,13 @@ describe('la barra de pestanas', () => {
   }));
 });
 
-const nadaAplica = { avisos: null, respaldo: null, alNegocio: null, alCerrar: null, alOlvidarTrabajo: null, alDesconectar: null };
+const nadaAplica = { avisos: null, respaldo: null, alNegocio: null, alCerrar: null, alOlvidarTrabajo: null, alDesconectar: null, alInstalar: null };
 const respaldo = () => {
   const s = new Elemento('section');
   s.append('Companeros');
   return s as unknown as HTMLElement;
 };
-const todoAplica = () => ({ avisos: nada, respaldo: respaldo(), alNegocio: () => undefined, alCerrar: nada, alOlvidarTrabajo: nada, alDesconectar: nada });
+const todoAplica = () => ({ avisos: nada, respaldo: respaldo(), alNegocio: () => undefined, alCerrar: nada, alOlvidarTrabajo: nada, alDesconectar: nada, alInstalar: nada });
 
 describe('Mas', () => {
   it('Mas: cada cosa aparece solo si aplica', conDom(() => {
@@ -129,7 +129,7 @@ describe('Mas', () => {
 
     const llena = ena(P.pantallaMas(todoAplica()));
     const texto = llena.textContent;
-    const orden = ['Activar avisos', 'Companeros', 'Mi negocio', 'Cerrar la bóveda ahora', 'Olvidar mi equipo en este teléfono', 'Desconectar este teléfono'];
+    const orden = ['Activar avisos', 'Instalar la app', 'Companeros', 'Mi negocio', 'Cerrar la bóveda ahora', 'Olvidar mi equipo en este teléfono', 'Desconectar este teléfono'];
     const lugares = orden.map((t) => texto.indexOf(t));
     expect(lugares.every((i) => i >= 0)).toBe(true);
     expect(lugares).toEqual([...lugares].sort((a, b) => a - b));
@@ -167,6 +167,15 @@ describe('Mas', () => {
       await botonCon(hoja, si)!.click();
       expect(accion).toHaveBeenCalledTimes(1);
     }
+  }));
+
+  it('Mas: «Instalar la app» solo cuando se puede, y llama a lo suyo', conDom(async () => {
+    expect(botonCon(ena(P.pantallaMas(nadaAplica)), 'Instalar la app')).toBeUndefined();
+    const accion = vi.fn(nada);
+    const b = botonCon(ena(P.pantallaMas({ ...nadaAplica, alInstalar: accion })), 'Instalar la app')!;
+    expect(b.attrs.class).toBe('btn btn-b');
+    await b.click();
+    expect(accion).toHaveBeenCalledTimes(1);
   }));
 
   it('Mas no tiene boton destacado', conDom(() => {

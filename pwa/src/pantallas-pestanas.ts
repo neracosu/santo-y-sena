@@ -46,6 +46,11 @@ function seccionAvisos(avisos: () => Promise<void>): HTMLElement {
   return el('div', { class: 'botones' }, boton('Activar avisos', 'btn btn-b', avisos, err), err);
 }
 
+function seccionInstalar(instalar: () => Promise<void>): HTMLElement {
+  const err = cajaError();
+  return el('div', { class: 'botones' }, boton('Instalar la app', 'btn btn-b', instalar, err), err);
+}
+
 function seccionBoveda(alCerrar: () => Promise<void>): HTMLElement {
   const err = cajaError();
   return el(
@@ -118,12 +123,15 @@ export function pantallaMas(o: {
   alCerrar: (() => Promise<void>) | null;
   alOlvidarTrabajo: (() => Promise<void>) | null;
   alDesconectar: (() => Promise<void>) | null;
+  /** null si el navegador no deja instalarla o ya lo esta */
+  alInstalar: (() => Promise<void>) | null;
 }): HTMLElement {
   return el(
     'div',
     { class: 'botones mas' },
     el('h1', {}, 'Más'),
     o.avisos ? seccionAvisos(o.avisos) : null,
+    o.alInstalar ? seccionInstalar(o.alInstalar) : null,
     o.respaldo,
     o.alNegocio ? boton('Mi negocio', 'btn btn-b', o.alNegocio) : null,
     o.alCerrar ? seccionBoveda(o.alCerrar) : null,
