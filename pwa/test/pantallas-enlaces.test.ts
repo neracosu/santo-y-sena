@@ -105,7 +105,7 @@ describe('E: crear con archivo', () => {
     const p = crear();
     expect(botonCon(p, 'Adjuntar un archivo')).toBeDefined();
     expect(p.textContent).toContain('Hasta 1 MB por archivo.');
-    expect(crear({ tope: { tope: 12 * MIB, conPlan: true } }).textContent).toContain('Hasta 13 MB por archivo (plan de tu equipo).');
+    expect(crear({ tope: { tope: 12 * MIB, conPlan: true } }).textContent).toContain('Hasta 12 MB por archivo (plan de tu equipo).');
   }));
 
   it('sin tope, mientras se pregunta o si la pregunta falla no hay boton y el texto se envia igual', conDom(async () => {
@@ -156,7 +156,7 @@ describe('E: crear con archivo', () => {
 
   it('un archivo que no se puede enviar, elegido mientras se envia, sigue bloqueado cuando el envio termina', conDom(async () => {
     for (const falla of [false, true]) {
-      for (const [size, texto] of [[3 * MIB, 'Este archivo pesa 3,2 MB. El máximo es 1 MB.'], [0, 'El archivo está vacío.']] as const) {
+      for (const [size, texto] of [[3 * MIB, 'Este archivo es demasiado grande. El máximo es 1 MB.'], [0, 'El archivo está vacío.']] as const) {
         let veces = 0;
         let termina!: () => void;
         const p = crear({
@@ -183,18 +183,23 @@ describe('E: crear con archivo', () => {
     }
   }));
 
-  it('un archivo apenas mayor que el tope nunca dice que pesa lo mismo que el tope', conDom(() => {
+  it('el maximo se dice hacia abajo, y bajo 1 MB en KB', () => {
+    const casos: Array<[number, string]> = [
+      [512 * 1024, '524 KB'], [999_999, '999 KB'], [MIB, '1 MB'], [1_150_000, '1,1 MB'], [5 * MIB, '5,2 MB'],
+      [10 * MIB, '10 MB'], [12 * MIB, '12 MB'], [25_999_999, '25 MB'],
+    ];
+    for (const [n, t] of casos) expect(E.textoMaximo(n)).toBe(t);
+  });
+
+  it('el rechazo no dice un peso que se confunda con el maximo', conDom(() => {
     const motivo = (size: number, tope: number): string => {
       const p = crear({ tope: { tope, conPlan: false } });
       conClase(p, 'campo-archivo').elegir(archivo('a.bin', size));
       return conClase(p, 'adjunto').hijos.at(-1)!.textContent;
     };
-    expect(motivo(1_048_577, MIB)).toBe('Este archivo pesa 1,1 MB. El máximo es 1 MB.');
-    expect(motivo(1_100_000, MIB)).toBe('Este archivo pesa 1,1 MB. El máximo es 1 MB.');
-    // desde 10 MB se redondea hacia arriba al MB entero
-    expect(motivo(25_000_001, 25_000_000)).toBe('Este archivo pesa 26 MB. El máximo es 25 MB.');
-    // redondeado hacia arriba todavia coincide con el tope: «más de»
-    expect(motivo(1_150_001, 1_150_000)).toBe('Este archivo pesa más de 1,2 MB. El máximo es 1,2 MB.');
+    expect(motivo(1_048_577, MIB)).toBe('Este archivo es demasiado grande. El máximo es 1 MB.');
+    expect(motivo(12_800_000, 12 * MIB)).toBe('Este archivo es demasiado grande. El máximo es 12 MB.');
+    expect(motivo(600_000, 512 * 1024)).toBe('Este archivo es demasiado grande. El máximo es 524 KB.');
   }));
 
   it('el boton abre el selector de archivos', conDom(async () => {
@@ -239,7 +244,7 @@ describe('E: crear con archivo', () => {
   it('mayor que el tope, o vacio: se dice al elegirlo y no se puede enviar hasta quitarlo', conDom(async () => {
     const enviados: E.FormEnlace[] = [];
     for (const [f, texto] of [
-      [archivo('video.mp4', Math.round(3.4 * MIB)), 'Este archivo pesa 3,6 MB. El máximo es 1 MB.'],
+      [archivo('video.mp4', Math.round(3.4 * MIB)), 'Este archivo es demasiado grande. El máximo es 1 MB.'],
       [archivo('nada.txt', 0), 'El archivo está vacío.'],
     ] as const) {
       const p = crear({}, enviados);

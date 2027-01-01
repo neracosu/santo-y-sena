@@ -35,6 +35,13 @@ export function textoTamano(bytes: number): string {
   return `${String(redondeado).replace('.', ',')} MB`;
 }
 
+/** El maximo permitido: siempre hacia abajo, para no anunciar uno que no existe. Bajo 1 MB, en KB. */
+export function textoMaximo(bytes: number): string {
+  if (bytes < MB) return `${Math.floor(bytes / 1000)} KB`;
+  const n = bytes < 10 * MB ? Math.floor(bytes / (MB / 10)) / 10 : Math.floor(bytes / MB);
+  return `${String(n).replace('.', ',')} MB`;
+}
+
 const esperaAprobacion = (e: EnlaceVisto): boolean => e.estado === 'pendiente' || e.estado === 'filtrada';
 
 export interface FormEnlace {
@@ -52,16 +59,6 @@ export interface TopeArchivo { tope: number; conPlan: boolean }
 const TEXTO_CAMPO_SECRETO = 'La clave o el texto (hasta 64 KiB)';
 const TEXTO_CAMPO_MENSAJE = 'Nota para quien lo recibe (opcional)';
 
-/**
- * El peso de un archivo que no cabe, redondeado hacia arriba para que nunca se lea la misma cifra que el tope; si aun
- * asi coincide, «más de» el tope.
- */
-function pesoDeMas(tamano: number, tope: number): string {
-  const paso = tamano < 10 * MB ? MB / 10 : MB;
-  const texto = textoTamano(Math.ceil(tamano / paso) * paso);
-  return texto === textoTamano(tope) ? `más de ${texto}` : texto;
-}
-
 /** Por que no se puede enviar un archivo de ese tamano, o null. La misma regla del Emisor: cuenta el tamano relleno. */
 function motivoArchivo(tamano: number, tope: number): string | null {
   if (tamano === 0) return 'El archivo está vacío.';
@@ -71,7 +68,7 @@ function motivoArchivo(tamano: number, tope: number): string | null {
   } catch {
     // mas grande de lo que admite el formato
   }
-  return cabe ? null : `Este archivo pesa ${pesoDeMas(tamano, tope)}. El máximo es ${textoTamano(tope)}.`;
+  return cabe ? null : `Este archivo es demasiado grande. El máximo es ${textoMaximo(tope)}.`;
 }
 
 /**
@@ -109,7 +106,7 @@ function zonaArchivo(alCambiar: (archivo: File | null, sePuede: boolean) => void
             entrada.value = '';
             entrada.click();
           }),
-          el('p', { class: 'nota' }, `Hasta ${textoTamano(t.tope)} por archivo${t.conPlan ? ' (plan de tu equipo)' : ''}.`),
+          el('p', { class: 'nota' }, `Hasta ${textoMaximo(t.tope)} por archivo${t.conPlan ? ' (plan de tu equipo)' : ''}.`),
         );
       }
       alCambiar(archivo, motivo === null);

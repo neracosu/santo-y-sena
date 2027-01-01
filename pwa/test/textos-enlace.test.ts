@@ -44,6 +44,8 @@ describe('el enlace recortado', () => {
   it('lo que no es una direccion se devuelve recortado a 24 caracteres', () => {
     expect(T.enlaceRecortado('esto no es una dirección de ninguna clase')).toBe('esto no es una dirección…');
     expect(T.enlaceRecortado('corta')).toBe('corta');
+    // empieza como direccion pero no lo es
+    expect(T.enlaceRecortado('https://[')).toBe('https://[');
   });
 });
 

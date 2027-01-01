@@ -6,7 +6,7 @@ export function fechaHora(ms: number): string {
   return new Date(ms).toLocaleString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-/** 'miércoles 30'. */
+/** El dia de la semana y el numero, en es-VE. */
 function diaDelMes(ms: number): string {
   const f = new Date(ms);
   return `${f.toLocaleDateString('es-VE', { weekday: 'long' })} ${f.getDate()}`;
@@ -33,10 +33,16 @@ export function mensajeConEnlace(o: { enlace: string; vence: number; cuerpo?: st
 /** «app.ejemplo/i/QLxF…ndK3»: dominio, principio y final; nunca el fragmento. */
 export function enlaceRecortado(enlace: string): string {
   const sinFragmento = enlace.split('#')[0]!;
-  if (!/^https?:\/\//i.test(sinFragmento) || !URL.canParse(sinFragmento)) {
-    return sinFragmento.length > 24 ? `${sinFragmento.slice(0, 24)}…` : sinFragmento;
+  const recortado = sinFragmento.length > 24 ? `${sinFragmento.slice(0, 24)}…` : sinFragmento;
+  if (!/^https?:\/\//i.test(sinFragmento)) return recortado;
+  let direccion: URL;
+  try {
+    // no URL.canParse: no existe en Chrome 116 a 119
+    direccion = new URL(sinFragmento);
+  } catch {
+    return recortado;
   }
-  const { host, pathname } = new URL(sinFragmento);
+  const { host, pathname } = direccion;
   const partes = pathname.split('/');
   const id = partes.pop()!;
   partes.push(id.length > 8 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id);
