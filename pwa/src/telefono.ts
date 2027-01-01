@@ -531,6 +531,15 @@ export class Telefono {
     return (await this.solicitudes()).find((p) => p.id === id) ?? null;
   }
 
+  /** «Quitar de la lista»: solo una ya vencida; se anota como resuelta para que el relevo no la devuelva. */
+  async quitarVencida(id: string): Promise<boolean> {
+    const p = await this.solicitud(id);
+    if (!p || vigencia(p.solicitud, this.reloj()).viva) return false;
+    await this.anotarResuelta(id, p.solicitud.vence);
+    await this.quitar(id);
+    return true;
+  }
+
   /** Aprobar (11.6): una huella con PRF; en desbloquear, K_tel sellada para pk_efimera. */
   async aprobar(id: string): Promise<ResultadoAprobar> {
     const t = await this.datosSeguro();

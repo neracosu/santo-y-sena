@@ -3,6 +3,7 @@
 import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
+import { resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
 import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
@@ -43,6 +44,8 @@ type Vista =
   // como conectar este telefono (se llega desde el inicio)
   | { v: 'conectar' }
   | { v: 'detalle'; id: string }
+  // en que quedo una solicitud: se queda hasta «Listo»
+  | { v: 'resultado'; r: Resultado }
   | { v: 'generada'; id: string }
   | { v: 'sin-equipo' }
   | { v: 'invalido-miembro' }
@@ -51,7 +54,8 @@ type Vista =
   | { v: 'alta-vencida'; texto: string }
   | { v: 'miembro' }
   | { v: 'entrada'; id: string; p: ParaTelefono }
-  | { v: 'resultado'; ok: boolean; texto: string }
+  // en que quedo la entrada desde una computadora
+  | { v: 'resultado-entrada'; ok: boolean; texto: string }
   | { v: 'equipo' }
   | { v: 'invitacion'; nombre: string; enlace: string; vence: string }
   | { v: 'persona'; id: string }
@@ -497,8 +501,9 @@ async function sondearAlta(): Promise<void> {
         const e = await miembro.revisarAlta();
         if (e === 'lista') {
           P.avisar('Listo. Ya puedes entrar a los sistemas de tu equipo.');
-          // salir cortaria la subida, y no hace falta aplazarlo: al volver al inicio ya sale como miembro
-          if (vista.v === 'subiendo') return;
+          // salir cortaria la subida o quitaria el resultado, y no hace falta aplazarlo: al volver al inicio ya sale
+          // como miembro
+          if (vista.v === 'subiendo' || vista.v === 'resultado') return;
           if (trasLaHoja(() => void inicioSegunFase())) return;
           return await inicioSegunFase();
         }
@@ -787,29 +792,40 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         P.avisar(AVISO_RESUELTA);
         return ir({ v: 'inicio' });
       }
+      const s = p.solicitud;
       n = P.pantallaDetalle({
         p,
         ahora: Date.now(),
         alVolver: () => atras({ v: 'inicio' }),
-        // provisional: la tarea siguiente lo reemplaza por quitarla de verdad de la lista
-        alQuitar: async () => atras({ v: 'inicio' }),
+        alQuitar: accion(async () => {
+          await tel.quitarVencida(v.id);
+          ir({ v: 'inicio' });
+        }),
         alAprobar: accion(async () => {
           const r = await tel.aprobar(v.id);
-          if (r === 'ok') P.avisar('Aprobado. Ya se lo dije a tu servidor.');
-          else if (r === 'vencida') {
+          if (r === 'ok') return ir({ v: 'resultado', r: resultadoAprobar(s) });
+          if (r === 'vencida') {
             P.avisar(AVISO_VENCIDA);
             return void pintar();
-          } else P.avisar(AVISO_RESUELTA);
+          }
+          P.avisar(AVISO_RESUELTA);
           ir({ v: 'inicio' });
         }),
         alRechazar: accion(async () => {
-          const r = await tel.rechazar(v.id);
-          P.avisar(r === 'ok' ? 'Rechazado.' : AVISO_RESUELTA);
+          if ((await tel.rechazar(v.id)) === 'ok') return ir({ v: 'resultado', r: resultadoRechazar(s, await tel.estado()) });
+          P.avisar(AVISO_RESUELTA);
           ir({ v: 'inicio' });
         }),
       });
       break;
     }
+    case 'resultado':
+      n = P.pantallaResultado({
+        r: v.r,
+        alListo: () => void inicioSegunFase(),
+        alCerrar: v.r.t === 'rechazada' && v.r.ofreceCerrar ? cerrarBoveda : null,
+      });
+      break;
     case 'generada':
       n = P.pantallaGenerada({
         alMostrar: accion(() => tel.verGenerada(v.id)),
@@ -1005,16 +1021,16 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         alElegir: async (numero) => {
           try {
             await miembro.aprobar(v.id, v.p, numero);
-            ir({ v: 'resultado', ok: true, texto: 'Listo. Vuelve a la computadora.' });
+            ir({ v: 'resultado-entrada', ok: true, texto: 'Listo. Vuelve a la computadora.' });
           } catch (e) {
             // una huella cancelada o fallida no cierra la entrada: se queda aqui y se puede reintentar mientras no venza
             if (sePuedeReintentar(e, v.p, Date.now())) throw new Error(textoDe(e));
-            ir({ v: 'resultado', ok: false, texto: textoDe(e) });
+            ir({ v: 'resultado-entrada', ok: false, texto: textoDe(e) });
           }
         },
       });
       break;
-    case 'resultado':
+    case 'resultado-entrada':
       n = M.pantallaResultado({ ok: v.ok, texto: v.texto, alVolver: () => atras() });
       break;
     case 'enviar': {
@@ -1396,7 +1412,7 @@ async function abrirEntrada(id: string): Promise<void> {
   try {
     ir({ v: 'entrada', id, p: await miembro.abrirEntrada(id) });
   } catch (e) {
-    ir({ v: 'resultado', ok: false, texto: textoDe(e) });
+    ir({ v: 'resultado-entrada', ok: false, texto: textoDe(e) });
   }
 }
 

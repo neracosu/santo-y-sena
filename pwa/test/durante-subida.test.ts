@@ -1,6 +1,6 @@
 // El boton de atras: que hace la app con cada resultado del recorrido y con lo que protege la salida.
 import { describe, expect, it } from 'vitest';
-import { avisarMientrasSube, retroceder } from '../src/durante-subida.js';
+import { avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder } from '../src/durante-subida.js';
 import type { Retroceso } from '../src/navegacion.js';
 
 const montar = (r: Retroceso<string>, x: { guardia?: boolean; hoja?: boolean; entradaDeHoja?: boolean } = {}) => {
@@ -81,5 +81,24 @@ describe('avisarMientrasSube', () => {
     avisarMientrasSube(v, ctl.signal);
     ctl.abort();
     expect(v.oyentes.size).toBe(0);
+  });
+});
+
+// la pantalla de resultado de aprobar se queda hasta «Listo»
+describe('con el resultado a la vista', () => {
+  it('lo que se abre solo espera, y sale una sola vez despues', () => {
+    const a = new NavegacionAplazada<string>();
+    expect(a.aplazar({ v: 'resultado' }, 'emparejado')).toBe(true);
+    expect(a.tomar()).toBe('emparejado');
+    expect(a.tomar()).toBeNull();
+    expect(a.aplazar({ v: 'detalle' }, 'emparejado')).toBe(false);
+  });
+
+  it('ningun repintado que nadie pidio la toca', () => {
+    let pintadas = 0;
+    repintadoLibre({ vista: () => 'resultado', editado: () => false, pintar: () => void pintadas++ })();
+    expect(pintadas).toBe(0);
+    repintadoLibre({ vista: () => 'inicio', editado: () => false, pintar: () => void pintadas++ })();
+    expect(pintadas).toBe(1);
   });
 });

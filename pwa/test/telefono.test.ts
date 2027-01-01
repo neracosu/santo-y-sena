@@ -309,6 +309,27 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(await agente.leer()).toEqual([]);
   });
 
+  it('quitarVencida: saca de la lista solo la vencida, y no vuelve aunque el relevo la repita', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const detalle = { alias: 'a', tipo: 'mysql', destino: 'd' };
+    const vieja = await mandarSolicitud(agente, j, 'permiso', detalle, Date.now() - 300_001);
+    const viva = await mandarSolicitud(agente, j, 'permiso', detalle);
+    await tel.recibir(0);
+    const pendientes = async () => (await tel.solicitudes()).map((p) => p.id);
+
+    expect(await tel.quitarVencida(b64u(viva.s.id))).toBe(false);
+    expect(await tel.quitarVencida('no-existe')).toBe(false);
+    expect(await pendientes()).toEqual([b64u(viva.s.id), b64u(vieja.s.id)]);
+
+    expect(await tel.quitarVencida(b64u(vieja.s.id))).toBe(true);
+    expect(await pendientes()).toEqual([b64u(viva.s.id)]);
+
+    await agente.dejar(j.buzonTel as string, vieja.cuerpo);
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(await pendientes()).toEqual([b64u(viva.s.id)]);
+  });
+
   it('descarta una solicitud que no viene del agente del enlace (modo auth)', async () => {
     const { agente, tel, j } = await emparejados();
     await tel.recibir(0);

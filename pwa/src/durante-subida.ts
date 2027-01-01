@@ -32,13 +32,16 @@ export function sigueEnFormulario(actual: ConVista, formulario: object): boolean
   return actual.v === 'enviar' && actual.formulario === formulario;
 }
 
-/** Las pantallas que se abren solas (nadie las pidio) esperan mientras sube un archivo: abrirlas lo cortaria. */
+/**
+ * Las pantallas que se abren solas (nadie las pidio) esperan mientras sube un archivo (abrirlas lo cortaria) y
+ * mientras se lee el resultado de aprobar (se queda hasta «Listo»).
+ */
 export class NavegacionAplazada<V> {
   private pendiente: V | null = null;
 
   /** true si hay que esperar: `nueva` queda guardada (y reemplaza a la anterior). */
   aplazar(actual: ConVista, nueva: V): boolean {
-    if (actual.v !== 'subiendo') return false;
+    if (actual.v !== 'subiendo' && actual.v !== 'resultado') return false;
     this.pendiente = nueva;
     return true;
   }
@@ -55,11 +58,12 @@ export class NavegacionAplazada<V> {
  * El repintado que nadie pidio (un evento, el fin de una operacion, o el que espero a que se cerrara una hoja): no toca
  * el formulario de enviar ni uno a medio escribir, y con una pregunta a la vista espera a que se cierre. El enlace recien
  * creado tampoco: nada de afuera lo cambia, y al volver de mandarlo por otra app olvidaria que ya se copio o compartio.
+ * El resultado de aprobar se queda como esta hasta «Listo».
  */
 export function repintadoLibre(o: { vista: () => string; editado: () => boolean; pintar: () => void }): () => void {
   const repintar = (): void => {
     // el selector de archivos del telefono tapa la app: al volver, otro formulario perderia lo elegido
-    if (['enviar', 'enlace-creado', 'invitacion-equipo'].includes(o.vista())) return;
+    if (['enviar', 'enlace-creado', 'invitacion-equipo', 'resultado'].includes(o.vista())) return;
     if (trasLaHoja(repintar)) return;
     if (!o.editado()) o.pintar();
   };
