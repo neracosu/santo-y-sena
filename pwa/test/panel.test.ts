@@ -794,13 +794,13 @@ describe('pantallas del panel', () => {
 
   it('el detalle de una solicitud que no se entiende no tiene boton de aprobar; una que si, lo tiene', conDom(async () => {
     const pendiente = (s: Solicitud) => ({ id: b64u(s.id), canonica: new Uint8Array(), solicitud: s, recibida: Date.now() });
-    const detalle = (s: Solicitud) => ena(P.pantallaDetalle({ p: pendiente(s), ahora: Date.now(), alAprobar: async () => undefined, alRechazar: async () => undefined, alVolver: () => undefined }));
+    const detalle = (s: Solicitud) => ena(P.pantallaDetalle({ p: pendiente(s), ahora: Date.now(), alAprobar: async () => undefined, alRechazar: async () => undefined, alQuitar: async () => undefined, alVolver: () => undefined }));
     const mala = detalle(solicitudDe('jornada', { sistemas: ['panel'], extra: 1 }));
     expect(mala.textContent).toContain('Solicitud que este teléfono no entiende');
     expect(botonCon(mala, 'Aprobar con mi huella')).toBeUndefined();
-    expect(botonCon(mala, 'Rechazar')).toBeDefined();
+    expect(botonCon(mala, 'No fui yo')).toBeDefined();
     const buena = detalle(solicitudDe('persona', { accion: 'confirmar', nombre: 'Ana', codigo: '123456' }));
-    expect(buena.textContent).toContain('Aprueba solo si Ana te dijo este mismo código.');
+    expect(buena.textContent).toContain('Aprueba solo si te dijo este mismo código.');
     expect(botonCon(buena, 'Aprobar con mi huella')).toBeDefined();
   }));
 

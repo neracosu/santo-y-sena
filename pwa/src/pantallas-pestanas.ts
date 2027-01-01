@@ -1,6 +1,7 @@
 // La barra de pestanas y las pantallas de dos de ellas: «Mi negocio» y «Mas».
 // Solo DOM con textContent y sin estilos en linea.
 import { boton, cajaError, conHoja, el } from './dom.js';
+import { HOJA_CERRAR_BOVEDA } from './pantallas-inicio.js';
 import type { Pestana } from './navegacion.js';
 import type { DestinoPanel } from './pantallas-panel.js';
 
@@ -54,12 +55,9 @@ function seccionBoveda(alCerrar: () => Promise<void>): HTMLElement {
     err,
     conHoja(
       {
+        ...HOJA_CERRAR_BOVEDA,
         abrir: 'Cerrar la bóveda ahora',
         clase: 'btn btn-b',
-        titulo: '¿Cerrar la bóveda?',
-        texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
-        si: 'Sí, cerrar',
-        no: 'No, dejarla abierta',
         accion: alCerrar,
       },
       err,

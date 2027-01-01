@@ -213,3 +213,14 @@ body.con-barra{padding-bottom:0}
 /* lo enfocado o llevado a la vista queda por encima de la barra */
 html:has(body.con-barra){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom))}
 .con-barra .toast{bottom:calc(72px + env(safe-area-inset-bottom))}
+/* el detalle de una solicitud y su resultado */
+.corta{overflow-wrap:anywhere}
+/* lo delicado, lejos del boton principal */
+.aparte{margin-top:24px}
+/* una fila en dos renglones: el codigo no cabe junto a su nombre */
+.filas div.pila{grid-template-columns:1fr}
+details>summary{min-height:48px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 14px;border:1px solid #4a5f55;border-radius:6px;font-weight:600;cursor:pointer;list-style:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary::after{content:"+";color:var(--acento);font:700 20px 'Red Hat Display',system-ui,sans-serif}
+details[open]>summary::after{content:"\2212"}
+details[open]>summary{margin-bottom:12px}

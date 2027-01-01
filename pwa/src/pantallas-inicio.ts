@@ -19,6 +19,15 @@ export interface DatosInicio {
   avisosNegocio?: { n: number; alVer: () => void } | null;
 }
 
+/** La pregunta de cerrar la boveda: una sola redaccion para todas las pantallas que la ofrecen. */
+export const HOJA_CERRAR_BOVEDA = {
+  abrir: 'Cerrar la bóveda',
+  titulo: '¿Cerrar la bóveda?',
+  texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
+  si: 'Sí, cerrar',
+  no: 'No, dejarla abierta',
+};
+
 const clase = (destacado: boolean): string => (destacado ? 'btn' : 'btn btn-b');
 
 /** Una solicitud vencida ya no espera respuesta: solo se puede mirar. */
@@ -44,15 +53,7 @@ function boveda(d: DatosInicio): HTMLElement {
     e ? el('p', { class: 'nota' }, `Actualizado a las ${hora(e.recibido)}.`) : null,
     // sin noticias se dibuja igual: cerrar de mas no hace dano; la hoja protege del toque equivocado
     !e || e.desbloqueada
-      ? conHoja({
-          abrir: 'Cerrar la bóveda',
-          clase: 'btn btn-b',
-          titulo: '¿Cerrar la bóveda?',
-          texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
-          si: 'Sí, cerrar',
-          no: 'No, dejarla abierta',
-          accion: d.alCerrar,
-        })
+      ? conHoja({ ...HOJA_CERRAR_BOVEDA, clase: 'btn btn-b', accion: d.alCerrar })
       : null,
   );
 }

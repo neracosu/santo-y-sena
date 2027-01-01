@@ -791,6 +791,8 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
         p,
         ahora: Date.now(),
         alVolver: () => atras({ v: 'inicio' }),
+        // provisional: la tarea siguiente lo reemplaza por quitarla de verdad de la lista
+        alQuitar: async () => atras({ v: 'inicio' }),
         alAprobar: accion(async () => {
           const r = await tel.aprobar(v.id);
           if (r === 'ok') P.avisar('Aprobado. Ya se lo dije a tu servidor.');

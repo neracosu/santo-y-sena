@@ -1,6 +1,10 @@
 // Pantallas del telefono (spec 4.1). Solo DOM con textContent: nada del agente se interpreta como HTML.
 // Sin estilos en linea (la CSP no los permite): todo por clases de estilo.css.
-import { hora, minutos, textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN, AVISO_VENCIDA } from './logica.js';
+import {
+  FRASE_FIJA, FRASE_FIJA_OTRA, laPideOtraPersona, siApruebas, TEXTO_NO_APROBAR, TEXTO_NO_FUI_YO, textoCuando, type Resultado,
+} from './aprobar.js';
+import { textoQuien, textoSolicitud, vigencia, AVISO_ORIGEN } from './logica.js';
+import { HOJA_CERRAR_BOVEDA } from './pantallas-inicio.js';
 import type { Pendiente } from './telefono.js';
 import { boton, cajaError, conHoja, el } from './dom.js';
 
@@ -135,45 +139,95 @@ export function pantallaEmparejado(o: { avisos: boolean; alAvisos: () => Promise
   );
 }
 
-// ---------- detalle ----------
+// ---------- detalle y resultado ----------
 
-const ETIQUETA_TIPO: Record<string, string> = {
-  desbloquear: 'Abrir', generar: 'Crear', agregar: 'Guardar', persona: 'Equipo', sistema: 'Sistema', jornada: 'Permiso de hoy', 'ruta-web': 'Ruta',
-};
+const TEXTO_VENCIDA = 'Esta solicitud venció. Si todavía hace falta, hay que pedirla otra vez.';
+const TEXTO_NO_ENTENDIDA = 'Este teléfono no sabe explicar lo que pide esta solicitud, así que no te deja aprobarla.';
+
+// en estos la nota de textoSolicitud dice lo mismo que «Si apruebas»
+const NOTA_REPETIDA: ReadonlySet<string> = new Set(['persona', 'jornada', 'ruta-web']);
+
+/** Hasta 4 filas van a la vista; con mas, plegadas. */
+function seccionDetalle(s: Pendiente['solicitud'], lineas: Array<[string, string]>): HTMLElement | null {
+  if (lineas.length === 0) return null;
+  const dl = el(
+    'dl',
+    { class: 'filas caja' },
+    // el codigo de quien quiere entrar se compara de viva voz: grande, monoespaciado y en su propio renglon
+    ...lineas.map(([k, val]) => {
+      const esCodigo = s.tipo === 'persona' && k === 'Código';
+      return el('div', esCodigo ? { class: 'pila' } : {}, el('dt', {}, k), el('dd', esCodigo ? { class: 'codigo' } : {}, val));
+    }),
+  );
+  if (lineas.length > 4) return el('details', {}, el('summary', {}, 'Ver el detalle'), dl);
+  return el('div', { class: 'botones' }, el('h2', {}, 'Detalle'), dl);
+}
 
 export function pantallaDetalle(o: {
   p: Pendiente;
   ahora: number;
   alAprobar: () => Promise<void>;
   alRechazar: () => Promise<void>;
+  /** solo vencida: «Quitar de la lista» */
+  alQuitar: () => Promise<void>;
   alVolver: () => void;
 }): HTMLElement {
   const s = o.p.solicitud;
   const t = textoSolicitud(s);
-  const v = vigencia(s, o.ahora);
+  const { viva } = vigencia(s, o.ahora);
   const err = cajaError();
   const volver = el('button', { type: 'button', class: 'volver' }, '‹ Volver');
   volver.addEventListener('click', o.alVolver);
+  const pasa = siApruebas(s);
+  const otra = laPideOtraPersona(s);
+  const aprobable = viva && t.entendida;
   const filas: Array<[string, string]> = [
-    ['Origen', textoQuien(s.quien)],
-    ['Pedida a las', hora(s.creada)],
-    ['La solicitud vence', `${hora(s.vence)}${v.viva ? ` (${minutos(v.restanteMs)})` : ''}`],
-    ...t.lineas,
+    ['Quién lo pide', textoQuien(s.quien)],
+    ['Cuándo', textoCuando(s, o.ahora)],
   ];
+  if (pasa !== null) filas.push(['Si apruebas', pasa]);
   return el(
     'section',
     { class: 'botones' },
     volver,
-    el('p', { class: 'eti' }, ETIQUETA_TIPO[s.tipo] ?? 'Permiso'),
-    el('h1', {}, t.titulo),
+    el('h1', { class: 'corta' }, t.titulo),
     el('dl', { class: 'filas caja' }, ...filas.map(([k, val]) => el('div', {}, el('dt', {}, k), el('dd', {}, val)))),
-    t.nota ? el('p', { class: 'aviso' }, t.nota) : null,
-    el('p', { class: 'aviso' }, AVISO_ORIGEN),
-    v.viva ? null : el('p', { class: 'alerta' }, AVISO_VENCIDA),
-    t.entendida ? null : el('p', { class: 'alerta' }, 'Este teléfono no sabe explicar lo que pide esta solicitud, así que no te deja aprobarla. Recházala.'),
+    el('p', { class: 'nota' }, AVISO_ORIGEN),
+    t.nota && !NOTA_REPETIDA.has(s.tipo) ? el('p', { class: 'aviso' }, t.nota) : null,
+    seccionDetalle(s, t.lineas),
+    aprobable ? el('p', { class: 'lede' }, otra ? FRASE_FIJA_OTRA : FRASE_FIJA) : null,
+    viva ? null : el('p', { class: 'alerta' }, TEXTO_VENCIDA),
+    viva && !t.entendida ? el('p', { class: 'alerta' }, TEXTO_NO_ENTENDIDA) : null,
     err,
-    v.viva && t.entendida ? boton('Aprobar con mi huella', 'btn', o.alAprobar, err) : null,
-    boton('Rechazar', 'btn btn-r', o.alRechazar, err),
+    aprobable ? boton('Aprobar con mi huella', 'btn', o.alAprobar, err) : null,
+    viva
+      ? el('div', { class: 'aparte' }, boton(otra ? TEXTO_NO_APROBAR : TEXTO_NO_FUI_YO, aprobable ? 'btn btn-b' : 'btn', o.alRechazar, err))
+      : boton('Quitar de la lista', 'btn', o.alQuitar, err),
+  );
+}
+
+export function pantallaResultado(o: { r: Resultado; alListo: () => void; alCerrar: (() => Promise<void>) | null }): HTMLElement {
+  const { r, alCerrar } = o;
+  return el(
+    'section',
+    { class: 'botones' },
+    el('h1', {}, r.titulo),
+    el('p', { class: 'lede' }, r.texto),
+    boton('Listo', 'btn', o.alListo),
+    r.t === 'rechazada' && r.ofreceCerrar && alCerrar
+      ? el(
+          'div',
+          { class: 'aparte' },
+          conHoja({
+            ...HOJA_CERRAR_BOVEDA,
+            clase: 'btn btn-b',
+            accion: async () => {
+              await alCerrar();
+              o.alListo();
+            },
+          }),
+        )
+      : null,
   );
 }
 
