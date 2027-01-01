@@ -23,16 +23,29 @@ export function siApruebas(s: Solicitud): string | null {
       return `Tu servidor usará la clave «${texto(d, 'alias')}» una sola vez.`;
     case 'tope':
       return `La clave «${texto(d, 'alias')}» podrá usarse otras ${d.tope as number} veces en la próxima hora.`;
-    case 'agregar':
-      return `Se guarda una clave nueva en tu bóveda con el nombre «${texto(d, 'alias')}».`;
+    case 'agregar': {
+      const x = texto(d, 'alias');
+      // las de programa no van a la boveda y se entregan sin permiso (especificacion 15.2 a 15.4). Solo se presenta
+      // como nueva la que trae el destino de agregar: cualquier otra marca es un cambio
+      if (d.tipo === 'programa') {
+        const nueva = d.destino === 'programas de este usuario' && d.reemplaza !== true;
+        return nueva
+          ? `Se guarda «${x}» para los programas de tu servidor. Podrán leerla sin pedirte permiso, también con la bóveda cerrada.`
+          : `Se cambia «${x}», que usan los programas de tu servidor. Podrán leer el valor nuevo sin pedirte permiso, también con la bóveda cerrada.`;
+      }
+      if (d.reemplaza === true) return `Se guarda la clave «${x}» en tu bóveda y reemplaza la que había con ese nombre.`;
+      return `Se guarda una clave nueva en tu bóveda con el nombre «${x}».`;
+    }
     case 'generar':
-      return `Se crea un usuario nuevo en tu base de datos «${texto(d, 'base')}» y su clave llega a este teléfono.`;
+      return `Se crea en tu base de datos «${texto(d, 'base')}» un usuario con permisos de ${texto(d, 'permisos')}, y su clave llega a este teléfono.`;
     case 'politica':
-      return `Cambia cuándo hay que pedirte permiso para usar la clave «${texto(d, 'alias')}».`;
+      return `Cambian las reglas para usar la clave «${texto(d, 'alias')}»: quedan como se ve abajo.`;
     case 'jornada':
       return 'Las personas de tu negocio podrán entrar hoy a los sistemas de abajo, hasta que la bóveda se cierre.';
     case 'sistema': {
-      if (d.accion === 'quitar') return `Se borra el sistema «${texto(d, 'nombre')}» y todas las personas pierden el acceso a él.`;
+      if (d.accion === 'quitar') {
+        return `Se borra el sistema «${texto(d, 'nombre')}» y todas las personas pierden el acceso a él. Su clave guardada también se borra si ningún otro sistema la usa.`;
+      }
       const nombre = neutralizar((d.sistema as { nombre: string }).nombre);
       return `Las personas que tú elijas podrán entrar a «${nombre}» sin conocer su clave.`;
     }
@@ -77,20 +90,29 @@ function textoAprobada(s: Solicitud): string {
   if (!textoSolicitud(s).entendida) return generico;
   const d = detalleDe(s);
   switch (s.tipo) {
-    case 'desbloquear':
-      return 'La bóveda quedó abierta.';
+    case 'desbloquear': {
+      const clave = typeof d.alias === 'string' && d.alias !== '' ? `tu servidor ya puede usar la clave «${texto(d, 'alias')}»` : null;
+      const negocio = 'jornada' in d ? 'tu negocio quedó abierto por hoy' : null;
+      if (clave && negocio) return `La bóveda quedó abierta, ${clave} y ${negocio}.`;
+      const extra = clave ?? negocio;
+      return extra ? `La bóveda quedó abierta y ${extra}.` : 'La bóveda quedó abierta.';
+    }
     case 'permiso':
     case 'uso':
     case 'tope':
       return `Tu servidor ya puede usar la clave «${texto(d, 'alias')}».`;
     case 'agregar':
-      return `La clave «${texto(d, 'alias')}» quedó guardada.`;
+      return d.tipo === 'programa'
+        ? `«${texto(d, 'alias')}» quedó guardada para los programas de tu servidor.`
+        : `La clave «${texto(d, 'alias')}» quedó guardada.`;
     case 'generar':
       return 'El usuario se está creando. Su clave te llega aquí en un momento.';
     case 'politica':
       return 'El cambio quedó hecho.';
     case 'persona':
-      return d.accion === 'confirmar' ? `${texto(d, 'nombre')} ya puede entrar.` : generico;
+      return d.accion === 'confirmar'
+        ? `${texto(d, 'nombre')} ya es parte de tu negocio. Dale acceso a sus sistemas en «Mi negocio».`
+        : generico;
     case 'ruta-web':
       return `${texto(d, 'persona')} ya puede seguir.`;
     case 'jornada':
@@ -109,10 +131,10 @@ export function resultadoRechazar(s: Solicitud, estado: { desbloqueada: boolean 
     return { t: 'rechazada', titulo: 'No se aprobó', texto: 'Esa persona tendrá que pedirlo otra vez.', ofreceCerrar: false };
   }
   const ofreceCerrar = estado === null || estado.desbloqueada;
-  const texto = ofreceCerrar
+  const mensaje = ofreceCerrar
     ? 'Si no sabes quién lo pidió, cierra la bóveda y revisa tu servidor.'
     : 'Si no sabes quién lo pidió, revisa tu servidor. La bóveda está cerrada.';
-  return { t: 'rechazada', titulo: 'No se aprobó nada', texto, ofreceCerrar };
+  return { t: 'rechazada', titulo: 'No se aprobó nada', texto: mensaje, ofreceCerrar };
 }
 
 /** A donde lleva el toque de un aviso. `vivas`: ids de las solicitudes vivas; `enTarea`: hay una tarea a medias. */
