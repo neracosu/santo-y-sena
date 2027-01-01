@@ -1,6 +1,6 @@
 // El boton de atras: que hace la app con cada resultado del recorrido y con lo que protege la salida.
-import { describe, expect, it } from 'vitest';
-import { avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder } from '../src/durante-subida.js';
+import { describe, expect, it, vi } from 'vitest';
+import { AccionesEnMarcha, avisarMientrasSube, NavegacionAplazada, repintadoLibre, retroceder } from '../src/durante-subida.js';
 import type { Retroceso } from '../src/navegacion.js';
 
 const montar = (r: Retroceso<string>, x: { guardia?: boolean; hoja?: boolean; entradaDeHoja?: boolean } = {}) => {
@@ -100,5 +100,39 @@ describe('con el resultado a la vista', () => {
     expect(pintadas).toBe(0);
     repintadoLibre({ vista: () => 'inicio', editado: () => false, pintar: () => void pintadas++ })();
     expect(pintadas).toBe(1);
+  });
+});
+
+describe('AccionesEnMarcha', () => {
+  it('sin acciones, corre enseguida', () => {
+    const f = vi.fn();
+    new AccionesEnMarcha().alQuedarLibre(f);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('con una en marcha espera a que termine', async () => {
+    const a = new AccionesEnMarcha();
+    let terminar!: () => void;
+    const hecha = a.correr(() => new Promise<void>((ok) => (terminar = ok)));
+    const f = vi.fn();
+    a.alQuedarLibre(f);
+    expect(a.ocupado).toBe(true);
+    expect(f).not.toHaveBeenCalled();
+    terminar();
+    await hecha;
+    expect(f).toHaveBeenCalledWith(undefined);
+    expect(a.ocupado).toBe(false);
+  });
+
+  it('si la accion falla, le pasa el fallo y el error sigue su camino', async () => {
+    const a = new AccionesEnMarcha();
+    const fallo = new Error('x');
+    const f = vi.fn();
+    const hecha = a.correr(async () => {
+      a.alQuedarLibre(f);
+      throw fallo;
+    });
+    await expect(hecha).rejects.toBe(fallo);
+    expect(f).toHaveBeenCalledWith(fallo);
   });
 });

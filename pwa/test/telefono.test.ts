@@ -319,6 +319,21 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(await tel.solicitudes()).toHaveLength(1);
   });
 
+  it('rechazar en el limite: viva en `vence`, vencida un milisegundo despues', async () => {
+    const { agente, tel, j } = await emparejados();
+    await tel.recibir(0);
+    const { s } = await mandarSolicitud(agente, j, 'permiso', { alias: 'a', tipo: 'mysql', destino: 'd' });
+    await tel.recibir(0);
+    const reloj = vi.spyOn(Date, 'now').mockReturnValue(s.vence + 1);
+    try {
+      expect(await tel.rechazar(b64u(s.id))).toBe('vencida');
+      reloj.mockReturnValue(s.vence);
+      expect(await tel.rechazar(b64u(s.id))).toBe('ok');
+    } finally {
+      reloj.mockRestore();
+    }
+  });
+
   it('quitarVencida: saca de la lista solo la vencida, y no vuelve aunque el relevo la repita', async () => {
     const { agente, tel, j } = await emparejados();
     await tel.recibir(0);

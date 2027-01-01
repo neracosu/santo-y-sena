@@ -1,6 +1,6 @@
 // El inicio del telefono: primero lo que espera respuesta. Solo DOM con textContent y sin estilos en linea.
 import { boton, cajaError, conHoja, el } from './dom.js';
-import type { Espera } from './inicio.js';
+import { mensajeFijo, type Espera } from './inicio.js';
 import { hora, type Estado } from './logica.js';
 
 export interface DatosInicio {
@@ -138,6 +138,7 @@ export function pantallaInicio(d: DatosInicio): HTMLElement {
   const hay = d.esperas.length > 0;
   // las vencidas se siguen viendo, pero ya no se cuentan
   const porResponder = d.esperas.filter((e) => !vencida(e)).length;
+  const mensaje = mensajeFijo(d.mensaje, d.esperas);
   const enReposo = porResponder === 0 && (d.conectado || d.trabajo !== null);
   const titulo = porResponder > 0 ? `Te esperan (${porResponder})` : enReposo ? 'Inicio' : '¿Qué quieres hacer?';
   // un solo boton destacado: la primera espera viva; si no, entrar al trabajo (sin conectar); si no, enviar
@@ -148,8 +149,8 @@ export function pantallaInicio(d: DatosInicio): HTMLElement {
     'div',
     { class: 'botones' },
     el('h1', {}, titulo),
-    d.mensaje ? el('p', { class: 'aviso' }, d.mensaje) : null,
-    enReposo && !hay && !d.avisosNegocio && !d.mensaje ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
+    mensaje ? el('p', { class: 'aviso' }, mensaje) : null,
+    enReposo && !hay && !d.avisosNegocio && !mensaje ? el('p', { class: 'vacio' }, 'No hay nada esperando. Cuando alguien pida algo, te avisamos aquí.') : null,
     hay ? el('ul', { class: 'lista' }, ...d.esperas.map((e) => tarjeta(e, e === primera, d.alAbrir))) : null,
     d.avisosNegocio ? avisosNegocio(d.avisosNegocio) : null,
     d.conectado ? boveda(d) : null,

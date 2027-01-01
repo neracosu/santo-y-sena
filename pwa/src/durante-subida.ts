@@ -33,6 +33,39 @@ export function sigueEnFormulario(actual: ConVista, formulario: object): boolean
   return actual.v === 'enviar' && actual.formulario === formulario;
 }
 
+/** Las acciones de una pantalla que estan en marcha (la huella, el envio): lo que repinta por su cuenta las espera. */
+export class AccionesEnMarcha {
+  private enMarcha = 0;
+  private pendiente: ((fallo?: unknown) => void) | null = null;
+
+  get ocupado(): boolean {
+    return this.enMarcha > 0;
+  }
+
+  async correr<R>(f: () => Promise<R>): Promise<R> {
+    this.enMarcha++;
+    let fallo: unknown;
+    try {
+      return await f();
+    } catch (e) {
+      fallo = e;
+      throw e;
+    } finally {
+      if (--this.enMarcha === 0) {
+        const p = this.pendiente;
+        this.pendiente = null;
+        p?.(fallo);
+      }
+    }
+  }
+
+  /** Corre `f` ahora, o al terminar la ultima accion; ahi recibe el error si fallo. */
+  alQuedarLibre(f: (fallo?: unknown) => void): void {
+    if (this.ocupado) this.pendiente = f;
+    else f();
+  }
+}
+
 /**
  * Pantallas que nada de afuera interrumpe: la de una subida (salir la cortaria) y la del resultado de aprobar (se
  * queda hasta «Listo»).

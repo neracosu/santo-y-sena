@@ -43,3 +43,8 @@ export function esperas(o: {
     ...porVencimiento.filter((p) => !viva(p)).map((p) => solicitud(p, o.ahora)),
   ];
 }
+
+/** El mensaje fijo de un aviso tocado: con una solicitud viva a la vista no se dice. */
+export function mensajeFijo(mensaje: string | null | undefined, lista: Espera[]): string | null {
+  return lista.some((e) => e.t === 'solicitud' && e.viva) ? null : (mensaje ?? null);
+}

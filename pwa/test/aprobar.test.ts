@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import {
-  destinoDeAviso, FRASE_FIJA, FRASE_FIJA_OTRA, laPideOtraPersona, MENSAJE_YA_RESUELTA, resultadoAprobar,
+  destinoDeAviso, FRASE_FIJA, FRASE_FIJA_OTRA, hayTarea, laPideOtraPersona, MENSAJE_NADA_ESPERA, resultadoAprobar,
   resultadoRechazar, siApruebas, TEXTO_NO_APROBAR, TEXTO_NO_FUI_YO, textoCuando,
 } from '../src/aprobar.js';
 import { textoSolicitud } from '../src/logica.js';
@@ -184,13 +184,13 @@ describe('resultadoRechazar', () => {
 });
 
 describe('destinoDeAviso', () => {
-  const ir = (etiqueta: string, vivas: string[], enTarea = false) => destinoDeAviso({ etiqueta, vivas, enTarea });
+  const ir = (etiqueta: string, vivas: string[], enTarea = false) => destinoDeAviso({ etiqueta, vivas, enTarea, leido: true });
 
   it('lleva segun la etiqueta y las solicitudes vivas', () => {
     expect(ir('santo-aprobar', ['a'])).toEqual({ t: 'detalle', id: 'a' });
     expect(ir('santo-aprobar', ['a', 'b'])).toEqual({ t: 'inicio', mensaje: null });
-    expect(MENSAJE_YA_RESUELTA).toBe('Esa solicitud ya se resolvió o venció.');
-    expect(ir('santo-aprobar', [])).toEqual({ t: 'inicio', mensaje: MENSAJE_YA_RESUELTA });
+    expect(MENSAJE_NADA_ESPERA).toBe('No hay ninguna solicitud esperando.');
+    expect(ir('santo-aprobar', [])).toEqual({ t: 'inicio', mensaje: MENSAJE_NADA_ESPERA });
     expect(ir('santo-aviso', ['a'])).toEqual({ t: 'negocio' });
     expect(ir('santo-enlace', ['a'])).toEqual({ t: 'inicio', mensaje: null });
     expect(ir('otra', [])).toEqual({ t: 'inicio', mensaje: null });
@@ -203,8 +203,25 @@ describe('destinoDeAviso', () => {
     }
   });
 
-  it('si no se puede afirmar que se resolvio, va al inicio sin decirlo', () => {
-    expect(destinoDeAviso({ etiqueta: 'santo-aprobar', vivas: [], enTarea: false, sinCerteza: true })).toEqual({ t: 'inicio', mensaje: null });
-    expect(destinoDeAviso({ etiqueta: 'santo-aprobar', vivas: ['a'], enTarea: false, sinCerteza: true })).toEqual({ t: 'detalle', id: 'a' });
+  it('sin haber podido leer el buzon no dice nada, y con una viva guardada va a ella', () => {
+    expect(destinoDeAviso({ etiqueta: 'santo-aprobar', vivas: [], enTarea: false, leido: false })).toEqual({ t: 'inicio', mensaje: null });
+    expect(destinoDeAviso({ etiqueta: 'santo-aprobar', vivas: ['a'], enTarea: false, leido: false })).toEqual({ t: 'detalle', id: 'a' });
+  });
+});
+
+describe('hayTarea', () => {
+  const libre = { conBarra: true, detalleVencido: false, hoja: false, subida: false, editado: false, accion: false };
+
+  it('una pantalla sin barra es una tarea, salvo el detalle de una vencida', () => {
+    expect(hayTarea(libre)).toBe(false);
+    expect(hayTarea({ ...libre, conBarra: false })).toBe(true);
+    expect(hayTarea({ ...libre, conBarra: false, detalleVencido: true })).toBe(false);
+  });
+
+  it('una hoja, una subida, algo escrito o una accion en marcha siempre lo son', () => {
+    for (const k of ['hoja', 'subida', 'editado', 'accion'] as const) {
+      expect(hayTarea({ ...libre, [k]: true })).toBe(true);
+      expect(hayTarea({ ...libre, conBarra: false, detalleVencido: true, [k]: true })).toBe(true);
+    }
   });
 });

@@ -3,13 +3,14 @@
 import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
-import { destinoDeAviso, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
+import { destinoDeAviso, hayTarea, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
 import { AVISO_ENLACE, AVISO_PUERTA, etiquetaDeHash, etiquetaDeMensaje, FRAGMENTO_AVISO } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
+import { AccionesEnMarcha, cortarSubidaAlSalir, NavegacionAplazada, noSeInterrumpe, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
-import { esperas, type Espera } from './inicio.js';
+import { esperas, mensajeFijo, type Espera } from './inicio.js';
+import { Lecturas, PLAZO_TOQUE_MS } from './lecturas.js';
 import { AVISO_RESUELTA, AVISO_VENCIDA, clasificarEnlace, neutralizar, TEXTO_GENERICO, vigencia, type Enlace } from './logica.js';
 import { ErrorMiembro, Miembro, sePuedeReintentar, TEXTO_ALTA_SIN_CONFIRMAR, TEXTO_ALTA_VENCIDA, type ParaTelefono } from './miembro.js';
 import {
@@ -589,6 +590,8 @@ function atras(porDefecto?: Vista): void {
 
 // el repintado de la solicitud que esta en pantalla, para cuando venza: nunca hay mas de uno
 let alVencer: ReturnType<typeof setTimeout> | undefined;
+// la huella o el envio del detalle: mientras esten en marcha no se repinta al vencer
+const enDetalle = new AccionesEnMarcha();
 
 /** Pone la vista en pantalla sin tocar el recorrido. */
 function mostrar(v: Vista): void {
@@ -634,14 +637,17 @@ function vistaDeEspera(e: Espera): Vista {
 }
 
 /** El mismo inicio para todos: dueno, miembro o quien solo envia claves. */
-async function pintarInicio(mensaje?: string | null): Promise<HTMLElement> {
+async function pintarInicio(v: { mensaje?: string | null }): Promise<HTMLElement> {
   const conectado = (await tel.fase()) === 'listo';
   const dominio = await miembro.dominio();
   const avisos = conectado ? (await tel.avisosPuerta()).length : 0;
+  const lista = await reunirEsperas();
+  // en cuanto hay una viva el mensaje sobra, y ya no vuelve
+  if (v.mensaje && mensajeFijo(v.mensaje, lista) === null) delete v.mensaje;
   return pantallaInicio({
-    mensaje,
+    mensaje: v.mensaje,
     conectado,
-    esperas: await reunirEsperas(),
+    esperas: lista,
     estado: conectado ? await tel.estado() : null,
     generadas: await tel.generadas(),
     trabajo: dominio ? { dominio, alEntrar: entrarAqui } : null,
@@ -751,7 +757,7 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
     case 'sin-enlace':
     case 'inicio':
     case 'miembro':
-      n = await pintarInicio(v.mensaje);
+      n = await pintarInicio(v);
       break;
     case 'mas':
       n = await pintarMas();
@@ -835,20 +841,31 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
       clearTimeout(alVencer);
       const vive = vigencia(s, Date.now());
       // vence pasado `vence`: un milisegundo despues
-      if (vive.viva) alVencer = setTimeout(() => void (vista === v && repintarSiLibre()), vive.restanteMs + 1);
+      if (vive.viva) {
+        alVencer = setTimeout(
+          () =>
+            enDetalle.alQuedarLibre((fallo) => {
+              if (vista !== v) return;
+              // el repintado se lleva la caja de error de la pantalla: el motivo se dice aparte
+              if (fallo !== undefined) P.avisar(propio(fallo).message);
+              repintarSiLibre();
+            }),
+          vive.restanteMs + 1,
+        );
+      }
       n = P.pantallaDetalle({
         p,
         ahora: Date.now(),
         alVolver: () => atras({ v: 'inicio' }),
         // en las tres, si al terminar la persona ya esta en otra pantalla, no se la mueve de ahi
-        alQuitar: accion(async () => {
+        alQuitar: accion(() => enDetalle.correr(async () => {
           const quitada = await tel.quitarVencida(v.id);
           if (vista !== v) return;
           // sigue viva o ya no esta: el repintado dice cual de las dos
           if (!quitada) return void pintar();
           ir({ v: 'inicio' });
-        }),
-        alAprobar: accion(async () => {
+        })),
+        alAprobar: accion(() => enDetalle.correr(async () => {
           const r = await tel.aprobar(v.id);
           if (vista !== v) return;
           if (r === 'ok') return ir({ v: 'resultado', r: resultadoAprobar(s) });
@@ -858,19 +875,17 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
           }
           P.avisar(AVISO_RESUELTA);
           ir({ v: 'inicio' });
-        }),
-        alRechazar: accion(async () => {
+        })),
+        alRechazar: accion(() => enDetalle.correr(async () => {
           const r = await tel.rechazar(v.id);
           const estado = r === 'ok' ? await tel.estado() : null;
           if (vista !== v) return;
           if (r === 'ok') return ir({ v: 'resultado', r: resultadoRechazar(s, estado) });
-          if (r === 'vencida') {
-            P.avisar(AVISO_VENCIDA);
-            return void pintar();
-          }
+          // no la pidio: no se le dice que la vuelva a pedir; la pantalla ya cuenta que vencio
+          if (r === 'vencida') return void pintar();
           P.avisar(AVISO_RESUELTA);
           ir({ v: 'inicio' });
-        }),
+        })),
       });
       break;
     }
@@ -1405,27 +1420,30 @@ tel.alRecibirEventos((ev) => void alEventos(ev));
 let sondeo: AbortController | null = null;
 const dormir = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-// la lectura del buzon en marcha, hasta que se termina de procesar lo que trajo
-let lectura: Promise<void> = Promise.resolve();
+const lecturas = new Lecturas();
 
-function leerBuzon(espera: number, senal: AbortSignal): Promise<void> {
-  lectura = (async () => {
-    const ev = await tel.recibir(espera, senal);
-    if (ev.length > 0) await alEventos(ev);
-  })();
-  return lectura;
+function leerBuzon(espera: number, senal?: AbortSignal): Promise<void> {
+  return lecturas.anotar(
+    (async () => {
+      const ev = await tel.recibir(espera, senal);
+      if (ev.length > 0) await alEventos(ev);
+    })(),
+  );
 }
 
 async function bucle(): Promise<void> {
-  if (sondeo) return;
+  if (sondeo || lecturas.hayToque) return;
   const ctl = new AbortController();
   sondeo = ctl;
   let pausa = 0;
+  // la primera no espera: lo que ya este en el buzon llega enseguida, y un aviso tocado puede contar con ella
+  let espera = 0;
   try {
     while (!ctl.signal.aborted && document.visibilityState === 'visible') {
-      if ((await tel.fase()) === 'nuevo' || ctl.signal.aborted) break;
+      if ((await tel.fase()) === 'nuevo' || ctl.signal.aborted || lecturas.hayToque) break;
       try {
-        await leerBuzon(25, ctl.signal);
+        await leerBuzon(espera, ctl.signal);
+        espera = 25;
         pausa = 0;
       } catch {
         if (ctl.signal.aborted) break;
@@ -1440,42 +1458,41 @@ async function bucle(): Promise<void> {
 
 // ---------- el toque de un aviso ----------
 
-/** Lo que haya en el buzon, ya procesado; false si no se pudo leer. El sondeo largo se corta y despues sigue. */
-async function traerLoNuevo(): Promise<boolean> {
-  sondeo?.abort();
-  const ctl = new AbortController();
-  // ocupa el sitio del sondeo: nadie mas lee el buzon mientras tanto
-  sondeo = ctl;
-  try {
-    // lo que el sondeo ya habia recibido se termina de procesar
-    await lectura.catch(() => undefined);
-    if ((await tel.fase()) !== 'nuevo') await leerBuzon(0, ctl.signal);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    if (sondeo === ctl) sondeo = null;
-    void bucle();
-  }
-}
-
 // un aviso tocado espera a que la app tenga su primera pantalla
 let arrancada: () => void = () => undefined;
 const primeraPantalla = new Promise<void>((ok) => (arrancada = ok));
 
-async function atenderAviso(etiqueta: string): Promise<void> {
-  await primeraPantalla;
-  const leido = await traerLoNuevo();
+async function atenderAviso(etiqueta: string, soltar: () => void): Promise<void> {
+  let alTocar: Vista;
+  let leido = false;
+  try {
+    await primeraPantalla;
+    alTocar = vista;
+    leido = await lecturas.paraUnToque(async () => {
+      if ((await tel.fase()) !== 'nuevo') await leerBuzon(0);
+    }, PLAZO_TOQUE_MS);
+  } finally {
+    soltar();
+    void bucle();
+  }
   const vivas = (await tel.solicitudes()).filter((p) => vigencia(p.solicitud, Date.now()).viva).map((p) => p.id);
-  const hayGeneradas = (await tel.generadas()).length > 0;
   const conNegocio = pestanasDe(await queTelefono()).includes('negocio');
   const portada = await vistaDeFase();
   // desde aqui sin esperas: lo que la persona tiene a la vista no cambia entre mirarlo y moverla
+  // si mientras tanto se fue a otra parte, ahi se queda
+  if (vista !== alTocar) return;
   const destino = destinoDeAviso({
     etiqueta,
     vivas,
-    enTarea: !conBarra(vista.v) || hojaAbierta() || subida !== null || edicion.editado(),
-    sinCerteza: !leido || hayGeneradas,
+    enTarea: hayTarea({
+      conBarra: conBarra(vista.v),
+      detalleVencido: vista.v === 'detalle' && !vivas.includes(vista.id),
+      hoja: hojaAbierta(),
+      subida: subida !== null,
+      editado: edicion.editado(),
+      accion: enDetalle.ocupado,
+    }),
+    leido,
   });
   if (destino.t === 'nada') return;
   if (destino.t === 'detalle') return ir({ v: 'detalle', id: destino.id });
@@ -1486,8 +1503,10 @@ async function atenderAviso(etiqueta: string): Promise<void> {
 }
 
 const tocado = (etiqueta: string | null): void => {
+  if (etiqueta === null) return;
+  // se reserva ya: el sondeo que arranque desde aqui no lee antes que el toque
   // si algo falla, la app se queda donde esta: el sondeo normal la pone al dia
-  if (etiqueta !== null) void atenderAviso(etiqueta).catch(() => undefined);
+  void atenderAviso(etiqueta, lecturas.reservar()).catch(() => undefined);
 };
 
 document.addEventListener('visibilitychange', () => {

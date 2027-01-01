@@ -257,7 +257,7 @@ describe('avisos del negocio', () => {
 });
 
 describe('el mensaje de un aviso tocado', () => {
-  const MENSAJE = 'Esa solicitud ya se resolvió o venció.';
+  const MENSAJE = 'No hay ninguna solicitud esperando.';
 
   it('va fijo bajo el titulo y quita el «No hay nada esperando»', () => {
     const r = inicio({ mensaje: MENSAJE });
@@ -271,5 +271,14 @@ describe('el mensaje de un aviso tocado', () => {
 
   it('sin mensaje no hay parrafo de aviso', () => {
     expect(buscar(inicio({ mensaje: null }), (x) => x.attrs.class === 'aviso')).toBeUndefined();
+  });
+
+  it('con una solicitud viva no se dice: la contradiria', () => {
+    const r = inicio({ mensaje: MENSAJE, esperas: [viva('a')] });
+    expect(r.textContent).not.toContain(MENSAJE);
+  });
+
+  it('con una vencida a la vista si se dice', () => {
+    expect(inicio({ mensaje: MENSAJE, esperas: [vencida] }).textContent).toContain(MENSAJE);
   });
 });

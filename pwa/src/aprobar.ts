@@ -140,19 +140,24 @@ export function resultadoRechazar(s: Solicitud, estado: { desbloqueada: boolean 
 /** A donde lleva el toque de un aviso. `vivas`: ids de las solicitudes vivas; `enTarea`: hay una tarea a medias. */
 export type DestinoAviso = { t: 'detalle'; id: string } | { t: 'inicio'; mensaje: string | null } | { t: 'negocio' } | { t: 'nada' };
 
-export const MENSAJE_YA_RESUELTA = 'Esa solicitud ya se resolvió o venció.';
+export const MENSAJE_NADA_ESPERA = 'No hay ninguna solicitud esperando.';
 
-/**
- * `sinCerteza`: no se puede afirmar que la solicitud tocada se resolvio (no se pudo leer el buzon, o el aviso pudo ser
- * el de una clave nueva, que lleva la misma etiqueta).
- */
-export function destinoDeAviso(o: { etiqueta: string; vivas: string[]; enTarea: boolean; sinCerteza?: boolean }): DestinoAviso {
+/** `leido`: se pudo leer el buzon; sin eso no se afirma que no hay nada. */
+export function destinoDeAviso(o: { etiqueta: string; vivas: string[]; enTarea: boolean; leido: boolean }): DestinoAviso {
   if (o.enTarea) return { t: 'nada' };
   if (o.etiqueta === 'santo-aviso') return { t: 'negocio' };
   if (o.etiqueta === 'santo-aprobar') {
     const [id, ...otras] = o.vivas;
-    if (id === undefined) return { t: 'inicio', mensaje: o.sinCerteza ? null : MENSAJE_YA_RESUELTA };
+    if (id === undefined) return { t: 'inicio', mensaje: o.leido ? MENSAJE_NADA_ESPERA : null };
     if (otras.length === 0) return { t: 'detalle', id };
   }
   return { t: 'inicio', mensaje: null };
+}
+
+/**
+ * Si el toque de un aviso no debe mover a la persona. El detalle de una solicitud que ya no esta viva no cuenta: desde
+ * ahi se va a la nueva.
+ */
+export function hayTarea(o: { conBarra: boolean; detalleVencido: boolean; hoja: boolean; subida: boolean; editado: boolean; accion: boolean }): boolean {
+  return o.hoja || o.subida || o.editado || o.accion || (!o.conBarra && !o.detalleVencido);
 }
