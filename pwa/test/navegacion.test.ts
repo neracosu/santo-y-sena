@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { RAIZ, Recorrido, conBarra, pestanaDe, pestanasDe } from '../src/navegacion.js';
+import { RAIZ, Recorrido, conBarra, pantallaDeFase, pestanaDe, pestanasDe } from '../src/navegacion.js';
 
 const T = { conectado: false, miembro: false, puerta: false, haEnviado: false, equipos: false, enEquipo: false };
 
@@ -285,5 +285,130 @@ describe('Recorrido', () => {
     r.reemplazar({ v: 'equipo-nuevo' });
     expect(llamadas).toEqual([['replace', { n: 1 }]]);
     expect(r.alRetroceder({ n: 0 })).toEqual({ t: 'vista', v: { v: 'mas' } });
+  });
+});
+
+describe('la pantalla que toca segun la fase', () => {
+  it('un telefono emparejado o a medias', () => {
+    expect(pantallaDeFase('listo', 'nuevo')).toBe('inicio');
+    expect(pantallaDeFase('listo', 'esperando')).toBe('inicio');
+    expect(pantallaDeFase('esperando-ktel', 'nuevo')).toBe('esperando');
+    expect(pantallaDeFase('falta-huella', 'nuevo')).toBe('falta-huella');
+  });
+
+  it('un telefono sin emparejar: manda lo que sea como miembro', () => {
+    expect(pantallaDeFase('nuevo', 'nuevo')).toBe('sin-enlace');
+    expect(pantallaDeFase('nuevo', 'listo')).toBe('miembro');
+    expect(pantallaDeFase('nuevo', 'esperando')).toBe('codigo-miembro');
+    expect(pantallaDeFase('nuevo', 'vencida')).toBe('codigo-miembro');
+  });
+});
+
+describe('Recorrido: la entrada que apoya una hoja en la primera pantalla', () => {
+  type V = { v: string };
+  let llamadas: unknown[][];
+  let r: Recorrido<V>;
+  beforeEach(() => {
+    llamadas = [];
+    r = new Recorrido<V>({
+      pushState: (e) => { llamadas.push(['push', e]); },
+      replaceState: (e) => { llamadas.push(['replace', e]); },
+      back: () => { llamadas.push(['back']); },
+      go: (n) => { llamadas.push(['go', n]); },
+    });
+  });
+  const enLaPrimera = (): void => { r.ir({ v: 'inicio' }); llamadas.length = 0; };
+  const HOJA = ['push', { n: 0, hoja: true }];
+
+  it('en la primera entrada apila una propia, una sola vez', () => {
+    enLaPrimera();
+    r.apoyarHoja();
+    r.apoyarHoja();
+    expect(llamadas).toEqual([HOJA]);
+    expect(r.hayAnterior()).toBe(false);
+  });
+
+  it('con una entrada anterior, o sin ninguna vista, no apila nada', () => {
+    r.apoyarHoja();
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'mas' });
+    llamadas.length = 0;
+    r.apoyarHoja();
+    expect(llamadas).toEqual([]);
+    expect(r.consumirHoja()).toBe(false);
+  });
+
+  it('el atras que la saca se reconoce una sola vez y no deja nada pendiente', () => {
+    enLaPrimera();
+    r.apoyarHoja();
+    expect(r.consumirHoja()).toBe(true);
+    expect(r.consumirHoja()).toBe(false);
+    r.soltarHoja();
+    expect(llamadas).toEqual([HOJA]);
+  });
+
+  it('al cerrar la hoja se suelta con back y su popstate se traga', () => {
+    enLaPrimera();
+    r.apoyarHoja();
+    r.soltarHoja();
+    r.soltarHoja();
+    expect(llamadas).toEqual([HOJA, ['back']]);
+    expect(r.replegado({ n: 0 })).toBe(true);
+  });
+
+  it('navegar con la hoja apoyada la suelta antes de apilar', () => {
+    enLaPrimera();
+    r.apoyarHoja();
+    r.ir({ v: 'mas' });
+    expect(llamadas).toEqual([HOJA, ['back']]);
+    expect(r.actual()).toEqual({ v: 'mas' });
+    r.replegado({ n: 0 });
+    expect(llamadas).toEqual([HOJA, ['back'], ['push', { n: 1 }]]);
+  });
+
+  it('redirigir con la hoja apoyada tambien la suelta antes', () => {
+    enLaPrimera();
+    r.apoyarHoja();
+    r.reemplazar({ v: 'falta-huella' });
+    r.replegado({ n: 0 });
+    expect(llamadas).toEqual([HOJA, ['back'], ['replace', { n: 0 }]]);
+  });
+
+  it('un enlace que llega con la hoja apoyada suelta las dos entradas', () => {
+    enLaPrimera();
+    r.apoyarHoja();
+    r.soltarEntrada();
+    r.ir({ v: 'emparejar' });
+    expect(llamadas).toEqual([HOJA, ['go', -2]]);
+    r.replegado({ n: 0 });
+    expect(llamadas).toEqual([HOJA, ['go', -2], ['push', { n: 1 }]]);
+  });
+
+  it('recargar sobre la entrada de una hoja la rebobina', () => {
+    r.arrancar({ n: 0, hoja: true }, 2);
+    expect(llamadas).toEqual([['go', -1]]);
+  });
+
+  it('desdeCero olvida todo y rebobina: nada de lo anterior queda detras', () => {
+    r.ir({ v: 'inicio' });
+    r.ir({ v: 'negocio' });
+    r.ir({ v: 'mas' });
+    llamadas.length = 0;
+    r.desdeCero(9);
+    r.ir({ v: 'sin-enlace' });
+    expect(llamadas).toEqual([['go', -2]]);
+    expect(r.hayAnterior()).toBe(false);
+    r.replegado({ n: 0 });
+    expect(llamadas).toEqual([['go', -2], ['replace', { n: 0 }]]);
+  });
+
+  it('desdeCero en la primera entrada no mueve el historial, salvo por la hoja', () => {
+    enLaPrimera();
+    r.desdeCero(9);
+    expect(llamadas).toEqual([]);
+    enLaPrimera();
+    r.apoyarHoja();
+    r.desdeCero(9);
+    expect(llamadas).toEqual([HOJA, ['go', -1]]);
   });
 });

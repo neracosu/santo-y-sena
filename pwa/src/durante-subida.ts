@@ -82,6 +82,8 @@ export function repintadoPropio(pintar: (alEsperar: () => void) => Promise<void>
  */
 export function retroceder<V>(o: {
   resultado: () => Retroceso<V>;
+  /** true si este atras saco la entrada que apoyaba una hoja: no hay que reponer nada */
+  entradaDeHoja: () => boolean;
   /** cierra la hoja que esta a la vista; null si no hay ninguna */
   hoja: (() => void) | null;
   guardia: { click(): void } | null;
@@ -89,6 +91,10 @@ export function retroceder<V>(o: {
   mostrar: (v: V) => void;
   reiniciar: () => void;
 }): void {
+  if (o.entradaDeHoja()) {
+    o.hoja?.();
+    return;
+  }
   if (o.hoja || o.guardia) {
     // primero se repone: al cerrar la hoja corre lo que esperaba, y eso puede navegar
     o.quedarse();
@@ -99,4 +105,30 @@ export function retroceder<V>(o: {
   const r = o.resultado();
   if (r.t === 'vista') o.mostrar(r.v);
   else if (r.t === 'desconocida') o.reiniciar();
+}
+
+interface EventoDeSalida {
+  preventDefault(): void;
+  returnValue?: unknown;
+}
+
+interface VentanaQueAvisa {
+  addEventListener(t: 'beforeunload', f: (e: EventoDeSalida) => void): void;
+  removeEventListener(t: 'beforeunload', f: (e: EventoDeSalida) => void): void;
+}
+
+/**
+ * Segunda red para una subida: si el atras (o cerrar, o recargar) se lleva la app, el navegador pregunta. Devuelve como
+ * quitarlo al terminar o fallar; al detenerla (`senal`) se quita solo.
+ */
+export function avisarMientrasSube(ventana: VentanaQueAvisa, senal: AbortSignal): () => void {
+  const preguntar = (e: EventoDeSalida): void => {
+    e.preventDefault();
+    // los Chromium viejos solo preguntan con esto
+    e.returnValue = '';
+  };
+  const quitar = (): void => ventana.removeEventListener('beforeunload', preguntar);
+  ventana.addEventListener('beforeunload', preguntar);
+  senal.addEventListener('abort', quitar);
+  return quitar;
 }

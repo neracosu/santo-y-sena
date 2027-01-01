@@ -60,3 +60,12 @@ describe('los textos que mandan a una pantalla', () => {
     expect(TEXTO_ES_INVITACION).not.toContain('«Equipo»');
   });
 });
+
+describe('emparejado', () => {
+  it('el boton para seguir dice «Ir al inicio»', async () => {
+    let siguio = 0;
+    const p = P.pantallaEmparejado({ avisos: false, alAvisos: async () => undefined, alSeguir: () => void siguio++ }) as unknown as Elemento;
+    await botonCon(p, 'Ir al inicio')!.click();
+    expect(siguio).toBe(1);
+  });
+});

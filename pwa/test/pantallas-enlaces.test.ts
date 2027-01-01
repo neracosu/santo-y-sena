@@ -4,7 +4,7 @@ import { etiquetaAviso, opcionesAviso, textoAviso } from '../src/aviso.js';
 import { TEXTO_APROBADA_ARCHIVO, TEXTO_ESTADO, type EnlaceVisto } from '../src/enlaces.js';
 import { cortarSubidaAlSalir, detenerOAvisar, responderReintento, NavegacionAplazada, sigueEnFormulario } from '../src/durante-subida.js';
 import { TEXTO_SUBIDA_CANCELADA } from '../src/subida.js';
-import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja } from '../src/dom.js';
+import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from '../src/dom.js';
 import * as E from '../src/pantallas-enlaces.js';
 import { pantallaReceptor } from '../src/pantallas-recibir.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
@@ -837,5 +837,28 @@ describe('E: el boton de atras', () => {
     soltar();
     await enMarcha;
     expect(hojaAbierta()).toBe(false);
+  }));
+});
+
+describe('E: avisar cuando hay hojas', () => {
+  beforeEach(() => olvidarHojas());
+
+  it('avisa al abrir la primera y al no quedar ninguna, antes de correr lo que esperaba', conDom(async () => {
+    const visto: string[] = [];
+    vigilarHojas((hay) => void visto.push(hay ? 'hay' : 'no hay'));
+    try {
+      const p = ena(E.pantallaSubiendo({ nombre: 'a.pdf', avance: { hechos: 0, total: 1 }, alCancelar: () => undefined }));
+      await botonCon(p, 'Detener la subida')!.click();
+      trasLaHoja(() => void visto.push('lo que esperaba'));
+      await botonCon(p, 'No, seguir')!.click();
+      expect(visto).toEqual(['hay', 'no hay', 'lo que esperaba']);
+      visto.length = 0;
+      await botonCon(p, 'Detener la subida')!.click();
+      olvidarHojas();
+      olvidarHojas();
+      expect(visto).toEqual(['hay', 'no hay']);
+    } finally {
+      vigilarHojas(null);
+    }
   }));
 });

@@ -37,6 +37,18 @@ export function pestanaDe(v: string): Pestana | null {
   return CON_BARRA.get(v) ?? null;
 }
 
+/** La pantalla con la que arranca cada telefono, segun su fase como aprobador y como miembro. */
+export function pantallaDeFase(
+  telefono: 'nuevo' | 'esperando-ktel' | 'falta-huella' | 'listo',
+  miembro: 'nuevo' | 'esperando' | 'vencida' | 'listo',
+): 'inicio' | 'miembro' | 'sin-enlace' | 'esperando' | 'falta-huella' | 'codigo-miembro' {
+  if (telefono === 'listo') return 'inicio';
+  if (telefono === 'esperando-ktel') return 'esperando';
+  if (telefono === 'falta-huella') return 'falta-huella';
+  if (miembro === 'listo') return 'miembro';
+  return miembro === 'nuevo' ? 'sin-enlace' : 'codigo-miembro';
+}
+
 export type Retroceso<V> = { t: 'vista'; v: V } | { t: 'nada' } | { t: 'desconocida' };
 
 interface Historial {
@@ -63,12 +75,15 @@ export class Recorrido<V extends { v: string }> {
   // back() y go() son asincronos: hasta que llega su popstate no se toca el historial, y lo que se pida se encola.
   private replegando = false;
   private cola: Array<{ v: V; reemplaza: boolean }> = [];
+  // la entrada de mas que apoya una hoja en la primera pantalla: sin ella, atras saldria de la app
+  private deHoja = false;
 
   actual(): V | null {
     return this.cola[this.cola.length - 1]?.v ?? this.vistas[this.i] ?? null;
   }
 
   ir(v: V): void {
+    this.soltarHoja();
     if (this.replegando) {
       this.cola.push({ v, reemplaza: false });
       return;
@@ -97,6 +112,7 @@ export class Recorrido<V extends { v: string }> {
 
   // Para una pantalla que manda sola a otra: ocupa su sitio, asi atras no vuelve a ella (y de ahi otra vez adelante).
   reemplazar(v: V): void {
+    this.soltarHoja();
     if (this.replegando) this.cola.push({ v, reemplaza: true });
     else if (!this.vistas[this.i]) this.ir(v);
     else {
@@ -108,12 +124,45 @@ export class Recorrido<V extends { v: string }> {
 
   // Un enlace abierto con la app ya en marcha llega en una entrada que apilo el navegador: se suelta.
   soltarEntrada(): void {
-    if (!this.replegando && this.actual()) this.replegar(() => this.h.back());
+    if (this.replegando || !this.actual()) return;
+    // con una hoja apoyada debajo sobran dos entradas: se sueltan de una vez
+    const deHoja = this.deHoja;
+    this.deHoja = false;
+    this.replegar(() => (deHoja ? this.h.go(-2) : this.h.back()));
+  }
+
+  // Al abrirse una hoja: en la primera entrada no hay atras que atrapar, asi que se apila una (dentro del toque).
+  apoyarHoja(): void {
+    if (this.deHoja || this.replegando || this.i > 0 || !this.vistas[0]) return;
+    this.deHoja = true;
+    this.h.pushState({ n: 0, hoja: true }, '');
+  }
+
+  // Las hojas se cerraron sin atras: la entrada de mas sobra.
+  soltarHoja(): void {
+    if (!this.deHoja) return;
+    this.deHoja = false;
+    this.replegar(() => this.h.back());
+  }
+
+  // true si el atras de la persona saco la entrada de la hoja: el navegador ya esta donde debe.
+  consumirHoja(): boolean {
+    const era = this.deHoja;
+    this.deHoja = false;
+    return era;
+  }
+
+  // Lo de antes no debe alcanzarse con atras (al desconectar): se olvida y se rebobina hasta la primera entrada.
+  desdeCero(largo: number): void {
+    const pasos = Math.min(this.i + (this.deHoja ? 1 : 0), largo - 1);
+    this.reiniciar();
+    if (pasos > 0) this.replegar(() => this.h.go(-pasos));
   }
 
   // Tras una recarga el navegador guarda las entradas de antes y la memoria no: se rebobina, para que no queden atras muertos.
   arrancar(estado: unknown, largo: number): void {
-    const pasos = Math.min(indice(estado) ?? 0, largo - 1);
+    const hoja = (estado as { hoja?: unknown } | null | undefined)?.hoja === true;
+    const pasos = Math.min(hoja ? 1 : indice(estado) ?? 0, largo - 1);
     if (!this.replegando && !this.actual() && pasos > 0) this.replegar(() => this.h.go(-pasos));
   }
 
@@ -166,5 +215,6 @@ export class Recorrido<V extends { v: string }> {
     this.i = 0;
     this.replegando = false;
     this.cola = [];
+    this.deHoja = false;
   }
 }

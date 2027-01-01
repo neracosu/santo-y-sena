@@ -4,8 +4,8 @@ import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { AlmacenIndexado } from './almacen.js';
 import { AVISO_ENLACE, AVISO_PUERTA } from './aviso.js';
-import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja } from './dom.js';
-import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder } from './durante-subida.js';
+import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
+import { cortarSubidaAlSalir, NavegacionAplazada, sigueEnFormulario, repintadoLibre, repintadoPropio, detenerOAvisar, responderReintento, retroceder, avisarMientrasSube } from './durante-subida.js';
 import { Emisor, ErrorEnvio, type EnlaceVisto } from './enlaces.js';
 import { Equipos, ErrorEquipos, type AltaVista } from './equipos.js';
 import { esperas, type Espera } from './inicio.js';
@@ -15,7 +15,7 @@ import {
   agregarSistema, armarSistemaNuevo, ErrorAMedias, terminarSistema, cargarResumen, cortarAhora, detalleCambiarPersona, ErrorPanel, NO_ENTIENDE_RESPUESTA, ESPERA_NAVEGADOR_MS, leerCampos, leerInvitacion,
   leerRegistro, leerSalud, pedirAprobacion, sistemaConReceta, textoSalud, type CampoVisto, type FilaVista, type Resumen, type SistemaGuardado,
 } from './panel.js';
-import { conBarra, pestanaDe, pestanasDe, RAIZ, Recorrido, type QueTelefono } from './navegacion.js';
+import { conBarra, pantallaDeFase, pestanaDe, pestanasDe, RAIZ, Recorrido, type QueTelefono } from './navegacion.js';
 import { ErrorPasskey } from './passkey.js';
 import * as P from './pantallas.js';
 import * as PE from './pantallas-enlaces.js';
@@ -228,6 +228,7 @@ async function enviarArchivo(f: PE.FormEnlace, archivo: File, formulario: HTMLEl
     ctl: new AbortController(), archivo, formulario, avance: { hechos: 0, total: planDeTrozos(archivo.size).trozos }, mover: () => undefined, antes,
   };
   subida = s;
+  const quitarAviso = avisarMientrasSube(window, s.ctl.signal);
   ir({ v: 'subiendo', subida: s });
   try {
     let datos: Uint8Array;
@@ -258,6 +259,7 @@ async function enviarArchivo(f: PE.FormEnlace, archivo: File, formulario: HTMLEl
     else if (!sigueEnFormulario(vista, formulario)) P.avisar(propio(e).message);
     throw e;
   } finally {
+    quitarAviso();
     if (subida === s) subida = null;
     if (vista.v === 'enlaces') repintarSiLibre();
   }
@@ -515,6 +517,31 @@ async function sondearAlta(): Promise<void> {
   }
 }
 
+/** La pantalla que le toca a este telefono ahora: con la que arranca la app y a la que lleva el atras hasta el inicio. */
+async function vistaDeFase(): Promise<Vista> {
+  const mf = await miembro.fase();
+  const v = pantallaDeFase(await tel.fase(), mf);
+  if (v !== 'codigo-miembro') return { v };
+  const codigo = (await miembro.codigoPendiente()) ?? '';
+  return mf === 'vencida' ? { v, codigo, vencida: true } : { v, codigo };
+}
+
+/**
+ * El atras llego a una pantalla de inicio guardada. Si la fase cambio desde entonces (un emparejamiento o un alta a
+ * medias), ocupa su sitio la que toca; si no, sale lo que se aplazo mientras subia un archivo, como al tocar «Inicio».
+ */
+async function alVolverAlInicio(v: Vista): Promise<void> {
+  const toca = await vistaDeFase();
+  if (vista !== v) return;
+  if (toca.v !== v.v) {
+    redirigir(toca);
+    if (toca.v === 'codigo-miembro') void sondearAlta();
+    return;
+  }
+  const pendiente = aplazada.tomar();
+  if (pendiente) ir(pendiente);
+}
+
 const aplazada = new NavegacionAplazada<Vista>();
 
 /** Para las pantallas que se abren por un evento, sin que nadie toque nada: si sube un archivo, salen al volver al inicio. */
@@ -627,6 +654,8 @@ async function pintarMas(): Promise<HTMLElement> {
     alDesconectar: conectado
       ? accion(async () => {
           await tel.olvidar();
+          // nada de la sesion que se cierra se puede alcanzar con atras
+          recorrido.desdeCero(history.length);
           ir({ v: (await miembro.fase()) === 'listo' ? 'miembro' : 'sin-enlace' });
         })
       : null,
@@ -1372,16 +1401,10 @@ async function iniciar(): Promise<void> {
   }
   recorrido.arrancar(history.state, history.length);
   if (!(await desdeEnlace())) {
-    const f = await tel.fase();
-    const mf = await miembro.fase();
-    if (f === 'nuevo' && mf === 'esperando') {
-      ir({ v: 'codigo-miembro', codigo: (await miembro.codigoPendiente()) ?? '' });
-      void sondearAlta();
-    } else if (f === 'nuevo' && mf === 'vencida') {
-      ir({ v: 'codigo-miembro', codigo: (await miembro.codigoPendiente()) ?? '', vencida: true });
-    } else if (f === 'nuevo' && mf === 'listo') ir({ v: 'miembro' });
-    else ir(f === 'nuevo' ? { v: 'sin-enlace' } : f === 'esperando-ktel' ? { v: 'esperando' } : f === 'falta-huella' ? { v: 'falta-huella' } : { v: 'inicio' });
-    if (f === 'listo' && 'Notification' in window && Notification.permission === 'granted') {
+    const v = await vistaDeFase();
+    ir(v);
+    if (v.v === 'codigo-miembro' && !v.vencida) void sondearAlta();
+    if ((await tel.fase()) === 'listo' && 'Notification' in window && Notification.permission === 'granted') {
       // el relevo pudo perder la suscripcion: se vuelve a mandar sin preguntar
       suscribir(false).catch(() => undefined);
     }
@@ -1404,21 +1427,28 @@ async function iniciar(): Promise<void> {
 // las pantallas de las que el atras no saca sin preguntar (marcan su boton con data-al-salir)
 const PROTEGEN_LA_SALIDA = ['subiendo', 'enlace-creado', 'invitacion-equipo'];
 
+// una hoja en la primera pantalla necesita una entrada propia para que atras la cierre
+vigilarHojas((hay) => (hay ? recorrido.apoyarHoja() : recorrido.soltarHoja()));
+
 window.addEventListener('popstate', (e) => {
   // abrir un enlace en la app tambien dispara popstate: de ese se encarga `hashchange`
   if (location.hash || recorrido.replegado(e.state)) return;
   retroceder<Vista>({
     resultado: () => recorrido.alRetroceder(e.state),
-    hoja: hojaAbierta() ? cancelarHojas : null,
+    entradaDeHoja: () => recorrido.consumirHoja(),
+    hoja: hojaAbierta()
+      ? () => {
+          cancelarHojas();
+          // con su accion en marcha la hoja se queda: vuelve a apoyarse
+          if (hojaAbierta()) recorrido.apoyarHoja();
+        }
+      : null,
     // todavia sin pintar, el boton no existe: la pantalla se queda igual
     guardia: pintada === vista ? raiz.querySelector<HTMLElement>('[data-al-salir]') : PROTEGEN_LA_SALIDA.includes(vista.v) ? { click: () => undefined } : null,
     quedarse: () => recorrido.quedarse(),
     mostrar: (v) => {
       mostrar(v);
-      // como al tocar «Inicio»: sale lo que se aplazo mientras subia un archivo
-      if (v.v !== 'inicio' && v.v !== 'miembro' && v.v !== 'sin-enlace') return;
-      const pendiente = aplazada.tomar();
-      if (pendiente) ir(pendiente);
+      if (v.v === 'inicio' || v.v === 'miembro' || v.v === 'sin-enlace') void alVolverAlInicio(v);
     },
     reiniciar: () => {
       recorrido.reiniciar();

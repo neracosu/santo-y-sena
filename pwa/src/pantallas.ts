@@ -131,7 +131,7 @@ export function pantallaEmparejado(o: { avisos: boolean; alAvisos: () => Promise
     o.avisos ? el('p', { class: 'aviso' }, 'Activa los avisos para enterarte sin abrir la app. En iPhone, los avisos funcionan solo si agregaste esta página a la pantalla de inicio.') : null,
     err,
     o.avisos ? boton('Activar avisos', 'btn', o.alAvisos, err) : null,
-    boton('Ir a las solicitudes', o.avisos ? 'btn btn-b' : 'btn', o.alSeguir),
+    boton('Ir al inicio', o.avisos ? 'btn btn-b' : 'btn', o.alSeguir),
   );
 }
 

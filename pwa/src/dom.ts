@@ -57,6 +57,13 @@ const enEspera = new Set<() => void>();
 const cierres = new WeakMap<HTMLElement, () => void>();
 const negativas = new WeakMap<HTMLElement, () => void>();
 
+let avisarHojas: ((hay: boolean) => void) | null = null;
+
+/** `f(true)` al abrirse la primera hoja (dentro del toque) y `f(false)` cuando no queda ninguna. */
+export function vigilarHojas(f: ((hay: boolean) => void) | null): void {
+  avisarHojas = f;
+}
+
 export function hojaAbierta(): boolean {
   return hojas.size > 0;
 }
@@ -70,8 +77,10 @@ export function trasLaHoja(f: () => void): boolean {
 
 /** La pantalla se cambia por una navegacion: sus hojas ya no existen y lo que esperaba sobra. */
 export function olvidarHojas(): void {
+  const habia = hojaAbierta();
   hojas.clear();
   enEspera.clear();
+  if (habia) avisarHojas?.(false);
 }
 
 /** Cierra la hoja de un `conHoja`, si la tiene abierta: antes de cambiar su boton, para que no quede contando como abierta. */
@@ -97,6 +106,8 @@ export function conHoja(
   const cerrar = (): void => {
     caja.replaceChildren(abrir);
     if (!hojas.delete(caja) || hojaAbierta()) return;
+    // antes de lo que esperaba: eso puede navegar
+    avisarHojas?.(false);
     const pendientes = [...enEspera];
     enEspera.clear();
     for (const f of pendientes) f();
@@ -126,6 +137,7 @@ export function conHoja(
         if (!no.disabled) cerrar();
       });
       hojas.add(caja);
+      if (hojas.size === 1) avisarHojas?.(true);
       const hoja = el('div', { class: 'hoja', role: 'alertdialog', 'aria-label': o.titulo }, el('h2', {}, o.titulo), el('p', {}, o.texto), fallo, no, si);
       caja.replaceChildren(hoja);
       // que «No» y «Si» no queden detras de la barra fija (el scroll-padding de estilo.css le hace el sitio)

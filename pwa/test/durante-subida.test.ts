@@ -1,12 +1,13 @@
 // El boton de atras: que hace la app con cada resultado del recorrido y con lo que protege la salida.
 import { describe, expect, it } from 'vitest';
-import { retroceder } from '../src/durante-subida.js';
+import { avisarMientrasSube, retroceder } from '../src/durante-subida.js';
 import type { Retroceso } from '../src/navegacion.js';
 
-const montar = (r: Retroceso<string>, x: { guardia?: boolean; hoja?: boolean } = {}) => {
+const montar = (r: Retroceso<string>, x: { guardia?: boolean; hoja?: boolean; entradaDeHoja?: boolean } = {}) => {
   const hecho: string[] = [];
   retroceder<string>({
     resultado: () => { hecho.push('recorrido'); return r; },
+    entradaDeHoja: () => x.entradaDeHoja ?? false,
     hoja: x.hoja ? () => void hecho.push('cerrar la hoja') : null,
     guardia: x.guardia ? { click: () => void hecho.push('preguntar') } : null,
     quedarse: () => void hecho.push('quedarse'),
@@ -26,6 +27,11 @@ describe('retroceder', () => {
     expect(montar({ t: 'vista', v: 'inicio' }, { hoja: true, guardia: true })).toEqual(['quedarse', 'cerrar la hoja']);
   });
 
+  it('el atras que saca la entrada de una hoja solo la cierra: no repone ni mueve el recorrido', () => {
+    expect(montar({ t: 'nada' }, { entradaDeHoja: true, hoja: true, guardia: true })).toEqual(['cerrar la hoja']);
+    expect(montar({ t: 'nada' }, { entradaDeHoja: true })).toEqual([]);
+  });
+
   it('sin guardia muestra la vista anterior', () => {
     expect(montar({ t: 'vista', v: 'inicio' })).toEqual(['recorrido', 'mostrar inicio']);
   });
@@ -36,5 +42,44 @@ describe('retroceder', () => {
 
   it('nada no hace nada', () => {
     expect(montar({ t: 'nada' })).toEqual(['recorrido']);
+  });
+});
+
+describe('avisarMientrasSube', () => {
+  type Oyente = (e: { preventDefault(): void; returnValue?: unknown }) => void;
+  const ventana = () => {
+    const oyentes = new Set<Oyente>();
+    return {
+      oyentes,
+      addEventListener: (t: string, f: Oyente) => { if (t === 'beforeunload') oyentes.add(f); },
+      removeEventListener: (t: string, f: Oyente) => { if (t === 'beforeunload') oyentes.delete(f); },
+    };
+  };
+  const cerrar = (v: ReturnType<typeof ventana>) => {
+    let frenado = 0;
+    const e = { preventDefault: () => void frenado++, returnValue: undefined as unknown };
+    for (const f of v.oyentes) f(e);
+    return { frenado, returnValue: e.returnValue };
+  };
+
+  it('mientras sube, cerrar o recargar pregunta', () => {
+    const v = ventana();
+    avisarMientrasSube(v, new AbortController().signal);
+    expect(cerrar(v)).toEqual({ frenado: 1, returnValue: '' });
+  });
+
+  it('al terminar o fallar se quita', () => {
+    const v = ventana();
+    const quitar = avisarMientrasSube(v, new AbortController().signal);
+    quitar();
+    expect(v.oyentes.size).toBe(0);
+  });
+
+  it('al detener la subida se quita en el momento, sin esperar a que acabe de deshacerse', () => {
+    const v = ventana();
+    const ctl = new AbortController();
+    avisarMientrasSube(v, ctl.signal);
+    ctl.abort();
+    expect(v.oyentes.size).toBe(0);
   });
 });
