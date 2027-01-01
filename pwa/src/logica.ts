@@ -230,7 +230,7 @@ export function leerEstado(texto: string): Estado | null {
 export const AVISO_VENCIDA = 'Venció; vuelve a pedirla';
 export const AVISO_RESUELTA = 'Esa solicitud ya se resolvió';
 export const AVISO_SIN_PRF =
-  'Este teléfono no da la extensión PRF que hace falta; prueba con Chrome en Android o con iOS 18 o superior';
+  'Este teléfono o navegador no sirve para aprobar. Prueba con Chrome en Android o con un iPhone con iOS 18 o más reciente.';
 
 const SIN_DATO = '(sin dato)';
 
@@ -242,12 +242,13 @@ export function neutralizar(t: string): string {
   return t.replace(ENGANOSOS, '\uFFFD');
 }
 
-function texto(d: Record<string, unknown>, k: string): string {
+/** Un dato del detalle para mostrar: lo escribe quien pide, sale neutralizado. */
+export function texto(d: Record<string, unknown>, k: string): string {
   const v = d[k];
   return typeof v === 'string' && v !== '' ? neutralizar(v) : SIN_DATO;
 }
 
-function detalleDe(s: Solicitud): Record<string, unknown> {
+export function detalleDe(s: Solicitud): Record<string, unknown> {
   try {
     const v: unknown = JSON.parse(s.detalle);
     if (typeof v === 'object' && v !== null && !Array.isArray(v)) return v as Record<string, unknown>;
@@ -342,9 +343,9 @@ function textoPuerta(tipo: 'persona' | 'sistema' | 'jornada' | 'ruta-web', d: Re
     case 'jornada':
       if (!mismas(d, ['sistemas']) || !esListaSis(d.sistemas, 1)) return NO_ENTENDIDA;
       return {
-        titulo: 'Permiso de hoy para la puerta',
+        titulo: 'Abrir por hoy tu negocio',
         lineas: d.sistemas.map((id): [string, string] => ['Sistema', id]),
-        nota: 'La puerta podrá pedir la clave de estos sistemas hasta que la bóveda se bloquee.',
+        nota: 'La puerta podrá pedir la clave de estos sistemas hasta que la bóveda se cierre.',
         entendida: true,
       };
     case 'ruta-web': {
@@ -374,7 +375,7 @@ function textoPuerta(tipo: 'persona' | 'sistema' | 'jornada' | 'ruta-web', d: Re
         const lineas: Array<[string, string]> = [
           ['Id', x.id],
           ['Dirección', neutralizar(x.inicio)],
-          ['Credencial', neutralizar(x.alias)],
+          ['Clave', neutralizar(x.alias)],
           ['Entrada', TEXTO_ENTRADA[x.entrada] ?? '?'],
           ['Plantilla', x.plantilla ?? 'Ninguna'],
           ['Otros dominios', x.permitidos.length === 0 ? 'Ninguno' : x.permitidos.map(neutralizar).join(', ')],
@@ -385,7 +386,7 @@ function textoPuerta(tipo: 'persona' | 'sistema' | 'jornada' | 'ruta-web', d: Re
         ];
         if (x.receta) {
           lineas.push(['Campo del usuario', neutralizar(x.receta.usuario)], ['Campo de la clave', neutralizar(x.receta.clave)], ['Botón', neutralizar(x.receta.boton)]);
-          if (x.receta.totp) lineas.push(['Campo del TOTP', neutralizar(x.receta.totp)]);
+          if (x.receta.totp) lineas.push(['Campo del código del autenticador', neutralizar(x.receta.totp)]);
         }
         return { titulo: `Guardar el sistema «${neutralizar(x.nombre)}»`, lineas, entendida: true };
       }
@@ -429,17 +430,17 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
       // con jornada, abrir la boveda tambien da el permiso de hoy (13.2): se muestra y se explica
       if ('jornada' in d) {
         if (!esListaSis(d.jornada, 1)) return NO_ENTENDIDA;
-        for (const id of d.jornada) lineas.push(['Permiso de hoy', id]);
+        for (const id of d.jornada) lineas.push(['Abrir por hoy', id]);
       }
       if (typeof d.alias === 'string' && d.alias !== '') {
         return { titulo: `Abrir la bóveda y permitir usar «${neutralizar(d.alias)}»`, lineas, entendida: true };
       }
-      return { titulo: lineas.length > 0 ? 'Abrir la bóveda y dar el permiso de hoy para la puerta' : 'Abrir la bóveda', lineas, entendida: true };
+      return { titulo: lineas.length > 0 ? 'Abrir la bóveda y abrir por hoy tu negocio' : 'Abrir la bóveda', lineas, entendida: true };
     }
     case 'permiso':
       return {
         titulo: `Usar «${texto(d, 'alias')}» (${texto(d, 'tipo')} · ${texto(d, 'destino')})`,
-        lineas: [['El permiso dura', 'hasta que la bóveda se bloquee']],
+        lineas: [['El permiso dura', 'hasta que la bóveda se cierre']],
         entendida: true,
       };
     case 'agregar':
@@ -456,7 +457,7 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
     case 'generar':
       return {
         titulo: `Crear el usuario MySQL «${texto(d, 'usuario')}» con ${texto(d, 'permisos')} en «${texto(d, 'base')}»`,
-        lineas: [['Con la credencial de cPanel', texto(d, 'admin')]],
+        lineas: [['Con la clave de cPanel', texto(d, 'admin')]],
         entendida: true,
       };
     case 'persona':
@@ -470,7 +471,7 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
         const antes = validarPolitica(d.antes);
         const despues = validarPolitica(d.despues);
         return {
-          titulo: `Cambiar la política de «${neutralizar(d.alias)}»`,
+          titulo: `Cambiar cuándo se pide permiso para «${neutralizar(d.alias)}»`,
           lineas: [
             ['Queda', politicaEnPalabras(despues)],
             ['Antes', politicaEnPalabras(antes)],
@@ -506,7 +507,7 @@ export function textoSolicitud(s: Solicitud): TextoSolicitud {
 }
 
 /** Aviso del detalle: `quien` lo arma quien pide (la IA puede decir que es la terminal). */
-export const AVISO_ORIGEN = 'Este origen lo declara quien pide; si no lo esperabas, rechaza.';
+export const AVISO_ORIGEN = 'Esto lo dice quien pide: el teléfono no puede comprobarlo.';
 
 /** Quien dice ser el que pide. Lo declara quien pide: nunca se muestra como un hecho. */
 export function textoQuien(quien: string): string {
@@ -519,6 +520,13 @@ export function textoQuien(quien: string): string {
 export function minutos(ms: number): string {
   const m = Math.ceil(ms / 60_000);
   return m <= 1 ? 'menos de 1 minuto' : `${m} minutos`;
+}
+
+/** Hace cuanto, en minutos cumplidos. */
+export function hace(ms: number): string {
+  const m = Math.floor(ms / 60_000);
+  if (m < 1) return 'Hace un momento';
+  return m === 1 ? 'Hace 1 minuto' : `Hace ${m} minutos`;
 }
 
 export type Vigencia = { viva: true; restanteMs: number } | { viva: false; aviso: string };

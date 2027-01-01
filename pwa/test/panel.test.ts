@@ -286,7 +286,7 @@ describe('textos de las solicitudes de la puerta', () => {
 
   it('jornada lista los sistemas; ruta-web dice abrir o descargar', () => {
     const j = textoSolicitud(solicitudDe('jornada', { sistemas: ['panel', 'tienda'] }));
-    expect(j.titulo).toBe('Permiso de hoy para la puerta');
+    expect(j.titulo).toBe('Abrir por hoy tu negocio');
     expect(j.lineas).toEqual([['Sistema', 'panel'], ['Sistema', 'tienda']]);
     const r = { persona: 'Ana\u202E', idPersona: 'AAAAAAAAAAA', sistema: 'Panel', idSistema: 'panel', metodo: 'POST', ruta: '/cpsess1/borrar', clase: 'sensible' };
     expect(textoSolicitud(solicitudDe('ruta-web', r))).toMatchObject({ titulo: 'Ana\uFFFD quiere abrir en Panel', lineas: [['Método', 'POST'], ['Ruta', '/cpsess1/borrar']] });
@@ -300,7 +300,7 @@ describe('textos de las solicitudes de la puerta', () => {
     expect(g.entendida).toBe(true);
     expect(g.titulo).toBe('Guardar el sistema «Pa\uFFFDnel»');
     expect(g.lineas).toContainEqual(['Dirección', 'https://panel.ejemplo.test/login']);
-    expect(g.lineas).toContainEqual(['Credencial', 'web-panel']);
+    expect(g.lineas).toContainEqual(['Clave', 'web-panel']);
     expect(g.lineas).toContainEqual(['Campo de la clave', '#c']);
     const q = textoSolicitud(solicitudDe('sistema', { accion: 'quitar', id: 'panel', nombre: 'Panel' }));
     expect(q).toMatchObject({ titulo: 'Quitar el sistema «Panel»', entendida: true });
@@ -329,8 +329,8 @@ describe('textos de las solicitudes de la puerta', () => {
 
   it('desbloquear con jornada muestra el permiso de hoy; con jornada mal formada no se entiende', () => {
     expect(textoSolicitud(solicitudDe('desbloquear', { jornada: ['panel'] }))).toMatchObject({
-      titulo: 'Abrir la bóveda y dar el permiso de hoy para la puerta',
-      lineas: [['Permiso de hoy', 'panel']],
+      titulo: 'Abrir la bóveda y abrir por hoy tu negocio',
+      lineas: [['Abrir por hoy', 'panel']],
       entendida: true,
     });
     expect(textoSolicitud(solicitudDe('desbloquear', {}))).toMatchObject({ titulo: 'Abrir la bóveda', entendida: true });

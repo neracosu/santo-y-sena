@@ -87,7 +87,7 @@ describe('textos de las solicitudes', () => {
     const antes = { tope: 10 };
     const despues = { horario: { dias: [1, 2, 3, 4, 5], desde: '08:00', hasta: '18:00' }, tope: 30 };
     expect(textoSolicitud(sol('politica', { alias: 'prod-db', antes, despues }))).toEqual({
-      titulo: 'Cambiar la política de «prod-db»',
+      titulo: 'Cambiar cuándo se pide permiso para «prod-db»',
       lineas: [
         ['Queda', 'lunes a viernes, de 08:00 a 18:00, hora del servidor · hasta 30 usos por hora'],
         ['Antes', 'hasta 10 usos por hora'],
@@ -157,7 +157,7 @@ describe('textos de las solicitudes', () => {
     expect(t.titulo).toBe('Usar «prod\uFFFDtxt.exe» (mysql\uFFFD · a\uFFFDb\uFFFDc\uFFFDd)');
     const g = textoSolicitud(sol('generar', { admin: 'cp\u2069', usuario: 'u\u202A', base: 'b\u001B[31m', permisos: 'SELECT' }));
     expect(g.titulo).toBe('Crear el usuario MySQL «u\uFFFD» con SELECT en «b\uFFFD[31m»');
-    expect(g.lineas).toEqual([['Con la credencial de cPanel', 'cp\uFFFD']]);
+    expect(g.lineas).toEqual([['Con la clave de cPanel', 'cp\uFFFD']]);
     expect(textoSolicitud(sol('desbloquear', { alias: 'x\u202Dy' })).titulo).toBe('Abrir la bóveda y permitir usar «x\uFFFDy»');
     expect(textoSolicitud(sol('agregar', { alias: 'x', tipo: 'ssh', destino: 'd\u202Bz\u007F' })).lineas).toEqual([
       ['Tipo', 'ssh'],
@@ -182,7 +182,7 @@ describe('textos de las solicitudes', () => {
     expect(textoQuien('cli@oficina')).toBe('Dice ser tu servidor (oficina)');
     expect(textoQuien('mcp@oficina')).toBe('Dice ser la IA (oficina)');
     expect(textoQuien('otro')).toBe('Dice ser «otro»');
-    expect(AVISO_ORIGEN).toBe('Este origen lo declara quien pide; si no lo esperabas, rechaza.');
+    expect(AVISO_ORIGEN).toBe('Esto lo dice quien pide: el teléfono no puede comprobarlo.');
   });
 
   it('una solicitud vencida no se deja aprobar', () => {
