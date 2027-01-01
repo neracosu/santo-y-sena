@@ -50,7 +50,7 @@ describe('portada: la seccion del equipo', () => {
     const idas: string[] = [];
     const o = { alAbrir: () => void idas.push('equipo'), alRespaldos: () => void idas.push('respaldos') };
     const sin = ena(Q.seccionEquipo({ equipo: null, respaldos: [], ...o }));
-    expect(sin.textContent).toContain('Equipo');
+    expect(todos(sin).filter((x) => x.tag === 'h2').map((x) => x.textContent)).toEqual(['Compañeros de respaldo']);
     await botonCon(sin, 'Crear un equipo o unirme a uno')!.click();
     expect(botonCon(sin, 'Mi equipo')).toBeUndefined();
 

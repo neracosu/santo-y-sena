@@ -36,7 +36,7 @@ export function seccionEquipo(o: { equipo: EquipoVisto | null; respaldos: Solici
   return el(
     'section',
     { class: 'botones equipo' },
-    el('h2', {}, 'Equipo'),
+    el('h2', {}, 'Compañeros de respaldo'),
     eq === null ? el('p', { class: 'lede' }, 'Con un equipo, un compañero de confianza puede aprobar por ti cuando no estés disponible.') : null,
     eq?.fase === 'pendiente' ? el('p', { class: 'aviso' }, TEXTO_PENDIENTE) : null,
     eq?.fase === 'fuera' ? el('p', { class: 'aviso' }, TEXTO_FUERA) : null,

@@ -1,0 +1,130 @@
+// La barra de pestanas y las pantallas de dos de ellas: «Mi negocio» y «Mas».
+// Solo DOM con textContent y sin estilos en linea.
+import { boton, cajaError, conHoja, el } from './dom.js';
+import type { Pestana } from './navegacion.js';
+import type { DestinoPanel } from './pantallas-panel.js';
+
+const ROTULO: Record<Pestana, string> = { inicio: 'Inicio', enviar: 'Enviar', negocio: 'Mi negocio', mas: 'Más' };
+
+export function barra(o: { pestanas: Pestana[]; activa: Pestana | null; esperan: number; alIr: (p: Pestana) => void }): HTMLElement | null {
+  if (o.pestanas.length === 0) return null;
+  return el(
+    'nav',
+    { class: 'barra', 'aria-label': 'Secciones' },
+    ...o.pestanas.map((p) => {
+      const b = boton(ROTULO[p], '', () => o.alIr(p));
+      if (p === o.activa) b.setAttribute('aria-current', 'page');
+      if (p === 'inicio' && o.esperan > 0) b.append(el('span', { class: 'cuenta' }, String(o.esperan)));
+      return b;
+    }),
+  );
+}
+
+function seccionAvisos(avisos: () => Promise<void>): HTMLElement {
+  const err = cajaError();
+  return el('div', { class: 'botones' }, boton('Activar avisos', 'btn btn-b', avisos, err), err);
+}
+
+function seccionBoveda(alCerrar: () => Promise<void>): HTMLElement {
+  const err = cajaError();
+  return el(
+    'section',
+    { class: 'botones' },
+    el('h2', {}, 'La bóveda'),
+    err,
+    conHoja(
+      {
+        abrir: 'Cerrar la bóveda ahora',
+        clase: 'btn btn-b',
+        titulo: '¿Cerrar la bóveda?',
+        texto: 'Se corta lo que esté usando una clave ahora. Para abrirla hará falta aprobar de nuevo.',
+        si: 'Sí, cerrar',
+        no: 'No, dejarla abierta',
+        accion: alCerrar,
+      },
+      err,
+    ),
+  );
+}
+
+function seccionTrabajo(alOlvidar: () => Promise<void>): HTMLElement {
+  const err = cajaError();
+  return el(
+    'section',
+    { class: 'botones' },
+    el('h2', {}, 'Mi trabajo'),
+    err,
+    conHoja(
+      {
+        abrir: 'Olvidar mi equipo en este teléfono',
+        clase: 'btn btn-r',
+        titulo: '¿Olvidar tu equipo en este teléfono?',
+        texto: 'Dejarás de entrar a sus sistemas con esta huella. Para volver tendrás que pedir otra invitación.',
+        si: 'Sí, olvidar',
+        no: 'No',
+        accion: alOlvidar,
+      },
+      err,
+    ),
+  );
+}
+
+function pie(alDesconectar: () => Promise<void>): HTMLElement {
+  const err = cajaError();
+  return el(
+    'footer',
+    { class: 'pie' },
+    el('p', {}, 'Cerrar la bóveda y quitar un permiso no piden huella: solo quitan permisos, nunca los dan.'),
+    err,
+    conHoja(
+      {
+        abrir: 'Desconectar este teléfono',
+        clase: 'btn btn-b',
+        titulo: '¿Desconectar este teléfono?',
+        texto: 'Dejará de aprobar. Para volver a usarlo tendrás que conectarlo otra vez desde tu servidor. La llave guardada en el Gestor de contraseñas de Google se borra aparte.',
+        si: 'Sí, desconectar',
+        no: 'No',
+        accion: alDesconectar,
+      },
+      err,
+    ),
+  );
+}
+
+/** Lo que no es de todos los dias. Sin boton destacado; cada cosa solo si a este telefono le aplica. */
+export function pantallaMas(o: {
+  avisos: (() => Promise<void>) | null;
+  /** la seccion de companeros de respaldo ya armada */
+  respaldo: HTMLElement | null;
+  alNegocio: (() => void) | null;
+  alCerrar: (() => Promise<void>) | null;
+  alOlvidarTrabajo: (() => Promise<void>) | null;
+  alDesconectar: (() => Promise<void>) | null;
+}): HTMLElement {
+  return el(
+    'div',
+    { class: 'botones' },
+    el('h1', {}, 'Más'),
+    o.avisos ? seccionAvisos(o.avisos) : null,
+    o.respaldo,
+    o.alNegocio ? boton('Mi negocio', 'btn btn-b', o.alNegocio) : null,
+    o.alCerrar ? seccionBoveda(o.alCerrar) : null,
+    o.alOlvidarTrabajo ? seccionTrabajo(o.alOlvidarTrabajo) : null,
+    o.alDesconectar ? pie(o.alDesconectar) : null,
+  );
+}
+
+export function pantallaNegocio(o: { avisos: HTMLElement | null; alIr: (d: DestinoPanel) => void }): HTMLElement {
+  const destino = (texto: string, d: DestinoPanel) => boton(texto, 'btn btn-b', () => o.alIr(d));
+  return el(
+    'div',
+    { class: 'botones' },
+    el('h1', {}, 'Mi negocio'),
+    el('p', { class: 'nota' }, 'Quién entra, a qué sistemas y qué hace. Dar acceso siempre pide tu huella; quitarlo, no.'),
+    o.avisos,
+    destino('Equipo', 'equipo'),
+    destino('Sistemas', 'sistemas'),
+    destino('Hoy', 'hoy'),
+    destino('Registro', 'registro'),
+  );
+}
