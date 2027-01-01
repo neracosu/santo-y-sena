@@ -16,6 +16,7 @@ import type { Extension, OpcionesExtension } from '../../relevo/src/extensiones.
 import { ejecutar } from '../../relevo/src/operador.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
 import { cerrarServidor, certificadoDe, levantarTerminador } from './comun.js';
+import { aprobarConCodigo, enlaceDeLaPantalla, salirSinEnviar } from './pantallas.js';
 
 const CERRADO = process.env.SANTO_EQUIPOS ?? '';
 const MODULO = CERRADO === '' ? '' : join(CERRADO, 'src', 'extension.ts');
@@ -29,7 +30,7 @@ const ESPERA = 60_000;
 const ESPERA_GRANDE = 150_000;
 const MIB = 1_048_576;
 const UA_ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
-const TEXTO_NO_COINCIDE = 'El archivo no coincide con el que te enviaron. No se guardó nada. Pídele a quien te lo envió que lo mande de nuevo.';
+const TEXTO_NO_COINCIDE = 'El archivo no coincide con el que te mandaron. No se guardó nada.';
 /** El PUT de cualquier trozo. */
 const RUTA_TROZO = /\/api\/enlaces\/[A-Za-z0-9_-]{22}\/archivo\/\d+$/;
 
@@ -141,37 +142,39 @@ const todoEnS = (s: Puesto): { enlaces: string[]; carpetas: string[] } => ({ enl
 
 // ---------- quien envia ----------
 
+/** La pestana «Archivo» sale cuando llega el tope; dentro queda el boton de adjuntar. */
+async function pestanaArchivo(p: Page): Promise<void> {
+  await p.getByRole('tab', { name: 'Archivo' }).click({ timeout: ESPERA });
+  await p.getByRole('button', { name: 'Adjuntar un archivo' }).waitFor({ timeout: ESPERA });
+}
+
 /** Quien envia abre la app (misma identidad, pagina nueva) y queda en el formulario, con el boton de adjuntar a la vista. */
 async function abrirFormulario(s: Puesto, quien: string, admitidos: RegExp[] = []): Promise<Page> {
   const p = await s.ctxE.newPage();
   await vigilar(p, quien, admitidos);
   await p.goto(`${ORIGEN}/app/`);
   await p.getByRole('button', { name: 'Enviar una clave' }).click({ timeout: ESPERA });
-  await p.getByRole('button', { name: 'Adjuntar un archivo' }).waitFor({ timeout: ESPERA });
+  await pestanaArchivo(p);
   return p;
 }
 
-const botonCrear = (p: Page) => p.getByRole('button', { name: 'Crear el enlace' });
+const botonCrear = (p: Page) => p.getByRole('button', { name: 'Crear enlace', exact: true });
 
 async function llenar(p: Page, a: Archivo, etiqueta: string, nota = ''): Promise<void> {
   nombresEnviados.push(a.name);
   await p.locator('.campo-archivo').setInputFiles(a);
   await p.locator('.archivo-elegido .t', { hasText: a.name }).waitFor();
-  await p.locator('.campo-secreto').fill(nota);
+  // el mensaje y el nombre van plegados en «Más opciones»
+  await p.locator('.mas-opciones summary').click();
+  await p.locator('.campo-mensaje').fill(nota);
   await p.locator('.campo-nota').fill(etiqueta);
 }
 
 /** Espera a que la subida termine y pasa a la lista. Devuelve el enlace que la app muestra. */
 async function enlaceCreado(p: Page, espera = ESPERA): Promise<{ enlace: string; id: string }> {
-  await p.getByRole('heading', { name: 'Enlace creado' }).waitFor({ timeout: espera });
-  const enlace = (await p.locator('.enlace-creado').textContent()) ?? '';
-  const m = /^https:\/\/app\.santoysena\.app\/i\/([A-Za-z0-9_-]{22})#[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{22}$/.exec(enlace);
-  expect(m, 'la app muestra un enlace con la forma de la especificacion').not.toBeNull();
-  await p.getByRole('button', { name: 'Ir a mis enlaces' }).click();
-  // no se copio ni se compartio: la app pregunta antes de salir
-  await p.getByRole('button', { name: 'Sí, salir' }).click();
-  await p.getByRole('heading', { name: 'Mis enlaces' }).waitFor({ timeout: ESPERA });
-  return { enlace, id: m![1]! };
+  const r = await enlaceDeLaPantalla(p, espera);
+  await salirSinEnviar(p, ESPERA);
+  return r;
 }
 
 const fila = (p: Page, etiqueta: string) => p.locator('li.enlace', { hasText: etiqueta });
@@ -228,16 +231,15 @@ async function abrirYAprobar(s: Puesto, pagE: Page, enlace: string, etiqueta: st
   const codigo = (await c.textContent()) ?? '';
   expect(codigo).toMatch(/^[0-9]{4}$/);
   await fila(pagE, etiqueta).getByRole('button', { name: 'Revisar y aprobar' }).click({ timeout: ESPERA });
-  await pagE.locator('.campo-codigo').fill(codigo, { timeout: ESPERA });
-  await pagE.getByRole('button', { name: 'Aprobar', exact: true }).click();
+  await aprobarConCodigo(pagE, codigo, ESPERA);
   return { p, descargas, paginasNuevas };
 }
 
 /** Espera el archivo verificado, lo guarda y comprueba que es el mismo, y que S ya no lo tiene. */
 async function guardarYComparar(s: Puesto, r: Receptor, id: string, a: Archivo, espera = ESPERA): Promise<void> {
-  await r.p.getByRole('heading', { name: 'Este es el archivo que te enviaron' }).waitFor({ timeout: espera });
+  await r.p.getByRole('heading', { name: 'Esto es lo que te mandaron' }).waitFor({ timeout: espera });
   expect(await r.p.locator('.ficha-archivo .t').textContent()).toBe(a.name);
-  await r.p.getByText('Ya se borró del servidor. Si cierras esta página no podrás volver a verlo.').waitFor({ timeout: ESPERA });
+  await r.p.getByText('Ya no queda copia en ningún otro lado.').waitFor({ timeout: ESPERA });
   // nada se guarda solo: hace falta el toque
   expect(r.descargas).toHaveLength(0);
   const [d] = await Promise.all([r.p.waitForEvent('download', { timeout: ESPERA }), r.p.getByRole('button', { name: 'Guardar archivo' }).click()]);
@@ -269,7 +271,7 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
   it('1. un archivo de 1 MiB llega igual y con su nombre', async () => {
     const a = archivoDe('Planos de la casa Ñandú.pdf', randomBytes(MIB), 'application/pdf');
     const e = await abrirFormulario(s, 'E1');
-    await e.getByText('Hasta 1 MiB por archivo.').waitFor();
+    await e.getByText('Hasta 1 MB por archivo.').waitFor();
     await llenar(e, a, 'caso uno', 'La página 3 es la buena');
     await botonCrear(e).click();
     const { enlace, id } = await enlaceCreado(e);
@@ -279,7 +281,7 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     const r = await abrirYAprobar(s, e, enlace, 'caso uno', 'R1');
     await guardarYComparar(s, r, id, a);
     expect(await r.p.locator('.nota-archivo').textContent()).toBe('La página 3 es la buena');
-    await fila(e, 'caso uno').getByText('Abierto y borrado del servidor').waitFor({ timeout: ESPERA });
+    await fila(e, 'caso uno').getByText('Entregado', { exact: true }).waitFor({ timeout: ESPERA });
   });
 
   it('3. la subida se corta dos veces en el trozo 2, se retoma ahi y el archivo llega igual', async () => {
@@ -312,9 +314,12 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
 
     const r = await abrirYAprobar(s, e, enlace, 'caso cuatro', 'R4');
     await r.p.getByRole('heading', { name: 'No se pudo abrir el archivo' }).waitFor({ timeout: ESPERA });
-    expect(await r.p.locator('p.alerta:not([role])').textContent()).toBe(TEXTO_NO_COINCIDE);
+    expect(await r.p.locator('section p.lede').textContent()).toBe(TEXTO_NO_COINCIDE);
+    await r.p.getByText('Pide que te lo manden de nuevo.').waitFor();
+    await r.p.getByRole('button', { name: 'Copiar mensaje para pedir otro enlace' }).waitFor();
+    await r.p.getByRole('button', { name: 'Reportar este enlace' }).waitFor();
     expect(await r.p.getByRole('button', { name: 'Guardar archivo' }).count()).toBe(0);
-    await fila(e, 'caso cuatro').getByText('Aprobado: la descarga no terminó').waitFor({ timeout: ESPERA });
+    await fila(e, 'caso cuatro').getByText('Aprobado: todavía lo están bajando').waitFor({ timeout: ESPERA });
     await r.p.waitForTimeout(1500);
     expect(r.descargas).toHaveLength(0);
     // ningun acuse: ni salio, ni S lo anoto
@@ -325,7 +330,7 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     // quien envia lo cancela y queda en el formulario para mandarlo otra vez
     await fila(e, 'caso cuatro').getByRole('button', { name: 'Anular y enviar de nuevo' }).click();
     await e.getByRole('button', { name: 'Sí, anular' }).click();
-    await e.getByRole('button', { name: 'Adjuntar un archivo' }).waitFor({ timeout: ESPERA });
+    await pestanaArchivo(e);
     expect(enDisco(s)[id]).toBeUndefined();
     expect(trozosEnDisco(s, id)).toEqual([]);
   });
@@ -342,7 +347,7 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     expect(r.descargas.map((d) => d.suggestedFilename())).toEqual(['pagina.html']);
     await r.p.waitForTimeout(1000);
     expect(r.p.url()).toBe(`${ORIGEN}/i/${id}`);
-    expect(titulo).toBe('Santo y Seña · Recibir una clave');
+    expect(titulo).toBe('Santo y Seña · Alguien te mandó algo privado');
     expect(await r.p.title()).toBe(titulo);
     expect(r.paginasNuevas).toHaveLength(0);
     expect(r.p.context().pages()).toHaveLength(1);
@@ -357,13 +362,14 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     await botonCrear(e).click();
     await freno.detenida();
     expect(todoEnS(s).enlaces).toHaveLength(antes.enlaces.length + 1);
-    await e.getByRole('heading', { name: 'Subiendo fotos.tar' }).waitFor();
+    await e.getByRole('heading', { name: 'Subiendo tu archivo…' }).waitFor();
+    await e.locator('.subida-nombre', { hasText: 'fotos.tar' }).waitFor();
     await e.getByRole('button', { name: 'Detener la subida' }).click();
     await e.getByRole('button', { name: 'Sí, detener' }).click();
 
     await e.getByRole('alert').filter({ hasText: 'Subida detenida.' }).waitFor({ timeout: ESPERA });
     expect(await e.locator('.archivo-elegido .t').textContent()).toBe('fotos.tar');
-    expect(await e.locator('.campo-secreto').inputValue()).toBe('Son las del viaje');
+    expect(await e.locator('.campo-mensaje').inputValue()).toBe('Son las del viaje');
     expect(await e.locator('.campo-nota').inputValue()).toBe('caso a');
     expect(todoEnS(s)).toEqual(antes);
 
@@ -406,7 +412,8 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     expect(e.url()).toBe(`${ORIGEN}/app/`);
     await hoja.getByRole('button', { name: 'No, seguir' }).click();
     await hoja.waitFor({ state: 'detached', timeout: ESPERA });
-    await e.getByRole('heading', { name: 'Subiendo audio.ogg' }).waitFor();
+    await e.getByRole('heading', { name: 'Subiendo tu archivo…' }).waitFor();
+    await e.locator('.subida-nombre', { hasText: 'audio.ogg' }).waitFor();
 
     await freno.seguir();
     const { enlace, id } = await enlaceCreado(e);
@@ -450,23 +457,20 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     await vigilar(e, 'Eb4 (vuelve)');
     await e.goto(`${ORIGEN}/app/`);
     await e.locator('nav.barra').getByRole('button', { name: 'Enviar', exact: true }).click({ timeout: ESPERA });
-    await fila(e, 'caso b4').getByText('Subida incompleta').waitFor({ timeout: ESPERA });
+    await fila(e, 'caso b4').getByText('La subida no terminó').waitFor({ timeout: ESPERA });
     await fila(e, 'caso b4').getByRole('button', { name: 'Anular el enlace' }).click();
     await e.getByRole('button', { name: 'Sí, anular' }).click();
     await fila(e, 'caso b4').waitFor({ state: 'detached', timeout: ESPERA });
     expect(todoEnS(s)).toEqual(antes);
   });
 
-  it('c. un archivo que pasa el tope por poco no se puede enviar, y el mensaje no dice dos veces la misma cifra', async () => {
+  it('c. un archivo que pasa el tope por poco no se puede enviar, y el mensaje dice el maximo', async () => {
     const e = await abrirFormulario(s, 'Ec');
     for (const deMas of [1, 40_000]) {
       await e.locator('.campo-archivo').setInputFiles(archivoDe(`grande-${deMas}.bin`, Buffer.alloc(MIB + deMas, 7)));
       await e.locator('.archivo-elegido .t', { hasText: `grande-${deMas}.bin` }).waitFor();
-      const motivo = (await e.locator('.adjunto [role=alert]').textContent()) ?? '';
-      const m = /^Este archivo pesa (.+)\. El máximo es (.+)\.$/.exec(motivo);
-      expect(m, motivo).not.toBeNull();
-      expect(m![2]).toBe('1 MiB');
-      expect(m![1]).not.toBe(m![2]);
+      // el texto ya no dice cuanto pesa: solo el maximo (el tamano del archivo se lee en su ficha)
+      expect(await e.locator('.adjunto [role=alert]').textContent()).toBe('Este archivo es demasiado grande. El máximo es 1 MB.');
       expect(await botonCrear(e).isDisabled()).toBe(true);
     }
     await e.getByRole('button', { name: 'Quitar' }).click();
@@ -483,7 +487,8 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     });
     await llenar(e, archivoDe('informe.docx', randomBytes(600_000)), 'caso d');
     await botonCrear(e).click();
-    await e.getByRole('heading', { name: 'Subiendo informe.docx' }).waitFor({ timeout: ESPERA });
+    await e.getByRole('heading', { name: 'Subiendo tu archivo…' }).waitFor({ timeout: ESPERA });
+    await e.locator('.subida-nombre', { hasText: 'informe.docx' }).waitFor();
     await e.getByRole('alert').filter({ hasText: 'No se pudo subir el archivo. Inténtalo de nuevo.' }).waitFor({ timeout: 90_000 });
     expect(intentos).toBeGreaterThan(1);
     expect(await e.locator('.archivo-elegido .t').textContent()).toBe('informe.docx');
@@ -491,7 +496,7 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     expect(todoEnS(s)).toEqual(antes);
   });
 
-  it('e. quien recibe denuncia el enlace con un motivo y el operador la ve', async () => {
+  it('e. quien recibe reporta el enlace con un motivo y el operador lo ve', async () => {
     const a = archivoDe('oferta.exe', randomBytes(5_000));
     const e = await abrirFormulario(s, 'Ee');
     await llenar(e, a, 'caso e');
@@ -499,10 +504,10 @@ describe('archivos adjuntos de punta a punta, sin cuenta', () => {
     const { enlace, id } = await enlaceCreado(e);
     const r = await abrirYAprobar(s, e, enlace, 'caso e', 'Re');
     await guardarYComparar(s, r, id, a);
-    await r.p.getByRole('button', { name: 'Denunciar este enlace' }).click();
-    await r.p.getByLabel('Motivo (opcional)').fill('No conozco a quien lo mandó');
-    await r.p.getByRole('button', { name: 'Enviar denuncia' }).click();
-    await r.p.getByText('Denuncia enviada.').waitFor({ timeout: ESPERA });
+    await r.p.getByRole('button', { name: 'Reportar este enlace' }).click();
+    await r.p.getByLabel('Cuéntanos qué pasó (opcional)').fill('No conozco a quien lo mandó');
+    await r.p.getByRole('button', { name: 'Enviar el reporte' }).click();
+    await r.p.getByText('Gracias. Recibimos tu reporte.').waitFor({ timeout: ESPERA });
 
     const lineas: string[] = [];
     const fallos: string[] = [];

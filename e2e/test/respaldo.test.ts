@@ -16,6 +16,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import type { Extension, OpcionesExtension } from '../../relevo/src/extensiones.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
 import { cerrarServidor, certificadoDe, levantarTerminador } from './comun.js';
+import { aprobarConCodigo, enlaceDeLaPantalla, salirSinEnviar, secretoDe as secretoEn } from './pantallas.js';
 
 const CERRADO = process.env.SANTO_EQUIPOS ?? '';
 const MODULO = CERRADO === '' ? '' : join(CERRADO, 'src', 'extension.ts');
@@ -60,11 +61,7 @@ async function codigoDe(p: Page): Promise<string> {
   return codigo;
 }
 
-async function secretoDe(p: Page): Promise<string> {
-  await p.getByText('Ya se borró del servidor. Si cierras esta página no podrás volver a verlo.').waitFor({ timeout: ESPERA });
-  await p.getByRole('button', { name: 'Mostrar' }).click();
-  return (await p.locator('.secreto').textContent()) ?? '';
-}
+const secretoDe = (p: Page): Promise<string> => secretoEn(p, ESPERA);
 
 const pestana = (p: Page, nombre: RegExp) => p.locator('nav.barra').getByRole('button', { name: nombre });
 
@@ -151,8 +148,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     await inv.goto(enlace);
     const codigo = await codigoDe(inv);
     await pagA.locator('li.enlace', { hasText: 'Invitación al equipo' }).getByRole('button', { name: 'Revisar y aprobar' }).click({ timeout: ESPERA });
-    await pagA.locator('.campo-codigo').fill(codigo);
-    await pagA.getByRole('button', { name: 'Aprobar', exact: true }).click();
+    await aprobarConCodigo(pagA, codigo, ESPERA);
     await inv.locator('.es-invitacion').waitFor({ timeout: ESPERA });
     const invitacion = await secretoDe(inv);
     expect(invitacion).toMatch(/^sys-equipo\.1\./);
@@ -191,20 +187,21 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     await aPortada(pagA);
     await pagA.getByRole('button', { name: 'Enviar una clave' }).click();
     await pagA.locator('.campo-secreto').fill(SECRETO);
+    // lo de companeros va plegado en «Más opciones»
+    await pagA.locator('.mas-opciones summary').click();
     await pagA.locator('.campo-nota').fill('para el contador');
     // apagado por omision
     expect(await pagA.locator('.campo-respaldo').isChecked()).toBe(false);
     expect(await pagA.locator('.respaldos').isVisible()).toBe(false);
     await pagA.locator('.campo-respaldo').check();
-    await pagA.getByText('Un respaldo es una persona más que puede aprobar este enlace').waitFor();
-    await pagA.getByText('el servidor lleva la cuenta de los intentos').waitFor();
+    await pagA.getByText('Un compañero de respaldo es una persona más que puede aprobar este enlace').waitFor();
+    await pagA.getByText('nosotros llevamos la cuenta de los intentos').waitFor();
     await pagA.locator('label.casilla', { hasText: 'Beto' }).locator('input').check();
-    await pagA.getByRole('button', { name: 'Crear el enlace' }).click();
-    const caja = pagA.locator('.enlace-creado');
-    await caja.waitFor({ timeout: ESPERA });
-    enlaceClave = (await caja.textContent()) ?? '';
-    await pagA.getByRole('button', { name: 'Ir a mis enlaces' }).click();
-    await pagA.getByRole('button', { name: 'Sí, salir' }).click();
+    await pagA.getByText('Solo lo verá esa persona, y solo cuando lo apruebes tú o un compañero que elijas.').waitFor();
+    await pagA.getByRole('button', { name: 'Crear enlace', exact: true }).click();
+    enlaceClave = (await enlaceDeLaPantalla(pagA, ESPERA)).enlace;
+    await pagA.getByText('Nadie lo abre sin que lo apruebes tú o un compañero que elegiste').waitFor();
+    await salirSinEnviar(pagA, ESPERA);
     await pagA.locator('li.enlace', { hasText: 'para el contador' }).getByText('Puede aprobarlo 1 compañero de respaldo').waitFor({ timeout: ESPERA });
     // Ana no esta disponible: cierra la app
     await pagA.close();
@@ -221,22 +218,25 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     pagR = await ctxR.newPage();
     vigilar(pagR, 'R');
     await pagR.goto(enlaceClave);
-    await pagR.getByText('Esperando su teléfono…').waitFor({ timeout: ESPERA });
+    await pagR.getByRole('heading', { name: 'Estamos avisándole a quien te lo mandó' }).waitFor({ timeout: ESPERA });
 
     const fila = pagB.locator('li.custodia', { hasText: 'Enlace de Ana' });
     await fila.getByRole('button', { name: 'Atender' }).click({ timeout: ESPERA });
     // la misma pantalla de aprobar de quien envia, diciendo por quien
     // junto al nombre va la huella corta de la llave de quien envio
     await pagB.getByText(/Vas a aprobar por Ana \(llave [0-9A-F]{4} [0-9A-F]{4}\)\./).waitFor({ timeout: ESPERA });
-    await pagB.getByRole('heading', { name: 'Alguien abrió un enlace de Ana' }).waitFor();
+    await pagB.getByRole('heading', { name: 'Abrieron un enlace de Ana' }).waitFor();
     await pagB.getByText('Chrome en Android').waitFor();
 
     const codigo = await codigoDe(pagR);
     await pagB.locator('.campo-codigo').fill(codigo, { timeout: ESPERA });
-    await pagB.getByRole('button', { name: 'Aprobar', exact: true }).click();
+    await pagB.getByRole('button', { name: 'Aprobar y entregar', exact: true }).click();
+    await pagB.getByRole('heading', { name: 'Aprobado', exact: true }).waitFor({ timeout: ESPERA });
+    await pagB.getByText('Falta que la otra persona termine de abrirlo.').waitFor();
+    await pagB.getByRole('button', { name: 'Listo', exact: true }).click();
 
     await pagR.locator('.por-respaldo').waitFor({ timeout: ESPERA });
-    expect(await pagR.locator('.por-respaldo').textContent()).toBe('Aprobado por un respaldo de quien te lo envió');
+    expect(await pagR.locator('.por-respaldo').textContent()).toBe('Lo aprobó un compañero de quien te lo mandó.');
     expect(await secretoDe(pagR)).toBe(SECRETO);
     // al respaldo ya no le queda nada de ese enlace
     await pagB.getByText('Ningún compañero te ha nombrado respaldo de un enlace.').waitFor({ timeout: ESPERA });
@@ -247,7 +247,7 @@ describe.skipIf(!hayServidor)('equipos y aprobadores de respaldo de punta a punt
     vigilar(pagA, 'Ana');
     await aPortada(pagA);
     await pestana(pagA, /^Enviar$/).click();
-    await pagA.locator('li.enlace', { hasText: 'para el contador' }).getByText('Abierto con la aprobación de un respaldo y borrado del servidor').waitFor({ timeout: ESPERA });
+    await pagA.locator('li.enlace', { hasText: 'para el contador' }).getByText('Entregado con la aprobación de un compañero').waitFor({ timeout: ESPERA });
     await aMas(pagA);
     await pagA.getByRole('button', { name: 'Mi equipo (2)' }).click();
     await pagA.getByRole('button', { name: 'Ver la auditoría' }).click({ timeout: ESPERA });

@@ -208,20 +208,27 @@ Tarda de 40 a 70 s. Usa el certificado de `test/tls-global.ts` y el terminador T
 
 1. Sin conectar nada, Inicio ofrece «Enviar una clave», explica cómo conectar tras «Conectar este teléfono» y, sin
    servidor de equipos, no muestra la pestaña «Más» ni nada de compañeros de respaldo.
-2. **Recorrido feliz:** quien envía crea el enlace (la prueba lo lee de la pantalla «Enlace creado»); quien recibe
-   lo abre y ve el código; quien envía ve «Navegador (según el servidor)» y la advertencia de la llamada, teclea el
-   código y aprueba; quien recibe ve el secreto (dos líneas, con acentos) y «Ya se borró del servidor». El archivo
-   del relevo queda con `c` y `nonce` en `null` y `GET /api/enlaces/<id>` da 404. El fragmento salió de la barra,
-   no aparece en ninguna petición de quien recibe (URL, cuerpo ni cabeceras) y su página no guardó nada
-   (`localStorage`, `sessionStorage`, cookies, IndexedDB, service worker).
-3. **Código equivocado:** cuenta un fallo en la app («Quedan 4 intentos») y en el relevo; quien recibe ve «La
-   aprobación no fue concedida», toca «Intentar de nuevo», sale otro código y esta vez abre.
-4. **Enlace filtrado:** con una solicitud esperando, un segundo navegador ve «ya se está abriendo en otro lugar»;
-   quien envía ve el aviso de posible filtración, descarta la solicitud (sin contar fallo) y después cancela el
-   enlace: el relevo lo borra entero y el segundo navegador ve «ya no está disponible».
-5. **Enlace incompleto o con otra huella:** la página no muestra código, y con el enlace incompleto no pide nada.
-6. Sin errores de página ni violaciones de CSP en ningún contexto. Los únicos errores de consola admitidos son los
-   que Chromium anota por el 409 y el 404 que el escenario del enlace filtrado provoca a propósito.
+2. **Recorrido feliz:** quien envía crea el enlace (el nombre va en «Más opciones»; la dirección sale recortada hasta
+   «Ver completo»); quien recibe lo abre y ve el código; quien envía ve «Ya abrieron tu enlace», teclea el código y toca
+   «Aprobar y entregar»; queda en «Aprobado» hasta «Listo» y el «atrás» del navegador no vuelve al código. Quien recibe
+   destapa el secreto con «Ver» (dos líneas, con acentos) y lee «Ya no queda copia en ningún otro lado». El archivo del
+   relevo queda con `c` y `nonce` en `null` y `GET /api/enlaces/<id>` da 404. El fragmento salió de la barra, no aparece
+   en ninguna petición de quien recibe (URL, cuerpo ni cabeceras) y su página no guardó nada (`localStorage`,
+   `sessionStorage`, cookies, IndexedDB, service worker).
+3. **Código equivocado:** cuenta un fallo en la app («Quedan 4 intentos») y en el relevo; quien recibe ve «No te lo
+   entregaron», toca «Intentar de nuevo», sale otro código y esta vez abre.
+4. **Dos aparatos:** con una solicitud esperando, un segundo navegador ve «ya se está abriendo en otro lado»; quien
+   envía ve la pantalla «Dos aparatos intentaron abrir este enlace», sola y sin código; con «Seguir» y «Pedirle que lo
+   abra de nuevo» (sin contar fallo) el siguiente intento entra por la pantalla normal. Después anula el enlace: el
+   relevo lo borra entero y el segundo navegador ve «Este enlace ya no sirve».
+5. **Enlace incompleto o con otra huella:** la página no muestra código, y con el enlace incompleto no pide nada. En
+   las pantallas de error, «Copiar mensaje para pedir otro enlace» es el único botón destacado y copia ese mensaje.
+6. **Lo que sale al mandarlo**, con hoja de compartir y sin ella (las dos puestas por la prueba): el mensaje con el
+   enlace al final, sin el nombre que se le dio; cambiado por la persona, sale lo cambiado; «Copiar solo el enlace»
+   copia solo la dirección.
+7. **Antes del código**, quien recibe lee la presentación y los tres pasos, también con `recibir.js` retenido.
+8. Sin errores de página ni violaciones de CSP en ningún contexto. Los únicos errores de consola admitidos son los
+   que Chromium anota por el 409 y el 404 que el escenario de los dos aparatos provoca a propósito.
 
 Los avisos push no se prueban aquí (los cubren `relevo/test/enlaces.test.ts` y `pwa/test/enlaces.test.ts`): la app
 ve las solicitudes con su espera larga mientras está a la vista.
@@ -257,8 +264,8 @@ Lo de compañeros de respaldo está en la pestaña «Más»; «Mis enlaces», en
 3. La administradora crea un enlace con «Un compañero puede aprobar por mí» (que llega apagado) y elige a su
    compañero. Cierra la app. Al compañero le aparece el enlace en «Enlaces de mis compañeros».
 4. Quien recibe abre el enlace. El compañero toca «Atender», ve «Vas a aprobar por Ana», teclea el código que
-   aparece en la página de quien recibe y aprueba. Quien recibe ve el secreto y «Aprobado por un respaldo de quien
-   te lo envió».
+   aparece en la página de quien recibe y aprueba. Quien recibe ve el secreto y «Lo aprobó un compañero de quien te lo
+   mandó».
 5. La administradora vuelve a abrir la app: su lista dice que lo aprobó un respaldo, y la auditoría dice quién.
 6. Ni el secreto, ni la nota, ni los nombres salieron por la red; ninguna página tuvo errores de consola ni
    violaciones de la CSP. (Se admite una sola cosa: mientras el compañero espera a que lo incorporen, el servidor le
@@ -290,7 +297,7 @@ minutos con el servidor cargado. Los contenidos son bytes al azar: no hay archiv
 3. **Subida cortada:** el `PUT` del trozo 2 falla dos veces; la subida se retoma en ese trozo, sin repetir los que ya
    habían llegado, y el archivo llega igual.
 4. **Archivo alterado en el servidor:** se cambia un byte de un trozo en disco; quien recibe ve «El archivo no
-   coincide…», no hay descarga ni acuse, y quien envía ve «la descarga no terminó» y con «Cancelar y enviar de nuevo»
+   coincide…», no hay descarga ni acuse, y quien envía ve «todavía lo están bajando» y con «Anular y enviar de nuevo»
    borra el enlace y vuelve al formulario.
 5. **Un HTML adjunto** se descarga como archivo: no se ejecuta, la página no navega y no se abre ninguna otra.
 6. (Al final, sobre todos los casos.) Nada de lo que mandó el navegador de quien recibe (URL, cuerpo y cabeceras)
@@ -302,18 +309,18 @@ Los casos 6 y 7 resumen la corrida del archivo entero: solos, con `-t`, fallan p
 
 Y además:
 
-- a. «Cancelar» a media subida: vuelve el formulario con el archivo y las notas, el relevo queda como antes, y desde
+- a. «Detener la subida» a media subida: vuelve el formulario con el archivo y las notas, el relevo queda como antes, y desde
   ahí mismo se envía.
 - b. Salir de la pantalla de avance (abrir un enlace `#…` de la app): corta la subida y no deja nada en el relevo.
 - b2. «Atrás» del navegador a media subida: la app pregunta «¿Detener la subida?»; con «No, seguir» la subida termina y
   el archivo llega igual.
 - b3. «Atrás» y «Sí, detener»: vuelve el formulario y no queda nada en el relevo.
 - b4. La página muere a media subida (se cierra la pestaña): no llega a avisar, así que el relevo conserva la subida a
-  medias (la borra a la hora), pero responde 404 a quien pida ese enlace. Al volver, la app la muestra como «Subida
-  incompleta» y «Anular el enlace» la borra.
-- c. Un archivo que pasa el tope por poco: «Crear el enlace» deshabilitado y un mensaje que no repite la misma cifra.
+  medias (la borra a la hora), pero responde 404 a quien pida ese enlace. Al volver, la app la muestra como «La subida
+  no terminó» y «Anular el enlace» la borra.
+- c. Un archivo que pasa el tope por poco: «Crear enlace» deshabilitado y un mensaje que dice el máximo.
 - d. Todos los trozos responden 500: tras los reintentos vuelve el formulario con el motivo y no queda nada en el relevo.
-- e. «Denunciar este enlace» con un motivo: se confirma en la página y sale en la lista del operador.
+- e. «Reportar este enlace» con un motivo: se confirma en la página y sale en la lista del operador.
 
 La descarga por `blob:` no choca con la CSP de la página (`default-src 'self'`, sin `sandbox`): guardar con
 `<a download>` no carga ningún recurso, así que no hizo falta cambiarla.
