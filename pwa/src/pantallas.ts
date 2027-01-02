@@ -252,7 +252,7 @@ export function avisar(texto: string): void {
 
 /** La causa casi siempre es la falta de espacio, pero el navegador no siempre lo dice. */
 export const TEXTO_NO_GUARDADO =
-  'Este teléfono no pudo guardar un mensaje de tu servidor y se perdió. Casi siempre es por falta de espacio: borra fotos o apps que no uses. Si esperabas una solicitud o una clave, pídela otra vez.';
+  'Se perdió un mensaje de tu servidor porque este teléfono no pudo guardarlo. Suele ser por falta de espacio: borra fotos o apps que no uses. Si esperabas una solicitud o una clave, pídela otra vez.';
 
 /** Uno que la persona tiene que ver: queda arriba, en cualquier pantalla, hasta que lo cierra. Los breves no lo tapan. */
 export function avisarFijo(texto: string): void {

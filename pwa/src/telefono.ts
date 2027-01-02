@@ -6,6 +6,7 @@ import {
 import {
   azar, b64u, concatenar, hpkeAbrirAuth, hpkeSellar, type Bytes,
 } from '@santo-y-sena/nucleo/primitivas';
+import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { bytesPanel } from '@santo-y-sena/nucleo/puerta';
 import { ErrorAlmacen, vigilado, type Almacen } from './almacen.js';
 import {
@@ -27,6 +28,10 @@ const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 export type DatosTel = {
   version: 1;
   credId: Bytes;
+  /**
+   * El id del buzon que se le dio al agente al emparejar. No se reescribe nunca. En una conexion de antes es uno al azar:
+   * con el relevo se usa siempre `idBuzon`.
+   */
   buzonTel: string;
   pkAgente: Bytes;
   idSesion: Bytes;
@@ -153,6 +158,8 @@ function seRepite(fallo: unknown): boolean {
 }
 
 const yaPaso = (m: Marca | undefined, o: Origen): boolean => m?.epoca === o.epoca && o.n <= m.hasta;
+/** El buzon de esa conexion en el relevo: sale de su llave, sea cual sea el `buzonTel` guardado. */
+const idBuzon = (t: Pick<DatosTel, 'pkLecturaP256'>): string => idBuzonTelefono(t.pkLecturaP256);
 const claveDe = (o: Origen): string => `${o.epoca}:${o.n}`;
 
 /** Espera a `p`, y a lo sumo `ms`. */
@@ -213,19 +220,24 @@ export class Telefono {
     return t;
   }
 
-  private clienteDe(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): ClienteRelevo {
+  private clienteDe(t: Pick<DatosTel, 'pkLecturaP256' | 'lecturaP256'>): ClienteRelevo {
     return new ClienteRelevo({
       base: this.d.base ?? '',
-      buzon: t.buzonTel,
+      buzon: idBuzon(t),
       firmar: (m) => firmarP256(t.lecturaP256.privateKey, m),
       reloj: this.reloj,
       fetch: this.d.fetch,
     });
   }
 
-  private relevo(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): ClienteRelevo {
-    if (!this.cliente || this.cliente.buzon !== t.buzonTel) this.cliente = this.clienteDe(t);
+  private relevo(t: Pick<DatosTel, 'pkLecturaP256' | 'lecturaP256'>): ClienteRelevo {
+    if (!this.cliente || this.cliente.buzon !== idBuzon(t)) this.cliente = this.clienteDe(t);
     return this.cliente;
+  }
+
+  /** Registra el buzon de `t`: nombra a su agente y, mientras no haya K_tel, la sesion con la que empareja. */
+  private registrar(relevo: ClienteRelevo, t: DatosTel): Promise<void> {
+    return relevo.crear(t.pkLecturaP256, { agente: buzonDelAgente(t.pkAgente), ...(t.ktel ? {} : { sesion: b64u(t.idSesion) }) });
   }
 
   /**
@@ -259,7 +271,7 @@ export class Telefono {
    * Borra el buzon de un emparejamiento que ya no se usa (sin relevo, queda y vence solo a los 30 dias). Nunca falla, y
    * nadie lo espera: con la red colgada no contesta.
    */
-  private async borrarBuzon(t: Pick<DatosTel, 'buzonTel' | 'lecturaP256'>): Promise<void> {
+  private async borrarBuzon(t: Pick<DatosTel, 'pkLecturaP256' | 'lecturaP256'>): Promise<void> {
     try {
       await this.clienteDe(t).borrar();
     } catch {
@@ -430,7 +442,7 @@ export class Telefono {
     const datos: DatosTel = {
       version: 1,
       credId: pk.credId,
-      buzonTel: b64u(azar(16)),
+      buzonTel: idBuzonTelefono(pkLecturaP256),
       pkAgente: e.pkAgente,
       idSesion: e.idSesion,
       idTel: null,
@@ -459,7 +471,7 @@ export class Telefono {
     const codigo = codigoEmparejar(e.secreto, transcripcion);
 
     const relevo = this.clienteDe(datos);
-    await relevo.crear(pkLecturaP256);
+    await this.registrar(relevo, datos);
     // lo de un emparejamiento anterior se aparta (no se borra) solo con la passkey y el buzon nuevos ya creados:
     // si algo fallo antes (la red, un tope del relevo), el anterior sigue intacto
     const aMedias = await this.enTurno(async () => {
@@ -483,10 +495,28 @@ export class Telefono {
     return { codigo };
   }
 
-  /** Sella el JSON para el agente (modo base, info por tipo) y lo deja en su buzon: {"t","enc","ct"} (11.8). */
+  /**
+   * Sella el JSON para el agente (modo base, info por tipo) y lo deja en su buzon: {"t","enc","ct"} (11.8). Si el relevo
+   * no reconoce al telefono (perdio su buzon, o no sabe de que agente es), lo registra y repite una vez.
+   */
   private async mandarAlAgente(t: DatosTel, tipo: string, json: string): Promise<void> {
     const { enc, ct } = await hpkeSellar(t.pkAgente, infoRelevo(tipo), new Uint8Array(0), utf8(json));
-    await this.relevo(t).dejar(buzonDelAgente(t.pkAgente), { t: tipo, enc: b64u(enc), ct: b64u(ct) });
+    const relevo = this.relevo(t);
+    const buzon = buzonDelAgente(t.pkAgente);
+    const cuerpo = { t: tipo, enc: b64u(enc), ct: b64u(ct) };
+    try {
+      return await relevo.dejar(buzon, cuerpo);
+    } catch (rechazo) {
+      if (!(rechazo instanceof ErrorRelevo) || (rechazo.estado !== 401 && rechazo.estado !== 403)) throw rechazo;
+      try {
+        await this.registrar(relevo, t);
+      } catch (e) {
+        // el mensaje seguro no llego: un corte en el alta no puede hacerlo pasar por dudoso (`quizaLlego`). Del alta solo
+        // se cuenta lo que le dice a la persona que hacer
+        throw e instanceof ErrorRelevo && (e.estado === 403 || e.estado === 426) ? e : rechazo;
+      }
+    }
+    await relevo.dejar(buzon, cuerpo);
   }
 
   private async parLectura(t: DatosTel): Promise<CryptoKeyPair> {
@@ -518,7 +548,7 @@ export class Telefono {
    * Solo dentro de `enLista`.
    */
   private async cambiarMarca(buzon: string, f: (m: Marca | undefined) => Marca | undefined): Promise<void> {
-    const vivos = [await this.datos(), await this.d.almacen.leer<DatosTel>('telAnterior')].map((t) => t?.buzonTel);
+    const vivos = [await this.datos(), await this.d.almacen.leer<DatosTel>('telAnterior')].map((t) => t && idBuzon(t));
     if (!vivos.includes(buzon)) return;
     const marcas = (await this.d.almacen.leer<Record<string, Marca>>('leidoBuzon')) ?? {};
     const m = f(marcas[buzon]);
@@ -529,7 +559,7 @@ export class Telefono {
   /** Manda el acuse sin esperarlo. Si falla se recuerda, y lo trata la lectura siguiente (`cerrarAcuse`). */
   private acusar(t: DatosTel, epoca: string, hasta: number): Acuse {
     const a: Acuse = { epoca, hasta, fin: this.relevo(t).acusar(epoca, hasta).then(() => null, (e: unknown) => e) };
-    this.acuses.set(t.buzonTel, a);
+    this.acuses.set(idBuzon(t), a);
     return a;
   }
 
@@ -538,7 +568,8 @@ export class Telefono {
    * Cualquier otro rechazo lo cierra y deja leer (lo nuevo siempre entra), pero se recuerda.
    */
   private async cerrarAcuse(t: DatosTel): Promise<void> {
-    let a = this.acuses.get(t.buzonTel);
+    const buzon = idBuzon(t);
+    let a = this.acuses.get(buzon);
     if (!a) return;
     let fallo = await a.fin;
     if (seRepite(fallo)) {
@@ -546,9 +577,9 @@ export class Telefono {
       fallo = await a.fin;
       if (seRepite(fallo)) throw fallo;
     }
-    if (this.acuses.get(t.buzonTel) === a) this.acuses.delete(t.buzonTel);
-    if (fallo) this.rechazados.set(t.buzonTel, { epoca: a.epoca, hasta: a.hasta, fallo });
-    else this.rechazados.delete(t.buzonTel);
+    if (this.acuses.get(buzon) === a) this.acuses.delete(buzon);
+    if (fallo) this.rechazados.set(buzon, { epoca: a.epoca, hasta: a.hasta, fallo });
+    else this.rechazados.delete(buzon);
     // el relevo no conoce el buzon: se registra en esta misma lectura
     if (fallo instanceof ErrorRelevo && fallo.estado === 401) this.registrado = false;
   }
@@ -562,17 +593,23 @@ export class Telefono {
   async recibir(espera: number): Promise<Evento[]> {
     await this.restaurarSiVencio();
     const t = await this.datosSeguro();
+    const buzon = idBuzon(t);
     const { pausa } = this;
     this.pausa = null;
-    if (pausa?.buzon === t.buzonTel) throw pausa.fallo;
+    if (pausa?.buzon === buzon) throw pausa.fallo;
     await this.cerrarAcuse(t);
     // la primera lectura de cada apertura vuelve a registrar el buzon (idempotente): el relevo borra los
     // que su dueno no lee en 30 dias
     if (!this.registrado) {
-      await this.relevo(t).crear(t.pkLecturaP256);
-      this.registrado = true;
+      try {
+        await this.registrar(this.relevo(t), t);
+        this.registrado = true;
+      } catch (e) {
+        // 429: su agente todavia no lo puso en la lista y no tiene lugar para otro. El buzon puede estar ahi igual: se
+        // lee, y el alta se repite en la lectura siguiente
+        if (!(e instanceof ErrorRelevo) || e.estado !== 429) throw e;
+      }
     }
-    const buzon = t.buzonTel;
     const previa = await this.marcaDe(buzon);
     let lectura: Lectura;
     try {
@@ -633,7 +670,8 @@ export class Telefono {
     let guardado = hecho;
     const pasar = (cambio: Cambio): Promise<boolean> =>
       this.enLista(async () => {
-        if ((await this.datos())?.buzonTel !== origen.buzon) return false;
+        const ahora = await this.datos();
+        if (!ahora || idBuzon(ahora) !== origen.buzon) return false;
         if (!yaPaso(await this.marcaDe(origen.buzon), origen)) {
           if (typeof cambio === 'function') ev = await this.siSirve(cambio);
           guardado = true;
@@ -671,7 +709,8 @@ export class Telefono {
       const bastante = veces >= INTENTOS_GUARDAR && (guardado || this.reloj() - desde >= ESPERA_GUARDAR_MS);
       if (!bastante) return { ev, nuevo: !tratado, fallo: e };
       // se pasa de largo, o llenaria el buzon para siempre
-      if (!guardado) ev = { t: 'no-guardado' };
+      // un estado que ya se habia guardado y se vuelve a tratar no se perdio
+      if (!guardado && !tratado) ev = { t: 'no-guardado' };
       this.sinMarcar.add(clave);
       await pasar(null).catch(() => undefined);
       return { ev, nuevo: !tratado };

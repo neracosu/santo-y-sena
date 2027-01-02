@@ -2,12 +2,25 @@
 import { b64u, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { bytesFirmaRelevo, cabeceraFirma } from './logica.js';
 
+const TEXTO_SIN_CONEXION = 'No se pudo conectar. Revisa tu internet y vuelve a intentar.';
+const TEXTO_ACTUALIZAR = 'Cierra la app y vuelve a abrirla.';
+const TEXTO_SIN_RESPALDO = 'No se pudo hablar con tu servidor. Espera un momento y vuelve a intentar.';
+const TEXTO_YA_NO = 'Tu servidor ya no reconoce este teléfono. Conéctalo de nuevo.';
+
+function textoDe(estado: number, codigo: string | undefined): string {
+  if (estado === 426) return TEXTO_ACTUALIZAR;
+  return estado === 403 && codigo === 'sin-respaldo' ? TEXTO_SIN_RESPALDO : TEXTO_SIN_CONEXION;
+}
+
 export class ErrorRelevo extends Error {
   readonly estado: number;
-  constructor(estado: number, mensaje = 'No se pudo conectar. Revisa tu internet y vuelve a intentar.') {
+  /** El `codigo` que dio el relevo, si dio uno. */
+  readonly codigo: string | undefined;
+  constructor(estado: number, codigo?: string, mensaje = textoDe(estado, codigo)) {
     super(mensaje);
     this.name = 'ErrorRelevo';
     this.estado = estado;
+    this.codigo = codigo;
   }
 
   /**
@@ -37,11 +50,17 @@ export type Lectura = { epoca: string; mensajes: Array<{ n: number; cuerpo: unkn
 const EPOCA = /^[A-Za-z0-9_-]{11}$/;
 /** La lectura siguiente espera al acuse: uno colgado (el telefono durmio, cambio de red) no puede frenarla para siempre. */
 const PLAZO_ACUSE_MS = 15_000;
+/** La version del relevo que esta app necesita. */
+const VERSION_RELEVO = 2;
+/** Cuanto puede seguir el relevo sin reconocer el telefono antes de decirle a la persona que lo conecte de nuevo. */
+const PLAZO_SIN_RESPALDO_MS = 2 * 60_000;
 
 const enc = new TextEncoder();
 
 export class ClienteRelevo {
   private ultimoTs = 0;
+  /** desde cuando el relevo contesta `sin-respaldo`, sin que haya aceptado ningun deposito en medio */
+  private sinRespaldo: number | null = null;
   private readonly reloj: () => number;
   private readonly f: typeof fetch;
 
@@ -73,19 +92,43 @@ export class ClienteRelevo {
     }
   }
 
+  /** El error de una respuesta que no es la esperada. */
+  private async fallo(r: Response): Promise<ErrorRelevo> {
+    let codigo: string | undefined;
+    try {
+      const j = r.status >= 400 ? ((await r.json()) as { codigo?: unknown } | null) : null;
+      if (typeof j?.codigo === 'string') codigo = j.codigo;
+    } catch {
+      // no lo contesto el relevo, o se corto: queda el estado
+    }
+    if (r.status !== 403 || codigo !== 'sin-respaldo') return new ErrorRelevo(r.status, codigo);
+    const ahora = this.reloj();
+    this.sinRespaldo ??= ahora;
+    return new ErrorRelevo(r.status, codigo, ahora - this.sinRespaldo >= PLAZO_SIN_RESPALDO_MS ? TEXTO_YA_NO : undefined);
+  }
+
   /**
-   * Registra el buzon con su duena (SEC1 sin comprimir, 65 bytes), firmado con ella. Idempotente: volver a
-   * registrarlo cuenta como lectura y evita que venza por inactividad.
+   * Registra el buzon con su duena (SEC1 sin comprimir, 65 bytes), firmado con ella. Nombra al agente que lo respalda y,
+   * mientras empareja, la sesion. Idempotente: volver a registrarlo cuenta como lectura y evita que venza por inactividad.
+   * Un relevo de antes (sin `v`) cuenta como no disponible.
    */
-  async crear(publicaP256: Bytes): Promise<void> {
-    const cuerpo = enc.encode(JSON.stringify({ id: this.o.buzon, tipo: 'p256', publica: b64u(publicaP256) }));
+  async crear(publicaP256: Bytes, o: { agente: string; sesion?: string }): Promise<void> {
+    const { agente, sesion } = o;
+    const cuerpo = enc.encode(JSON.stringify({ id: this.o.buzon, tipo: 'p256', publica: b64u(publicaP256), agente, sesion }));
     const firma = await this.firmado('POST', '/api/buzon', cuerpo);
     const r = await this.pedir('/api/buzon', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-santo-firma': firma },
       body: cuerpo.slice().buffer as ArrayBuffer,
     });
-    if (r.status !== 201) throw new ErrorRelevo(r.status);
+    if (r.status !== 201) throw await this.fallo(r);
+    let v: unknown;
+    try {
+      v = ((await r.json()) as { v?: unknown } | null)?.v;
+    } catch {
+      // sin la forma debida: como si no tuviera `v`
+    }
+    if (typeof v !== 'number' || v < VERSION_RELEVO) throw new ErrorRelevo(0);
   }
 
   /**
@@ -96,7 +139,7 @@ export class ClienteRelevo {
     const ruta = `/api/buzon/${this.o.buzon}/mensajes`;
     const firma = await this.firmado('GET', ruta, new Uint8Array(0));
     const r = await this.pedir(ruta, { method: 'GET', headers: { 'x-santo-firma': firma } }, `?espera=${espera}&acuse=1`);
-    if (r.status !== 200) throw new ErrorRelevo(r.status);
+    if (r.status !== 200) throw await this.fallo(r);
     let j: { epoca?: unknown; mensajes?: unknown } | null;
     try {
       j = (await r.json()) as typeof j;
@@ -128,20 +171,25 @@ export class ClienteRelevo {
         body: cuerpo.slice().buffer as ArrayBuffer,
         signal: ctl.signal,
       });
-      if (r.status !== 204) throw new ErrorRelevo(r.status);
+      if (r.status !== 204) throw await this.fallo(r);
     } finally {
       clearTimeout(plazo);
     }
   }
 
-  /** Deja un mensaje en otro buzon (no hace falta firma). */
+  /** Deja un mensaje en otro buzon, firmado por el dueno de este. */
   async dejar(buzon: string, cuerpo: object): Promise<void> {
-    const r = await this.pedir(`/api/buzon/${encodeURIComponent(buzon)}/mensajes`, {
+    const ruta = `/api/buzon/${encodeURIComponent(buzon)}/mensajes`;
+    const texto = JSON.stringify({ cuerpo });
+    const firma = await this.firmado('POST', ruta, enc.encode(texto));
+    const r = await this.pedir(ruta, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ cuerpo }),
+      headers: { 'content-type': 'application/json', 'x-santo-de': this.o.buzon, 'x-santo-firma': firma },
+      body: texto,
     });
-    if (r.status !== 202) throw new ErrorRelevo(r.status);
+    if (r.status !== 202) throw await this.fallo(r);
+    // leer no cuenta: un telefono que su servidor quito todavia puede leer su buzon un tiempo
+    this.sinRespaldo = null;
   }
 
   async fijarPush(suscripcion: unknown): Promise<void> {
@@ -153,14 +201,14 @@ export class ClienteRelevo {
       headers: { 'content-type': 'application/json', 'x-santo-firma': firma },
       body: cuerpo.slice().buffer as ArrayBuffer,
     });
-    if (r.status !== 204) throw new ErrorRelevo(r.status);
+    if (r.status !== 204) throw await this.fallo(r);
   }
 
   async borrar(): Promise<void> {
     const ruta = `/api/buzon/${this.o.buzon}`;
     const firma = await this.firmado('DELETE', ruta, new Uint8Array(0));
     const r = await this.pedir(ruta, { method: 'DELETE', headers: { 'x-santo-firma': firma } });
-    if (r.status !== 204 && r.status !== 401) throw new ErrorRelevo(r.status);
+    if (r.status !== 204 && r.status !== 401) throw await this.fallo(r);
   }
 
   /** Clave publica VAPID del relevo, o null si no tiene Web Push. */
