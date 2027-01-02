@@ -1,5 +1,5 @@
 // El agente responde por sus telefonos: la lista que firma, los buzones provisionales mientras empareja y los quitados.
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -294,6 +294,108 @@ describe('la lista de un agente', () => {
     expect(await alta(s, await telefono())).toBe('201');
   });
 
+  it('un telefono firme de un agente no pasa a otro que no lo tiene en su lista; cuando lo tiene, si', async () => {
+    const s = await levantar();
+    const [a, m] = [await agenteNuevo(s), await agenteNuevo(s)];
+    const quitado = await telefono();
+    await respaldar(s, a, [quitado]);
+    await alta(s, quitado, { agente: a.id });
+    await respaldar(s, a, []);
+    // m intenta meter los suyos, con mensajes, en la cuenta de a: 14, en dos tandas
+    const suyos = await Promise.all(Array.from({ length: 14 }, telefono));
+    for (const tanda of [suyos.slice(0, 7), suyos.slice(7)]) {
+      await respaldar(s, m, tanda);
+      for (const t of tanda) {
+        expect(await alta(s, t, { agente: m.id })).toBe('201');
+        await fetch(`${s.base}/api/buzon/${t.id}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo: { x: 'y'.repeat(1000) } }) });
+        expect(await alta(s, t, { agente: a.id })).toBe('201');
+      }
+    }
+    const deA = () => Object.entries(buzonesDe(s)).filter(([, b]) => b.agente === a.id).map(([id]) => id);
+    expect(deA()).toEqual([quitado.id]);
+    const pasa = suyos[13]!;
+    await respaldar(s, a, [pasa]);
+    expect(buzonesDe(s)[pasa.id]!.agente).toBe(m.id);
+    expect(await alta(s, pasa, { agente: a.id })).toBe('201');
+    expect(deA().sort()).toEqual([quitado.id, pasa.id].sort());
+  });
+
+  /** Deja a un agente con sus 12 buzones: 11 telefonos firmes que nadie quito. */
+  async function llenar(s: Relevo, a: Parte): Promise<Parte[]> {
+    const tels = await Promise.all(Array.from({ length: 11 }, telefono));
+    for (const t of tels) expect(await alta(s, t, { agente: a.id })).toBe('201');
+    return tels;
+  }
+
+  it('con el agente lleno, el buzon que ya existe no se pierde: 201 si se queda donde estaba, 429 si no cabe', async () => {
+    const s = await levantar();
+    const [a, m] = [await agenteNuevo(s), await agenteNuevo(s)];
+    const [deM, suelto, listado] = [await telefono(), await telefono(), await telefono()];
+    await respaldar(s, m, [deM, listado]);
+    await alta(s, deM, { agente: m.id });
+    await alta(s, listado, { agente: m.id });
+    await alta(s, suelto);
+    await respaldar(s, a, [listado]);
+    await llenar(s, a);
+    const antes = buzonesDe(s);
+    expect(await alta(s, deM, { agente: a.id })).toBe('201');
+    expect(await alta(s, suelto, { agente: a.id })).toBe('429 cupo');
+    expect(await alta(s, listado, { agente: a.id })).toBe('429 cupo');
+    expect(buzonesDe(s)).toEqual(antes);
+    for (const t of [deM, suelto, listado]) expect(await leer(s, t)).toBe('200');
+  });
+
+  it('uno sin agente que nadie lista no desaloja al quitado de otro; uno de la lista, si', async () => {
+    const s = await levantar();
+    const a = await agenteNuevo(s);
+    const [suelto, listado] = [await telefono(), await telefono()];
+    const tels = await llenar(s, a);
+    await respaldar(s, a, tels.slice(0, 6));
+    await alta(s, suelto);
+    const { length } = Object.keys(buzonesDe(s));
+    expect(await alta(s, suelto, { agente: a.id })).toBe('429 cupo');
+    expect(Object.keys(buzonesDe(s))).toHaveLength(length);
+    await respaldar(s, a, [...tels.slice(0, 6), listado]);
+    expect(await alta(s, listado, { agente: a.id })).toBe('201');
+    expect(buzonesDe(s)[tels[6]!.id]).toBeUndefined();
+    expect(buzonesDe(s)[listado.id]).toMatchObject({ agente: a.id });
+  });
+
+  it('registrarse otra vez nombrando a un agente que nunca mando lista no le pone plazo; si la mando sin el, si', async () => {
+    const s = await levantar();
+    const a = await agenteNuevo(s);
+    const t = await telefono();
+    await alta(s, t);
+    for (let i = 0; i < 2; i++) {
+      expect(await alta(s, t, { agente: a.id })).toBe('201');
+      expect(buzonesDe(s)[t.id]!.agente).toBe(a.id);
+      expect(buzonesDe(s)[t.id]!.vence).toBeUndefined();
+    }
+    const otro = await telefono();
+    await respaldar(s, a, []);
+    await alta(s, otro);
+    await alta(s, otro, { agente: a.id });
+    expect(buzonesDe(s)[otro.id]!.vence).toBe(s.reloj.t + DIA);
+  });
+
+  it('si se pierde agentes.json, una lista firmada justo antes se rechaza y una nueva entra', async () => {
+    let s = await levantar();
+    const a = await agenteNuevo(s);
+    const t = await telefono();
+    const ts = ++s.reloj.t;
+    expect(await respaldar(s, a, [t], [], ts)).toBe('204');
+    await respaldar(s, a, []);
+    await s.r.cerrar();
+    cierres = [];
+    rmSync(join(s.dir, 'agentes.json'));
+    s = await levantar({ dir: s.dir, reloj: s.reloj });
+    const corte = s.reloj.t;
+    expect(await respaldar(s, a, [t], [], ts)).toBe('409 viejo');
+    expect(await respaldar(s, a, [t], [], corte)).toBe('409 viejo');
+    expect(agentesDe(s)[a.id]).toMatchObject({ telefonos: [], respaldoTs: 0 });
+    expect(await respaldar(s, a, [t], [], corte + 1)).toBe('204');
+  });
+
   it('la lista sobrevive a que el buzon del agente venza por inactividad', async () => {
     const s = await levantar();
     const a = await agenteNuevo(s);
@@ -410,6 +512,29 @@ describe('buzones provisionales', () => {
     expect(buzonesDe(s)[t4.id]).toBeUndefined();
     expect(await quitar(s, t2)).toBe('204');
     expect(await alta(s, t4, mas)).toBe('201');
+  });
+
+  it('uno de la lista que tiene que recrear su buzon desaloja al provisional mas antiguo; otro provisional, no', async () => {
+    const s = await levantar();
+    const a = await agenteNuevo(s);
+    const tels = await Promise.all(Array.from({ length: 7 }, telefono));
+    const [s1, s2] = [sesionNueva(), sesionNueva()];
+    const sesiones = [{ id: s1, dura: 300 }, { id: s2, dura: 600 }];
+    await respaldar(s, a, tels, sesiones);
+    for (const t of tels) await alta(s, t, { agente: a.id });
+    const pierde = tels[6]!;
+    await quitar(s, pierde);
+    const prov = await Promise.all(Array.from({ length: 5 }, telefono));
+    // el de s1 vence antes, aunque entre despues
+    for (const t of prov.slice(0, 3)) expect(await alta(s, t, { agente: a.id, sesion: s2 })).toBe('201');
+    for (const t of prov.slice(3)) expect(await alta(s, t, { agente: a.id, sesion: s1 })).toBe('201');
+    expect(Object.keys(buzonesDe(s))).toHaveLength(12);
+    expect(await alta(s, await telefono(), { agente: a.id, sesion: s1 })).toBe('429 cupo');
+    expect(await alta(s, pierde, { agente: a.id })).toBe('201');
+    const quedan = buzonesDe(s);
+    expect(Object.keys(quedan)).toHaveLength(12);
+    expect(quedan[pierde.id]!.vence).toBeUndefined();
+    expect(prov.filter((t) => !quedan[t.id])).toEqual([prov[3]]);
   });
 
   it('un provisional no deja libre su lugar nombrando a otro agente', async () => {

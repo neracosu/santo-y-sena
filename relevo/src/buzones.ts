@@ -408,26 +408,45 @@ export class Buzones {
     return [...mapa].filter(([, b]) => b.tipo === 'p256' && b.agente === idAgente && !this.vencio(b));
   }
 
-  /** Los que su agente quito, del mas antiguo al mas nuevo. */
-  private static quitados(suyos: Array<[string, Buzon]>): Array<[string, Buzon]> {
-    return suyos.filter(([, b]) => b.vence !== undefined && b.sesion === undefined).sort((a, b) => a[1].vence! - b[1].vence!);
+  /**
+   * Los que se pueden borrar para hacer lugar, en orden: los que su agente quito, del mas antiguo al mas nuevo, y para uno
+   * de la lista (`enLista`) tambien los provisionales, el que vence antes primero.
+   */
+  private static desalojables(suyos: Array<[string, Buzon]>, enLista: boolean): Array<[string, Buzon]> {
+    const conPlazo = suyos.filter(([, b]) => b.vence !== undefined).sort((a, b) => a[1].vence! - b[1].vence!);
+    const quitados = conPlazo.filter(([, b]) => b.sesion === undefined);
+    return enLista ? [...quitados, ...conPlazo.filter(([, b]) => b.sesion !== undefined)] : quitados;
   }
 
   provisionalesVivos(idAgente: string, sesion: string): number {
     return this.deAgente(this.mapa, idAgente).filter(([, b]) => b.sesion === sesion).length;
   }
 
-  /** Si cabe un buzon nuevo de un telefono de ese agente, aunque sea en el lugar de uno quitado. */
-  hayLugarDe(idAgente: string): boolean {
-    const suyos = this.deAgente(this.mapa, idAgente);
-    return 1 + suyos.length < this.topes.buzonesPorAgente || Buzones.quitados(suyos).length > 0;
+  /**
+   * Si un alta que nombra a ese agente lo cambia de agente: uno que ya tiene el suyo solo pasa a quien lo tenga en su lista.
+   * Si no, cualquiera llenaria la cuenta de otro con sus buzones.
+   */
+  private static cambiaA(b: Buzon, idAgente: string, enLista: boolean): boolean {
+    return b.agente !== idAgente && (b.agente === undefined || enLista);
   }
 
-  /** Saca de `mapa` los quitados mas antiguos hasta que, con `nuevos` mas, el agente no pase de su tope. */
-  private desalojar(mapa: Map<string, Buzon>, idAgente: string, nuevos = 0): void {
+  /**
+   * Si el agente tiene lugar para el buzon `id` que lo nombra, aunque sea desalojando. Uno que ya existe y no esta en la
+   * lista no desaloja a nadie. Siempre true si el buzon no cambia de agente.
+   */
+  hayLugarDe(idAgente: string, id: string, enLista: boolean): boolean {
+    const b = this.mapa.get(id);
+    if (b && !Buzones.cambiaA(b, idAgente, enLista)) return true;
+    const suyos = this.deAgente(this.mapa, idAgente);
+    const sobran = 2 + suyos.length - this.topes.buzonesPorAgente;
+    return sobran <= (b && !enLista ? 0 : Buzones.desalojables(suyos, enLista).length);
+  }
+
+  /** Saca de `mapa` los desalojables hasta que, con `nuevos` mas, el agente no pase de su tope. */
+  private desalojar(mapa: Map<string, Buzon>, idAgente: string, nuevos = 0, enLista = false): void {
     const suyos = this.deAgente(mapa, idAgente);
     const sobran = 1 + suyos.length + nuevos - this.topes.buzonesPorAgente;
-    if (sobran > 0) for (const [id] of Buzones.quitados(suyos).slice(0, sobran)) mapa.delete(id);
+    if (sobran > 0) for (const [id] of Buzones.desalojables(suyos, enLista).slice(0, sobran)) mapa.delete(id);
   }
 
   /** Cambia el mapa entero y lo guarda; si no se puede, todo queda como estaba. */
@@ -478,26 +497,27 @@ export class Buzones {
   }
 
   /**
-   * El telefono, en un alta firmada, nombra a su agente: eso manda sobre el que tenia. Un provisional solo cambia a quien
-   * lo tenga en su lista (si no, dejaria libre su lugar en la sesion y gastaria el cupo de otro), y nadie cambia a un
-   * agente desconocido.
+   * El telefono, en un alta firmada, nombra a su agente. Uno sin agente lo toma; uno que ya tiene, solo cambia a quien lo
+   * tenga en su lista (ver cambiaA). `cupo`: el agente no tiene lugar, y el buzon queda como estaba.
    */
-  nombrarAgente(id: string, idAgente: string, reg: RegistroAgente | undefined): void {
+  nombrarAgente(id: string, idAgente: string, reg: RegistroAgente | undefined): 'ok' | 'cupo' {
     const b = this.mapa.get(id);
-    if (!b || b.tipo !== 'p256') return;
-    const cambia = b.agente !== idAgente;
-    if (cambia && b.sesion !== undefined && !reg?.telefonos.includes(b.publica)) return;
-    if (cambia && b.agente !== undefined && !reg) return;
+    if (!b || b.tipo !== 'p256') return 'ok';
+    const enLista = reg?.telefonos.includes(b.publica) ?? false;
+    const cambia = Buzones.cambiaA(b, idAgente, enLista);
+    if (!cambia && b.agente !== idAgente) return 'ok';
+    if (!this.hayLugarDe(idAgente, id, enLista)) return 'cupo';
     const con = cambia ? { ...b, agente: idAgente } : b;
     const n = reg ? segunLista(con, reg, this.reloj()) : con;
-    if (n === b) return;
-    const mapa = new Map(this.mapa).set(id, n);
-    this.desalojar(mapa, idAgente);
-    this.reemplazar(mapa);
+    if (n === b) return 'ok';
+    const mapa = new Map(this.mapa);
+    if (cambia) this.desalojar(mapa, idAgente, 1, enLista);
+    this.reemplazar(mapa.set(id, n));
+    return 'ok';
   }
 
-  /** `respaldo`: de un telefono nuevo; en uno que ya existe no cambia nada (ver nombrarAgente). */
-  crear(id: string, tipo: Tipo, publica: string, persistir = true, respaldo: Respaldo = {}): 'creado' | 'conflicto' | 'tope' {
+  /** `respaldo` y `enLista` (si su agente lo tiene en ella): de un telefono nuevo; en uno que ya existe no cambian nada (ver nombrarAgente). */
+  crear(id: string, tipo: Tipo, publica: string, persistir = true, respaldo: Respaldo = {}, enLista = false): 'creado' | 'conflicto' | 'tope' {
     const b = this.mapa.get(id);
     if (b) {
       if (b.tipo !== tipo || b.publica !== publica) return 'conflicto';
@@ -508,8 +528,8 @@ export class Buzones {
     if (this.mapa.size >= this.topes.buzones) return 'tope';
     const mapa = new Map(this.mapa);
     if (respaldo.agente !== undefined) {
-      if (!this.hayLugarDe(respaldo.agente)) return 'tope';
-      this.desalojar(mapa, respaldo.agente, 1);
+      if (!this.hayLugarDe(respaldo.agente, id, enLista)) return 'tope';
+      this.desalojar(mapa, respaldo.agente, 1, enLista);
     }
     mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [], leido: this.reloj(), epoca: epocaNueva(), ...respaldo });
     this.reemplazar(mapa, persistir);

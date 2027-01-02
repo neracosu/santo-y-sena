@@ -130,13 +130,15 @@ export class Agentes {
   /**
    * Reemplaza la lista de telefonos y de sesiones de un agente. `viejo`: `ts` no es mayor que el de la ultima, asi que una
    * lista repetida por otro no trae de vuelta un telefono quitado, tampoco tras reiniciar. Un `ts` guardado por delante del
-   * reloj mas de lo que admite una firma es de cuando el reloj estaba mal: no cuenta. Quien llama ya comprobo la forma.
+   * reloj mas de lo que admite una firma es de cuando el reloj estaba mal: no cuenta. Sin ninguna lista guardada vale la hora en
+   * que se empezo sin archivo: pudo haberla antes. Quien llama ya comprobo la forma.
    */
   respaldar(id: string, telefonos: string[], sesiones: Array<{ id: string; dura: number }>, ts: number): 'ok' | 'viejo' {
     const r = this.obtener(id);
     if (!r) throw new Error('agente sin registro');
     const ahora = this.reloj();
-    if (ts <= r.respaldoTs && r.respaldoTs <= ahora + VENTANA_MS) return 'viejo';
+    const ultimo = r.respaldoTs || (this.c.apartado ?? 0);
+    if (ts <= ultimo && ultimo <= ahora + VENTANA_MS) return 'viejo';
     const vence = new Map(r.sesiones.map((s) => [s.id, s.vence]));
     const nuevo: RegistroAgente = {
       ...r,

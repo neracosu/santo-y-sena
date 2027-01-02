@@ -508,13 +508,14 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (m.no) return json(res, ...m.no);
       const { ahora, id, existe, registro, alta = null } = m;
       const suAgente = agente === undefined ? undefined : agentes.obtener(agente);
+      const enLista = !esAgente && (suAgente?.telefonos.includes(publica) ?? false);
       let respaldo: Respaldo = {};
       if (!esAgente) {
         const viva = suAgente?.sesiones.find((s) => s.id === sesion && ahora < s.vence);
         let d = decidirAltaTelefono({
           existeConEsaLlave: existe,
           idDerivado: id === idBuzonTelefono(deB64u(publica)),
-          enLista: suAgente?.telefonos.includes(publica) ?? false,
+          enLista,
           sesionViva: viva !== undefined,
           provisionalesVivos: agente !== undefined && viva ? buzones.provisionalesVivos(agente, viva.id) : 0,
         }, topes.provisionalesPorSesion);
@@ -533,7 +534,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.', codigo: 'ritmo' });
       }
       if (!existe && !buzones.hayLugar()) return json(res, 429, sinSitio);
-      if (!existe && agente !== undefined && !buzones.hayLugarDe(agente)) return json(res, 429, sinSitioTelefonos);
+      if (agente !== undefined && !buzones.hayLugarDe(agente, id, enLista)) return json(res, 429, sinSitioTelefonos);
       if (admite && !registro && !agentes.hayLugar()) return json(res, 429, sinSitioAgentes);
       // por el id enviado, como en `autenticar`
       if (!usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)) {
@@ -549,10 +550,10 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         if (!registro) agentes.adoptar(id, publica);
         if (prueba === 'buena') agentes.probar(id);
       }
-      const r = buzones.crear(id, tipo, publica, true, respaldo);
+      const r = buzones.crear(id, tipo, publica, true, respaldo, enLista);
       if (r === 'conflicto') return json(res, 409, otraLlave);
       if (r === 'tope') return json(res, 429, sinSitio);
-      if (existe && agente !== undefined) buzones.nombrarAgente(id, agente, suAgente);
+      if (existe && agente !== undefined && buzones.nombrarAgente(id, agente, suAgente) === 'cupo') return json(res, 429, sinSitioTelefonos);
       soltarBorrados();
       if (!existe) creacionesPorIp.contar(ip, ahora);
       return json(res, 201, { ok: true, v: 2 });
