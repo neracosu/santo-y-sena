@@ -16,10 +16,12 @@ import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
 import { crearRelevo, type TopesRelevo } from '../../relevo/src/servidor.js';
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import { AlmacenMemoria } from '../src/almacen.js';
+import { firmarP256 } from '../src/cripto.js';
 import type { Candado } from '../src/enlaces.js';
 import { buzonDelAgente, bytesControl, infoRelevo, leerEnlace, AVISO_SIN_PRF } from '../src/logica.js';
 import { ENTRADA_PRF, type Credenciales } from '../src/passkey.js';
-import { CLAVES_TELEFONO, Telefono } from '../src/telefono.js';
+import { ClienteRelevo } from '../src/relevo.js';
+import { CLAVES_TELEFONO, Telefono, type DatosTel } from '../src/telefono.js';
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const vacio = new Uint8Array(0);
@@ -860,6 +862,296 @@ describe('desconectar y reponer', () => {
     expect(await tel.fase()).toBe('listo');
     expect((await tel.datosPublicos())?.idTel).toBe(idTel);
     expect(await almacen.leer('telAnterior')).toBeUndefined();
+  });
+});
+
+describe('acusar despues de guardar', () => {
+  const DETALLE = { alias: 'a', tipo: 'mysql', destino: 'd' };
+  type Marcas = Record<string, { epoca: string; hasta: number }>;
+
+  /** Una red que anota lecturas, acuses y altas, y a la que se le puede cambiar la respuesta. */
+  function redAnotada() {
+    const red: {
+      lecturas: number;
+      altas: number;
+      acuses: Array<{ epoca: string; hasta: number }>;
+      /** lo que contesta al acuse en vez del relevo */
+      alAcusar: (() => Promise<Response>) | null;
+      /** lo que entrega en vez del relevo */
+      entrega: object | null;
+      antesDeEntregar: (() => Promise<void>) | null;
+      f: typeof fetch;
+    } = {
+      lecturas: 0,
+      altas: 0,
+      acuses: [],
+      alAcusar: null,
+      entrega: null,
+      antesDeEntregar: null,
+      f: async (u, init) => {
+        const url = String(u);
+        if (url.endsWith('/acuse')) {
+          red.acuses.push(JSON.parse(new TextDecoder().decode(init!.body as ArrayBuffer)));
+          return red.alAcusar ? red.alAcusar() : fetch(u, init);
+        }
+        if (url.endsWith('/api/buzon')) red.altas++;
+        if (!url.includes('/mensajes?')) return fetch(u, init);
+        red.lecturas++;
+        if (red.entrega) return new Response(JSON.stringify(red.entrega), { status: 200 });
+        const r = await fetch(u, init);
+        await red.antesDeEntregar?.();
+        return r;
+      },
+    };
+    return red;
+  }
+  const sinRed = () => Promise.reject(new TypeError('sin red'));
+  const contesta = (n: number) => async () => new Response(n === 204 ? null : '{}', { status: n });
+
+  const clienteDe = (t: DatosTel) => new ClienteRelevo({ base, buzon: t.buzonTel, firmar: (m) => firmarP256(t.lecturaP256.privateKey, m) });
+  /** Lo que el relevo tiene guardado para ese telefono, sin borrarlo. */
+  const enElRelevo = (t: DatosTel) => clienteDe(t).recibir(0);
+
+  /** Un telefono conectado, con su buzon vacio y la red anotada. */
+  async function conectado() {
+    const e = await emparejados();
+    await e.tel.recibir(0);
+    const datos = (await e.almacen.leer<DatosTel>('tel'))!;
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+    const red = redAnotada();
+    const abrir = () => new Telefono({ almacen: e.almacen, credenciales: e.cred.c, base, fetch: red.f });
+    const marcas = async () => (await e.almacen.leer<Marcas>('leidoBuzon')) ?? {};
+    return { ...e, red, abrir, datos, tel: abrir(), buzon: datos.buzonTel, marcas };
+  }
+
+  it('un acuse cortado no esconde la solicitud', async () => {
+    const { agente, j, tel, red, datos } = await conectado();
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    red.alAcusar = sinRed;
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    await vi.waitFor(() => expect(red.acuses).toHaveLength(1));
+    expect(red.lecturas).toBe(1);
+    // se repite antes de leer; si vuelve a fallar no se lee
+    await expect(tel.recibir(0)).rejects.toMatchObject({ name: 'ErrorRelevo', estado: 0 });
+    expect(red.acuses).toHaveLength(2);
+    for (const n of [429, 503]) {
+      red.alAcusar = contesta(n);
+      await expect(tel.recibir(0)).rejects.toMatchObject({ estado: n });
+    }
+    expect(red.lecturas).toBe(1);
+    expect((await enElRelevo(datos)).mensajes).toHaveLength(1);
+    red.alAcusar = null;
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(red.lecturas).toBe(2);
+    expect((await enElRelevo(datos)).mensajes).toEqual([]);
+    expect(await tel.solicitudes()).toHaveLength(1);
+    // cerrado: no se acusa otra vez
+    const n = red.acuses.length;
+    await tel.recibir(0);
+    expect(red.acuses).toHaveLength(n);
+  });
+
+  it('la lectura no espera su acuse, y la siguiente si', async () => {
+    const { agente, j, tel, red } = await conectado();
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    let soltar: (r: Response) => void = () => undefined;
+    red.alAcusar = () => new Promise((ok) => (soltar = ok));
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    await vi.waitFor(() => expect(red.acuses).toHaveLength(1));
+    const otra = tel.recibir(0);
+    await new Promise((ok) => setTimeout(ok, 50));
+    expect(red.lecturas).toBe(1);
+    soltar(new Response(null, { status: 204 }));
+    await otra;
+    expect(red.lecturas).toBe(2);
+  });
+
+  it('un acuse colgado se da por fallido a los 15 segundos', async () => {
+    const colgada: typeof fetch = (_u, init) =>
+      new Promise((_ok, mal) => init!.signal!.addEventListener('abort', () => mal(new Error('cortado'))));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const c = new ClienteRelevo({ base, buzon: 'x', firmar: async () => new Uint8Array(64), fetch: colgada });
+      const p = c.acusar('AAAAAAAAAAA', 1).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await p).toMatchObject({ name: 'ErrorRelevo', estado: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([400, 409])('un acuse que fallo y al repetirlo recibe %i se da por cerrado', async (n) => {
+    const { agente, j, tel, red } = await conectado();
+    await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    red.alAcusar = sinRed;
+    await tel.recibir(0);
+    await vi.waitFor(() => expect(red.acuses).toHaveLength(1));
+    red.alAcusar = contesta(n);
+    red.entrega = { epoca: '', mensajes: [] };
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(red.acuses).toHaveLength(2);
+    await tel.recibir(0);
+    expect(red.acuses).toHaveLength(2);
+    expect(red.altas).toBe(1);
+  });
+
+  it('el relevo pierde el buzon con un acuse pendiente: la lectura siguiente se registra y sigue', async () => {
+    const { agente, j, tel, red, datos, buzon, marcas } = await conectado();
+    await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    red.alAcusar = sinRed;
+    expect(await tel.recibir(0)).toHaveLength(1);
+    await vi.waitFor(() => expect(red.acuses).toHaveLength(1));
+    const antes = (await marcas())[buzon]!;
+    await clienteDe(datos).borrar();
+    red.alAcusar = null;
+    expect(red.altas).toBe(1);
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(red.altas).toBe(2);
+    // buzon nuevo: otra epoca, y n = 1 vuelve a valer
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    const marca = (await marcas())[buzon]!;
+    expect(marca.epoca).not.toBe(antes.epoca);
+    expect(marca.hasta).toBe(1);
+  });
+
+  it('lo ya visto se acusa igual', async () => {
+    const { agente, j, tel, abrir, red, datos } = await conectado();
+    await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    red.alAcusar = sinRed;
+    await tel.recibir(0);
+    await vi.waitFor(() => expect(red.acuses).toHaveLength(1));
+    red.alAcusar = null;
+    // la app se volvio a abrir: no recuerda el acuse, pero si la marca
+    expect(await abrir().recibir(0)).toEqual([]);
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+    expect(red.acuses).toHaveLength(2);
+    expect(red.acuses[1]).toEqual(red.acuses[0]);
+  });
+
+  it('la marca se guarda por buzon y solo sube', async () => {
+    const { tel, red, buzon, marcas } = await conectado();
+    const basura = (...ns: number[]) => ns.map((n) => ({ n, cuerpo: { t: 'x' } }));
+    red.alAcusar = contesta(204);
+    red.entrega = { epoca: 'AAAAAAAAAAA', mensajes: basura(7) };
+    await tel.recibir(0);
+    expect((await marcas())[buzon]).toEqual({ epoca: 'AAAAAAAAAAA', hasta: 7 });
+    red.entrega = { epoca: 'AAAAAAAAAAA', mensajes: basura(6, 7) };
+    await tel.recibir(0);
+    expect((await marcas())[buzon]).toEqual({ epoca: 'AAAAAAAAAAA', hasta: 7 });
+
+    // un intento nuevo lleva la suya sin tocar la de la conexion apartada
+    const otro = await agenteNuevo();
+    await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(otro.pk)}.${b64u(azar(32))}`), 'x');
+    const intento = (await tel.datosPublicos())!.buzonTel;
+    red.entrega = { epoca: 'BBBBBBBBBBB', mensajes: basura(1) };
+    await tel.recibir(0);
+    expect(await marcas()).toEqual({ [buzon]: { epoca: 'AAAAAAAAAAA', hasta: 7 }, [intento]: { epoca: 'BBBBBBBBBBB', hasta: 1 } });
+
+    // al cancelarlo, la suya se quita con la escritura siguiente
+    await tel.cancelarConexion();
+    red.entrega = { epoca: 'AAAAAAAAAAA', mensajes: basura(8) };
+    await tel.recibir(0);
+    expect(await marcas()).toEqual({ [buzon]: { epoca: 'AAAAAAAAAAA', hasta: 8 } });
+  });
+
+  it('una lectura vieja que llega tarde no baja la marca ni repite lo ya mostrado', async () => {
+    const { agente, j, tel, red, buzon, marcas } = await conectado();
+    const generada = async () => {
+      const id = azar(16);
+      const c = await hpkeSellarAuth(deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('generada', id), vacio, utf8('x'));
+      await agente.dejar(buzon, { t: 'generada', id: b64u(id), enc: b64u(c.enc), ct: b64u(c.ct) });
+      return b64u(id);
+    };
+    const una = await generada();
+    let soltar: () => void = () => undefined;
+    red.antesDeEntregar = () => {
+      red.antesDeEntregar = null;
+      return new Promise<void>((ok) => (soltar = ok));
+    };
+    const tarde = tel.recibir(0);
+    await vi.waitFor(() => expect(red.antesDeEntregar).toBeNull());
+    const dos = await generada();
+    expect(await tel.recibir(0)).toEqual([{ t: 'generada', id: una }, { t: 'generada', id: dos }]);
+    const marca = (await marcas())[buzon];
+    await tel.olvidarGenerada(una);
+    soltar();
+    expect(await tarde).toEqual([]);
+    expect(await tel.generadas()).toMatchObject([{ id: dos }]);
+    expect((await marcas())[buzon]).toEqual(marca);
+  });
+
+  it('si la numeracion retrocede en la misma epoca, se muestra lo nuevo y se acusa lo recibido, no la marca', async () => {
+    const { agente, j, tel, red, almacen, datos, buzon, marcas } = await conectado();
+    await agente.dejar(buzon, { t: 'x' });
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    const { epoca, mensajes } = await enElRelevo(datos);
+    red.alAcusar = contesta(204);
+    red.entrega = { epoca, mensajes: mensajes.map((m, i) => ({ n: i + 1, cuerpo: m.cuerpo })) };
+    await almacen.guardar('leidoBuzon', { [buzon]: { epoca, hasta: 40 } });
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    await vi.waitFor(() => expect(red.acuses).toEqual([{ epoca, hasta: 2 }]));
+    expect((await marcas())[buzon]).toEqual({ epoca, hasta: 2 });
+  });
+
+  it('si cambia la conexion a mitad de lectura, no se marca ni se acusa', async () => {
+    const { agente, j, tel, red, datos, buzon, marcas } = await conectado();
+    const marca = (await marcas())[buzon];
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    const otro = await agenteNuevo();
+    red.antesDeEntregar = async () => {
+      red.antesDeEntregar = null;
+      await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(otro.pk)}.${b64u(azar(32))}`), 'x');
+    };
+    expect(await tel.recibir(0)).toEqual([]);
+    expect((await marcas())[buzon]).toEqual(marca);
+    expect((await enElRelevo(datos)).mensajes).toHaveLength(1);
+    expect(red.acuses).toEqual([]);
+    await tel.cancelarConexion();
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+  });
+
+  it('una generada que ya se olvido no reaparece', async () => {
+    const { agente, j, tel, abrir, red } = await conectado();
+    const id = azar(16);
+    const c = await hpkeSellarAuth(deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('generada', id), vacio, utf8('x'));
+    await agente.dejar(j.buzonTel as string, { t: 'generada', id: b64u(id), enc: b64u(c.enc), ct: b64u(c.ct) });
+    red.alAcusar = sinRed;
+    expect(await tel.recibir(0)).toEqual([{ t: 'generada', id: b64u(id) }]);
+    await tel.olvidarGenerada(b64u(id));
+    const otra = abrir();
+    expect(await otra.recibir(0)).toEqual([]);
+    expect(await otra.generadas()).toEqual([]);
+  });
+
+  it('un mensaje que no abre se descarta y se acusa', async () => {
+    const { agente, j, tel, datos, buzon } = await conectado();
+    await agente.dejar(buzon, { t: 'algo-que-no-existe' });
+    await agente.dejar(buzon, { t: 'solicitud', enc: b64u(azar(32)), ct: b64u(azar(64)) });
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    await agente.dejar(buzon, { t: 'estado', enc: b64u(azar(32)), ct: b64u(azar(64)) });
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+  });
+
+  it.each([undefined, '', 'corta', 'AAAAAAAAAA=', 'A'.repeat(12), 5])('con mensajes y una epoca mala (%s) la lectura falla: nada se procesa ni se acusa', async (epoca) => {
+    const { agente, j, tel, red, datos, marcas } = await conectado();
+    const antes = await marcas();
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    red.entrega = { epoca, mensajes: (await enElRelevo(datos)).mensajes };
+    await expect(tel.recibir(0)).rejects.toMatchObject({ name: 'ErrorRelevo' });
+    expect(await tel.solicitudes()).toEqual([]);
+    expect(await marcas()).toEqual(antes);
+    expect(red.acuses).toEqual([]);
+    red.entrega = null;
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+  });
+
+  it('olvidar borra leidoBuzon', async () => {
+    const { tel, almacen } = await conectado();
+    expect(await almacen.leer('leidoBuzon')).toBeDefined();
+    await tel.olvidar();
+    expect(await almacen.leer('leidoBuzon')).toBeUndefined();
   });
 });
 

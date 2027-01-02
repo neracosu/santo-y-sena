@@ -28,6 +28,16 @@ export type OpcionesCliente = {
   fetch?: typeof fetch;
 };
 
+/**
+ * Lo que entrega una lectura del buzon. `epoca` cambia si el relevo crea el buzon de nuevo (y `n` vuelve a 1); con la
+ * lista vacia puede ser ''.
+ */
+export type Lectura = { epoca: string; mensajes: Array<{ n: number; cuerpo: unknown }> };
+
+const EPOCA = /^[A-Za-z0-9_-]{11}$/;
+/** La lectura siguiente espera al acuse: uno colgado (el telefono durmio, cambio de red) no puede frenarla para siempre. */
+const PLAZO_ACUSE_MS = 15_000;
+
 const enc = new TextEncoder();
 
 export class ClienteRelevo {
@@ -79,16 +89,49 @@ export class ClienteRelevo {
   }
 
   /**
-   * Sondeo largo: hasta `espera` segundos si no hay nada. Devuelve los cuerpos, en orden. No se puede cortar: el relevo
-   * vacia el buzon al contestar y una lectura abandonada perderia lo que traia.
+   * Sondeo largo: hasta `espera` segundos si no hay nada. Devuelve lo que hay, en orden. El relevo no lo borra hasta que
+   * se acusa (`acusar`): una lectura cortada se repite. Una respuesta sin la forma debida es una lectura fallida.
    */
-  async recibir(espera: number): Promise<unknown[]> {
+  async recibir(espera: number): Promise<Lectura> {
     const ruta = `/api/buzon/${this.o.buzon}/mensajes`;
     const firma = await this.firmado('GET', ruta, new Uint8Array(0));
-    const r = await this.pedir(ruta, { method: 'GET', headers: { 'x-santo-firma': firma } }, `?espera=${espera}`);
+    const r = await this.pedir(ruta, { method: 'GET', headers: { 'x-santo-firma': firma } }, `?espera=${espera}&acuse=1`);
     if (r.status !== 200) throw new ErrorRelevo(r.status);
-    const j = (await r.json()) as { mensajes?: Array<{ cuerpo?: unknown }> };
-    return Array.isArray(j.mensajes) ? j.mensajes.map((m) => m.cuerpo) : [];
+    let j: { epoca?: unknown; mensajes?: unknown } | null;
+    try {
+      j = (await r.json()) as typeof j;
+    } catch {
+      throw new ErrorRelevo(0);
+    }
+    const lista = (Array.isArray(j?.mensajes) ? j.mensajes : []) as Array<{ n?: unknown; cuerpo?: unknown } | null>;
+    if (lista.length === 0) return { epoca: '', mensajes: [] };
+    const epoca = j?.epoca;
+    if (typeof epoca !== 'string' || !EPOCA.test(epoca)) throw new ErrorRelevo(0);
+    return { epoca, mensajes: lista.flatMap((m) => (m && Number.isSafeInteger(m.n) ? [{ n: m.n as number, cuerpo: m.cuerpo }] : [])) };
+  }
+
+  /**
+   * Borra del buzon propio lo recibido hasta `hasta` (incluido). Un 409 (el buzon se creo de nuevo) y un 400 no se
+   * arreglan repitiendo: se dan por cerrados.
+   */
+  async acusar(epoca: string, hasta: number): Promise<void> {
+    const ruta = `/api/buzon/${this.o.buzon}/acuse`;
+    const cuerpo = enc.encode(JSON.stringify({ epoca, hasta }));
+    const firma = await this.firmado('POST', ruta, cuerpo);
+    // a mano: AbortSignal.timeout falta en navegadores que aun se usan
+    const ctl = new AbortController();
+    const plazo = setTimeout(() => ctl.abort(), PLAZO_ACUSE_MS);
+    try {
+      const r = await this.pedir(ruta, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-santo-firma': firma },
+        body: cuerpo.slice().buffer as ArrayBuffer,
+        signal: ctl.signal,
+      });
+      if (r.status !== 204 && r.status !== 409 && r.status !== 400) throw new ErrorRelevo(r.status);
+    } finally {
+      clearTimeout(plazo);
+    }
   }
 
   /** Deja un mensaje en otro buzon (no hace falta firma). */

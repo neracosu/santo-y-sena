@@ -150,6 +150,27 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
     expect(lecturas).toBeGreaterThan(2);
   });
 
+  it('un r-panel que la marca da por visto llega igual a quien lo espera', async () => {
+    let marcar: (() => Promise<void>) | null = null;
+    const espia: typeof fetch = async (url, init) => {
+      const r = await fetch(url, init);
+      if (marcar && String(url).includes('/mensajes?')) await marcar();
+      return r;
+    };
+    const { agente, tel, almacen, j } = await emparejados(base, { fetch: espia });
+    const ag = panelDelAgente(agente, j);
+    // otra ventana lo leyo y subio la marca mientras esta lo recibia
+    marcar = async () => {
+      const marcas = (await almacen.leer<Record<string, { epoca: string; hasta: number }>>('leidoBuzon'))!;
+      const buzon = j.buzonTel as string;
+      await almacen.guardar('leidoBuzon', { [buzon]: { ...marcas[buzon]!, hasta: 2 } });
+    };
+    const p = tel.pedirPanel('resumen');
+    const m = await ag.esperar();
+    await ag.responder({ t: 'r-panel', ts: m.ts, ok: true, datos: 'llego' });
+    expect(await p).toBe('llego');
+  });
+
   it('al resolver o vencer no queda ninguna lectura del buzon corriendo', async () => {
     let vivas = 0;
     let abiertas = 0;

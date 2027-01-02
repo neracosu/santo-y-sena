@@ -53,24 +53,26 @@ export type MensajeDesviado = { t: string; enc: string; ct: string };
 export function telefonoNuevo(base: string, o: { contador?: () => number } = {}) {
   const cred = credencialesFalsas(o);
   const alAgente: MensajeAlAgente[] = [];
-  // r-panel y aviso (13.3) todavia no los entiende Telefono (Task 13): se apartan de lo que lee y quedan aqui, sellados
+  // r-panel y aviso (13.3) se apartan de lo que lee Telefono y quedan aqui, sellados. En su lugar va algo que descarta y
+  // acusa: si no viera su `n`, el relevo los entregaria siempre
   const desviados: MensajeDesviado[] = [];
+  const anotados = new Set<string>();
   const f: typeof fetch = async (u, init) => {
     if (init?.method === 'POST' && typeof init.body === 'string' && /\/mensajes$/.test(String(u))) {
       alAgente.push({ ruta: new URL(String(u)).pathname, cuerpo: JSON.parse(init.body).cuerpo });
     }
     const r = await fetch(u, init);
     if ((init?.method ?? 'GET') === 'GET' && /\/mensajes(\?|$)/.test(String(u)) && r.status === 200) {
-      const j = (await r.json()) as { mensajes?: Array<{ cuerpo?: MensajeDesviado }> };
-      const resto = (j.mensajes ?? []).filter((m) => {
+      const j = (await r.json()) as { epoca?: string; mensajes?: Array<{ n: number; cuerpo?: MensajeDesviado }> };
+      const mensajes = (j.mensajes ?? []).map((m) => {
         const t = m.cuerpo?.t;
-        if (t === 'r-panel' || t === 'aviso') {
-          desviados.push(m.cuerpo!);
-          return false;
-        }
-        return true;
+        if (t !== 'r-panel' && t !== 'aviso') return m;
+        const clave = `${j.epoca}:${m.n}`;
+        if (!anotados.has(clave)) desviados.push(m.cuerpo!);
+        anotados.add(clave);
+        return { n: m.n, cuerpo: { t: 'x-desviado' } };
       });
-      return new Response(JSON.stringify({ ...j, mensajes: resto }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ ...j, mensajes }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return r;
   };

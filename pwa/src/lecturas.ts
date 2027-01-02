@@ -1,14 +1,14 @@
-// Las lecturas del buzon en marcha. El relevo vacia el buzon al contestar: una lectura cortada puede perder la
-// solicitud, asi que ninguna se corta y va una a la vez: el sondeo, un aviso tocado y el panel esperan a la que ya esta
-// y solo empiezan otra si no hay ninguna. Sin DOM.
+// Las lecturas del buzon en marcha. El relevo no borra nada hasta que se acusa, asi que una lectura cortada se repite y
+// no pierde la solicitud; pero dos a la vez traerian lo mismo. Ninguna se corta y va una a la vez: el sondeo, un aviso
+// tocado y el panel esperan a la que ya esta y solo empiezan otra si no hay ninguna. Sin DOM.
 
 /** Lo que espera un aviso tocado antes de darse por no leido. */
 export const PLAZO_TOQUE_MS = 4000;
 
 /**
  * Hasta cuando una lectura cuenta como en marcha. El relevo contesta a los 25 s como mucho: pasado esto la conexion se
- * murio sin avisar (el telefono durmio, cambio de red) y el relevo ya no le entregaria nada. Se deja de esperarla, sin
- * cortarla: si aun asi llega algo, se guarda.
+ * murio sin avisar (el telefono durmio, cambio de red) y lo que trajera sigue en el relevo. Se deja de esperarla, sin
+ * cortarla: si aun asi llega algo, se guarda lo que no se haya visto ya.
  */
 export const PLAZO_LECTURA_MS = 45_000;
 

@@ -19,7 +19,7 @@ import {
 import { Lecturas } from './lecturas.js';
 import { leerAviso, leerRPanel, type AvisoGuardado, type EquipoCache, type RespuestaPanel } from './panel.js';
 import { afirmar, crearPasskey, ErrorPasskey, type Credenciales } from './passkey.js';
-import { ClienteRelevo, ErrorRelevo } from './relevo.js';
+import { ClienteRelevo, ErrorRelevo, type Lectura } from './relevo.js';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
 
@@ -47,6 +47,12 @@ export type DatosTel = {
 
 export type Pendiente = { id: string; canonica: Bytes; solicitud: Solicitud; recibida: number };
 type KtelGuardado = { sesion: Bytes; idTel: string; enc: Bytes; ct: Bytes };
+/** Hasta donde se leyo un buzon en su epoca. Bajo 'leidoBuzon', una por buzon: Record<idBuzon, Marca>. */
+type Marca = { epoca: string; hasta: number };
+/** De donde salio un mensaje. */
+type Origen = { buzon: string; epoca: string; n: number };
+/** Un acuse que salio: `fin` nunca se rechaza, da el fallo (o null). */
+type Acuse = Marca & { fin: Promise<unknown> };
 type GeneradaGuardada = { id: Bytes; enc: Bytes; ct: Bytes; recibida: number };
 
 export type Fase = 'nuevo' | 'esperando-ktel' | 'falta-huella' | 'listo';
@@ -95,7 +101,7 @@ export type Dependencias = {
  * Las claves del almacen que son del telefono aprobador (el dueno), en el orden en que se borran: 'telAnterior' antes
  * que 'tel', o al morir la app en medio volveria una conexion que se quiso quitar.
  */
-export const CLAVES_TELEFONO = ['telAnterior', 'tel', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'respuestasEnviadas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache', 'puertaVista'] as const;
+export const CLAVES_TELEFONO = ['telAnterior', 'tel', 'ktelPendiente', 'aparato', 'estado', 'generadas', 'resueltas', 'respuestasEnviadas', 'solicitudes', 'ultimoTs', 'avisosPuerta', 'equipoCache', 'puertaVista', 'leidoBuzon'] as const;
 
 const TOPE_PENDIENTES = 20;
 const TOPE_GENERADAS = 10;
@@ -126,6 +132,11 @@ const PAUSA_OCULTA_MS = 500;
 /** lo que se le da a una lectura por encima de su espera, para que llegue la respuesta */
 const MARGEN_LECTURA_MS = 2000;
 
+/** Un acuse se repite si fallo por la red, por el ritmo o por el relevo. Con cualquier otra respuesta no sirve repetirlo. */
+function seRepite(fallo: unknown): boolean {
+  return fallo instanceof ErrorRelevo && (fallo.estado === 0 || fallo.estado === 429 || fallo.estado >= 500);
+}
+
 /** Espera a `p`, y a lo sumo `ms`. */
 async function esperar(p: Promise<unknown>, ms: number): Promise<void> {
   let reloj: ReturnType<typeof setTimeout> | undefined;
@@ -142,6 +153,8 @@ export class Telefono {
   private turno: Promise<unknown> = Promise.resolve();
   /** el buzon ya se registro en esta apertura de la app */
   private registrado = false;
+  /** el ultimo acuse de cada buzon, hasta que se sabe que no hace falta repetirlo */
+  private readonly acuses = new Map<string, Acuse>();
   /** r-panel que se esperan, por el `ts` del pedido */
   private tsMemoria = 0;
   private envioPanel: Promise<unknown> = Promise.resolve();
@@ -467,40 +480,109 @@ export class Telefono {
 
   // ---------- buzon ----------
 
-  /** Lee el buzon (sondeo largo de `espera` s) y procesa lo que llegue. */
+  private async marcaDe(buzon: string): Promise<Marca | undefined> {
+    return (await this.d.almacen.leer<Record<string, Marca>>('leidoBuzon'))?.[buzon];
+  }
+
+  /**
+   * Cambia la marca de un buzon y quita las de buzones que ya no son de este telefono. false, sin escribir, si el propio
+   * ya no lo es. Nunca dentro de otra `enLista`.
+   */
+  private cambiarMarca(buzon: string, f: (m: Marca | undefined) => Marca | undefined): Promise<boolean> {
+    return this.enLista(async () => {
+      const vivos = [await this.datos(), await this.d.almacen.leer<DatosTel>('telAnterior')].map((t) => t?.buzonTel);
+      if (!vivos.includes(buzon)) return false;
+      const marcas = (await this.d.almacen.leer<Record<string, Marca>>('leidoBuzon')) ?? {};
+      const m = f(marcas[buzon]);
+      const quedan = Object.entries(marcas).filter(([b]) => b !== buzon && vivos.includes(b));
+      await this.d.almacen.guardar('leidoBuzon', Object.fromEntries(m ? [...quedan, [buzon, m]] : quedan));
+      return true;
+    });
+  }
+
+  /** Con la misma epoca la marca solo sube. */
+  private subirMarca({ buzon, epoca, n }: Origen): Promise<boolean> {
+    return this.cambiarMarca(buzon, (m) => ({ epoca, hasta: m?.epoca === epoca ? Math.max(m.hasta, n) : n }));
+  }
+
+  /** Manda el acuse sin esperarlo. Si falla se recuerda, y lo trata la lectura siguiente (`cerrarAcuse`). */
+  private acusar(t: DatosTel, epoca: string, hasta: number): Acuse {
+    const a: Acuse = { epoca, hasta, fin: this.relevo(t).acusar(epoca, hasta).then(() => null, (e: unknown) => e) };
+    this.acuses.set(t.buzonTel, a);
+    return a;
+  }
+
+  /** Espera el acuse pendiente de ese buzon y, si fallo, lo repite una vez. Lanza si vuelve a fallar. */
+  private async cerrarAcuse(t: DatosTel): Promise<void> {
+    let a = this.acuses.get(t.buzonTel);
+    if (!a) return;
+    let fallo = await a.fin;
+    if (seRepite(fallo)) {
+      a = this.acusar(t, a.epoca, a.hasta);
+      fallo = await a.fin;
+      if (seRepite(fallo)) throw fallo;
+    }
+    if (this.acuses.get(t.buzonTel) === a) this.acuses.delete(t.buzonTel);
+    // el relevo no conoce el buzon: se registra en esta misma lectura
+    if (fallo instanceof ErrorRelevo && fallo.estado === 401) this.registrado = false;
+  }
+
+  /**
+   * Lee el buzon (sondeo largo de `espera` s), procesa lo que llegue y despues lo acusa: el relevo no borra nada que no
+   * este ya guardado aqui. Lo que se lee repetido no se procesa otra vez.
+   */
   async recibir(espera: number): Promise<Evento[]> {
     await this.restaurarSiVencio();
     const t = await this.datosSeguro();
+    await this.cerrarAcuse(t);
     // la primera lectura de cada apertura vuelve a registrar el buzon (idempotente): el relevo borra los
     // que su dueno no lee en 30 dias
     if (!this.registrado) {
       await this.relevo(t).crear(t.pkLecturaP256);
       this.registrado = true;
     }
-    let cuerpos: unknown[];
+    const buzon = t.buzonTel;
+    const previa = await this.marcaDe(buzon);
+    let lectura: Lectura;
     try {
-      cuerpos = await this.relevo(t).recibir(espera);
+      lectura = await this.relevo(t).recibir(espera);
     } catch (e) {
       // 401: el relevo no conoce el buzon (vencio o perdio sus datos); se registra en la proxima vuelta
       if (e instanceof ErrorRelevo && e.estado === 401) this.registrado = false;
       throw e;
     }
+    const { epoca, mensajes } = lectura;
+    if (mensajes.length === 0) return [];
+    // lo recibido, nunca la marca: el relevo rechaza un `n` que todavia no dio
+    const ultimo = Math.max(...mensajes.map((m) => m.n));
+    // todo por debajo de la marca que habia antes de preguntar: la numeracion retrocedio (el relevo volvio a una copia de
+    // su archivo) y son mensajes nuevos. Se empieza de cero, salvo que otra ventana ya haya movido la marca
+    if (previa?.epoca === epoca && ultimo < previa.hasta) {
+      await this.cambiarMarca(buzon, (m) => (m?.epoca === epoca && m.hasta === previa.hasta ? undefined : m));
+    }
     const eventos: Evento[] = [];
-    for (const c of cuerpos) {
-      const m = leerMensajeEntrante(c);
-      if (!m) continue;
+    for (const { n, cuerpo } of mensajes) {
+      const m = leerMensajeEntrante(cuerpo);
+      const marca = await this.marcaDe(buzon);
+      // un r-panel pasa siempre: la marca pudo subirla otra ventana, y quien lo espera puede estar en esta
+      if (marca?.epoca === epoca && n <= marca.hasta && m?.t !== 'r-panel') continue;
+      // otra conexion en su sitio: lo que falta espera en el relevo por si esta vuelve
+      if ((await this.datos())?.buzonTel !== buzon) return eventos;
+      const origen: Origen = { buzon, epoca, n };
       try {
-        const ev = await this.procesar(m);
+        const ev = m && (await this.procesar(m, t, origen));
         if (ev) eventos.push(ev);
       } catch {
         // un mensaje que no abre se descarta sin mostrarlo (11.5)
       }
+      if (!(await this.subirMarca(origen))) return eventos;
     }
+    this.acusar(t, epoca, ultimo);
     return eventos;
   }
 
-  private async procesar(m: MensajeEntrante): Promise<Evento | null> {
-    const t = await this.datosSeguro();
+  /** `t`: la conexion con la que se leyo. */
+  private async procesar(m: MensajeEntrante, t: DatosTel, _origen: Origen): Promise<Evento | null> {
     const vacio = new Uint8Array(0);
     switch (m.t) {
       case 'solicitud': {

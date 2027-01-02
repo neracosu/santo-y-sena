@@ -32,7 +32,7 @@ class RelevoDeMentira {
   /** repite el ultimo lote del guion sin esperar */
   repetir = false;
   estadoAcuse = 204;
-  /** si esta puesta, el acuse no se contesta hasta que se cumpla */
+  /** si esta puesta, el acuse del agente no se contesta hasta que se cumpla */
   retenerAcuse: Promise<void> | undefined;
   /** acuses contestados con el agente todavia conectado */
   acusesEntregados = 0;
@@ -63,13 +63,23 @@ class RelevoDeMentira {
     });
   }
 
-  /** Las lecturas con acuse=1: solo las hace el agente. */
-  lecturas(): Anotado[] {
-    return this.pedidos.filter((p) => p.metodo === 'GET' && p.sub === 'mensajes' && /(^|&)acuse=1(&|$)/.test(p.query));
+  /** El buzon del agente: el telefono tambien lee con acuse=1 y acusa, en el suyo. */
+  private delAgente(id: string): boolean {
+    return this.pedidos.some((p) => {
+      if (p.metodo !== 'POST' || p.id !== '' || p.cuerpo === '') return false;
+      const alta = JSON.parse(p.cuerpo) as { id?: string; tipo?: string };
+      return alta.tipo === 'ed25519' && alta.id === id;
+    });
   }
 
+  /** Las lecturas del agente con acuse=1. */
+  lecturas(): Anotado[] {
+    return this.pedidos.filter((p) => this.delAgente(p.id) && p.metodo === 'GET' && p.sub === 'mensajes' && /(^|&)acuse=1(&|$)/.test(p.query));
+  }
+
+  /** Los acuses del agente. */
   acuses(): Array<{ epoca: string; hasta: number }> {
-    return this.pedidos.filter((p) => p.sub === 'acuse').map((p) => JSON.parse(p.cuerpo) as { epoca: string; hasta: number });
+    return this.pedidos.filter((p) => this.delAgente(p.id) && p.sub === 'acuse').map((p) => JSON.parse(p.cuerpo) as { epoca: string; hasta: number });
   }
 
   private buzon(id: string): Buzon {
@@ -102,9 +112,10 @@ class RelevoDeMentira {
       return json(202, { ok: true });
     }
     if (sub === 'acuse') {
-      await this.retenerAcuse;
+      const delAgente = this.delAgente(id);
+      if (delAgente) await this.retenerAcuse;
       if (res.destroyed) return;
-      this.acusesEntregados++;
+      if (delAgente) this.acusesEntregados++;
       if (this.estadoAcuse !== 204) return json(this.estadoAcuse, { error: 'Error interno.' });
       const { epoca, hasta } = JSON.parse(cuerpo) as { epoca: string; hasta: number };
       const b = this.buzon(id);
