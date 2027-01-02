@@ -13,10 +13,12 @@ export const VENCE_MAX_MS = 86_400_000;
 export const GRACIA_MS = 14 * 86_400_000;
 /** Lo que dura el buzon de un telefono desde que su agente lo saca de la lista. */
 export const QUITADO_MS = 86_400_000;
+/** Lo que le queda a la gracia cuando ya se vio al cliente nuevo: en el mismo telefono puede seguir abierta la app de antes. */
+export const MARGEN_GRACIA_MS = 86_400_000;
 
 /**
  * Topes del almacen: el relevo es publico y puede compartir servidor con otros sitios, asi que el disco que puede ocupar
- * queda acotado (64 x 256 KiB = 16 MiB). Un buzon que su dueno no lee en 30 dias se borra.
+ * queda acotado: 32 agentes x 512 KiB = 16 MiB, y 32 x 12 = 384 buzones. Un buzon que su dueno no lee en 30 dias se borra.
  */
 export interface TopesBuzones {
   buzones: number;
@@ -26,14 +28,17 @@ export interface TopesBuzones {
   inactivoMs: number;
   /** buzones por agente, contando siempre el suyo */
   buzonesPorAgente: number;
+  /** bytes de mensajes por agente: los de su buzon y los de todos sus telefonos */
+  bytesAgente: number;
 }
 export const TOPES_BUZONES: TopesBuzones = {
-  buzones: 64,
+  buzones: 384,
   mensajes: 50,
   bytesBuzon: 262_144,
   bytesTotal: 16_777_216,
   inactivoMs: 30 * 86_400_000,
   buzonesPorAgente: 12,
+  bytesAgente: 524_288,
 };
 // la hora de lectura se guarda en disco solo si avanzo al menos esto (no se reescribe el archivo en cada sondeo)
 const LEIDO_GUARDAR_MS = 3_600_000;
@@ -71,7 +76,7 @@ export interface Buzon {
   lecturaViejaHasta?: number;
   /** hasta cuando (ms) se aceptan mensajes sin firma; solo en los buzones migrados */
   sinFirmaHasta?: number;
-  /** su dueno ya leyo con acuse */
+  /** su telefono ya leyo con acuse; solo en los buzones migrados */
   leyoConAcuse?: boolean;
 }
 
@@ -418,6 +423,53 @@ export class Buzones {
     return enLista ? [...quitados, ...conPlazo.filter(([, b]) => b.sesion !== undefined)] : quitados;
   }
 
+  /** Si todavia se le entrega a quien lee sin acusar. */
+  aceptaLecturaVieja(id: string): boolean {
+    return this.reloj() < (this.mapa.get(id)?.lecturaViejaHasta ?? 0);
+  }
+
+  /** Si todavia recibe mensajes sin firma. */
+  aceptaSinFirma(id: string): boolean {
+    return this.reloj() < (this.mapa.get(id)?.sinFirmaHasta ?? 0);
+  }
+
+  /**
+   * Un telefono leyo con acuse: a la app de antes le quedan 24 h para leer, y quiza tambien a los depositos sin firma de los
+   * agentes que lo tienen en su lista. Solo cuenta la primera vez. Si no se puede guardar, se repite en la lectura siguiente.
+   */
+  leidoConAcuse(id: string, agentes: Array<[string, RegistroAgente]>): void {
+    const b = this.mapa.get(id);
+    if (b?.tipo !== 'p256' || b.lecturaViejaHasta === undefined || b.leyoConAcuse) return;
+    const mapa = new Map(this.mapa);
+    mapa.set(id, { ...b, leyoConAcuse: true, lecturaViejaHasta: Math.min(b.lecturaViejaHasta, this.reloj() + MARGEN_GRACIA_MS) });
+    for (const [idAgente, reg] of agentes) if (reg.telefonos.includes(b.publica)) this.acortarSinFirma(mapa, idAgente, reg);
+    this.intentarReemplazar(mapa);
+  }
+
+  /** El agente presento su prueba: es el nuevo, y ese lee con acuse. */
+  cerrarLecturaVieja(id: string): void {
+    const b = this.mapa.get(id);
+    if (b?.lecturaViejaHasta) this.intentarReemplazar(new Map(this.mapa).set(id, { ...b, lecturaViejaHasta: 0 }));
+  }
+
+  /**
+   * Cuando todos los telefonos de la lista que tienen buzon ya leyeron con acuse (uno creado despues de migrar nace asi), al
+   * buzon del agente le quedan 24 h de depositos sin firma. La fecha solo baja. Devuelve si cambio.
+   */
+  private acortarSinFirma(mapa: Map<string, Buzon>, idAgente: string, reg: RegistroAgente): boolean {
+    const b = mapa.get(idAgente);
+    if (b?.sinFirmaHasta === undefined || b.publica !== reg.ed25519) return false;
+    const hasta = this.reloj() + MARGEN_GRACIA_MS;
+    if (b.sinFirmaHasta <= hasta) return false;
+    const falta = reg.telefonos.some((publica) => {
+      const t = mapa.get(idBuzonTelefono(deB64u(publica)));
+      return t?.lecturaViejaHasta !== undefined && !t.leyoConAcuse;
+    });
+    if (falta) return false;
+    mapa.set(idAgente, { ...b, sinFirmaHasta: hasta });
+    return true;
+  }
+
   provisionalesVivos(idAgente: string, sesion: string): number {
     return this.deAgente(this.mapa, idAgente).filter(([, b]) => b.sesion === sesion).length;
   }
@@ -466,16 +518,29 @@ export class Buzones {
     }
   }
 
-  /**
-   * Pone los buzones de acuerdo con la lista que mando un agente: los de la lista quedan firmes, y los suyos que no estan
-   * vencen en 24 h. Solo toma los que no tienen agente: nunca le quita uno a otro, y no crea ninguno.
-   */
-  aplicarRespaldo(idAgente: string, reg: RegistroAgente): void {
-    this.aplicarRespaldos([[idAgente, reg]]);
+  /** Lo mismo para lo que puede esperar: si no se guarda, no cambia nada y no falla la peticion. */
+  private intentarReemplazar(mapa: Map<string, Buzon>): void {
+    try {
+      this.reemplazar(mapa);
+    } catch {
+      // se repite en la proxima ocasion
+    }
   }
 
-  /** Lo mismo con varios agentes, en una sola escritura. Al arrancar: un corte pudo caer entre los dos archivos. */
-  aplicarRespaldos(lista: Array<[string, RegistroAgente]>): void {
+  /**
+   * Pone los buzones de acuerdo con la lista que mando un agente: los de la lista quedan firmes, y los suyos que no estan
+   * vencen en 24 h. Solo toma los que no tienen agente: nunca le quita uno a otro, y no crea ninguno. Quien manda una lista
+   * firma lo que deja: sus telefonos ya no reciben nada sin firma.
+   */
+  aplicarRespaldo(idAgente: string, reg: RegistroAgente): void {
+    this.aplicarRespaldos([[idAgente, reg]], true);
+  }
+
+  /**
+   * Lo mismo con varios agentes, en una sola escritura. Al arrancar: un corte pudo caer entre los dos archivos. Ahi no se
+   * toca la gracia (`recibida`): la lista puede ser de antes de volver al relevo viejo, y el agente que corre, el viejo.
+   */
+  aplicarRespaldos(lista: Array<[string, RegistroAgente]>, recibida = false): void {
     const ahora = this.reloj();
     const mapa = new Map(this.mapa);
     let cambio = false;
@@ -484,7 +549,8 @@ export class Buzones {
         if (b.tipo !== 'p256') continue;
         const toma = b.agente === undefined && reg.telefonos.includes(b.publica);
         if (!toma && b.agente !== idAgente) continue;
-        const n = segunLista(toma ? { ...b, agente: idAgente } : b, reg, ahora);
+        let n = segunLista(toma ? { ...b, agente: idAgente } : b, reg, ahora);
+        if (recibida && n.sinFirmaHasta && reg.telefonos.includes(n.publica)) n = { ...n, sinFirmaHasta: 0 };
         if (n === b) continue;
         mapa.set(id, n);
         cambio = true;
@@ -492,6 +558,7 @@ export class Buzones {
       const habia = mapa.size;
       this.desalojar(mapa, idAgente);
       if (mapa.size !== habia) cambio = true;
+      if (recibida && this.acortarSinFirma(mapa, idAgente, reg)) cambio = true;
     }
     if (cambio) this.reemplazar(mapa);
   }
@@ -536,13 +603,29 @@ export class Buzones {
     return 'creado';
   }
 
-  /** Si ese mensaje cabe ahora en el buzon, sin dejarlo. */
-  cabe(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'lleno-total' | 'nada' {
+  /**
+   * Los bytes que ya ocupa el agente de ese buzon, entre el suyo y los de sus telefonos; tambien los vencidos que falta
+   * purgar, que siguen en el total. Los telefonos migrados que aun no tienen agente cuentan juntos, como si fueran de uno.
+   */
+  private bytesDelAgente(id: string, b: Buzon): number {
+    const idAgente = b.tipo === 'ed25519' ? id : b.agente;
+    let suma = 0;
+    for (const [otro, x] of this.mapa) {
+      if ((x.tipo === 'ed25519' ? otro : x.agente) !== idAgente) continue;
+      this.vencidos(x);
+      suma += Buzones.bytesBuzon(x);
+    }
+    return suma;
+  }
+
+  /** Si ese mensaje cabe ahora en el buzon, sin dejarlo. `cupo`: su agente ya ocupa todo lo suyo. */
+  cabe(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'cupo' | 'lleno-total' | 'nada' {
     const b = this.mapa.get(id);
     if (!b) return 'nada';
     this.vencidos(b);
     const bytes = bytesDe(cuerpo);
     if (b.mensajes.length >= this.topes.mensajes || Buzones.bytesBuzon(b) + bytes > this.topes.bytesBuzon) return 'lleno';
+    if (this.bytesDelAgente(id, b) + bytes > this.topes.bytesAgente) return 'cupo';
     if (this.total + bytes > this.topes.bytesTotal) {
       // puede que lo ocupado sea de mensajes vencidos de otros buzones
       this.purgarMensajes();
@@ -551,7 +634,7 @@ export class Buzones {
     return 'ok';
   }
 
-  dejar(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'lleno-total' | 'nada' {
+  dejar(id: string, cuerpo: unknown): ReturnType<Buzones['cabe']> {
     const cabe = this.cabe(id, cuerpo);
     if (cabe !== 'ok') return cabe;
     const b = this.mapa.get(id)!;

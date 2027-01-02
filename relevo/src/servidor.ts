@@ -8,7 +8,7 @@ import { b64u, deB64u, hpkeNuevo, sha256 } from '@santo-y-sena/nucleo/primitivas
 import { Agentes, MAX_AGENTES, type RegistroAgente } from './agentes.js';
 import { buscarAlta, type Alta } from './altas.js';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
-import { CABECERA_DE, decidirAltaAgente, decidirAltaTelefono, PROVISIONALES_POR_SESION, puedeDejar, SIN_EXIGIR } from './autorizar.js';
+import { CABECERA_DE, decidirAltaAgente, decidirAltaTelefono, PROVISIONALES_POR_SESION, puedeDejar } from './autorizar.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
 import { alArrancar, Buzones, TOPES_BUZONES, type Buzon, type Respaldo, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { cspDe, origenPuertaValido, servirEstatico } from './estaticos.js';
@@ -19,13 +19,13 @@ import { CARGA_PUSH, CARGA_PUSH_AVISO, CARGA_PUSH_GENERADA, suscripcionValida, t
 
 export const PUERTO_DEFECTO = 3050;
 export const TOPE_MENSAJE = 65536;
-/** Por buzon de destino y, en los depositos firmados, tambien por quien deja. */
+/** Por buzon de destino (los sin firma se cuentan aparte) y, en los depositos firmados, tambien por quien deja. */
 export const MENSAJES_POR_MIN = 60;
 export { VENCE_MAX_MS } from './buzones.js';
 
 /** Topes del relevo publico (ademas de los del almacen): por IP de origen. */
 export interface TopesRelevo extends TopesBuzones {
-  /** solo los depositos sin firma */
+  /** solo los depositos sin firma y los de quien su agente todavia no respalda, durante la gracia */
   depositosPorIpMin: number;
   creacionesPorIpHora: number;
   /** agentes admitidos */
@@ -220,6 +220,9 @@ function leerRespaldo(j: Record<string, unknown>, topes: TopesRelevo): { telefon
   return { telefonos, sesiones: leidas };
 }
 
+/** Lo que recibe un cliente de antes cuando ya no se le acepta (426). */
+const actualizar = { error: 'Cierra la app y vuelve a abrirla.', codigo: 'actualizar' };
+
 function tamano(cuerpo: unknown): number {
   return Buffer.byteLength(typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo));
 }
@@ -258,6 +261,8 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   });
   const usadas = new Usadas();
   const ritmo = new Ritmo(MENSAJES_POR_MIN, 60_000);
+  /** los de la gracia, aparte: desde dos IP, un extraño dejaria sin minuto a los telefonos que firman */
+  const ritmoGracia = new Ritmo(MENSAJES_POR_MIN, 60_000);
   /** por la llave de quien deja, no por su id: borrar el buzon y crearlo de nuevo no da otro minuto */
   const ritmoDe = new Ritmo(MENSAJES_POR_MIN, 60_000);
   const porIp = new Ritmo(topes.depositosPorIpMin, 60_000);
@@ -296,6 +301,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     const ahora = reloj();
     ultimaPurga = ahora;
     ritmo.limpiar(ahora);
+    ritmoGracia.limpiar(ahora);
     ritmoDe.limpiar(ahora);
     porIp.limpiar(ahora);
     for (const [k, d] of dejadosProvisional) if (ahora >= d.vence) dejadosProvisional.delete(k);
@@ -323,6 +329,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     }
     for (const id of borrados) {
       ritmo.olvidar(id);
+      ritmoGracia.olvidar(id);
       despertar(id);
     }
   };
@@ -504,11 +511,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         let alta = trae ? buscarAlta(rutaAltas, codigo, ahora, avisarAltas) : null;
         if (alta && !agentes.sirve(alta)) alta = null;
         const conAlta = alta ? 'buena' : trae ? 'mala' : 'falta';
-        let d = decidirAltaAgente({ registro, existe, ed25519: publica, prueba, alta: conAlta });
-        // TEMPORAL: lo que falta no cierra el paso, salvo el codigo de un adoptado que se prueba; lo malo si
-        if (SIN_EXIGIR && ((d === 'prueba' && prueba === 'falta') || (d === 'alta-cerrada' && conAlta === 'falta' && !registro))) {
-          d = conAlta === 'mala' ? 'alta-cerrada' : 'ok';
-        }
+        const d = decidirAltaAgente({ registro, existe, ed25519: publica, prueba, alta: conAlta });
         const base = { ahora, id, existe, registro, alta };
         if (d === 'otra-llave') return { ...base, no: [409, otraLlave] };
         if (d === 'prueba') return { ...base, no: [403, { error: 'No se pudo comprobar la identidad de este servidor.', codigo: 'prueba' }] };
@@ -528,20 +531,20 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (m.no) return json(res, ...m.no);
       const { ahora, id, existe, registro, alta = null } = m;
       const suAgente = agente === undefined ? undefined : agentes.obtener(agente);
-      const enLista = !esAgente && (suAgente?.telefonos.includes(publica) ?? false);
+      // estar en la lista vale para el buzon de esa llave y ninguno mas: si no, con ella se crearian otros y se desalojaria a los que emparejan
+      const idDerivado = !esAgente && id === idBuzonTelefono(deB64u(publica));
+      const enLista = idDerivado && (suAgente?.telefonos.includes(publica) ?? false);
       let respaldo: Respaldo = {};
       if (!esAgente) {
         const viva = suAgente?.sesiones.find((s) => s.id === sesion && ahora < s.vence);
-        let d = decidirAltaTelefono({
+        const d = decidirAltaTelefono({
           existeConEsaLlave: existe,
-          idDerivado: id === idBuzonTelefono(deB64u(publica)),
+          idDerivado,
           enLista,
           sesionViva: viva !== undefined,
           provisionalesVivos: agente !== undefined && viva ? buzones.provisionalesVivos(agente, viva.id) : 0,
         }, topes.provisionalesPorSesion);
-        // TEMPORAL: sin respaldo entra igual, con un buzon firme
-        if (SIN_EXIGIR && (d === 'sin-respaldo' || d === 'actualizar')) d = 'ok';
-        if (d === 'actualizar') return json(res, 426, { error: 'Cierra la app y vuelve a abrirla.', codigo: 'actualizar' });
+        if (d === 'actualizar') return json(res, 426, actualizar);
         if (d === 'sin-respaldo') return json(res, 403, { error: 'Tu servidor todavía no reconoce este teléfono.', codigo: 'sin-respaldo' });
         if (d === 'cupo') return json(res, 429, sinSitioTelefonos);
         if (agente !== undefined) respaldo = { agente };
@@ -573,6 +576,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       const r = buzones.crear(id, tipo, publica, true, respaldo, enLista);
       if (r === 'conflicto') return json(res, 409, otraLlave);
       if (r === 'tope') return json(res, 429, sinSitio);
+      if (prueba === 'buena') buzones.cerrarLecturaVieja(id);
       if (existe && agente !== undefined && buzones.nombrarAgente(id, agente, suAgente) === 'cupo') return json(res, 429, sinSitioTelefonos);
       soltarBorrados();
       if (!existe) creacionesPorIp.contar(ip, ahora);
@@ -593,8 +597,9 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       const cabFirma = req.headers['x-santo-firma'] as string | undefined;
       const cabDe = req.headers[CABECERA_DE] as string | undefined;
       const firmado = cabFirma !== undefined || cabDe !== undefined;
-      // sin firma: solo a un buzon que su dueno registro
-      if (!firmado && !buzones.obtener(id)) return json(res, 404, ruido);
+      // sin firma: solo durante la gracia de un buzon migrado
+      if (!firmado && !vigente(id)) return json(res, 404, ruido);
+      if (!firmado && !buzones.aceptaSinFirma(id)) return json(res, 426, actualizar);
       let j: { cuerpo?: unknown };
       try {
         j = objetoJson(cuerpo);
@@ -609,10 +614,12 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       const ahora = reloj();
       const demasiados = { error: 'Demasiados mensajes por minuto.', codigo: 'ritmo' };
       const noVale = { error: 'Firma no válida.', codigo: 'firma' };
-      // los de antes, sin firma, avisan como siempre
-      let autorizado = true;
+      // lo que solo entra por la gracia tiene sus propios limites. Sin firma avisa como siempre: el agente de antes tiene que
+      // poder avisar a su telefono mientras se actualiza
+      let porGracia = !firmado;
+      let avisa = true;
       let marcar = () => true;
-      let contar: () => void;
+      let contar = () => {};
       if (firmado) {
         const f = leerCabecera(cabFirma);
         const idDe = cabDe !== undefined && new RegExp(`^${ID_RE}$`).test(cabDe) ? buzones.resolver(cabDe) : undefined;
@@ -626,23 +633,26 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         const yaDejo = provisional === undefined ? 0 : (dejadosProvisional.get(provisional)?.veces ?? 0);
         const permiso = puedeDejar({ de, idDe, destino, idDestino: id, listaDe, t, bytes: tamano(c), yaDejo });
         if (permiso === 'cupo') return json(res, 429, { error: 'Demasiados intentos de conectar este teléfono. Empieza de nuevo con otro código.', codigo: 'cupo' });
-        // TEMPORAL: sin respaldo entra igual, pero no avisa
-        if (permiso === 'sin-respaldo' && !SIN_EXIGIR) return json(res, 403, { error: 'Tu servidor no reconoce este teléfono.', codigo: 'sin-respaldo' });
-        autorizado = permiso === 'ok';
+        if (permiso === 'sin-respaldo') {
+          // un agente que aun recibe sin firma recibe tambien esto, que entraria igual sin ella: su telefono ya es el nuevo y su
+          // lista todavia no llego
+          if (destino.tipo !== 'ed25519' || !buzones.aceptaSinFirma(id)) return json(res, 403, { error: 'Tu servidor no reconoce este teléfono.', codigo: 'sin-respaldo' });
+          porGracia = true;
+          avisa = false;
+        }
         if (!ritmoDe.puede(de.publica, ahora)) return json(res, 429, demasiados);
         // por la llave y no por el id de la cabecera, que no va firmado: con el de antes y el derivado la misma firma valdria
         // dos veces. El prefijo lleva un caracter que ningun id tiene: nadie gasta la memoria de otro
         marcar = () => usadas.usar(`de:${de.publica}`, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora);
         contar = () => {
           ritmoDe.contar(de.publica, ahora);
-          if (autorizado && provisional !== undefined) dejadosProvisional.set(provisional, { veces: yaDejo + 1, vence: de.vence ?? ahora });
+          if (permiso === 'ok' && provisional !== undefined) dejadosProvisional.set(provisional, { veces: yaDejo + 1, vence: de.vence ?? ahora });
         };
-      } else {
-        const ip = claveDeIp(ipDe(req, secretoProxy));
-        if (!porIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados mensajes desde tu conexión; espera un minuto.', codigo: 'ritmo' });
-        contar = () => porIp.contar(ip, ahora);
       }
-      if (!ritmo.puede(id, ahora)) return json(res, 429, demasiados);
+      const ip = claveDeIp(ipDe(req, secretoProxy));
+      if (porGracia && !porIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados mensajes desde tu conexión; espera un minuto.', codigo: 'ritmo' });
+      const delDestino = porGracia ? ritmoGracia : ritmo;
+      if (!delDestino.puede(id, ahora)) return json(res, 429, demasiados);
       // la firma se recuerda cuando ya se sabe que cabe: un deposito rechazado no la gasta
       let r = buzones.cabe(id, c);
       if (r === 'ok') {
@@ -650,17 +660,19 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         r = buzones.dejar(id, c);
       }
       if (r === 'lleno') return json(res, 429, { error: 'El buzón está lleno.', codigo: 'lleno' });
+      if (r === 'cupo') return json(res, 429, { error: 'Tu servidor tiene demasiados mensajes sin leer. Espera unos minutos y vuelve a intentar.', codigo: 'cupo' });
       if (r === 'lleno-total') return json(res, 503, { error: 'El relevo está lleno; vuelve a intentar más tarde.', codigo: 'lleno-total' });
       if (r === 'nada') return json(res, 404, ruido);
       contar();
-      ritmo.contar(id, ahora);
+      if (porGracia) porIp.contar(ip, ahora);
+      delDestino.contar(id, ahora);
       json(res, 202, { ok: true });
       despertar(id);
       // el aviso push sale solo por lo que pide atencion: una solicitud, una clave generada o un aviso de la puerta
-      // (un r-panel, la respuesta del panel, no avisa), y de quien esta autorizado a pedirla
+      // (un r-panel, la respuesta del panel, no avisa), y nunca por quien su agente no respalda
       const carga = t === 'solicitud' ? CARGA_PUSH : t === 'generada' ? CARGA_PUSH_GENERADA : t === 'aviso' ? CARGA_PUSH_AVISO : null;
       const sus = buzones.obtener(id)?.push;
-      if (autorizado && sus && carga) avisarPush(id, sus, carga);
+      if (avisa && sus && carga) avisarPush(id, sus, carga);
       return;
     }
 
@@ -668,8 +680,10 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!autenticar(req, res, id, enviado, 'GET', ruta, Buffer.alloc(0))) return;
       const pe = /(?:^|&)espera=([0-9]{1,3})(?:&|$)/.exec(query);
       const espera = Math.min(pe ? Number(pe[1]) : 0, ESPERA_MAX_S);
-      // con acuse=1 se entrega sin borrar (una lectura cortada se repite); sin el, como los clientes de antes
+      // con acuse=1 se entrega sin borrar (una lectura cortada se repite); sin el, como los clientes de antes y solo en la gracia
       const conAcuse = /(?:^|&)acuse=1(?:&|$)/.test(query);
+      if (conAcuse) buzones.leidoConAcuse(id, agentes.conLista());
+      else if (!buzones.aceptaLecturaVieja(id)) return json(res, 426, actualizar);
       const entregar = () => (conAcuse ? buzones.pendientes(id) : { mensajes: buzones.tomar(id) });
       const ya = entregar();
       if (ya.mensajes.length > 0 || espera <= 0) return json(res, 200, ya);
@@ -685,7 +699,9 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
           if (set.size === 0) esperas.delete(id);
           if (responder) {
             try {
-              json(res, 200, entregar());
+              // la gracia pudo acabarse mientras esperaba: entregar borraria lo que le toca al cliente nuevo
+              if (!conAcuse && buzones.obtener(id) && !buzones.aceptaLecturaVieja(id)) json(res, 426, actualizar);
+              else json(res, 200, entregar());
             } catch {
               json(res, 500, { error: 'Error interno.' });
             }
@@ -771,6 +787,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!autenticar(req, res, id, enviado, 'DELETE', ruta, Buffer.alloc(0))) return;
       buzones.borrar(id);
       ritmo.olvidar(id);
+      ritmoGracia.olvidar(id);
       json(res, 204);
       despertar(id);
       return;

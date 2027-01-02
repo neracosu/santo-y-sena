@@ -535,6 +535,8 @@ describe('el id de antes por HTTP', () => {
     // dejar por el id viejo despierta a quien espera por el derivado
     await pedir(t1, 'POST', `${nuevo}/acuse`, JSON.stringify({ epoca: a.epoca, hasta: 8 }));
     const espera = pedir(t1, 'GET', `${nuevo}/mensajes`, '', '?espera=10&acuse=1');
+    // si algo falla antes de esperarla, el relevo se cierra con ella abierta: que no quede un rechazo sin manejar
+    espera.catch(() => undefined);
     await new Promise((r) => setTimeout(r, 100));
     expect((await pedir(null, 'POST', `${viejo}/mensajes`, '{"cuerpo":{"t":"x"}}')).status).toBe(202);
     expect(((await (await espera).json()) as Lectura).mensajes.length).toBe(1);
@@ -552,25 +554,32 @@ describe('el id de antes por HTTP', () => {
     expect((await pedir(null, 'POST', `${viejo}/mensajes`, '{"cuerpo":{"t":"x"}}')).status).toBe(404);
   });
 
-  it('una firma usada por el id viejo no vale otra vez aunque el buzon se borre y se registre de nuevo', async () => {
-    const { t1, ruta } = await tres();
-    const { reloj, puerto } = await levantar(ruta);
+  it('borrado el buzon, el id viejo ya no lo registra (426), y una firma usada no vale otra vez al registrarlo por el derivado', async () => {
+    const { ag, t1, ruta } = await tres();
+    const { reloj, puerto, pedir } = await levantar(ruta);
     const firmada = async (metodo: string, camino: string, cuerpo = '') => {
       const firma = await t1.firmar(metodo, camino, ++reloj.t, cuerpo);
       return async () =>
         (await fetch(`http://127.0.0.1:${puerto}${camino}`, { method: metodo, ...(cuerpo ? { body: cuerpo } : {}), headers: { 'x-santo-firma': firma } })).status;
     };
-    const viejo = `/api/buzon/${VIEJO1}`;
-    const { epoca } = leerArchivo(ruta).buzones[derivado(t1)]!;
-    const leer = await firmada('GET', `${viejo}/mensajes`);
-    const acusar = await firmada('POST', `${viejo}/acuse`, JSON.stringify({ epoca, hasta: 7 }));
-    const push = await firmada('PUT', `${viejo}/push`, JSON.stringify({ suscripcion: suscripcion('otra') }));
-    const borrar = await firmada('DELETE', viejo);
-    const alta = JSON.stringify({ id: VIEJO1, tipo: 'p256', publica: t1.publica });
-    expect([await acusar(), await leer(), await push(), await borrar()]).toEqual([204, 200, 204, 204]);
-    expect(await (await firmada('POST', '/api/buzon', alta))()).toBe(201);
-    expect([await acusar(), await leer(), await push(), await borrar()]).toEqual([401, 401, 401, 401]);
-    expect(leerArchivo(ruta).buzones[VIEJO1]).toBeDefined();
+    expect((await pedir(ag, 'PUT', `/api/buzon/${AGENTE}/telefonos`, JSON.stringify({ telefonos: [t1.publica], sesiones: [] }))).status).toBe(204);
+    const alta = (id: string) => firmada('POST', '/api/buzon', JSON.stringify({ id, tipo: 'p256', publica: t1.publica, agente: AGENTE }));
+    for (const id of [VIEJO1, derivado(t1)]) {
+      const camino = `/api/buzon/${id}`;
+      const { epoca } = leerArchivo(ruta).buzones[derivado(t1)]!;
+      const leer = await firmada('GET', `${camino}/mensajes`);
+      const acusar = await firmada('POST', `${camino}/acuse`, JSON.stringify({ epoca, hasta: 0 }));
+      const push = await firmada('PUT', `${camino}/push`, JSON.stringify({ suscripcion: suscripcion('otra') }));
+      const borrar = await firmada('DELETE', camino);
+      // `leer` va sin acuse: el segundo buzon es nuevo y no la acepta, pero su firma queda usada igual
+      expect([await acusar(), await leer(), await push(), await borrar()]).toEqual([204, id === VIEJO1 ? 200 : 426, 204, 204]);
+      // su agente lo tiene en la lista, y aun asi un buzon nuevo solo nace con el id de su llave
+      expect(await (await alta(VIEJO1))()).toBe(426);
+      expect(await (await alta(derivado(t1)))()).toBe(201);
+      expect([await acusar(), await leer(), await push(), await borrar()]).toEqual([401, 401, 401, 401]);
+    }
+    expect(Object.keys(leerArchivo(ruta).buzones)).toContain(derivado(t1));
+    expect(leerArchivo(ruta).buzones[VIEJO1]).toBeUndefined();
   });
 
   it('la firma del registro por el id viejo no sirve para recrear el buzon despues de borrarlo', async () => {
@@ -581,7 +590,7 @@ describe('el id de antes por HTTP', () => {
     const registrar = () => fetch(`http://127.0.0.1:${puerto}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': firma } });
     expect((await registrar()).status).toBe(201);
     expect((await pedir(t1, 'DELETE', `/api/buzon/${VIEJO1}`)).status).toBe(204);
-    expect((await registrar()).status).toBe(401);
+    expect((await registrar()).status).toBe(426);
     expect(Object.keys(leerArchivo(ruta).buzones).length).toBe(2);
   });
 });

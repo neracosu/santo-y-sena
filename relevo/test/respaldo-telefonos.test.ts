@@ -598,15 +598,20 @@ describe('buzones provisionales', () => {
     expect(buzonesDe(s2)[t2.id]!.vence).toBe(venceSesion + 5 * MIN);
   });
 
-  it('mientras no se exige, sin respaldo entra con un buzon firme que guarda a quien nombro', async () => {
-    const { s, a, venceSesion, mas } = await conSesion();
-    s.reloj.t = venceSesion;
-    const [tarde, viejo] = [await telefono(), { id: sesionNueva(), d: await duenoP256() }];
-    for (const t of [tarde, viejo]) {
-      expect(await alta(s, t, mas)).toBe('201');
-      expect(buzonesDe(s)[t.id]).toMatchObject({ agente: a.id });
-      expect(buzonesDe(s)[t.id]!.vence).toBeUndefined();
+  it('con la sesion vencida o retirada, inventada o de otro agente: 403, y no se crea nada', async () => {
+    const { s, a, sesion, venceSesion, mas } = await conSesion();
+    const otro = await agenteNuevo(s);
+    const t = await telefono();
+    for (const malo of [{}, { agente: a.id }, { sesion }, { agente: a.id, sesion: sesionNueva() }, { agente: otro.id, sesion }, { agente: idAzar(), sesion }]) {
+      expect(await alta(s, t, malo), JSON.stringify(malo)).toBe('403 sin-respaldo');
     }
+    await respaldar(s, a, []);
+    expect(await alta(s, t, mas)).toBe('403 sin-respaldo');
+    const otra = sesionNueva();
+    await respaldar(s, a, [], [{ id: otra, dura: 60 }]);
+    s.reloj.t = Math.max(venceSesion, s.reloj.t + 60_000);
+    expect(await alta(s, t, { agente: a.id, sesion: otra })).toBe('403 sin-respaldo');
+    expect(buzonesDe(s)[t.id]).toBeUndefined();
   });
 
   it('agente o sesion sin su forma: 400; en el alta de un agente no se miran', async () => {

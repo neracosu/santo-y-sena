@@ -58,8 +58,8 @@ describe('buzones', () => {
     expect(readFileSync(ruta, 'utf8')).toContain('"K"');
   });
 
-  it('topes: 64 buzones, 50 mensajes y 256 KiB por buzon, 16 MiB en total', () => {
-    expect(TOPES_BUZONES).toEqual({ buzones: 64, mensajes: 50, bytesBuzon: 262_144, bytesTotal: 16_777_216, buzonesPorAgente: 12, inactivoMs: 30 * 86_400_000 });
+  it('topes: 384 buzones, 50 mensajes y 256 KiB por buzon, 16 MiB en total', () => {
+    expect(TOPES_BUZONES).toEqual({ buzones: 384, mensajes: 50, bytesBuzon: 262_144, bytesTotal: 16_777_216, buzonesPorAgente: 12, bytesAgente: 524_288, inactivoMs: 30 * 86_400_000 });
     const rel = { t: 1000 };
     const { b } = nuevo(rel);
     b.crear('a', 'ed25519', 'K');
@@ -75,7 +75,7 @@ describe('buzones', () => {
     b.tomar('g');
     expect(b.dejar('g', grande)).toBe('ok');
     const c = nuevo(rel).b;
-    for (let i = 0; i < 64; i++) expect(c.crear('m' + i, 'ed25519', 'K', false)).toBe('creado');
+    for (let i = 0; i < 384; i++) expect(c.crear('m' + i, 'ed25519', 'K', false)).toBe('creado');
     expect(c.crear('otro', 'ed25519', 'K')).toBe('tope');
     // el que ya existe con la misma llave se confirma aunque este el tope
     expect(c.crear('m0', 'ed25519', 'K')).toBe('creado');

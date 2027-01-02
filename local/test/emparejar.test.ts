@@ -410,6 +410,14 @@ describe('emparejar', () => {
     expect(((await d.siguiente()) as unknown as Respuesta).ok).toBe(true);
   });
 
+  /** Retirada la sesion, un telefono con ese enlace recibe 403: ni buzon, ni codigo para mostrar, ni nada que le llegue al agente. */
+  async function llegaTarde(enlace: string): Promise<void> {
+    await sinSesiones();
+    const t = telefonoNuevo();
+    await expect(t.tel.emparejar(leerEnlace(enlace), 'x')).rejects.toMatchObject({ estado: 403, codigo: 'sin-respaldo' });
+    expect(t.alAgente).toEqual([]);
+  }
+
   it('la sesion vence a los 10 minutos', async () => {
     const d = await dialogo({ op: 'emparejar', frase: FRASE, nombre: 'x' });
     const m1 = await d.siguiente();
@@ -420,9 +428,8 @@ describe('emparejar', () => {
       t: 'respuesta', ok: false, mensaje: 'La sesión de emparejar venció; no se emparejó nada. Vuelve a correr: santo emparejar',
     });
     await d.cerrado;
-    // un telefono que llega tarde no empareja nada
-    const t = telefonoNuevo();
-    await t.tel.emparejar(leerEnlace(m1.enlace as string), 'x');
+    // un telefono que llega tarde no empareja nada: la sesion ya se retiro del relevo, que no le da buzon
+    await llegaTarde(m1.enlace as string);
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }]);
   });
 
@@ -439,12 +446,10 @@ describe('emparejar', () => {
   });
 
   it('si la persona cierra la conexion, la sesion se cancela', async () => {
-    const t = telefonoNuevo();
     const d = await dialogo({ op: 'emparejar', frase: FRASE, nombre: 'x' });
     const m1 = await d.siguiente();
     d.s.destroy();
-    await t.tel.emparejar(leerEnlace(m1.enlace as string), 'x');
-    await new Promise((res) => setTimeout(res, 300));
+    await llegaTarde(m1.enlace as string);
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }]);
   });
 });

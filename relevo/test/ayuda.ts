@@ -1,10 +1,13 @@
 // Lo que comparten las pruebas de los tres paquetes: las llaves, y un agente y un telefono que hablan con el relevo como los
 // de verdad (se registran con prueba y codigo, respaldan, firman lo que dejan y acusan lo que leen). El de antes es ClienteViejo.
 import { webcrypto } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { idBuzonTelefono, sellarRegistro } from '@santo-y-sena/nucleo/buzon';
 import { azar, b64u, deB64u, firmaNueva, firmar, hpkeNuevo, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { ejecutarAltas } from '../src/altas.js';
 import { CABECERA_DE } from '../src/autorizar.js';
+import { crearRelevo, type TopesRelevo } from '../src/servidor.js';
 
 export const enc = new TextEncoder();
 
@@ -57,6 +60,35 @@ export async function duenoP256(par?: CryptoKeyPair): Promise<Dueno & { par: Cry
 
 /** El relevo de la prueba. `dir`: su carpeta de datos. `ts`: la hora para firmar, otra en cada llamada. */
 export interface RelevoDePrueba { base: string; dir: string; ts(): number }
+
+/**
+ * Un relevo en un puerto al azar, con sus archivos en `dir` (`buzones.json` y los de al lado). `pushes`: la carga de cada aviso que
+ * mando. El reloj solo avanza al firmar o si lo mueve la prueba.
+ */
+export async function relevoEn(dir: string, reloj: { t: number }, topes: Partial<TopesRelevo> = {}) {
+  const pushes: string[] = [];
+  for (let intento = 0; ; intento++) {
+    const puerto = 20000 + Math.floor(Math.random() * 20000);
+    const r = crearRelevo({
+      datos: join(dir, 'buzones.json'), puerto, dirPwa: dir, reloj: () => reloj.t,
+      topes: { creacionesPorIpHora: 1000, ...topes }, push: async (_sub, carga) => void pushes.push(carga),
+    });
+    try {
+      await r.escuchar();
+    } catch (e) {
+      if (intento >= 5 || (e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+      continue;
+    }
+    return { base: `http://127.0.0.1:${puerto}`, dir, reloj, pushes, ts: () => ++reloj.t, cerrar: () => r.cerrar() };
+  }
+}
+
+/** El archivo que dejaba el relevo de antes, con esos buzones; los de telefono, con avisos. Al arrancar se migra y quedan en gracia. */
+export function escribirV1(ruta: string, partes: Parte[], ahora: number): void {
+  const push = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } };
+  const buzones = partes.map(({ id, d }) => [id, { tipo: d.tipo, publica: d.publica, push: d.tipo === 'p256' ? push : null, siguiente: 1, mensajes: [], leido: ahora }]);
+  writeFileSync(ruta, JSON.stringify({ version: 1, buzones: Object.fromEntries(buzones) }), { mode: 0o600 });
+}
 
 /** Una hora para firmar que sigue a `reloj` y no se repite. */
 export function horaQueCrece(reloj: () => number = Date.now): () => number {
@@ -137,10 +169,18 @@ export async function cuerpoDeAlta(s: { base: string }, x: Parte & { par: Crypto
   return { id: x.id, tipo: x.d.tipo, publica: x.d.publica, prueba: { enc: b64u(sobre.enc), ct: b64u(sobre.ct) }, ...(alta === undefined ? {} : { alta }) };
 }
 
-/** Un agente ya registrado, con su codigo de alta. Sin telefonos todavia. */
+/**
+ * Un agente ya registrado, con su codigo de alta. Sin telefonos todavia. El de verdad manda su lista justo despues de registrarse,
+ * aunque este vacia; este, ninguna hasta el primer `respaldar`, y el relevo distingue «nunca mando lista» de «lista vacia».
+ */
 export async function agenteDePrueba(s: RelevoDePrueba): Promise<AgentePrueba> {
   const x = await identidadDeAgente();
   await exigir(await pedirFirmado(s, x.d, 'POST', '/api/buzon', await cuerpoDeAlta(s, x, codigoDeAlta(s.dir, s.ts()))), 201);
+  return agenteCon(s, x);
+}
+
+/** El agente de esas llaves, sin registrarlo. */
+export function agenteCon(s: RelevoDePrueba, x: Parte & { par: CryptoKeyPair }): AgentePrueba {
   const lista: AgentePrueba['lista'] = { telefonos: [], sesiones: [] };
   return {
     ...comun(s, x),
@@ -160,7 +200,12 @@ export async function telefonoDePrueba(s: RelevoDePrueba, agente: AgentePrueba):
   const id = idBuzonTelefono(deB64u(d.publica));
   await exigir(await agente.respaldar([...agente.lista.telefonos, d.publica], agente.lista.sesiones), 204);
   await exigir(await pedirFirmado(s, d, 'POST', '/api/buzon', { id, tipo: 'p256', publica: d.publica, agente: agente.id }), 201);
-  return { ...comun(s, { id, d }), par: d.par };
+  return telefonoCon(s, d);
+}
+
+/** El telefono de esas llaves, sin registrarlo ni respaldarlo. */
+export function telefonoCon(s: RelevoDePrueba, d: Dueno & { par: CryptoKeyPair }): TelefonoPrueba {
+  return { ...comun(s, { id: idBuzonTelefono(deB64u(d.publica)), d }), par: d.par };
 }
 
 /**

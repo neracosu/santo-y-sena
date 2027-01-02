@@ -8,20 +8,7 @@ import { azar, b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { CABECERA_DE, puedeDejar } from '../src/autorizar.js';
 import type { Buzon } from '../src/buzones.js';
 import { crearRelevo, type TopesRelevo } from '../src/servidor.js';
-import { agenteDePrueba, type AgentePrueba, ClienteViejo, duenoEd, duenoP256, type Dueno, type Parte, telefonoDePrueba } from './ayuda.js';
-
-// TEMPORAL, con SIN_EXIGIR: para ver tambien lo que pasa al encender la exigencia
-const exigencia = vi.hoisted(() => ({ sinExigir: true, real: true }));
-vi.mock('../src/autorizar.js', async (original) => {
-  const m = await original<typeof import('../src/autorizar.js')>();
-  exigencia.sinExigir = exigencia.real = m.SIN_EXIGIR;
-  return {
-    ...m,
-    get SIN_EXIGIR() {
-      return exigencia.sinExigir;
-    },
-  };
-});
+import { agenteDePrueba, type AgentePrueba, ClienteViejo, duenoEd, duenoP256, escribirV1, type Dueno, type Parte, telefonoDePrueba } from './ayuda.js';
 
 const T0 = 1_800_000_000_000;
 const DIA = 86_400_000;
@@ -41,7 +28,6 @@ afterEach(async () => {
   cierres = [];
   for (const d of carpetas) rmSync(d, { recursive: true, force: true });
   carpetas = [];
-  exigencia.sinExigir = exigencia.real;
   vi.restoreAllMocks();
 });
 
@@ -151,7 +137,7 @@ const sinFirma = async (s: Relevo, id: string, cuerpo: unknown = { t: 'x' }) => 
   return codigo ? `${r.status} ${codigo}` : String(r.status);
 };
 /** El dueno lee y acusa todo. */
-async function vaciar(a: AgentePrueba): Promise<void> {
+async function vaciar(a: Pick<AgentePrueba, 'leer' | 'acusar'>): Promise<void> {
   const { epoca, mensajes } = await a.leer();
   expect((await a.acusar(epoca, mensajes.at(-1)!.n)).status).toBe(204);
 }
@@ -288,9 +274,15 @@ describe('depositos firmados', () => {
   });
 
   it('los de un cliente de antes, sin firma: los mismos codigos, y solo ellos gastan el minuto de la IP', async () => {
-    const s = await levantar({ topes: { mensajes: 3, bytesTotal: 100, depositosPorIpMin: 3 } });
-    const { a, t } = await pareja(s);
-    expect(await dejar(s, a, t)).toBe('202');
+    const dir = carpeta();
+    const [a, t]: [Parte, Parte] = [{ id: b64u(azar(32)), d: duenoEd() }, await telefono()];
+    escribirV1(join(dir, 'buzones.json'), [a, t], T0);
+    const s = await levantar({ dir, topes: { mensajes: 3, bytesTotal: 100, depositosPorIpMin: 4 } });
+    // un deposito firmado no es de los suyos: no gasta
+    const otros = await pareja(s);
+    expect(await dejar(s, otros.a, otros.t)).toBe('202');
+    await vaciar(otros.t);
+    expect(await sinFirma(s, t.id)).toBe('202');
     expect(await sinFirma(s, 'nada')).toBe('404 no-existe');
     expect(await sinFirma(s, t.id, { t: 'x', r: 'y'.repeat(65536) })).toBe('413 grande');
     expect(await sinFirma(s, t.id, { t: 'x', r: 'y'.repeat(100) })).toBe('503 lleno-total');
@@ -299,7 +291,7 @@ describe('depositos firmados', () => {
     expect(await sinFirma(s, t.id)).toBe('429 lleno');
     expect(await sinFirma(s, a.id)).toBe('202');
     expect(await sinFirma(s, a.id)).toBe('429 ritmo');
-    expect(await dejar(s, t, a)).toBe('202');
+    expect(await dejar(s, otros.a, otros.t)).toBe('202');
   });
 
   it('el id de antes de un telefono vale en la ruta y en x-santo-de, y no da un segundo uso a la firma', async () => {
@@ -310,7 +302,6 @@ describe('depositos firmados', () => {
     const v1 = ({ d }: Parte) => ({ tipo: d.tipo, publica: d.publica, push: null, siguiente: 1, mensajes: [], leido: T0 - DIA });
     writeFileSync(join(dir, 'buzones.json'), JSON.stringify({ version: 1, buzones: { [a.id]: v1(a), [viejo.id]: v1(viejo) } }));
     const s = await levantar({ dir });
-    exigencia.sinExigir = false;
     expect(await respaldar(s, a, [t])).toBe('204');
     expect(await dejar(s, a, viejo)).toBe('202');
     expect(await dejar(s, a, t)).toBe('202');
@@ -330,7 +321,6 @@ describe('depositos firmados', () => {
     const sesion = b64u(azar(16));
     expect(await respaldar(s, a, [], [{ id: sesion, dura: 300 }])).toBe('204');
     expect(await alta(s, t, { agente: a.id, sesion })).toBe('201');
-    exigencia.sinExigir = false;
     expect(await dejar(s, t, a, { t: 'solicitud' })).toBe('403 sin-respaldo');
     expect(await dejar(s, t, a, { t: 'emparejar', ct: 'y'.repeat(8192) })).toBe('403 sin-respaldo');
     expect(await dejar(s, a, t, { t: 'ktel' })).toBe('403 sin-respaldo');
@@ -358,16 +348,33 @@ describe('depositos firmados', () => {
     }
   });
 
-  it('sin respaldo: mientras no se exige, entra pero no avisa; al exigirlo, 403', async () => {
+  it('un agente y un telefono admitidos no le dejan nada a los de otro: 403, sin aviso y sin gastarle el minuto', async () => {
     const s = await levantar();
-    const { t } = await pareja(s);
-    const extrano = await agenteDePrueba(s);
-    exigencia.sinExigir = true;
-    expect(await dejar(s, extrano, t, { t: 'solicitud' })).toBe('202');
-    exigencia.sinExigir = false;
-    expect(await dejar(s, extrano, t, { t: 'solicitud' })).toBe('403 sin-respaldo');
+    const { a, t } = await pareja(s);
+    const ajenos = await pareja(s);
+    for (const de of [ajenos.a, ajenos.t]) {
+      for (const para of [a, t]) for (let i = 0; i < 31; i++) expect(await dejar(s, de, para, { t: 'solicitud' })).toBe('403 sin-respaldo');
+    }
     await reposo();
     expect(s.pushes).toEqual([]);
-    expect(quedan(s, t.id)).toEqual(['solicitud']);
+    expect([...quedan(s, t.id), ...quedan(s, a.id)]).toEqual([]);
+    expect(await dejar(s, a, t)).toBe('202');
+    expect(await dejar(s, t, a)).toBe('202');
+  });
+
+  it('un agente cuyo buzon quedo con otra llave que la de su registro no les deja nada a los telefonos de esa lista', async () => {
+    const dir = carpeta();
+    let s = await levantar({ dir });
+    const { a, t } = await pareja(s);
+    await cierres.pop()!();
+    // sin probar, al arrancar no se sabe cual de las dos llaves es la buena y las dos se quedan
+    const ruta = join(dir, 'agentes.json');
+    const j = JSON.parse(readFileSync(ruta, 'utf8')) as { agentes: Record<string, { ed25519: string; probado: boolean }> };
+    Object.assign(j.agentes[a.id]!, { ed25519: duenoEd().publica, probado: false });
+    writeFileSync(ruta, JSON.stringify(j));
+    s = await levantar({ dir });
+    expect(await dejar(s, a, t, { t: 'solicitud' })).toBe('403 sin-respaldo');
+    await reposo();
+    expect(s.pushes).toEqual([]);
   });
 });

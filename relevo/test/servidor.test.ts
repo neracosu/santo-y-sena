@@ -12,7 +12,7 @@ import { symlinkSync } from 'node:fs';
 import { CABECERA_DE } from '../src/autorizar.js';
 import {
   agenteDePrueba, ClienteViejo, codigoDeAlta as codigoEn, cuerpoDeAlta, duenoEd, duenoP256, horaQueCrece, identidadDeAgente, pedirFirmado,
-  telefonoDePrueba, type Dueno, type Parte, type RelevoDePrueba,
+  telefonoDePrueba, escribirV1, type Dueno, type Parte, type RelevoDePrueba,
 } from './ayuda.js';
 
 // para contar las veces que se abre una prueba de alta, y para meterse mientras se abre
@@ -84,6 +84,17 @@ async function pareja(s: RelevoDePrueba) {
   const a = await agenteDePrueba(s);
   return { a, t: await telefonoDePrueba(s, a) };
 }
+/** Un relevo que acaba de migrar el archivo de antes: un agente y un telefono en gracia, y la app vieja de ese telefono. */
+async function deAntes(extra: Parameters<typeof levantar>[0] = {}) {
+  const datos = join(mkdtempSync(join(tmpdir(), 'rl-')), 'b.json');
+  const a = await identidadDeAgente();
+  const dueno = await duenoP256();
+  const id = b64u(azar(16));
+  escribirV1(datos, [a, { id, d: dueno }], 1_800_000_000_000);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const s = await levantar({ datos, ...extra });
+  return { s, a, viejo: new ClienteViejo({ ...s, id, dueno }), t: { id: idBuzonTelefono(deB64u(dueno.publica)), d: dueno as Dueno } };
+}
 /** Un alta sin nada mas que la llave: para las que se rechazan antes de mirar quien respalda. */
 const crear = (s: RelevoDePrueba, id: string, d: Dueno) => pedirFirmado(s, d, 'POST', '/api/buzon', { id, tipo: d.tipo, publica: d.publica });
 /** Un agente nuevo con su prueba y su codigo; `cabeceras` dice desde que IP. */
@@ -153,13 +164,14 @@ describe('las ayudas de las pruebas', () => {
     expect((await t.acusar(epoca, 1)).status).toBe(204);
   });
 
-  it('ClienteViejo se registra con un id al azar, deja sin firma y lee sin acusar', async () => {
-    const s = await levantar();
-    const [viejo, otro] = [new ClienteViejo(s), new ClienteViejo(s)];
-    expect(viejo.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  it('ClienteViejo nace con un id al azar; el de un buzon migrado se registra, deja sin firma y lee sin acusar', async () => {
+    const { s, viejo } = await deAntes();
+    const otro = new ClienteViejo(s);
+    expect(otro.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect((await otro.registrar()).status).toBe(426);
     expect((await viejo.registrar()).status).toBe(201);
     expect((await otro.dejar(viejo.id, { t: 'x' })).status).toBe(202);
-    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [{ n: 1, cuerpo: { t: 'x' } }] });
+    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [{ n: expect.any(Number) as number, cuerpo: { t: 'x' } }] });
     expect(await (await viejo.leer()).json()).toEqual({ mensajes: [] });
   });
 });
@@ -329,33 +341,32 @@ describe('relevo', () => {
   });
 
   it('un lector de antes y uno con acuse esperando: el mensaje les llega a los dos', async () => {
-    const s = await levantar();
-    const { a, t } = await pareja(s);
+    const { s, t, viejo } = await deAntes();
     // el de antes llega primero: sin orden, al despertar borraria el mensaje antes de que lo vea el otro
-    const viejo = new ClienteViejo({ ...s, id: a.id, dueno: a.d }).leer(10);
+    const suya = viejo.leer(10);
     await new Promise((r) => setTimeout(r, 100));
-    const nuevo = leerConAcuse(s, a.id, a.d, 10);
+    const nuevo = leerConAcuse(s, t.id, t.d, 10);
     await new Promise((r) => setTimeout(r, 100));
-    await t.dejar(a.id, { t: 'x' });
-    expect((await nuevo).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
-    expect(((await (await viejo).json()) as Lectura).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
+    expect((await viejo.dejar(t.id, { t: 'x' })).status).toBe(202);
+    const esperado = [{ n: expect.any(Number) as number, cuerpo: { t: 'x' } }];
+    expect((await nuevo).mensajes).toEqual(esperado);
+    expect(((await (await suya).json()) as Lectura).mensajes).toEqual(esperado);
   });
 
-  // el de antes va aparte: su lectura se acaba con la gracia
+  // el de antes, en un buzon en gracia
   for (const [quien, query] of [['', '?espera=25&acuse=1'], [' (de un cliente de antes)', '?espera=25']]) it(`una lectura en espera que se corta no se lleva el mensaje${quien}`, async () => {
-    const s = await levantar();
-    const { a, t } = await pareja(s);
+    const { s, t, viejo } = await deAntes();
     const corte = new AbortController();
-    const ruta = `/api/buzon/${a.id}/mensajes`;
-    const f = await a.d.firmar('GET', ruta, s.ts());
+    const ruta = `/api/buzon/${t.id}/mensajes`;
+    const f = await t.d.firmar('GET', ruta, s.ts());
     const p = fetch(`${s.base}${ruta}${query}`, { headers: { 'x-santo-firma': f }, signal: corte.signal });
     p.catch(() => undefined);
     await new Promise((r) => setTimeout(r, 100));
     corte.abort();
     await expect(p).rejects.toThrow();
     await new Promise((r) => setTimeout(r, 100));
-    await t.dejar(a.id, { t: 'x' });
-    expect((await a.leer()).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
+    expect((await viejo.dejar(t.id, { t: 'x' })).status).toBe(202);
+    expect((await leerConAcuse(s, t.id, t.d)).mensajes.map((m) => m.cuerpo)).toEqual([{ t: 'x' }]);
   });
 
   it('borrar el buzon durante una espera con acuse contesta una lista vacia sin epoca', async () => {
@@ -368,21 +379,19 @@ describe('relevo', () => {
     expect(await p).toEqual({ epoca: '', mensajes: [] });
   });
 
-  it('sin acuse=1 entrega y borra como siempre, sin epoca en la respuesta', async () => {
-    const s = await levantar();
-    const { a, t } = await pareja(s);
-    const viejo = new ClienteViejo({ ...s, id: a.id, dueno: a.d });
-    await t.dejar(a.id, { t: 'x' });
-    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [{ n: 1, cuerpo: { t: 'x' } }] });
+  it('sin acuse=1, en la gracia, entrega y borra como siempre, sin epoca en la respuesta', async () => {
+    const { s, t, viejo } = await deAntes();
+    await viejo.dejar(t.id, { t: 'x' });
+    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [{ n: expect.any(Number) as number, cuerpo: { t: 'x' } }] });
     s.reloj.t += 1;
     expect(await (await viejo.leer()).json()).toEqual({ mensajes: [] });
     // tambien cuando estaba esperando
     s.reloj.t += 1;
     const p = viejo.leer(25);
     await new Promise((r) => setTimeout(r, 100));
-    await t.dejar(a.id, { t: 'y' });
-    expect(await (await p).json()).toEqual({ mensajes: [{ n: 2, cuerpo: { t: 'y' } }] });
-    expect((await leerConAcuse(s, a.id, a.d)).mensajes).toEqual([]);
+    await viejo.dejar(t.id, { t: 'y' });
+    expect(await (await p).json()).toEqual({ mensajes: [{ n: expect.any(Number) as number, cuerpo: { t: 'y' } }] });
+    expect((await leerConAcuse(s, t.id, t.d)).mensajes).toEqual([]);
   });
 
   it('PUT push y aviso con solo {"t":"hay-algo"}; 410 borra la suscripcion', async () => {
@@ -472,13 +481,19 @@ describe('relevo', () => {
   });
 
   it('topes por defecto del relevo', () => {
-    expect(TOPES_RELEVO).toMatchObject({ buzones: 64, mensajes: 50, bytesBuzon: 262_144, bytesTotal: 16_777_216, depositosPorIpMin: 30 });
+    expect(TOPES_RELEVO).toEqual({
+      buzones: 384, agentes: 32, buzonesPorAgente: 12, telefonosPorAgente: 7, sesionesPorAgente: 3, provisionalesPorSesion: 3,
+      mensajes: 50, bytesBuzon: 262_144, bytesAgente: 524_288, bytesTotal: 16_777_216, inactivoMs: 30 * 86_400_000,
+      depositosPorIpMin: 30, creacionesPorIpHora: 10,
+    });
+    // los agentes que se admiten, llenos, caben todos
+    expect(TOPES_RELEVO.agentes * TOPES_RELEVO.bytesAgente).toBe(TOPES_RELEVO.bytesTotal);
+    expect(TOPES_RELEVO.agentes * TOPES_RELEVO.buzonesPorAgente).toBe(TOPES_RELEVO.buzones);
   });
 
-  it('64 buzones como mucho y el buzon lleno da 429 con acentos', async () => {
-    const s = await levantar({ topes: { creacionesPorIpHora: 1000, agentes: 1000 } });
+  it('pasado el tope de buzones el alta da 429, y el buzon lleno tambien, con acentos', async () => {
+    const s = await levantar({ topes: { buzones: 3 } });
     const { a, t } = await pareja(s);
-    for (let i = 2; i < 63; i++) await agenteDePrueba(s);
     const ultimo = await agenteDePrueba(s);
     const nuevo = await identidadDeAgente();
     const cuerpo = JSON.stringify(await cuerpoDeAlta(s, nuevo, codigoEn(s.dir, s.ts())));
@@ -496,9 +511,7 @@ describe('relevo', () => {
 
   it('con secreto de proxy, X-Forwarded-For solo cuenta si llega con X-Santo-Proxy correcto (otro proceso local no elige su IP)', async () => {
     const SECRETO = 'S'.repeat(43);
-    const s = await levantar({ secretoProxy: SECRETO, topes: { depositosPorIpMin: 2, mensajes: 1000 } });
-    const a = await agenteDePrueba(s);
-    const viejo = new ClienteViejo(s);
+    const { s, a, viejo } = await deAntes({ secretoProxy: SECRETO, topes: { depositosPorIpMin: 2, mensajes: 1000 } });
     // sin la cabecera (o con una mala), cambiar el X-Forwarded-For no da otra cuenta: todo cuenta como el par local
     const falsos: Record<string, string>[] = [
       { 'x-forwarded-for': '203.0.113.1' },
@@ -534,9 +547,7 @@ describe('relevo', () => {
   });
 
   it('limite por IP de depositos: X-Forwarded-For solo si el par es 127.0.0.1 (Apache)', async () => {
-    const s = await levantar({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
-    const a = await agenteDePrueba(s);
-    const viejo = new ClienteViejo(s);
+    const { s, a, viejo } = await deAntes({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
     const desde = (ip: string) => ({ 'x-forwarded-for': `1.1.1.1, ${ip}` });
     for (let i = 0; i < 3; i++) expect((await viejo.dejar(a.id, { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
     const r = await viejo.dejar(a.id, { t: 'x' }, desde('203.0.113.7'));
@@ -743,9 +754,7 @@ describe('relevo: revision del 20/12', () => {
   });
 
   it('las direcciones IPv6 de una misma red /64 comparten el limite por IP', async () => {
-    const s = await levantar({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
-    const a = await agenteDePrueba(s);
-    const viejo = new ClienteViejo(s);
+    const { s, a, viejo } = await deAntes({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
     const desde = (ip: string) => ({ 'x-forwarded-for': ip });
     for (let i = 0; i < 3; i++) expect((await viejo.dejar(a.id, { t: 'x' }, desde(`2001:db8:1:2::${i + 1}`))).status).toBe(202);
     expect((await viejo.dejar(a.id, { t: 'x' }, desde('2001:db8:1:2:ffff:1:2:9'))).status).toBe(429);
@@ -885,16 +894,17 @@ describe('alta del agente', () => {
     expect((await alta(s, a, { prueba: deAntes })).codigo).toBe('prueba');
   });
 
-  for (const conPrueba of [true, false]) it(`con codigo inventado, vencido o gastado: 403 alta-cerrada, ${conPrueba ? 'con prueba' : 'y mientras no se exige tambien sin ella'}`, async () => {
+  it('con codigo inventado, vencido o gastado: 403 alta-cerrada; sin prueba, 403 prueba', async () => {
     const s = await levantar();
     const a = await agente();
     const gastado = codigoDeAlta(s);
     expect((await alta(s, a, { prueba: await prueba(s, a), alta: gastado })).estado).toBe(201);
     const b = await agente();
     for (const c of [b64u(azar(16)), 'corto', codigoVencido(s), gastado]) {
-      const r = await alta(s, b, { ...(conPrueba ? { prueba: await prueba(s, b) } : {}), alta: c });
+      const r = await alta(s, b, { prueba: await prueba(s, b), alta: c });
       expect([r.estado, r.codigo]).toEqual([403, 'alta-cerrada']);
       expect(JSON.stringify(r)).not.toContain(c);
+      expect((await alta(s, b, { alta: c })).codigo).toBe('prueba');
     }
     expect(agentesDe(s).agentes).not.toHaveProperty(b.id);
   });

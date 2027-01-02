@@ -2,9 +2,6 @@
 import type { RegistroAgente } from './agentes.js';
 import type { Buzon } from './buzones.js';
 
-/** TEMPORAL: se borra al encender la exigencia. No es una opcion: nada la cambia desde fuera. */
-export const SIN_EXIGIR: boolean = true;
-
 /**
  * Si un agente puede registrar su buzon. Para crearlo hace falta la prueba, y un codigo si no consta ya como probado (a un
  * adoptado tambien se le pide); para reconfirmar uno que ya `existe` con su misma llave, no (el agente de antes, durante la gracia). Una prueba mala no pasa nunca.
