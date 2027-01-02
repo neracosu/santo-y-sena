@@ -2071,9 +2071,58 @@ describe('el buzon del telefono y el relevo', () => {
   it('lo que dice cada fallo', () => {
     const sinConexion = 'No se pudo conectar. Revisa tu internet y vuelve a intentar.';
     expect(new ErrorRelevo(0).message).toBe(sinConexion);
-    expect(new ErrorRelevo(403).message).toBe(sinConexion);
+    const servicio = 'El servicio no pudo atender tu pedido. Espera unos minutos y vuelve a intentar.';
+    for (const estado of [400, 401, 403, 404, 500, 502, 503]) expect(new ErrorRelevo(estado).message).toBe(servicio);
+    const lleno = 'Tu servidor no puede recibir más mensajes en este momento. Espera unos minutos y vuelve a intentar.';
+    for (const codigo of ['cupo', 'lleno']) expect(new ErrorRelevo(429, codigo).message).toBe(lleno);
+    for (const codigo of ['ritmo', undefined]) expect(new ErrorRelevo(429, codigo).message).toBe('Hubo demasiados intentos seguidos. Espera un rato y vuelve a intentar.');
     expect(new ErrorRelevo(426, 'actualizar')).toMatchObject({ message: 'Cierra la app y vuelve a abrirla.', codigo: 'actualizar' });
     expect(new ErrorRelevo(403, 'sin-respaldo').message).toBe('No se pudo hablar con tu servidor. Espera un momento y vuelve a intentar.');
+  });
+
+  it('al conectar, un cupo lleno manda a empezar con otro codigo', async () => {
+    const texto = 'Este código ya se usó demasiadas veces. Empieza de nuevo en tu servidor para tener otro.';
+    for (const donde of ['alta', 'deposito'] as const) {
+      const red = redEspia();
+      red[donde] = () => json(429, { codigo: 'cupo' });
+      const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas().c, base, fetch: red.f });
+      await expect(tel.emparejar(leerEnlace(await (await agenteNuevo()).enlace()), 'x')).rejects.toMatchObject({ estado: 429, message: texto });
+    }
+  });
+
+  it('un 401 con la hora del telefono mal dice que la revise; con la hora bien, no', async () => {
+    const T = Date.UTC(2027, 0, 2);
+    let hora: string | null = null;
+    const c = new ClienteRelevo({
+      base, buzon: 'x', firmar: async () => new Uint8Array(64), reloj: () => T,
+      fetch: async () => new Response('{"codigo":"firma"}', { status: 401, headers: hora ? { date: hora } : {} }),
+    });
+    const dice = async (ms: number | null) => {
+      hora = ms === null ? null : new Date(ms).toUTCString();
+      return c.dejar('y', { t: 'x' }).then(() => '', (e: Error) => e.message);
+    };
+    const malaHora = 'Revisa la hora de tu teléfono: no está bien. Ponla en automático en los ajustes y vuelve a intentar.';
+    const servicio = 'El servicio no pudo atender tu pedido. Espera unos minutos y vuelve a intentar.';
+    expect(await Promise.all([await dice(T + 121_000), await dice(T - 121_000)])).toEqual([malaHora, malaHora]);
+    expect([await dice(T + 119_000), await dice(null)]).toEqual([servicio, servicio]);
+  });
+
+  it('si atrasan el reloj del telefono, las firmas siguen al reloj', async () => {
+    const T = Date.UTC(2027, 0, 2);
+    let ahora = T;
+    const horas: number[] = [];
+    const c = new ClienteRelevo({
+      base, buzon: 'x', firmar: async () => new Uint8Array(64), reloj: () => ahora,
+      fetch: async (_u, init) => {
+        horas.push(Number(new Headers(init?.headers).get('x-santo-firma')!.split('.')[0]) - T);
+        return json(202, { ok: true });
+      },
+    });
+    for (const d of [0, 0, -59_000, -600_000, -600_000]) {
+      ahora = T + d;
+      await c.dejar('y', { t: 'x' });
+    }
+    expect(horas).toEqual([0, 1, 2, -600_000, -599_999]);
   });
 
   it('a los 2 minutos sin que su servidor lo reconozca, dice que espere y, si sigue igual, como conectarlo; leer no cuenta, dejar si', async () => {

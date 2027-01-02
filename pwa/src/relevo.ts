@@ -8,9 +8,18 @@ const TEXTO_SIN_RESPALDO = 'No se pudo hablar con tu servidor. Espera un momento
 const TEXTO_SIGUE_SIN_RESPALDO =
   'Tu servidor todavía no reconoce este teléfono. Si lo acabas de actualizar, espera unos minutos. Si sigue igual, entra en «Más» y conéctalo otra vez.';
 
+// El relevo contesto: no es el internet de la persona.
+const TEXTO_SERVICIO = 'El servicio no pudo atender tu pedido. Espera unos minutos y vuelve a intentar.';
+const TEXTO_RITMO = 'Hubo demasiados intentos seguidos. Espera un rato y vuelve a intentar.';
+const TEXTO_LLENO = 'Tu servidor no puede recibir más mensajes en este momento. Espera unos minutos y vuelve a intentar.';
+const TEXTO_CUPO_CONECTAR = 'Este código ya se usó demasiadas veces. Empieza de nuevo en tu servidor para tener otro.';
+const TEXTO_HORA = 'Revisa la hora de tu teléfono: no está bien. Ponla en automático en los ajustes y vuelve a intentar.';
+
 function textoDe(estado: number, codigo: string | undefined): string {
   if (estado === 426) return TEXTO_ACTUALIZAR;
-  return estado === 403 && codigo === 'sin-respaldo' ? TEXTO_SIN_RESPALDO : TEXTO_SIN_CONEXION;
+  if (estado === 403 && codigo === 'sin-respaldo') return TEXTO_SIN_RESPALDO;
+  if (estado === 429) return codigo === 'cupo' || codigo === 'lleno' ? TEXTO_LLENO : TEXTO_RITMO;
+  return estado >= 400 ? TEXTO_SERVICIO : TEXTO_SIN_CONEXION;
 }
 
 export class ErrorRelevo extends Error {
@@ -55,6 +64,10 @@ const PLAZO_ACUSE_MS = 15_000;
 const VERSION_RELEVO = 2;
 /** Cuanto puede seguir el relevo sin reconocer el telefono antes de decirle a la persona que quiza haya que conectarlo otra vez. */
 const PLAZO_SIN_RESPALDO_MS = 2 * 60_000;
+/** Lo que el relevo admite de diferencia entre la hora de una firma y la suya. */
+const VENTANA_FIRMA_MS = 2 * 60_000;
+/** Lo mas que la hora de las firmas puede ir por delante del reloj. */
+const ADELANTO_MAX_MS = 60_000;
 
 const enc = new TextEncoder();
 
@@ -74,9 +87,13 @@ export class ClienteRelevo {
     return this.o.buzon;
   }
 
-  /** ts estrictamente creciente: el relevo acepta cada firma una sola vez. */
+  /**
+   * ts estrictamente creciente: el relevo acepta cada firma una sola vez. Si el reloj volvio atras, se empieza otra vez desde
+   * el: seguir por delante seria firmar en el futuro, y el relevo lo rechaza todo.
+   */
   private ts(): number {
-    this.ultimoTs = Math.max(this.reloj(), this.ultimoTs + 1);
+    const ahora = this.reloj();
+    this.ultimoTs = this.ultimoTs - ahora > ADELANTO_MAX_MS ? ahora : Math.max(ahora, this.ultimoTs + 1);
     return this.ultimoTs;
   }
 
@@ -93,8 +110,8 @@ export class ClienteRelevo {
     }
   }
 
-  /** El error de una respuesta que no es la esperada. */
-  private async fallo(r: Response): Promise<ErrorRelevo> {
+  /** El error de una respuesta que no es la esperada. `conectando`: el pedido era para conectar este telefono. */
+  private async fallo(r: Response, conectando = false): Promise<ErrorRelevo> {
     let codigo: string | undefined;
     try {
       const j = r.status >= 400 ? ((await r.json()) as { codigo?: unknown } | null) : null;
@@ -102,10 +119,17 @@ export class ClienteRelevo {
     } catch {
       // no lo contesto el relevo, o se corto: queda el estado
     }
+    if (r.status === 429 && codigo === 'cupo' && conectando) return new ErrorRelevo(r.status, codigo, TEXTO_CUPO_CONECTAR);
+    if (r.status === 401 && this.horaMala(r)) return new ErrorRelevo(r.status, codigo, TEXTO_HORA);
     if (r.status !== 403 || codigo !== 'sin-respaldo') return new ErrorRelevo(r.status, codigo);
     const ahora = this.reloj();
     this.sinRespaldo ??= ahora;
     return new ErrorRelevo(r.status, codigo, ahora - this.sinRespaldo >= PLAZO_SIN_RESPALDO_MS ? TEXTO_SIGUE_SIN_RESPALDO : undefined);
+  }
+
+  /** Si el reloj del telefono y la hora con que contesto el servidor se llevan mas de lo que admite una firma. */
+  private horaMala(r: Response): boolean {
+    return Math.abs(Date.parse(r.headers.get('date') ?? '') - this.reloj()) > VENTANA_FIRMA_MS;
   }
 
   /**
@@ -122,7 +146,7 @@ export class ClienteRelevo {
       headers: { 'content-type': 'application/json', 'x-santo-firma': firma },
       body: cuerpo.slice().buffer as ArrayBuffer,
     });
-    if (r.status !== 201) throw await this.fallo(r);
+    if (r.status !== 201) throw await this.fallo(r, sesion !== undefined);
     let v: unknown;
     try {
       v = ((await r.json()) as { v?: unknown } | null)?.v;
@@ -188,7 +212,7 @@ export class ClienteRelevo {
       headers: { 'content-type': 'application/json', 'x-santo-de': this.o.buzon, 'x-santo-firma': firma },
       body: texto,
     });
-    if (r.status !== 202) throw await this.fallo(r);
+    if (r.status !== 202) throw await this.fallo(r, (cuerpo as { t?: unknown }).t === 'emparejar');
     // leer no cuenta: un telefono que su servidor quito todavia puede leer su buzon un tiempo
     this.sinRespaldo = null;
   }
