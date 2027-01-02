@@ -321,6 +321,8 @@ export class Buzones {
       if (typeof b.agente !== 'string') delete b.agente;
       if (typeof b.sesion !== 'string') delete b.sesion;
       if (!Number.isSafeInteger(b.vence)) delete b.vence;
+      // sin cuerpo no se puede medir ni entregar, y el relevo no arrancaria
+      b.mensajes = b.mensajes.filter((m) => m.cuerpo !== undefined);
       for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
       if (migrar) {
         // restos de una migracion anterior (volvio el relevo viejo y guardo como v1): no valen para esta
@@ -755,6 +757,16 @@ export class Buzones {
       this.recontar();
       throw e;
     }
+  }
+
+  /** Borra el buzon de un agente que saco el operador; los de sus telefonos vencen en 24 h, como los que un agente quita. */
+  quitarAgente(id: string): void {
+    const mapa = new Map(this.mapa);
+    if (mapa.get(id)?.tipo === 'ed25519') mapa.delete(id);
+    for (const [otro, b] of mapa) {
+      if (b.tipo === 'p256' && b.agente === id && b.vence === undefined) mapa.set(otro, { ...b, vence: this.reloj() + QUITADO_MS });
+    }
+    this.reemplazar(mapa);
   }
 
   // quita los mensajes vencidos de todos los buzones; true si quito alguno

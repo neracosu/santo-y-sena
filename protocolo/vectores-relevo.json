@@ -1,4 +1,5 @@
 {
+  "nota": "Datos de ejemplo para pruebas. Las llaves privadas de este archivo (sk_*, ikm_*) son públicas: nunca deben usarse. registro.enc y registro.ct cambian en cada corrida.",
   "id_buzon": {
     "sk_lectura_p256": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
     "pk_lectura_p256": "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
@@ -49,7 +50,7 @@
     "ikm_agente": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
     "sk_ed25519": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
     "publica_ed25519": "174553b456dddfc6908ecab1c101fe6ab21e2baa0617795b7d43a63482993fd5",
-    "enc": "1a5039b5a4b388642b0eb2c78bfe866dc937a36d65a10008dfd43effa7b3370e",
-    "ct": "198defe70251c78a126e4e514fe66c0b8cccb0d55d9c473d3abc47be2bf6b0bdfee8605b928c6d2c62597307a3080502"
+    "enc": "c14285350f31ad13c2be055a1bbda2fe5dfc1cd59a118dc48acb5bd2d1122348",
+    "ct": "95a7874415f6461805eaf9d454448be378a6a5ba12dfc751ec3c9fd0caf4ef65e59c269898a36cf5603a6fc6433bf412"
   }
 }

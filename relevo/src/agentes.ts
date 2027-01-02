@@ -29,6 +29,8 @@ interface Contenido {
   gastadas: Map<string, number>;
   /** hora (ms) en que se empezo sin lista (no habia archivo, o estaba dañado): lo gastado hasta ahi no se sabe */
   apartado?: number;
+  /** agente que saco el operador -> la marca de quitados.json que ya se aplico: una misma marca no lo saca dos veces */
+  quitados: Map<string, number>;
 }
 
 const objeto = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -42,20 +44,21 @@ function registroValido(x: unknown): x is RegistroAgente {
   );
 }
 
-// Lanza si algo no tiene su forma: descartar solo una huella gastada la volveria a hacer valer.
-function interpretar(crudo: Buffer): Contenido {
-  const j: unknown = JSON.parse(crudo.toString('utf8'));
+/** El contenido de agentes.json. Lanza si algo no tiene su forma: descartar solo una huella gastada la volveria a hacer valer. */
+export function interpretar(j: unknown): Contenido {
   if (!objeto(j) || j.version !== 1 || !objeto(j.agentes) || !objeto(j.gastadas)) throw new Error('forma');
   const agentes = Object.entries(j.agentes);
   const gastadas = Object.entries(j.gastadas);
   if (!agentes.every((e): e is [string, RegistroAgente] => registroValido(e[1]))) throw new Error('forma');
   if (!gastadas.every((e): e is [string, number] => Number.isSafeInteger(e[1]))) throw new Error('forma');
   if (j.apartado !== undefined && !Number.isSafeInteger(j.apartado)) throw new Error('forma');
-  return { agentes: new Map(agentes), gastadas: new Map(gastadas), ...(j.apartado === undefined ? {} : { apartado: j.apartado as number }) };
+  const { quitados = {} } = j;
+  if (!objeto(quitados) || !Object.values(quitados).every(Number.isSafeInteger)) throw new Error('forma');
+  return { agentes: new Map(agentes), gastadas: new Map(gastadas), quitados: new Map(Object.entries(quitados) as Array<[string, number]>), ...(j.apartado === undefined ? {} : { apartado: j.apartado as number }) };
 }
 
 export class Agentes {
-  private c: Contenido = { agentes: new Map(), gastadas: new Map() };
+  private c: Contenido = { agentes: new Map(), gastadas: new Map(), quitados: new Map() };
 
   constructor(
     readonly ruta: string,
@@ -76,7 +79,7 @@ export class Agentes {
       return;
     }
     try {
-      this.c = interpretar(crudo);
+      this.c = interpretar(JSON.parse(crudo.toString('utf8')));
     } catch {
       this.apartar();
     }
@@ -94,7 +97,7 @@ export class Agentes {
       try {
         copyFileSync(this.ruta, malo);
         chmodSync(malo, 0o600);
-        this.guardar({ agentes: new Map(), gastadas: new Map(), apartado: ahora });
+        this.guardar({ agentes: new Map(), gastadas: new Map(), quitados: new Map(), apartado: ahora });
       } catch (e) {
         rmSync(malo, { force: true });
         throw e;
@@ -110,6 +113,7 @@ export class Agentes {
       agentes: Object.fromEntries(c.agentes),
       gastadas: Object.fromEntries(c.gastadas),
       ...(c.apartado === undefined ? {} : { apartado: c.apartado }),
+      ...(c.quitados.size === 0 ? {} : { quitados: Object.fromEntries(c.quitados) }),
     });
     this.c = c;
   }
@@ -201,6 +205,18 @@ export class Agentes {
       cambio = true;
     }
     if (cambio) this.guardar({ ...this.c, agentes });
+  }
+
+  /** La ultima marca del operador que ya se aplico a ese agente. */
+  quitadoCon(id: string): number | undefined {
+    return this.c.quitados.get(id);
+  }
+
+  /** Lo saca por orden del operador y anota la marca, en una sola escritura. Para volver necesita un codigo nuevo. */
+  quitar(id: string, marca: number): void {
+    const agentes = new Map(this.c.agentes);
+    agentes.delete(id);
+    this.guardar({ ...this.c, agentes, quitados: new Map(this.c.quitados).set(id, marca) });
   }
 
   /** Presento su prueba: ya no sale por plazo. */

@@ -56,6 +56,14 @@ const leerArchivo = (ruta: string) =>
   JSON.parse(readFileSync(ruta, 'utf8')) as { version: number; buzones: Record<string, Buzon>; alias: Record<string, string> };
 const copias = (ruta: string) => readdirSync(dirname(ruta)).filter((n) => n.includes('.v1-')).sort();
 
+it('un mensaje v1 sin cuerpo se descarta: el relevo arranca, el resto sigue y queda una sola copia', async () => {
+  const t = await duenoP256();
+  const ruta = escribir({ [VIEJO1]: buzonV1(t, { siguiente: 3, mensajes: [{ n: 1, creado: T0 - 10 }, mensaje(2, T0 - 5)] }) });
+  const b = new Buzones(ruta, () => T0);
+  expect(b.pendientes(derivado(t)).mensajes.map((m) => m.cuerpo)).toEqual([{ t: 'm2' }]);
+  expect(copias(ruta)).toEqual([COPIA]);
+});
+
 async function tres() {
   const ag = duenoEd();
   const t1 = await duenoP256();

@@ -11,7 +11,8 @@ export class Ritmo {
 
   /** true si la clave todavia puede (sin contarlo). */
   puede(k: string, ahora: number): boolean {
-    const marcas = (this.m.get(k) ?? []).filter((t) => t > ahora - this.ventanaMs);
+    // una marca por delante del reloj es de antes de que lo atrasaran: no cuenta
+    const marcas = (this.m.get(k) ?? []).filter((t) => t <= ahora && t > ahora - this.ventanaMs);
     if (marcas.length === 0) this.m.delete(k);
     else this.m.set(k, marcas);
     return marcas.length < this.tope;
@@ -28,7 +29,7 @@ export class Ritmo {
   }
 
   limpiar(ahora: number): void {
-    for (const [k, marcas] of this.m) if (!marcas.some((t) => t > ahora - this.ventanaMs)) this.m.delete(k);
+    for (const [k, marcas] of this.m) if (!marcas.some((t) => t <= ahora && t > ahora - this.ventanaMs)) this.m.delete(k);
   }
 }
 

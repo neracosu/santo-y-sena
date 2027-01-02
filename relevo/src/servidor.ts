@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { abrirRegistro, idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { b64u, deB64u, hpkeNuevo, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { Agentes, MAX_AGENTES, type RegistroAgente } from './agentes.js';
-import { buscarAlta, type Alta } from './altas.js';
+import { buscarAlta, leerQuitados, type Alta } from './altas.js';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
 import { CABECERA_DE, decidirAltaAgente, decidirAltaTelefono, PROVISIONALES_POR_SESION, puedeDejar } from './autorizar.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
@@ -75,6 +75,8 @@ export interface OpcionesRelevo {
   altas?: string;
   /** Agentes admitidos, que escribe el relevo. Por omision, agentes.json junto a `datos`. */
   agentes?: string;
+  /** Agentes que el operador manda sacar, que escribe su orden. Por omision, quitados.json junto a `datos`. */
+  quitados?: string;
   reloj?: () => number;
   push?: EnviarPush;
   /** Clave publica VAPID, para que la PWA se suscriba (GET /api/vapid). */
@@ -243,17 +245,41 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     alArrancar('guardar el archivo de buzones', o.datos, () => ajenos.forEach(({ id }) => buzones.borrar(id)));
     console.error(`relevo: se borro ${ajenos.length} buzon(es) de agente que tenia otra llave; el agente admitido lo crea de nuevo solo`);
   }
+  // una linea de registro por hora como mucho, aunque el fallo se repita
+  const avisador = () => {
+    let ultimo = -Infinity;
+    return (texto: string) => {
+      const ahora = reloj();
+      if (ahora - ultimo < AVISO_ALTAS_MS) return;
+      ultimo = ahora;
+      console.error(texto);
+    };
+  };
+  const rutaQuitados = o.quitados ?? join(dirname(o.datos), 'quitados.json');
+  const avisarQuitados = avisador();
+  /**
+   * Saca a los agentes que marco el operador (altas.ts). La marca se anota al final: un corte en el medio lo repite. Si no se
+   * puede, se reintenta en la purga siguiente. Uno ya sacado que reaparece sin registro (se restauro un archivo de antes)
+   * sale otra vez en lugar de adoptarse.
+   */
+  const aplicarQuitados = () => {
+    try {
+      for (const [id, marca] of leerQuitados(rutaQuitados)) {
+        if (agentes.quitadoCon(id) === marca && (agentes.obtener(id) || !buzones.obtener(id))) continue;
+        buzones.quitarAgente(id);
+        agentes.quitar(id, marca);
+        console.error(`relevo: se saco al servidor ${id.slice(0, 8)}, por orden del operador`);
+      }
+    } catch (e) {
+      avisarQuitados(`relevo: no se pudo aplicar quitados.json (${(e as NodeJS.ErrnoException).code ?? 'dañado'}); se reintenta cada minuto`);
+    }
+  };
+  aplicarQuitados();
   // un buzon de agente que no este en la lista es de antes de ella, o la lista se perdio
   alArrancar('guardar el archivo de agentes', agentes.ruta, () => agentes.adoptarTodos(buzones.agentes(), buzones.migrado));
   alArrancar('guardar el archivo de buzones', o.datos, () => buzones.aplicarRespaldos(agentes.conLista()));
   const rutaAltas = o.altas ?? join(dirname(o.datos), 'altas.json');
-  let avisoAltas = -Infinity;
-  const avisarAltas = (texto: string) => {
-    const ahora = reloj();
-    if (ahora - avisoAltas < AVISO_ALTAS_MS) return;
-    avisoAltas = ahora;
-    console.error(texto);
-  };
+  const avisarAltas = avisador();
   // contra ella sellan los agentes su prueba de alta. Nunca se guarda: al reiniciar es otra
   const llave = hpkeNuevo();
   llave.catch(() => {
@@ -313,6 +339,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       // disco lleno o similar: se reintenta en la siguiente vuelta
     }
     extensiones?.purgar();
+    aplicarQuitados();
     const borrados: string[] = [];
     try {
       borrados.push(...buzones.purgar());
@@ -332,6 +359,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       ritmoGracia.olvidar(id);
       despertar(id);
     }
+    soltarBorrados();
   };
 
   function despertar(id: string): void {

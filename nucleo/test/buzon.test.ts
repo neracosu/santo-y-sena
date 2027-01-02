@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import guardados from "../../protocolo/vectores-relevo.json";
 import { abrirRegistro, huellaAlta, idBuzonTelefono, sellarRegistro } from "../src/buzon.js";
-import { azar, b64u, concatenar, hpkeNuevo, hpkeNuevoDesde, hpkeSellarAuth, sha256 } from "../src/primitivas.js";
+import { azar, b64u, concatenar, hpkeNuevo, hpkeAbrirAuth, hpkeNuevoDesde, hpkeSellarAuth, sha256 } from "../src/primitivas.js";
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
+/** escrita aqui a mano: es lo que prueba el modelo y lo que publica la especificacion */
+const INFO = utf8("SyS v1 relevoregistro");
 const pkP256 = () => concatenar(Uint8Array.of(4), azar(64));
 const deHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
 
@@ -61,8 +63,17 @@ describe("prueba de alta del agente", () => {
 
   it("un contenido que no mide 32 bytes no vale", async () => {
     const { relevo, agente } = await preparar();
-    const sobre = await sellarRegistro(relevo.publica, agente.par, azar(31));
+    for (const n of [31, 33]) await expect(sellarRegistro(relevo.publica, agente.par, azar(n))).rejects.toThrow("32");
+    const sobre = await hpkeSellarAuth(relevo.publica, agente.par, INFO, new Uint8Array(0), azar(31));
     await expect(abrirRegistro(relevo.par, agente.publica, sobre)).rejects.toThrow("32");
+  });
+
+  it("la etiqueta es «SyS v1 relevo» y «registro», al sellar y al abrir", async () => {
+    const { relevo, agente, ed, sobre } = await preparar();
+    const nada = new Uint8Array(0);
+    expect(await hpkeAbrirAuth(relevo.par, agente.publica, sobre.enc, INFO, nada, sobre.ct)).toEqual(ed);
+    const otro = await hpkeSellarAuth(relevo.publica, agente.par, INFO, nada, ed);
+    expect(await abrirRegistro(relevo.par, agente.publica, otro)).toEqual(ed);
   });
 });
 

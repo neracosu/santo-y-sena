@@ -1,10 +1,13 @@
 // Los codigos de alta: de un solo uso, con vencimiento y guardados solo como huella. `altas.json` lo escribe unicamente
 // la orden del operador (bin/altas.mjs), corrida con el usuario del servicio; el relevo lo lee en cada alta. Lo gastado
 // lo anota el relevo en agentes.json, en `gastadas`: aqui solo se lee. Un archivo, un escritor, como vetos.json.
+// Sacar a un agente va igual: la orden deja una marca en `quitados.json` y el relevo, que es quien escribe agentes.json y
+// buzones.json, la aplica al arrancar y cada minuto. Asi no hay que detenerlo y ningun guardado suyo la deshace.
 import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { huellaAlta } from '@santo-y-sena/nucleo/buzon';
 import { azar, b64u } from '@santo-y-sena/nucleo/primitivas';
+import { interpretar, type RegistroAgente } from './agentes.js';
 import { escribirAtomico } from './vetos.js';
 
 const HORA_MS = 3_600_000;
@@ -81,11 +84,21 @@ export function buscarAlta(ruta: string, codigo: string, ahora: number, avisar?:
   }
 }
 
+/** Las marcas de quitados.json: id del agente -> marca, distinta en cada orden. Ninguna si no hay archivo; lanza si esta dañado. */
+export function leerQuitados(ruta: string): Map<string, number> {
+  const j = leerJson(ruta);
+  if (j === undefined) return new Map();
+  if (!objeto(j) || j.version !== 1 || !objeto(j.quitados)) throw new Error('forma');
+  const marcas = Object.entries(j.quitados);
+  if (!marcas.every((m): m is [string, number] => Number.isSafeInteger(m[1]))) throw new Error('forma');
+  return new Map(marcas);
+}
+
 /** Lo que se le dice a quien corre la orden sin ser el dueño de la carpeta de datos; a root, con la linea a escribir. */
 export function rechazoDueno(dir: string, uid: number, guion: string): string {
   const texto = `Córrelo con el usuario del servicio, que es el dueño de ${dir}.`;
   if (uid !== 0) return texto;
-  return `${texto}\nEscribe esta línea (con «lista» o «anular <id>» en vez de «crear», según lo que quieras):\n`
+  return `${texto}\nEscribe esta línea (en vez de «crear» puede ir «lista», «anular <id>», «agentes» o «quitar-agente <id>», según lo que quieras):\n`
     + `  cd / && runuser -u ${USUARIO_SERVICIO} -- /usr/bin/node ${guion} crear`;
 }
 
@@ -93,10 +106,12 @@ const USO = `Uso:
   altas.mjs crear [--horas N] [--nota texto] [--solo-codigo]  crea un código de un solo uso; N de 1 a 168 horas (24)
   altas.mjs lista                                             lista los códigos sin vencer
   altas.mjs anular <id>                                       anula el código con ese id (sale en la lista)
+  altas.mjs agentes                                           lista los servidores admitidos
+  altas.mjs quitar-agente <id>                                saca a ese servidor del relevo (el id sale en «agentes»)
 La nota es de una sola línea y hasta ${MAX_NOTA} caracteres.`;
 
 export interface EntornoAltas {
-  /** La carpeta de datos del relevo: ahi estan altas.json y agentes.json. */
+  /** La carpeta de datos del relevo: ahi estan altas.json, quitados.json, agentes.json y buzones.json. */
   dir: string;
   ahora(): number;
   decir(s: string): void;
@@ -134,7 +149,6 @@ function opciones(argv: string[]): { horas: number; nota: string; soloCodigo: bo
  * mensajes de error no repiten lo que se escribio: podria ser un codigo.
  */
 export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
-  const ruta = join(io.dir, 'altas.json');
   const mal = (texto: string): number => {
     io.error(texto);
     return 1;
@@ -148,17 +162,19 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
   };
   // los vencidos no se muestran, no se anulan y salen del archivo en la proxima escritura
   const vigentes = (ahora: number): Alta[] => abrir('altas.json', leerAltas).filter((a) => ahora < a.vence);
-  const guardar = (codigos: Alta[]): void => {
+  const escribir = (nombre: string, contenido: unknown): void => {
     try {
-      escribirAtomico(ruta, { version: 1, codigos });
+      escribirAtomico(join(io.dir, nombre), contenido);
     } catch (e) {
-      throw new Error(`No se pudo escribir altas.json (${codigoDe(e) ?? 'error'}); no se cambió nada.`);
+      throw new Error(`No se pudo escribir ${nombre} (${codigoDe(e) ?? 'error'}); no se cambió nada.`);
     }
   };
 
+  const guardar = (codigos: Alta[]): void => escribir('altas.json', { version: 1, codigos });
+
   // Una sola orden que escribe a la vez, de la lectura a la escritura: si no, un `crear` a la vez que un `anular`
   // devolvia la validez al codigo anulado. Un cerrojo olvidado no se roba: seria volver a lo mismo.
-  const conCerrojo = (f: () => number): number => {
+  const conCerrojo = (nombre: string, f: () => number): number => {
     const cerrojo = join(io.dir, '.altas.lock');
     let fd: number;
     try {
@@ -167,7 +183,7 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
       throw new Error(
         codigoDe(e) === 'EEXIST'
           ? `Hay otra orden de altas en curso; no se cambió nada. Espera un momento y repite. Si no hay ninguna (una se cortó a medias), borra ${cerrojo} y repite.`
-          : `No se pudo escribir altas.json (${codigoDe(e) ?? 'error'}); no se cambió nada.`,
+          : `No se pudo escribir ${nombre} (${codigoDe(e) ?? 'error'}); no se cambió nada.`,
       );
     }
     try {
@@ -223,13 +239,61 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
     return 0;
   };
 
+  const admitidos = () => {
+    const { agentes, quitados } = abrir('agentes.json', (r) => {
+      const j = leerJson(r);
+      return j === undefined ? { agentes: new Map<string, RegistroAgente>(), quitados: new Map<string, number>() } : interpretar(j);
+    });
+    const marcas = abrir('quitados.json', leerQuitados);
+    return { agentes, marcas, pendiente: (id: string) => marcas.has(id) && marcas.get(id) !== quitados.get(id) };
+  };
+
+  const agentes = (): number => {
+    const { agentes, pendiente } = admitidos();
+    const buzones = abrir('buzones.json', (r) => {
+      const j = leerJson(r) ?? {};
+      const { buzones = {} } = j as { buzones?: unknown };
+      if (!objeto(buzones)) throw new Error('forma');
+      return buzones;
+    });
+    if (agentes.size === 0) io.decir('No hay servidores admitidos.');
+    for (const [id, r] of agentes) {
+      const n = r.telefonos.length;
+      const datos = [
+        r.probado ? 'probado: sí' : 'probado: no',
+        `desde ${fecha(r.desde)}`,
+        n === 1 ? '1 teléfono' : `${n} teléfonos`,
+        Object.hasOwn(buzones, id) ? 'con buzón' : 'sin buzón',
+        ...(pendiente(id) ? ['por quitar'] : []),
+      ];
+      io.decir(`${id.slice(0, LARGO_ID)}  ${datos.join('  ')}  id completo: ${id}`);
+    }
+    return 0;
+  };
+
+  const quitarAgente = (pedido: string): number => {
+    const { agentes, marcas, pendiente } = admitidos();
+    const ids = [...agentes.keys()].filter((id) => id === pedido || id.slice(0, LARGO_ID) === pedido);
+    if (ids.length === 0) return mal('No hay ningún servidor admitido con ese id. Míralos con «altas.mjs agentes».');
+    if (ids.length > 1) return mal('Hay más de un servidor que empieza así. Repite con el id completo.');
+    const id = ids[0]!;
+    // otra que la anterior aunque el reloj se haya atrasado: si fuera la misma, el relevo la daria por aplicada
+    if (!pendiente(id)) {
+      const marca = Math.max(io.ahora(), (marcas.get(id) ?? -Infinity) + 1);
+      escribir('quitados.json', { version: 1, quitados: Object.fromEntries(new Map(marcas).set(id, marca)) });
+    }
+    io.decir('Anotado: el relevo saca a ese servidor en un minuto como mucho, o al arrancar si está detenido.');
+    io.decir('Sus teléfonos salen del relevo en 24 horas. Para volver a entrar, ese servidor necesita un código de alta nuevo.');
+    return 0;
+  };
+
   const correr = (): number => {
     const [orden, ...resto] = argv;
 
     if (orden === 'crear') {
       const o = opciones(resto);
       if (!o) return mal(USO);
-      return conCerrojo(() => crear(o));
+      return conCerrojo('altas.json', () => crear(o));
     }
 
     if (orden === 'lista' && resto.length === 0) {
@@ -244,7 +308,11 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
       return 0;
     }
 
-    if (orden === 'anular' && resto.length === 1) return conCerrojo(() => anular(resto[0]!));
+    if (orden === 'anular' && resto.length === 1) return conCerrojo('altas.json', () => anular(resto[0]!));
+
+    if (orden === 'agentes' && resto.length === 0) return agentes();
+
+    if (orden === 'quitar-agente' && resto.length === 1) return conCerrojo('quitados.json', () => quitarAgente(resto[0]!));
 
     return mal(USO);
   };

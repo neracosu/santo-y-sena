@@ -60,6 +60,7 @@ try {
   ];
 
   const vectores = {
+    nota: "Datos de ejemplo para pruebas. Las llaves privadas de este archivo (sk_*, ikm_*) son públicas: nunca deben usarse. registro.enc y registro.ct cambian en cada corrida.",
     id_buzon: { sk_lectura_p256: hex(skLectura), pk_lectura_p256: hex(pkLectura), id: idTelefono },
     alta: { codigo, huella: huellaAlta(codigo) },
     firmados,

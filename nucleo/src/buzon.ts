@@ -21,10 +21,11 @@ export function huellaAlta(codigo: string): string {
   return b64u(sha256(utf8(ETIQUETA_ALTA), utf8(codigo)));
 }
 
-/** Prueba de alta: el agente sella su llave Ed25519 hacia el relevo desde su llave X25519 (HPKE modo auth). */
-export function sellarRegistro(
+/** Prueba de alta: el agente sella su llave Ed25519 hacia el relevo desde su llave X25519 (HPKE modo auth). Lanza si no mide 32 bytes. */
+export async function sellarRegistro(
   pkRelevo: Bytes, parAgente: CryptoKeyPair, publicaEd: Bytes,
 ): Promise<{ enc: Bytes; ct: Bytes }> {
+  if (publicaEd.length !== 32) throw new Error("la llave Ed25519 no mide 32 bytes");
   return hpkeSellarAuth(pkRelevo, parAgente, infoRegistro(), new Uint8Array(0), publicaEd);
 }
 
