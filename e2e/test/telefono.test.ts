@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createPublicKey, createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as pedirHttp } from 'node:http';
 import { createServer as crearHttps, type Server as ServidorHttps } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,7 @@ import { chromium, type Browser, type CDPSession, type Page } from 'playwright-c
 import { Client } from '../../local/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
 import { InMemoryTransport } from '../../local/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
+import { codigoDeAlta } from '../../relevo/test/ayuda.js';
 import { Agente, ESPERANDO_TELEFONO, type Ejecutores } from '../../local/src/agente.js';
 import { ENTRE_ALIAS_MS, PAUSA_MS } from '../../local/src/aprobaciones.js';
 import { VIGENCIA_LOCAL_MS } from '../../nucleo/src/constantes.js';
@@ -127,8 +128,7 @@ async function levantarRelevo(datos: string): Promise<number> {
 /** Proxy https minimo (certificado propio de app.santoysena.app) hacia el relevo http. */
 async function levantarProxy(llave: Buffer, cert: Buffer, puertoRelevo: number): Promise<number> {
   proxy = crearHttps({ key: llave, cert }, (req, res) => {
-    // como Apache: el telefono llega al relevo con su propia IP (una de documentacion), no con la del agente. Si no,
-    // los dos comparten el tope de 30 mensajes por minuto por IP (11.8) y el agente espera a que se libere
+    // como Apache: el telefono llega al relevo con su propia IP (una de documentacion), no con la del agente
     const headers = { ...req.headers, 'x-forwarded-for': IP_TELEFONO };
     const p = pedirHttp(
       { host: '127.0.0.1', port: puertoRelevo, method: req.method, path: req.url, headers },
@@ -295,6 +295,8 @@ beforeAll(async () => {
     relevo: `http://127.0.0.1:${puertoRelevo}`,
   };
   mkdirSync(estadoDir, { mode: 0o700 });
+  // el relevo solo admite a un agente nuevo con un codigo de alta; en un servidor lo deja instalar.sh
+  writeFileSync(join(estadoDir, 'alta.codigo'), codigoDeAlta(tmp), { mode: 0o600 });
   for (const [k, v] of Object.entries({ SANTO_SOCKET: r.socket, SANTO_ESTADO: estadoDir, SANTO_RELEVO: r.relevo })) {
     entornoPrevio[k] = process.env[k];
     process.env[k] = v;

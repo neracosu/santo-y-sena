@@ -4,7 +4,7 @@
 // autenticador WebAuthn virtual) y una computadora sin autenticador. Ver LEEME.md.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as pedirHttps, type Server as ServidorHttps } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Response } from 'playwright-core';
 import { crearRelevo } from '../../relevo/src/servidor.js';
+import { codigoDeAlta } from '../../relevo/test/ayuda.js';
 import { Agente, type Ejecutores } from '../../local/src/agente.js';
 import { opcionesArgon, ranuras, type Entrada } from '../../local/src/boveda.js';
 import { pedir, type Pedido, type Respuesta } from '../../local/src/protocolo.js';
@@ -127,9 +128,7 @@ const ejecutores: Ejecutores = { ssh: ejecutor, 'ssh-envoltura': ejecutor, mysql
 async function levantarRelevo(datos: string): Promise<number> {
   for (let intento = 0; ; intento++) {
     const puerto = 20000 + Math.floor(Math.random() * 20000);
-    // aqui el agente y los dos telefonos dejan sus mensajes desde la misma IP (127.0.0.1): el tope por IP de 30 por
-    // minuto, pensado para telefonos con IP propia, se queda corto para el recorrido entero en tres minutos
-    const x = crearRelevo({ datos, puerto, dirPwa: DIST, origenPuerta: `https://${DOMINIO}`, topes: { depositosPorIpMin: 600 } });
+    const x = crearRelevo({ datos, puerto, dirPwa: DIST, origenPuerta: `https://${DOMINIO}` });
     try {
       await x.escuchar();
       cerrarRelevo = x.cerrar;
@@ -331,6 +330,8 @@ beforeAll(async () => {
   // agente real con sus dos sockets, en un directorio temporal
   const estadoDir = join(tmp, 'estado');
   mkdirSync(estadoDir, { mode: 0o700 });
+  // el relevo solo admite a un agente nuevo con un codigo de alta; en un servidor lo deja instalar.sh
+  writeFileSync(join(estadoDir, 'alta.codigo'), codigoDeAlta(tmp), { mode: 0o600 });
   r = {
     estado: estadoDir,
     boveda: join(estadoDir, 'boveda.syb'),

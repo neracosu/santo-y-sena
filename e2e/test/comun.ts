@@ -2,7 +2,7 @@
 // (como Apache) que reenvia en crudo a un http local.
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as pedirHttp } from 'node:http';
 import { createServer as crearHttps, type Server as ServidorHttps } from 'node:https';
 import { connect } from 'node:net';
@@ -41,14 +41,33 @@ export function certificadoDe(llaveArch: string, certArch: string): Certificado 
   return { llave: readFileSync(llaveArch), cert, llaveArch, certArch, huella };
 }
 
+/** Una respuesta del servidor, vista de paso. `ruta`, sin la consulta. */
+export interface RespuestaVista { metodo: string; ruta: string; estado: number; cuerpo: string }
+
 // Terminador TLS como Apache: https hacia el http de `destino`, con la IP del cliente al final de X-Forwarded-For.
 // Tambien pasa el `upgrade` (WebSocket). `destino` puede ser una funcion: el puerto se conoce despues.
-export function levantarTerminador(llave: Buffer, cert: Buffer, destino: number | (() => number)): Promise<ServidorHttps> {
+// Con `cortar`, cada respuesta de /api/ se le muestra entera antes de salir; si da true, se corta la conexion y no llega nada.
+export function levantarTerminador(
+  llave: Buffer, cert: Buffer, destino: number | (() => number), cortar?: (v: RespuestaVista) => boolean,
+): Promise<ServidorHttps> {
   const puerto = (): number => (typeof destino === 'number' ? destino : destino());
   const xff = (crudo: string | undefined, dir: string | undefined): string => (crudo ? `${crudo}, ${dir ?? ''}` : (dir ?? ''));
   const srv = crearHttps({ key: llave, cert }, (req, res) => {
     const cab = { ...req.headers, 'x-forwarded-for': xff(req.headers['x-forwarded-for'] as string | undefined, req.socket.remoteAddress) };
     const salida = pedirHttp({ host: '127.0.0.1', port: puerto(), method: req.method, path: req.url, headers: cab }, (r) => {
+      if (cortar && req.url?.startsWith('/api/')) {
+        const trozos: Buffer[] = [];
+        r.on('data', (t: Buffer) => trozos.push(t));
+        r.on('error', () => res.destroy());
+        r.on('end', () => {
+          const cuerpo = Buffer.concat(trozos);
+          const estado = r.statusCode ?? 502;
+          if (cortar({ metodo: req.method ?? '', ruta: req.url!.split('?')[0]!, estado, cuerpo: cuerpo.toString('utf8') })) return void res.destroy();
+          res.writeHead(estado, r.headers);
+          res.end(cuerpo);
+        });
+        return;
+      }
       res.writeHead(r.statusCode ?? 502, r.headers);
       r.pipe(res);
       r.on('error', () => res.destroy());
@@ -93,4 +112,21 @@ export async function terminarConexion(p: Page, espera: number): Promise<void> {
   await p.getByRole('button', { name: 'Ahora no', exact: true }).click();
   await p.getByRole('heading', { name: 'Listo. Este teléfono ya aprueba.', exact: true }).waitFor({ timeout: espera });
   await p.getByRole('button', { name: 'Ir al inicio', exact: true }).click();
+}
+
+/**
+ * Deja los datos de un relevo parado como los habria dejado el de antes: `buzones.json` en su version 1, el buzon del
+ * telefono (uno solo) bajo el id al azar que elegia la app, sin los campos nuevos, y ningun agente admitido ni codigo de alta.
+ */
+export function aV1(dirDatos: string, idViejo: string): void {
+  const archivo = join(dirDatos, 'buzones.json');
+  const { buzones } = JSON.parse(readFileSync(archivo, 'utf8')) as { buzones: Record<string, Record<string, unknown>> };
+  const deTelefono = Object.values(buzones).filter((b) => b.tipo === 'p256').length;
+  if (deTelefono !== 1) throw new Error(`se esperaba un buzon de telefono y hay ${deTelefono}`);
+  const viejos = Object.entries(buzones).map(([id, { tipo, publica, push, siguiente, mensajes, leido }]) => [
+    tipo === 'p256' ? idViejo : id,
+    { tipo, publica, push, siguiente, mensajes, leido },
+  ]);
+  writeFileSync(archivo, JSON.stringify({ version: 1, buzones: Object.fromEntries(viejos) }), { mode: 0o600 });
+  for (const f of ['agentes.json', 'altas.json']) rmSync(join(dirDatos, f), { force: true });
 }

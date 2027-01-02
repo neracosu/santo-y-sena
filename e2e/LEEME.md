@@ -61,9 +61,9 @@ entre pedidos del mismo alias.
     la portada sin conectar, también al recargar y aunque después se escriba el código en el servidor.
 13. La página no tuvo errores de consola ni violaciones de la CSP.
 
-El proxy presenta al teléfono ante el relevo con la IP `192.0.2.7` en `X-Forwarded-For`, como haría Apache:
-si no, el agente y el teléfono comparten el tope del relevo de 30 mensajes por minuto por IP y, con tantas
-solicitudes seguidas, el agente se queda esperando a que se libere.
+El relevo solo admite a un agente nuevo con un código de alta: la prueba lo crea con la orden del operador y lo deja en
+`alta.codigo`, como hace `instalar.sh`. El proxy presenta al teléfono ante el relevo con la IP `192.0.2.7` en
+`X-Forwarded-For`, como haría Apache.
 
 ## Origen y certificado
 
@@ -85,6 +85,40 @@ El autenticador virtual de Chromium 1243 (`ctap2_1`, `hasPrf: true`) **sí da PR
 `prf.enabled` y `prf.results`, y en `get` trae los 32 bytes. Por eso la página pasa directo a
 el paso 4 (sin el paso 3, «Confirma con tu huella») y el desbloqueo abre la ranura del teléfono con
 la K_tel guardada bajo el PRF. No hizo falta el autenticador de software de la Task 2.
+
+# El relevo se corta, se reinicia y se actualiza
+
+`test/relevo-base.test.ts` usa las mismas piezas reales que `telefono.test.ts` (agente, relevo, PWA construida y Chromium
+con un autenticador virtual) y les hace lo que puede pasar en un servidor de verdad. Tarda alrededor de un minuto.
+
+```
+cd pwa && node construir.mjs          # la prueba usa pwa/dist tal cual
+cd ../e2e && npx vitest run test/relevo-base.test.ts
+```
+
+## Qué recorre (en orden)
+
+1. **Cancelar en el paso 2:** aunque después se escriba el código en el servidor, `santo dispositivos` sale vacío y el
+   relevo no tiene ningún teléfono.
+2. **Reiniciar el relevo con el código en pantalla:** la conexión termina igual.
+3. **Una lectura cortada:** el proxy destruye la primera respuesta que trae una solicitud. Sale una sola tarjeta, se
+   aprueba y no vuelve al recargar. Chromium repite solo ese GET, con la misma firma, y el relevo le contesta 401: es
+   lo esperado, y la app lee otra vez.
+4. **Un teléfono quitado con `santo olvidar`:** «Cerrar la bóveda» dice primero que espere y, dos minutos después, cómo
+   conectarlo; se conecta otra vez siguiendo ese texto. Los dos minutos son de mentira: se adelantan a la vez el reloj
+   de la página y el del relevo.
+5. **Un teléfono migrado:** con una solicitud esperando, se apaga el relevo, `aV1` (`test/comun.ts`) deja sus archivos
+   como los habría dejado el de antes y el teléfono queda con el id de buzón viejo en los dos lados. Arranca el relevo
+   nuevo, sin código de alta. La solicitud se aprueba **antes** de que el agente mande su primera lista (la prueba la
+   retiene, no la cambia) y otra llega y se aprueba **después**. La passkey es la misma, `buzonTel` no cambia y el
+   relevo no rechaza ningún pedido del teléfono.
+6. **El relevo pierde el buzón del teléfono:** la app lo vuelve a crear y el agente le entrega. Nunca le dicen que se
+   actualice (426); a una app de antes que se conecta de cero, sí.
+7. Ninguna página tuvo errores de consola, de página ni de CSP. Se admiten solo los del buzón que cada paso provoca
+   (respuestas cortadas, 401, 403 y 502).
+
+La app de antes con el agente nuevo, y el aviso que le sigue llegando a un teléfono migrado sin activarlo otra vez, se
+prueban sin navegador en `local/test/app-vieja.test.ts`. El envío del aviso es de mentira en todas.
 
 # Prueba de la puerta con un navegador real
 
@@ -180,8 +214,6 @@ Tarda de 60 a 150 s según la carga del servidor (el límite que la prueba se po
   formulario del panel (`POST /login` por https) con la clave que la puerta recibió del agente, y devuelve sus
   cookies; la prueba diaria de salud que ordena el agente entra igual y se anota aparte. La entrada con Chromium
   real ya la recorre `puerta.test.ts`.
-- **Una sola IP:** el agente y los dos teléfonos le dejan mensajes al relevo desde `127.0.0.1`; el tope de 30 por
-  minuto y por IP del relevo (pensado para teléfonos con IP propia) se sube en esta prueba.
 - **Consola:** Chromium anota en la consola «Failed to load resource» por cada respuesta 4xx/5xx; la prueba los separa
   y solo admite los que provoca a propósito: el 403 de la API al abrir la entrada de Ana cortada, el 503 de «Falta el
   permiso de hoy», el 403 del cambio de clave y el 404 del `favicon.ico` que Chromium pide solo y el panel no tiene.
