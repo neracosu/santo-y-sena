@@ -196,7 +196,7 @@ Cada carpeta es un paquete de Node independiente, con su propio `package.json` y
 |---|:---:|:---:|---|
 | La IA y tu usuario | No | No | Puede **usar** las credenciales con permiso vigente, no leerlas. Queda en el registro |
 | El agente | Sí, al usarlas | Verifica | Es la pieza que hay que cuidar: por eso corre con su propio usuario y endurecida |
-| El relevo | No | No | Ve cuándo hay mensajes y de qué tamaño. No puede leerlos ni fabricar aprobaciones |
+| El relevo | No | No | Ve cuándo hay mensajes, de qué tipo y tamaño, desde qué IP, y qué teléfonos son de qué servidor ([lista completa, §11.10](protocolo/ESPECIFICACION.md#1110-lo-que-ve-el-relevo-y-lo-que-no-cubre)). No puede leerlos ni fabricar aprobaciones |
 | El teléfono | No | **Sí** | Hace falta el teléfono desbloqueado con tu huella |
 
 ---

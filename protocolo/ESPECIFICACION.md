@@ -501,7 +501,8 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
    no se usa para eso ni se reescribe: en los teléfonos emparejados antes de que el id saliera de la llave es otro, al azar.
 
 **Olvidar.** `santo olvidar` quita el teléfono y manda la lista sin él. Al recibirla, el relevo deja de aceptar sus
-mensajes y los que van para él (salvo lo que admite la gracia, §11.8), y borra su buzón a las 24 h.
+mensajes y los que van para él, y borra su buzón a las 24 h. Durante la gracia del buzón del agente (§11.8) el relevo
+todavía le responde `202`, y el agente descarta todo lo que venga de él, porque ya no está emparejado.
 
 El `mac` impide que un relevo **sin** el enlace reemplace el mensaje del teléfono; el código lo impide **aunque**
 el enlace se haya filtrado (el modelo lo supone filtrado). `buzonTel` no está en la transcripción, pero lo cubre
@@ -748,6 +749,9 @@ que va al relevo y no a un buzón. Ningún tipo es prefijo de otro. El receptor 
   Si falta la prueba de quien crea, el error es `prueba`. Si la trae pero el código falta o no sirve, el relevo responde
   `alta-cerrada` **sin abrir la prueba**. El código se gasta junto con la admisión, en una sola escritura; un alta
   rechazada no lo gasta.
+
+  La admisión no vence: un agente probado sigue admitido, y ocupa uno de los 32 lugares, aunque su buzón se borre. Solo
+  deja de estarlo si quien administra el relevo lo saca de `agentes.json`.
 - **Archivos de la admisión** (modo `600`, junto al de buzones). Cada uno tiene un solo escritor:
 
   | Archivo | Lo escribe | Contiene |
@@ -832,8 +836,8 @@ que va al relevo y no a un buzón. Ningún tipo es prefijo de otro. El receptor 
   en **30 días** se borra.
 - **Migración y gracia.** Antes, el id del buzón del teléfono era al azar (22 caracteres), se leía sin acuse y se dejaba
   sin firmar. Al arrancar con un archivo de ese formato, el relevo guarda una copia, pasa cada buzón de teléfono a su id
-  derivado y conserva el id viejo como **alias**: las rutas y `x-santo-de` lo aceptan, y la firma se comprueba sobre la ruta
-  tal como se envió. Ningún teléfono se empareja de nuevo.
+  derivado y conserva el id viejo como **alias**: lo aceptan las rutas, `x-santo-de` y el `id` del cuerpo de
+  `POST /api/buzon`, y la firma se comprueba sobre la ruta y el cuerpo tal como se enviaron. Ningún teléfono se empareja de nuevo.
 
   Cada buzón migrado, y solo ellos, tiene una **gracia** de 14 días como máximo:
 
@@ -841,11 +845,12 @@ que va al relevo y no a un buzón. Ningún tipo es prefijo de otro. El receptor 
   |---|---|
   | Leer sin `acuse=1` (entrega y borra) | buzón de un teléfono: 24 h después de su primera lectura con acuse; el de un agente: en cuanto registra con una prueba buena |
   | Dejar sin firma en el buzón de un teléfono (avisa por push como siempre) | el relevo **recibe** una lista de su agente que lo incluye |
-  | Dejar sin firma en el buzón de un agente | el relevo ya tiene su lista: 24 h después de que hayan leído con acuse todos los teléfonos de ella que tienen buzón migrado |
+  | Dejar sin firma en el buzón de un agente | 24 h después de que el relevo tenga su lista y hayan leído con acuse todos los teléfonos de ella que tienen buzón migrado (lo último que ocurra; si ninguno lo tiene, desde que llega la lista) |
   | Dejar, en el buzón de un agente, con una firma que vale pero de quien el agente todavía no respalda (sin push) | lo mismo que la fila anterior |
 
-  Una lista ya guardada no termina la gracia al arrancar; tiene que llegar. Después de la gracia, un cliente anterior recibe
-  `426` `actualizar` al leer y al dejar. Un depósito con `x-santo-firma` o `x-santo-de` nunca se trata como uno sin firma: si
+  Arrancar con una lista ya guardada no cambia ninguna gracia. La de dejar sin firma en el buzón de un teléfono termina
+  antes solo cuando llega una lista; la del buzón del agente puede acortarse con la guardada, al leer un teléfono. Después
+  de la gracia, un cliente anterior recibe `426` `actualizar` al leer y al dejar. Un depósito con `x-santo-firma` o `x-santo-de` nunca se trata como uno sin firma: si
   la firma no vale, es `401`.
 - **Aviso push.** El relevo manda el aviso solo cuando llega una `solicitud` (carga `{"t":"hay-algo"}`, «Hay algo
   que aprobar») o una `generada` (carga `{"t":"generada"}`, «Llegó una clave nueva»); lo distingue por el `t`
@@ -896,14 +901,20 @@ No cubre:
 - **Teléfono robado y desbloqueado** con la huella o el PIN de su dueño, o la cuenta de Google tomada junto con un
   teléfono emparejado.
 - **Adivinar el código**: con el enlace filtrado, 1 en 10⁶ por sesión (un intento por sesión).
-- **Disponibilidad**: un relevo hostil puede retrasar o borrar cualquier mensaje y fabricar `resuelta`. También puede
+- **Disponibilidad**: un relevo hostil puede retrasar, borrar o repetir cualquier mensaje y fabricar `resuelta`. También puede
   contestar al instante para que el agente lea sin parar: tras 60 lecturas instantáneas en un minuto, el agente espera 1 s
   antes de cada una, así que queda en una por segundo, más o menos.
-- **Mensajes sin firma durante la gracia** (§11.8): hasta que termine, quien conozca el id de un buzón migrado puede dejar
-  ahí mensajes sin firma, llenarlo y provocar avisos push. No puede fabricar una solicitud ni una respuesta: los sellos y
+- **Un `estado` viejo repetido**: un relevo hostil puede volver a entregar un `estado` que el agente selló antes, y el teléfono
+  lo muestra como el actual, porque no lleva contador. No da acceso a nada. Queda abierto.
+- **Mensajes sin firma durante la gracia** (§11.8): quien conozca el id del buzón **del agente** puede dejarle mensajes sin
+  firma y llenarlo con unos cuatro de 64 KiB. Mientras esté lleno, las respuestas de los teléfonos reciben `429` `lleno`,
+  hasta que el agente lee y acusa. El buzón de un teléfono deja de aceptarlos en cuanto el relevo recibe la primera lista
+  de su agente; hasta entonces, quien conozca su id también puede llenarlo y provocar avisos push. En ningún caso puede fabricar una solicitud ni una respuesta: los sellos y
   las firmas de §11.5 a §11.7 no dependen del relevo. Lo que va en claro (`resuelta`) ya se trata solo como un aviso.
-- **Saber si un buzón existe**: un depósito responde distinto si el destino existe (`202`, `403` o `426`) o no (`404`). Para
-  preguntarlo hay que conocer el id, que tiene 256 bits (128 en los alias de teléfonos migrados): no se encuentra probando.
+- **Enlace de emparejar filtrado**: quien lo tenga puede ocupar los 3 buzones provisionales de esa sesión, y el teléfono
+  verdadero recibe `429` `cupo`. Se resuelve con otra sesión.
+- **Saber si un buzón existe**: un depósito responde distinto si el destino existe (`202`, `403` o `426`) o no (`404`), y
+  `POST /api/buzon` con una llave cualquiera también (`409` si existe; `403` o `426` si no). Para preguntarlo hay que conocer el id, que tiene 256 bits (128 en los alias de teléfonos migrados): no se encuentra probando.
 - **Olvidar no rota `DK`**: `santo olvidar` quita la ranura `tel:<idTel>` (también del `.bak`, que queda igual a la
   versión nueva), pero `DK` sigue siendo la misma. La `K_tel` de un teléfono olvidado todavía abre las copias
   anteriores de la bóveda que tengan su ranura (respaldos). Rotar `DK` exigiría volver a cifrar las ranuras de los
@@ -948,8 +959,11 @@ de `nucleo/` comprueban que el archivo coincide con lo generado y `local/test/bo
 vector con la frase y con `K_tel`.
 
 Los de §11.8 están en `protocolo/vectores-relevo.json`: el id derivado del buzón, la huella de un código de alta, los bytes
-que se firman ante el relevo y una prueba de alta que se puede abrir. En `firmados`, cada `cuerpo` es solo una cadena para
-fijar esos bytes, no un ejemplo de la forma de un cuerpo: la forma es la de la tabla de rutas.
+que se firman ante el relevo y una prueba de alta que se puede abrir. Cada entrada de `firmados` es una petición completa
+(`ruta`, `cuerpo` y `cabeceras`), con llaves privadas fijas que también se publican. El relevo las acepta tal cual, en
+el orden del archivo y a la hora de su `ts`, con esos dos buzones registrados y, para el acuse, con la `epoca` del ejemplo y el
+mensaje 3 ya dejado; lo comprueba `relevo/test/vectores-relevo.test.ts`. Una firma ECDSA propia puede ser distinta de la publicada y valer igual. Los genera
+`npm run vectores-relevo` en `nucleo/`.
 
 ## 12. La puerta, entrega 1
 
