@@ -1,12 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { request } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CARGA_PUSH_AVISO } from '../src/push.js';
 import { crearRelevo, TOPES_RELEVO, type TopesRelevo } from '../src/servidor.js';
 import { p256 } from '@noble/curves/nist.js';
-import { b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
+import { huellaAlta, sellarRegistro } from '@santo-y-sena/nucleo/buzon';
+import { azar, b64u, deB64u, hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
 import { symlinkSync } from 'node:fs';
 import { duenoEd, duenoP256, type Dueno } from './ayuda.js';
 
@@ -512,8 +513,9 @@ describe('relevo', () => {
 
   it('un buzon que su dueno no lee en 30 dias desaparece; leerlo lo mantiene', async () => {
     const s = await levantar();
-    const a = duenoEd();
-    const b = duenoEd();
+    // de telefono: uno de agente que no presenta su prueba sale antes, a los 14 dias
+    const a = await duenoP256();
+    const b = await duenoP256();
     await crear(s.base, 'v1', a);
     await crear(s.base, 'v2', b);
     s.reloj.t += 20 * 86_400_000;
@@ -772,5 +774,207 @@ describe('relevo: revision del 20/12', () => {
     const s = await levantar();
     expect((await fetch(`${s.base}/api/salud`)).headers.get('x-content-type-options')).toBe('nosniff');
     expect((await fetch(`${s.base}/api/buzon/nada/mensajes`, { method: 'POST', body: '{}' })).headers.get('x-content-type-options')).toBe('nosniff');
+  });
+});
+
+describe('alta del agente', () => {
+  type Servidor = Awaited<ReturnType<typeof levantar>>;
+  const DIA = 86_400_000;
+  const agentesDe = (s: { datos: string }) =>
+    JSON.parse(readFileSync(join(dirname(s.datos), 'agentes.json'), 'utf8')) as { agentes: Record<string, { probado: boolean; desde: number }>; gastadas: Record<string, number> };
+
+  async function agente() {
+    const x = await hpkeNuevo();
+    return { id: b64u(x.publica), par: x.par, d: duenoEd() };
+  }
+  type Agente = Awaited<ReturnType<typeof agente>>;
+  const pkDe = async (s: Servidor) => ((await (await fetch(`${s.base}/api/relevo`)).json()) as { pk: string }).pk;
+  async function prueba(s: Servidor, a: Agente, publica = a.d.publica) {
+    const r = await sellarRegistro(deB64u(await pkDe(s)), a.par, deB64u(publica));
+    return { enc: b64u(r.enc), ct: b64u(r.ct) };
+  }
+  const codigos = new Map<string, Array<{ huella: string; creado: number; vence: number; nota: string }>>();
+  function codigoDeAlta(s: Servidor, creado = s.reloj.t, dura = 3_600_000): string {
+    const c = b64u(azar(16));
+    const lista = codigos.get(s.datos) ?? [];
+    codigos.set(s.datos, lista);
+    lista.push({ huella: huellaAlta(c), creado, vence: creado + dura, nota: '' });
+    writeFileSync(join(dirname(s.datos), 'altas.json'), JSON.stringify({ version: 1, codigos: lista }));
+    return c;
+  }
+  async function alta(s: Servidor, a: { id: string; d: Dueno }, mas: Record<string, unknown> = {}) {
+    const cuerpo = JSON.stringify({ id: a.id, tipo: a.d.tipo, publica: a.d.publica, ...mas });
+    const f = await a.d.firmar('POST', '/api/buzon', ++s.reloj.t, cuerpo);
+    const r = await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f } });
+    return { estado: r.status, ...((await r.json()) as { ok?: boolean; v?: number; error?: string; codigo?: string }) };
+  }
+  async function borrar(s: Servidor, a: Agente) {
+    const ruta = `/api/buzon/${a.id}`;
+    const f = await a.d.firmar('DELETE', ruta, ++s.reloj.t);
+    expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
+  }
+  async function reiniciar(s: Servidor) {
+    await s.r.cerrar();
+    cierres = [];
+    return levantar({ datos: s.datos, reloj: s.reloj });
+  }
+
+  it('GET /api/relevo da v 2 y una llave de 32 bytes, otra tras reiniciar', async () => {
+    const s = await levantar();
+    const r = (await (await fetch(`${s.base}/api/relevo`)).json()) as { v: number; pk: string };
+    expect(Object.keys(r).sort()).toEqual(['pk', 'v']);
+    expect(r.v).toBe(2);
+    expect(deB64u(r.pk).length).toBe(32);
+    expect(await pkDe(s)).toBe(r.pk);
+    expect(await pkDe(await reiniciar(s))).not.toBe(r.pk);
+  });
+
+  it('el 201 trae v 2', async () => {
+    const s = await levantar();
+    expect(await alta(s, { id: 'tel', d: await duenoP256() })).toEqual({ estado: 201, ok: true, v: 2 });
+    const a = await agente();
+    expect(await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) })).toEqual({ estado: 201, ok: true, v: 2 });
+    expect(agentesDe(s).agentes[a.id]).toMatchObject({ probado: true, ed25519: a.d.publica });
+    expect(Object.keys(agentesDe(s).gastadas).length).toBe(1);
+  });
+
+  it('con prueba de otro agente, de otra llave o para el relevo de antes: 403 prueba, y el codigo sigue sirviendo', async () => {
+    let s = await levantar();
+    const a = await agente();
+    const otro = await agente();
+    const deAntes = await prueba(s, a);
+    s = await reiniciar(s);
+    const c = codigoDeAlta(s);
+    for (const mala of [await prueba(s, otro, a.d.publica), await prueba(s, a, otro.d.publica), deAntes, { enc: '', ct: '*' }]) {
+      const r = await alta(s, a, { prueba: mala, alta: c });
+      expect([r.estado, r.codigo]).toEqual([403, 'prueba']);
+    }
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: c })).estado).toBe(201);
+    // tampoco entra con una mala quien ya esta admitido
+    expect((await alta(s, a, { prueba: deAntes })).codigo).toBe('prueba');
+  });
+
+  it('con codigo inventado, vencido o gastado: 403 alta-cerrada, con prueba o sin ella', async () => {
+    const s = await levantar();
+    const a = await agente();
+    const gastado = codigoDeAlta(s);
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: gastado })).estado).toBe(201);
+    const b = await agente();
+    for (const c of [b64u(azar(16)), 'corto', codigoDeAlta(s, s.reloj.t - 3_600_000), gastado]) {
+      for (const mas of [{ prueba: await prueba(s, b) }, {}]) {
+        const r = await alta(s, b, { ...mas, alta: c });
+        expect([r.estado, r.codigo]).toEqual([403, 'alta-cerrada']);
+        expect(JSON.stringify(r)).not.toContain(c);
+      }
+    }
+    expect(agentesDe(s).agentes).not.toHaveProperty(b.id);
+  });
+
+  it('dos altas a la vez con el mismo codigo: entra una sola', async () => {
+    const s = await levantar();
+    const [a, b] = [await agente(), await agente()];
+    const c = codigoDeAlta(s);
+    const [pa, pb] = [await prueba(s, a), await prueba(s, b)];
+    const r = await Promise.all([alta(s, a, { prueba: pa, alta: c }), alta(s, b, { prueba: pb, alta: c })]);
+    expect(r.map((x) => x.codigo ?? 'entro').sort()).toEqual(['alta-cerrada', 'entro']);
+    expect(Object.keys(agentesDe(s).agentes).length).toBe(1);
+  });
+
+  it('prueba o alta con otra forma: 400 invalido', async () => {
+    const s = await levantar();
+    const a = await agente();
+    for (const mas of [{ prueba: 'x' }, { prueba: null }, { prueba: [] }, { prueba: { enc: 'a' } }, { alta: 7 }, { alta: null }]) {
+      const r = await alta(s, a, mas);
+      expect([r.estado, r.codigo]).toEqual([400, 'invalido']);
+    }
+  });
+
+  it('un admitido cuyo buzon vencio vuelve sin codigo, y si lo manda no se gasta', async () => {
+    const s = await levantar();
+    const a = await agente();
+    await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) });
+    s.reloj.t += 31 * DIA;
+    expect((await leer(s, a.id, a.d)).status).toBe(401);
+    // con otra llave no lo toma nadie mientras tanto
+    expect((await alta(s, { id: a.id, d: duenoEd() })).codigo).toBe('otra-llave');
+    expect((await alta(s, a, { prueba: await prueba(s, a) })).estado).toBe(201);
+    await borrar(s, a);
+    const c = codigoDeAlta(s);
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: c })).estado).toBe(201);
+    const b = await agente();
+    expect((await alta(s, b, { prueba: await prueba(s, b), alta: c })).estado).toBe(201);
+  });
+
+  it('un buzon de agente en buzones.json que no este en agentes.json se adopta al arrancar, y probarse lo deja fijo', async () => {
+    let s = await levantar();
+    const [a, b] = [await agente(), await agente()];
+    await alta(s, a);
+    await alta(s, b);
+    await alta(s, { id: 'tel', d: await duenoP256() });
+    rmSync(join(s.dir, 'agentes.json'));
+    s = await reiniciar(s);
+    expect(Object.keys(agentesDe(s).agentes).sort()).toEqual([a.id, b.id].sort());
+    expect(agentesDe(s).agentes[a.id]!.probado).toBe(false);
+    // reconfirmar sin prueba sirve, y no prueba nada
+    expect((await alta(s, a)).estado).toBe(201);
+    expect(agentesDe(s).agentes[a.id]!.probado).toBe(false);
+    expect((await alta(s, a, { prueba: await prueba(s, a) })).estado).toBe(201);
+    expect(agentesDe(s).agentes[a.id]!.probado).toBe(true);
+    s.reloj.t += 14 * DIA;
+    expect((await dejar(s.base, a.id, { t: 'x' })).status).toBe(202);
+    // el que no se probo pierde tambien su buzon
+    expect((await dejar(s.base, b.id, { t: 'x' })).status).toBe(404);
+    expect(Object.keys(agentesDe(s).agentes)).toEqual([a.id]);
+  });
+
+  it('volver a migrar le da otro plazo al agente que no se ha probado', async () => {
+    let s = await levantar();
+    const a = await agente();
+    await alta(s, a);
+    await s.r.cerrar();
+    cierres = [];
+    // el relevo viejo guardo el archivo otra vez como v1
+    const j = JSON.parse(readFileSync(s.datos, 'utf8')) as Record<string, unknown>;
+    s.reloj.t += 20 * DIA;
+    writeFileSync(s.datos, JSON.stringify({ ...j, version: 1 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    s = await levantar({ datos: s.datos, reloj: s.reloj });
+    s.reloj.t += DIA;
+    expect((await dejar(s.base, a.id, { t: 'x' })).status).toBe(202);
+  });
+
+  it('sin lugar: 429 cupo; muchas altas: 429 ritmo; y el codigo sigue sirviendo', async () => {
+    const s = await levantar({ topes: { agentes: 1, buzones: 2, creacionesPorIpHora: 3 } });
+    const [a, b] = [await agente(), await agente()];
+    await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) });
+    const c = codigoDeAlta(s);
+    const conAgentes = await alta(s, b, { prueba: await prueba(s, b), alta: c });
+    expect([conAgentes.estado, conAgentes.codigo]).toEqual([429, 'cupo']);
+    await alta(s, { id: 't1', d: await duenoP256() });
+    const conBuzones = await alta(s, { id: 't2', d: await duenoP256() });
+    expect([conBuzones.estado, conBuzones.codigo]).toEqual([429, 'cupo']);
+    await borrar(s, a);
+    expect((await alta(s, a, { prueba: await prueba(s, a) })).estado).toBe(201);
+    const porIp = await alta(s, { id: 't3', d: await duenoP256() });
+    expect([porIp.estado, porIp.codigo]).toEqual([429, 'ritmo']);
+    expect(Object.keys(agentesDe(s).gastadas).length).toBe(1);
+    expect(agentesDe(s).agentes).not.toHaveProperty(b.id);
+  });
+
+  it('con altas.json dañado no vale ningun codigo, y se avisa una vez por hora sin decirlo', async () => {
+    const s = await levantar();
+    const a = await agente();
+    const c = codigoDeAlta(s);
+    writeFileSync(join(s.dir, 'altas.json'), `{"roto":"${c}"`);
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const intento = async () => expect((await alta(s, a, { prueba: await prueba(s, a), alta: c })).codigo).toBe('alta-cerrada');
+    await intento();
+    await intento();
+    expect(errores).toHaveBeenCalledTimes(1);
+    s.reloj.t += 3_600_000;
+    await intento();
+    expect(errores).toHaveBeenCalledTimes(2);
+    expect(String(errores.mock.calls)).toContain('altas.json');
+    expect(String(errores.mock.calls)).not.toContain(c);
   });
 });

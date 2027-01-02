@@ -11,12 +11,15 @@ import { duenoEd, duenoP256, type Dueno } from './ayuda.js';
 
 // un corte en la operacion de archivo numero `en`: la escritura queda a medias y nada de lo que sigue llega al disco
 const corte = vi.hoisted(() => ({ en: 0, van: 0 }));
+// el codigo con que falla linkSync, si tiene que fallar
+const enlace = vi.hoisted(() => ({ falla: '' }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   const o: Record<string, unknown> = { ...fs };
   for (const k of ['openSync', 'writeFileSync', 'fsyncSync', 'fchmodSync', 'chmodSync', 'linkSync', 'renameSync', 'rmSync'] as const) {
     const real = fs[k] as (...a: unknown[]) => unknown;
     o[k] = (...a: unknown[]) => {
+      if (k === 'linkSync' && enlace.falla) throw Object.assign(new Error('enlace'), { code: enlace.falla });
       if (corte.en === 0 || ++corte.van < corte.en) return real(...a);
       if (k === 'writeFileSync' && corte.van === corte.en) {
         const b = Buffer.from(a[1] as string);
@@ -72,6 +75,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   corte.en = 0;
+  enlace.falla = '';
   for (const c of cierres) await c();
   cierres = [];
   vi.restoreAllMocks();
@@ -228,6 +232,25 @@ describe('migracion del archivo v1', () => {
     expect(readdirSync(dir).sort()).toEqual(['b.json', COPIA, `${COPIA}-2`]);
   });
 
+  it('en un disco sin enlaces duros la copia toma su nombre igual, sin pisar otra', async () => {
+    const { ruta } = await tres();
+    const original = readFileSync(ruta);
+    for (const falla of ['EPERM', 'ENOTSUP', 'EXDEV']) {
+      const dir = mkdtempSync(join(tmpdir(), 'mg-'));
+      const r = join(dir, 'b.json');
+      writeFileSync(r, original, { mode: 0o600 });
+      writeFileSync(join(dir, COPIA), 'otra');
+      enlace.falla = falla;
+      expect(new Buzones(r, () => T0).migrado).toBe(true);
+      expect(readFileSync(join(dir, COPIA), 'utf8')).toBe('otra');
+      expect(readFileSync(join(dir, `${COPIA}-2`)).equals(original)).toBe(true);
+      expect(readdirSync(dir).sort()).toEqual(['b.json', COPIA, `${COPIA}-2`]);
+    }
+    enlace.falla = 'EIO';
+    expect(() => new Buzones(ruta, () => T0)).toThrow(/EIO/);
+    expect(readFileSync(ruta).equals(original)).toBe(true);
+  });
+
   it('una segunda migracion no hereda leyoConAcuse, sesion ni vence', async () => {
     const t1 = await duenoP256();
     const restos = { leyoConAcuse: true, sesion: 's', vence: T0 - 1, agente: AGENTE };
@@ -275,6 +298,16 @@ describe('migracion del archivo v1', () => {
     chmodSync(ruta, 0o000);
     expect(() => new Buzones(ruta, () => T0)).toThrow(/EACCES/);
     expect(readdirSync(dirname(ruta))).toEqual(['b.json']);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('sin permiso en la carpeta no se toma por vacio: lanza con la linea en español', async () => {
+    const { ruta } = await tres();
+    chmodSync(dirname(ruta), 0o000);
+    try {
+      expect(() => new Buzones(ruta, () => T0)).toThrow(/No se pudo leer el archivo de buzones.*EACCES/);
+    } finally {
+      chmodSync(dirname(ruta), 0o700);
+    }
   });
 
   it('un archivo dañado se aparta y se empieza vacio, sin copia v1', () => {

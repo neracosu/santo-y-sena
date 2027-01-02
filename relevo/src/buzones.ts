@@ -94,7 +94,7 @@ function buzonValido(b: unknown): b is Buzon {
   );
 }
 
-/** El relevo no puede arrancar por su archivo de buzones. El mensaje es para el dueno del servidor: una linea, sin traza. */
+/** El relevo no puede arrancar por uno de sus archivos (el de buzones o el de agentes). El mensaje es para el dueno del servidor: una linea, sin traza. */
 export class ErrorArchivoBuzones extends Error {
   readonly code: string | undefined;
   constructor(que: string, ruta: string, causa: unknown) {
@@ -110,7 +110,8 @@ export class ErrorArchivoBuzones extends Error {
   }
 }
 
-function alArrancar<T>(que: string, ruta: string, f: () => T): T {
+/** Corre `f`; si falla, lanza el ErrorArchivoBuzones que lo explica. */
+export function alArrancar<T>(que: string, ruta: string, f: () => T): T {
   try {
     return f();
   } catch (e) {
@@ -157,8 +158,12 @@ function copiarV1(ruta: string, datos: Buffer, ahora: number): string {
         // a diferencia de rename, no pisa una que ya exista
         linkSync(tmp, copia);
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
-        throw e;
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') continue;
+        // hay discos sin enlaces duros: ahi se mira antes si el nombre esta libre
+        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV') throw e;
+        if (existsSync(copia)) continue;
+        renameSync(tmp, copia);
       }
       return copia;
     }
@@ -210,9 +215,16 @@ export class Buzones {
     topes: Partial<TopesBuzones> = {},
   ) {
     this.topes = { ...TOPES_BUZONES, ...topes };
-    if (!existsSync(ruta)) return;
-    // si no se puede leer (permisos, disco) no esta dañado: lanza y el archivo queda donde esta
-    const crudo = alArrancar('leer el archivo de buzones', ruta, () => readFileSync(ruta));
+    // solo ENOENT es «no hay archivo»: si no se puede leer (permisos, tambien de la carpeta, o disco) lanza y queda donde esta
+    const crudo = alArrancar('leer el archivo de buzones', ruta, () => {
+      try {
+        return readFileSync(ruta);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw e;
+      }
+    });
+    if (crudo === null) return;
     let j: { version?: unknown; buzones?: Record<string, unknown>; alias?: unknown };
     try {
       const leido: unknown = JSON.parse(crudo.toString('utf8'));
@@ -344,6 +356,11 @@ export class Buzones {
 
   obtener(id: string): Buzon | undefined {
     return this.mapa.get(id);
+  }
+
+  /** Los buzones de agente, con la llave que los firma. */
+  agentes(): Array<{ id: string; publica: string }> {
+    return [...this.mapa].filter(([, b]) => b.tipo === 'ed25519').map(([id, b]) => ({ id, publica: b.publica }));
   }
 
   /** Si cabe un buzon nuevo. */
