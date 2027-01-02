@@ -3,6 +3,7 @@
 import {
   b64u, concatenar, deB64u, hpkeAbrir, hpkeSellarAuth, type Bytes,
 } from '@santo-y-sena/nucleo/primitivas';
+import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import {
   codigoEmparejar, igualesTiempoConstante, macEmparejar, PREFIJO_SPKI_P256, spkiP256Valido, transcripcionEmparejar,
 } from '@santo-y-sena/nucleo/aprobacion-local';
@@ -59,9 +60,10 @@ export function leerMensajeEmparejar(j: unknown): MensajeEmparejar | null {
   const mac = b(m.mac, 32, 32);
   const buzonTel = m.buzonTel;
   if (!sesion || !spki || !credId || !pkLecturaX25519 || !pkLecturaP256 || !pkEntregaX25519 || !mac) return null;
-  if (typeof buzonTel !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(buzonTel)) return null;
   // spki P-256 con el prefijo fijo y punto en la curva; la llave de lectura P-256 tambien en la curva
   if (!spkiP256Valido(spki) || !spkiP256Valido(concatenar(PREFIJO_SPKI_P256, pkLecturaP256))) return null;
+  // el buzon sale de la llave, que va en la transcripcion: nadie en el medio lo cambia por otro
+  if (typeof buzonTel !== 'string' || buzonTel !== idBuzonTelefono(pkLecturaP256)) return null;
   return { sesion, spki, credId, pkLecturaX25519, pkLecturaP256, pkEntregaX25519, buzonTel, mac };
 }
 

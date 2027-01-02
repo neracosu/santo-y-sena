@@ -1,14 +1,16 @@
 // Emparejar, dispositivos y olvidar: agente real, relevo real de la Task 5 en un puerto al azar y el
 // telefono de la PWA (pwa/src/telefono.ts) en Node con el autenticador de software de nucleo.
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connect, type Socket } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import { Writable } from 'node:stream';
 import {
   azar, b64u, concatenar, deB64u, hmacSha256, hpkeAbrir, hpkeNuevo, hpkeNuevoDesde, hpkeSellar, hpkeSellarAuth, type Bytes,
 } from '@santo-y-sena/nucleo/primitivas';
+import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { codificarSolicitud, macEmparejar, transcripcionEmparejar, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
@@ -20,8 +22,12 @@ import { Telefono } from '../../pwa/src/telefono.js';
 import { Agente, VIDA_EMPAREJAR_MS, type Ejecutores } from '../src/agente.js';
 import { abrirConTelefono, opcionesArgon, ranuras } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
+import { leerMensajeEmparejar } from '../src/emparejamiento.js';
 import { leerRegistro } from '../src/registro.js';
 import { principal, type Io } from '../src/cli.js';
+
+// cada emparejamiento son varias escrituras con fsync: con el servidor cargado, dos pasan de los 5 s de siempre
+vi.setConfig({ testTimeout: 15_000 });
 
 const FRASE = 'frase de prueba larga';
 const vacio = new Uint8Array(0);
@@ -63,17 +69,29 @@ function credencialesFalsas() {
 // ---------- relevo real ----------
 
 let base = '';
+let puertoRelevo = 0;
 let cerrarRelevo: () => Promise<void>;
 let dirRelevo = '';
+
+const relevoEn = (puerto: number) => crearRelevo({ datos: join(dirRelevo, 'buzones.json'), puerto, dirPwa: dirRelevo, topes: TOPES_PRUEBA });
+
+/** Lo apaga y levanta otro en el mismo puerto, con los mismos archivos. */
+async function reiniciarRelevo(): Promise<void> {
+  await cerrarRelevo();
+  const r = relevoEn(puertoRelevo);
+  await r.escuchar();
+  cerrarRelevo = r.cerrar;
+}
 
 beforeAll(async () => {
   dirRelevo = mkdtempSync(join(tmpdir(), 'santo-relevo-'));
   for (let intento = 0; ; intento++) {
     const puerto = 20000 + Math.floor(Math.random() * 20000);
-    const r = crearRelevo({ datos: join(dirRelevo, 'buzones.json'), puerto, dirPwa: dirRelevo, topes: TOPES_PRUEBA });
+    const r = relevoEn(puerto);
     try {
       await r.escuchar();
       base = `http://127.0.0.1:${puerto}`;
+      puertoRelevo = puerto;
       cerrarRelevo = r.cerrar;
       break;
     } catch (e) {
@@ -96,11 +114,43 @@ let ahora: number;
 let agente: Agente | undefined;
 const abiertas: Socket[] = [];
 
+// Lo que el agente y los telefonos le piden al relevo, en orden; `desvio` puede retenerlo o contestar en su lugar
+type Pedida = { metodo: string; ruta: string; cuerpo: string; estado: number };
+let pedidas: Pedida[] = [];
+let desvio: ((p: Pedida) => Response | undefined | Promise<Response | undefined>) | undefined;
+
+const error = (estado: number, codigo?: string) => new Response(JSON.stringify({ error: 'x', ...(codigo ? { codigo } : {}) }), { status: estado });
+const esLista = (p: Pedida) => p.metodo === 'PUT' && p.ruta.endsWith('/telefonos');
+const listas = () => pedidas.filter(esLista);
+const leerLista = (p: Pedida) => JSON.parse(p.cuerpo) as { telefonos: string[]; sesiones: Array<{ id: string; dura: number }> };
+
+async function hasta(f: () => boolean, ms = 4000): Promise<void> {
+  for (const fin = Date.now() + ms; !f(); ) {
+    if (Date.now() > fin) throw new Error('no se cumplio a tiempo');
+    await new Promise((res) => setTimeout(res, 20));
+  }
+}
+
 const noUsado = async () => 99;
 const ejecutores: Ejecutores = { ssh: noUsado, 'ssh-envoltura': noUsado, mysql: noUsado, mysqldump: noUsado, http: noUsado };
 
 beforeEach(async () => {
   opcionesArgon.m = 1024;
+  pedidas = [];
+  const real = globalThis.fetch;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) => {
+    const cuerpo = init?.body;
+    const p: Pedida = {
+      metodo: init?.method ?? 'GET',
+      ruta: new URL(String(u)).pathname,
+      cuerpo: typeof cuerpo === 'string' ? cuerpo : cuerpo ? Buffer.from(cuerpo as Uint8Array).toString('utf8') : '',
+      estado: 0,
+    };
+    pedidas.push(p);
+    const res = (await desvio?.(p)) ?? (await real(u, init));
+    p.estado = res.status;
+    return res;
+  });
   dir = mkdtempSync(join(tmpdir(), 'santo-emparejar-'));
   r = {
     estado: dir,
@@ -121,16 +171,20 @@ afterEach(async () => {
   for (const s of abiertas.splice(0)) s.destroy();
   await agente?.cerrar();
   agente = undefined;
+  desvio = undefined;
+  vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
 
 const op = (p: Pedido | Record<string, unknown>): Promise<Respuesta> => pedir(r.socket, p as Pedido);
 
-/** Las llaves de los telefonos que el relevo tiene anotadas para este agente. */
-const respaldados = (): string[] => {
-  const j = leerJson(join(dirRelevo, 'agentes.json')) as { agentes: Record<string, { telefonos: string[] }> };
-  return j.agentes[(leerJson(r.dispositivo) as { buzon: string }).buzon]!.telefonos;
+/** Lo que el relevo tiene anotado de este agente: las llaves de sus telefonos y sus sesiones de emparejar. */
+const anotado = (): { telefonos: string[]; sesiones: Array<{ id: string }> } => {
+  const j = leerJson(join(dirRelevo, 'agentes.json')) as { agentes: Record<string, ReturnType<typeof anotado>> };
+  return j.agentes[(leerJson(r.dispositivo) as { buzon: string }).buzon]!;
 };
+const respaldados = (): string[] => anotado().telefonos;
+const sinSesiones = () => hasta(() => anotado().sesiones.length === 0);
 
 // Dialogo de emparejar por una conexion al socket.
 type MsgAgente = { t: string; [k: string]: unknown };
@@ -311,7 +365,7 @@ describe('emparejar', () => {
     const json = JSON.stringify({
       t: 'emparejar', sesion: b64u(e.idSesion), spki: b64u(otro.spki), credId: b64u(partes.credId),
       pkLecturaX25519: b64u(partes.pkLecturaX25519), pkLecturaP256: b64u(partes.pkLecturaP256),
-      pkEntregaX25519: b64u(partes.pkEntregaX25519), buzonTel: 'buzonFalso', mac: b64u(mac),
+      pkEntregaX25519: b64u(partes.pkEntregaX25519), buzonTel: idBuzonTelefono(partes.pkLecturaP256), mac: b64u(mac),
     });
     const c = await hpkeSellar(e.pkAgente, infoRelevo('emparejar'), vacio, utf8(json));
     const rr = await fetch(`${base}/api/buzon/${buzonDelAgente(e.pkAgente)}/mensajes`, {
@@ -383,6 +437,243 @@ describe('emparejar', () => {
     await t.tel.emparejar(leerEnlace(m1.enlace as string), 'x');
     await new Promise((res) => setTimeout(res, 300));
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }]);
+  });
+});
+
+describe('la sesion de emparejar ante el relevo', () => {
+  const MENSAJE_DE_SIEMPRE =
+    'No se pudo hablar con el relevo de app.santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
+  const abrir = () => dialogo({ op: 'emparejar', frase: FRASE, nombre: 'x' });
+  const nadaEmparejado = async () => {
+    expect(existsSync(r.telefonos) ? leerJson(r.telefonos) : []).toEqual([]);
+    expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }]);
+  };
+
+  /** Abre una sesion y deja al telefono esperando: falta escribir el codigo. */
+  async function conCodigoPedido() {
+    const t = telefonoNuevo();
+    const d = await abrir();
+    const { codigo } = await t.tel.emparejar(leerEnlace((await d.siguiente()).enlace as string), 'x');
+    expect(await d.siguiente()).toEqual({ t: 'codigo-pedido' });
+    const buzon = (await t.tel.datosPublicos())!.buzonTel;
+    return { ...t, d, codigo, buzon };
+  }
+
+  it('el QR sale solo despues de respaldar la sesion', async () => {
+    let soltar!: () => void;
+    const retenida = new Promise<void>((res) => (soltar = res));
+    desvio = async (p) => (esLista(p) ? (await retenida, undefined) : undefined);
+    const d = await abrir();
+    const primero = d.siguiente();
+    await hasta(() => listas().length === 1);
+    const [sesion] = leerLista(listas()[0]!).sesiones;
+    expect(sesion!.dura).toBe(600);
+    expect(await Promise.race([primero, new Promise((res) => setTimeout(() => res('nada'), 300))])).toBe('nada');
+    soltar();
+    const m = await primero;
+    expect(m.t).toBe('enlace');
+    expect(b64u(leerEnlace(m.enlace as string).idSesion)).toBe(sesion!.id);
+    expect(anotado().sesiones.map((s) => s.id)).toEqual([sesion!.id]);
+  });
+
+  it('si el respaldo falla: el mensaje de siempre, sin enlace y sin sesion abierta', async () => {
+    desvio = (p) => (esLista(p) ? error(503) : undefined);
+    for (let i = 0; i < 4; i++) {
+      const d = await abrir();
+      expect(await d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: MENSAJE_DE_SIEMPRE });
+      await d.cerrado;
+    }
+    desvio = undefined;
+    // caben las tres de siempre: ninguna de las fallidas quedo abierta, y el relevo solo conoce estas
+    for (let i = 0; i < 3; i++) expect((await (await abrir()).siguiente()).t).toBe('enlace');
+    expect(anotado().sesiones).toHaveLength(3);
+  });
+
+  it('cuatro a la vez: el relevo nunca recibe mas de tres sesiones, y la cuarta se rechaza', async () => {
+    const primeros = await Promise.all([1, 2, 3, 4].map(async () => (await abrir()).siguiente()));
+    expect(primeros.map((m) => m.t).sort()).toEqual(['enlace', 'enlace', 'enlace', 'respuesta']);
+    expect(primeros.find((m) => m.t === 'respuesta')!.mensaje).toMatch(/demasiadas sesiones/);
+    expect(Math.max(...listas().map((p) => leerLista(p).sesiones.length))).toBe(3);
+  });
+
+  it('con telefonos.json ilegible no hay enlace: la sesion no se pudo anunciar', async () => {
+    writeFileSync(r.telefonos, '[{', { mode: 0o600 });
+    const d = await abrir();
+    expect(await d.siguiente()).toEqual({
+      t: 'respuesta', ok: false,
+      mensaje: 'No se pudo leer la lista de teléfonos conectados; no se emparejó nada. Quien administra este servidor tiene que revisar el archivo telefonos.json.',
+    });
+    expect(listas()).toEqual([]);
+  });
+
+  it('reiniciar el relevo entre el QR y el codigo no rompe el emparejamiento', async () => {
+    const t = telefonoNuevo();
+    const d = await abrir();
+    const m1 = await d.siguiente();
+    await reiniciarRelevo();
+    const { codigo } = await t.tel.emparejar(leerEnlace(m1.enlace as string), 'x');
+    expect(await d.siguiente()).toEqual({ t: 'codigo-pedido' });
+    await reiniciarRelevo();
+    d.codigo(codigo);
+    expect(((await d.siguiente()) as unknown as Respuesta).ok).toBe(true);
+    expect((await t.tel.recibir(0)).filter((e) => e.t !== 'estado')).toEqual([{ t: 'emparejado' }]);
+    await sinSesiones();
+    expect(respaldados()).toHaveLength(1);
+  });
+
+  it('un buzonTel que no sale de la llave se descarta como mensaje invalido', async () => {
+    const d = await abrir();
+    const e = leerEnlace((await d.siguiente()).enlace as string);
+    const aut = autenticadorNuevo();
+    const partes = {
+      idSesion: e.idSesion, pkAgente: e.pkAgente, spki: aut.spki, credId: aut.credId,
+      pkLecturaX25519: (await hpkeNuevo()).publica, pkLecturaP256: aut.spki.slice(26), pkEntregaX25519: (await hpkeNuevo()).publica,
+    };
+    // todo lo demas es bueno, tambien la mac
+    const mensaje = (buzonTel: string) => ({
+      t: 'emparejar', sesion: b64u(e.idSesion), spki: b64u(aut.spki), credId: b64u(aut.credId),
+      pkLecturaX25519: b64u(partes.pkLecturaX25519), pkLecturaP256: b64u(partes.pkLecturaP256), pkEntregaX25519: b64u(partes.pkEntregaX25519),
+      buzonTel, mac: b64u(macEmparejar(e.secreto, transcripcionEmparejar(partes))),
+    });
+    const bueno = idBuzonTelefono(partes.pkLecturaP256);
+    expect(leerMensajeEmparejar(mensaje(bueno))?.buzonTel).toBe(bueno);
+    expect(leerMensajeEmparejar(mensaje(b64u(azar(32))))).toBeNull();
+
+    const c = await hpkeSellar(e.pkAgente, infoRelevo('emparejar'), vacio, utf8(JSON.stringify(mensaje(b64u(azar(32))))));
+    const rr = await fetch(`${base}/api/buzon/${buzonDelAgente(e.pkAgente)}/mensajes`, {
+      method: 'POST', body: JSON.stringify({ cuerpo: { t: 'emparejar', enc: b64u(c.enc), ct: b64u(c.ct) } }),
+    });
+    expect(rr.status).toBe(202);
+    await hasta(() => leerRegistro(r.registro, 10).some((f) => f.uso === 'emparejar-descartado'));
+    // la sesion sigue: el telefono bueno es lo primero que se anuncia
+    await telefonoNuevo().tel.emparejar(e, 'x');
+    expect(await d.siguiente()).toEqual({ t: 'codigo-pedido' });
+  });
+
+  it('si el telefono cancela antes del codigo, no queda telefono fantasma', async () => {
+    const t = await conCodigoPedido();
+    await t.tel.cancelarConexion();
+    await hasta(() => pedidas.some((p) => p.metodo === 'DELETE' && p.estado === 204));
+    t.d.codigo(t.codigo);
+    expect(await t.d.siguiente()).toEqual({
+      t: 'respuesta', ok: false,
+      mensaje: 'El teléfono ya no estaba esperando; no se emparejó nada. Vuelve a correr: santo emparejar',
+    });
+    await nadaEmparejado();
+    await sinSesiones();
+    expect(respaldados()).toEqual([]);
+    // llego a estar en la lista del relevo: lo que se comprueba es que salio
+    expect(listas().some((p) => p.estado === 204 && leerLista(p).telefonos.length === 1)).toBe(true);
+  });
+
+  it('si falla la entrega de ktel se respalda la lista anterior', async () => {
+    const a = await emparejarUno('Teléfono A');
+    const antes = leerJson(r.telefonos) as Array<{ pkLecturaP256: string }>;
+    const t = await conCodigoPedido();
+    desvio = (p) => (p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes` ? error(500) : undefined);
+    t.d.codigo(t.codigo);
+    expect(await t.d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: MENSAJE_DE_SIEMPRE });
+    await sinSesiones();
+    expect(leerJson(r.telefonos)).toEqual(antes);
+    expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: a.id }]);
+    expect(respaldados()).toEqual(antes.map((x) => x.pkLecturaP256));
+    expect(listas().some((p) => p.estado === 204 && leerLista(p).telefonos.length === 2)).toBe(true);
+  });
+
+  it('si el relevo no toma la lista con el telefono nuevo, no se le manda su llave y se deshace todo', async () => {
+    const t = await conCodigoPedido();
+    desvio = (p) => (esLista(p) && leerLista(p).telefonos.length === 1 ? error(409, 'viejo') : undefined);
+    t.d.codigo(t.codigo);
+    expect(await t.d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: MENSAJE_DE_SIEMPRE });
+    await sinSesiones();
+    await nadaEmparejado();
+    expect(respaldados()).toEqual([]);
+    expect(pedidas.filter((p) => p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes`)).toEqual([]);
+  });
+
+  it('cerrar la sesion la quita del relevo', async () => {
+    // la persona cierra la terminal
+    const a = await abrir();
+    await a.siguiente();
+    expect(anotado().sesiones).toHaveLength(1);
+    a.s.destroy();
+    await sinSesiones();
+    // el codigo no coincide
+    const b = await conCodigoPedido();
+    expect(anotado().sesiones).toHaveLength(1);
+    b.d.codigo(b.codigo === '000000' ? '000001' : '000000');
+    await sinSesiones();
+    // vence
+    await (await abrir()).siguiente();
+    expect(anotado().sesiones).toHaveLength(1);
+    ahora += VIDA_EMPAREJAR_MS + 1;
+    await op({ op: 'estado' });
+    await sinSesiones();
+    // y al terminar bien
+    await emparejarUno();
+    await sinSesiones();
+    expect(respaldados()).toHaveLength(1);
+  });
+
+  it('si la persona cierra mientras se anuncia, la sesion no queda en el relevo', async () => {
+    let soltar!: () => void;
+    const retenida = new Promise<void>((res) => (soltar = res));
+    desvio = async (p) => (esLista(p) ? (await retenida, undefined) : undefined);
+    const d = await abrir();
+    await hasta(() => listas().length === 1);
+    d.s.destroy();
+    await d.cerrado;
+    soltar();
+    await hasta(() => listas().filter((p) => p.estado === 204).length === 2);
+    expect(listas().map((p) => leerLista(p).sesiones.length)).toEqual([1, 0]);
+    expect(anotado().sesiones).toEqual([]);
+  });
+
+  describe('con un relevo que no lo admite', () => {
+    const casos: Array<[string, number, string]> = [
+      ['alta-cerrada', 403, 'El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh; no se emparejó nada.'],
+      ['cupo', 429, 'El relevo no tiene lugar para otra conexión en este momento; no se emparejó nada. Espera unos minutos y vuelve a intentar. Si sigue igual, avísale a quien administra el relevo.'],
+      // un codigo que el agente no conoce, aunque sea el nombre de algo que todo objeto tiene
+      ['constructor', 403, MENSAJE_DE_SIEMPRE],
+    ];
+    it.each(casos)('%s: el mensaje dice que hacer, y no se queda insistiendo', async (codigo, estado, mensaje) => {
+      const pk = b64u((await hpkeNuevo()).publica);
+      let altas = 0;
+      const falso = createServer((req, res) => {
+        req.resume();
+        const alta = req.method === 'POST' && req.url === '/api/buzon';
+        if (alta) altas++;
+        res.writeHead(alta ? estado : 200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(alta ? { error: 'x', codigo } : { v: 2, pk }));
+      });
+      await new Promise<void>((res) => falso.listen(0, '127.0.0.1', res));
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        r.relevo = `http://127.0.0.1:${(falso.address() as AddressInfo).port}`;
+        const d = await abrir();
+        expect(await d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje });
+        await d.cerrado;
+        await new Promise((res) => setTimeout(res, 300));
+        // la del anuncio y, como mucho, la de retirarlo
+        expect(altas).toBeLessThanOrEqual(2);
+      } finally {
+        falso.closeAllConnections();
+        await new Promise((res) => falso.close(res));
+      }
+    });
+
+    it('sin-respaldo al entregar la llave: mensaje llano, y nada queda a medias', async () => {
+      const t = await conCodigoPedido();
+      desvio = (p) => (p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes` ? error(403, 'sin-respaldo') : undefined);
+      t.d.codigo(t.codigo);
+      expect(await t.d.siguiente()).toEqual({
+        t: 'respuesta', ok: false, mensaje: 'El relevo no reconoció a este teléfono; no se emparejó nada. Vuelve a correr: santo emparejar',
+      });
+      expect(pedidas.filter((p) => p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes`)).toHaveLength(2);
+      await nadaEmparejado();
+      await sinSesiones();
+      expect(respaldados()).toEqual([]);
+    });
   });
 });
 

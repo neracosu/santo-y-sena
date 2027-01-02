@@ -47,7 +47,7 @@ import {
   respaldoTope,
 } from './politicas.js';
 import { cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRelevo, type Dispositivo, type Lectura, type ListaRespaldo } from './relevo-cliente.js';
-import { buzonDe, guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
+import { buzonDe, ErrorTelefonos, guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
   abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, infoRelevo, normalizarCodigo, sobreKtel,
   type MensajeEmparejar,
@@ -166,6 +166,17 @@ export const AVISO_MAC_MALA =
   'Llegó un mensaje de emparejar que no corresponde a este enlace y se descartó. Si no lo mandó tu teléfono, alguien más tiene el enlace: escribe solo el código que veas en tu teléfono.';
 const SIN_RELEVO =
   'No se pudo hablar con el relevo de app.santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
+// lo que dice el relevo cuando contesta que no, en llano; lo que no esta aqui lleva el mensaje de siempre
+const RELEVO_DICE_NO: ReadonlyMap<string | undefined, string> = new Map([
+  ['alta-cerrada', 'El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh; no se emparejó nada.'],
+  ['cupo', 'El relevo no tiene lugar para otra conexión en este momento; no se emparejó nada. Espera unos minutos y vuelve a intentar. Si sigue igual, avísale a quien administra el relevo.'],
+  ['sin-respaldo', 'El relevo no reconoció a este teléfono; no se emparejó nada. Vuelve a correr: santo emparejar'],
+  ['no-existe', 'El teléfono ya no estaba esperando; no se emparejó nada. Vuelve a correr: santo emparejar'],
+]);
+const mensajeRelevo = (e: ErrorRelevo): string => RELEVO_DICE_NO.get(e.codigo) ?? SIN_RELEVO;
+const TELEFONOS_ILEGIBLE =
+  'No se pudo leer la lista de teléfonos conectados; no se emparejó nada. Quien administra este servidor tiene que revisar el archivo telefonos.json.';
+const DEMASIADAS_SESIONES = 'Hay demasiadas sesiones de emparejar abiertas; termina o cancela las otras primero.';
 const telNoExiste = (id: string) => `No hay ningún teléfono con el identificador «${id}». Míralos con: santo dispositivos`;
 export { ESPERANDO_TELEFONO };
 const BLOQUEADA_A_MITAD = 'La bóveda se bloqueó mientras se abría; vuelve a intentar.';
@@ -324,7 +335,8 @@ type SesionEmparejar = {
   nombre: string;
   vence: number;
   s: Socket;
-  estado: 'esperando' | 'codigo' | 'entregando' | 'cerrada';
+  /** `anunciando`: el relevo todavia no la conoce, y el enlace no ha salido */
+  estado: 'anunciando' | 'esperando' | 'codigo' | 'entregando' | 'cerrada';
   mensaje: MensajeEmparejar | null;
   codigo: string | null;
   timer: NodeJS.Timeout | undefined;
@@ -744,7 +756,7 @@ export class Agente {
     this.aprob.vencer();
     this.vaciarEntregas(false);
     for (const ses of [...this.sesiones.values()]) {
-      if (t > ses.vence && ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
+      if (t > ses.vence && ses.estado !== 'anunciando' && ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
     }
   }
 
@@ -1622,14 +1634,27 @@ export class Agente {
     }
   }
 
-  // La lista de telefonos cambio: se manda sin esperar a nadie. Si falla, queda para la revision.
+  // La lista de telefonos o de sesiones cambio: se manda sin esperar a nadie. Si falla, queda para la revision.
   private respaldar(): void {
+    if (this.cerrando) return;
     void this.relevo()
       .then(({ cliente }) => {
         cliente.pedirRespaldo();
         return cliente.preparar();
       })
       .catch((e: unknown) => this.avisarFalloRelevo(e));
+  }
+
+  // Lo mismo, pero vuelve solo cuando el relevo tiene la lista de ahora; si no, lanza.
+  private async respaldarYa(cliente: ClienteRelevo): Promise<void> {
+    cliente.pedirRespaldo();
+    for (;;) {
+      await cliente.preparar();
+      if (!cliente.pendiente) return;
+      // no salio ninguna: o el archivo no se puede leer (y esto lanza), o ya se puede y se repite
+      if (this.cerrando) throw new ErrorRelevo(0);
+      leerTelefonos(this.r.telefonos);
+    }
   }
 
   // El buzon se escucha mientras haga falta: hay una sesion de emparejar, una solicitud pendiente, la boveda
@@ -1793,7 +1818,7 @@ export class Agente {
     const a = await this.enSerie(async () => {
       this.revisar();
       if (this.sesiones.size >= MAX_SESIONES_EMPAREJAR) {
-        return 'Hay demasiadas sesiones de emparejar abiertas; termina o cancela las otras primero.';
+        return DEMASIADAS_SESIONES;
       }
       return this.comprobarFrase(p.frase, 'emparejar');
     });
@@ -1809,20 +1834,18 @@ export class Agente {
     } catch {
       error = 'No se pudo leer la bóveda.';
     }
-    let disp: Dispositivo | undefined;
+    let x: { disp: Dispositivo; cliente: ClienteRelevo } | undefined;
     if (!error) {
       try {
-        const x = await this.relevo();
-        disp = x.disp;
-        // pedirlo aunque nada haya cambiado comprueba que el relevo responde y conserva el buzon
-        x.cliente.pedirRespaldo();
-        await x.cliente.preparar();
+        x = await this.relevo();
       } catch (e) {
-        error = e instanceof ErrorRelevo ? SIN_RELEVO : 'No se pudo preparar la identidad del agente.';
-        if (!(e instanceof ErrorRelevo)) console.error('agente: dispositivo:', (e as Error).message);
+        error = 'No se pudo preparar la identidad del agente.';
+        console.error('agente: dispositivo:', (e as Error).message);
       }
     }
-    if (error || !disp || s.destroyed) {
+    // otra pudo abrirse mientras tanto: con una de mas, el relevo rechazaria la lista entera
+    if (!error && this.sesiones.size >= MAX_SESIONES_EMPAREJAR) error = DEMASIADAS_SESIONES;
+    if (error || !x || s.destroyed) {
       dk.fill(0);
       await responder(s, falla(error ?? SIN_RELEVO));
       return undefined;
@@ -1836,24 +1859,39 @@ export class Agente {
       nombre: p.nombre,
       vence: this.ahora() + VIDA_EMPAREJAR_MS,
       s,
-      estado: 'esperando',
+      estado: 'anunciando',
       mensaje: null,
       codigo: null,
       timer: undefined,
     };
-    ses.timer = setTimeout(() => {
-      if (ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
-    }, VIDA_EMPAREJAR_MS);
-    ses.timer.unref();
     this.sesiones.set(ses.clave, ses);
     // si la persona cierra la conexion, la sesion se cancela
     s.once('close', () => this.cerrarSesion(ses));
-    enviar(s, { t: 'enlace', enlace: enlaceEmparejar(idSesion, disp.pkAgente, ses.secreto), vence: new Date(ses.vence).toISOString() });
+    // el relevo solo recibe a un telefono nuevo si ya conoce su sesion: el enlace sale despues
+    try {
+      await this.respaldarYa(x.cliente);
+    } catch (e) {
+      error = e instanceof ErrorRelevo ? mensajeRelevo(e) : TELEFONOS_ILEGIBLE;
+    }
+    // pudo cerrarse durante la espera: la conexion, o el agente
+    if ((ses.estado as SesionEmparejar['estado']) === 'cerrada') return undefined;
+    if (!error && this.ahora() > ses.vence) error = EMPAREJAR_VENCIDA;
+    if (error) {
+      this.cerrarSesion(ses);
+      await responder(s, falla(error));
+      return undefined;
+    }
+    ses.estado = 'esperando';
+    ses.timer = setTimeout(() => {
+      if (ses.estado !== 'entregando') this.cerrarSesion(ses, falla(EMPAREJAR_VENCIDA));
+    }, Math.max(0, ses.vence - this.ahora()));
+    ses.timer.unref();
+    enviar(s, { t: 'enlace', enlace: enlaceEmparejar(idSesion, x.disp.pkAgente, ses.secreto), vence: new Date(ses.vence).toISOString() });
     this.asegurarEscucha();
     return ses;
   }
 
-  // Termina la sesion: borra secreto y DK y, si se dice, responde y cierra la conexion.
+  // Termina la sesion: borra secreto y DK, la retira del relevo y, si se dice, responde y cierra la conexion.
   private cerrarSesion(ses: SesionEmparejar, final?: Respuesta): void {
     if (ses.estado === 'cerrada') return;
     ses.estado = 'cerrada';
@@ -1862,6 +1900,7 @@ export class Agente {
     ses.dk.fill(0);
     ses.secreto.fill(0);
     if (final) void responder(ses.s, final);
+    this.respaldar();
     this.soltarEscucha();
   }
 
@@ -1922,10 +1961,10 @@ export class Agente {
           creado: new Date(this.ahora()).toISOString(),
         };
         await guardarTelefonos(this.r.telefonos, [...lista, tel]);
-        // `mandar` lo respalda antes de entregarle su llave
-        cliente.pedirRespaldo();
         try {
-          await cliente.mandar(m.buzonTel, await sobreKtel(m.pkEntregaX25519, disp.parAgente, idSesion, idTel, ktel));
+          // primero el relevo lo tiene en la lista; despues se le entrega su llave
+          await this.respaldarYa(cliente);
+          await cliente.mandar(buzonDe(tel), await sobreKtel(m.pkEntregaX25519, disp.parAgente, idSesion, idTel, ktel));
         } catch (e) {
           await guardarTelefonos(this.r.telefonos, lista);
           this.respaldar();
@@ -1940,7 +1979,8 @@ export class Agente {
       return ok({ id: idTel, nombre });
     } catch (e) {
       this.anotarEmparejar('emparejar', 'rechazado');
-      if (e instanceof ErrorRelevo) return falla(SIN_RELEVO);
+      if (e instanceof ErrorRelevo) return falla(mensajeRelevo(e));
+      if (e instanceof ErrorTelefonos) return falla(TELEFONOS_ILEGIBLE);
       console.error('agente: emparejar:', (e as Error).message);
       return falla('No se pudo guardar el teléfono; no se emparejó nada.');
     } finally {
