@@ -6,10 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CARGA_PUSH_AVISO } from '../src/push.js';
 import { crearRelevo, TOPES_RELEVO, type TopesRelevo } from '../src/servidor.js';
 import { p256 } from '@noble/curves/nist.js';
-import { huellaAlta, sellarRegistro } from '@santo-y-sena/nucleo/buzon';
-import { azar, b64u, deB64u, hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
+import { huellaAlta, idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
+import { azar, b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { symlinkSync } from 'node:fs';
-import { duenoEd, duenoP256, type Dueno } from './ayuda.js';
+import { CABECERA_DE } from '../src/autorizar.js';
+import {
+  agenteDePrueba, ClienteViejo, codigoDeAlta as codigoEn, cuerpoDeAlta, duenoEd, duenoP256, horaQueCrece, identidadDeAgente, pedirFirmado,
+  telefonoDePrueba, type Dueno, type Parte, type RelevoDePrueba,
+} from './ayuda.js';
 
 // para contar las veces que se abre una prueba de alta, y para meterse mientras se abre
 const apertura = vi.hoisted(() => ({ veces: 0, alAbrir: undefined as (() => void) | undefined }));
@@ -35,9 +39,10 @@ afterEach(async () => {
 });
 
 async function levantar(extra: { secretoProxy?: string; origenPuerta?: string; reloj?: { t: number }; datos?: string; pushes?: unknown[]; fallo?: number; topes?: Partial<TopesRelevo> } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'rl-'));
+  // con `datos`, su carpeta: junto a ese archivo van los codigos y los agentes
+  const dir = extra.datos === undefined ? mkdtempSync(join(tmpdir(), 'rl-')) : dirname(extra.datos);
   const dirPwa = join(dir, 'dist');
-  mkdirSync(dirPwa);
+  mkdirSync(dirPwa, { recursive: true });
   writeFileSync(join(dirPwa, 'index.html'), '<html></html>');
   writeFileSync(join(dir, 'package.json'), '{"secreto":1}');
   const datos = extra.datos ?? join(dir, 'b.json');
@@ -70,26 +75,26 @@ async function levantar(extra: { secretoProxy?: string; origenPuerta?: string; r
   }
   cierres.push(() => r.cerrar());
   const base = `http://127.0.0.1:${puerto}`;
-  baseReloj = { base, reloj };
-  return { base, reloj, datos, dir, puerto, pushes, r };
+  return { base, reloj, datos, dir, puerto, pushes, r, ts: () => ++reloj.t };
 }
+type Servidor = Awaited<ReturnType<typeof levantar>>;
 
-let tsCrear = 0;
-async function crear(base: string, id: string, d: Dueno, ts = 0, cabeceras: Record<string, string> = {}) {
-  const cuerpo = JSON.stringify({ id, tipo: d.tipo, publica: d.publica });
-  // el reloj del relevo de las pruebas es fijo o Date.now(): se firma con el que corresponda
-  const t = ts || (base === baseReloj?.base ? baseReloj.reloj.t + ++tsCrear : Date.now() + ++tsCrear);
-  const f = await d.firmar('POST', '/api/buzon', t, cuerpo);
-  return fetch(`${base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f, ...cabeceras } });
+/** Un agente con un telefono en su lista: los dos pueden dejarse mensajes. */
+async function pareja(s: RelevoDePrueba) {
+  const a = await agenteDePrueba(s);
+  return { a, t: await telefonoDePrueba(s, a) };
 }
-let baseReloj: { base: string; reloj: { t: number } } | undefined;
-async function dejar(base: string, id: string, cuerpo: unknown, cabeceras: Record<string, string> = {}) {
-  return fetch(`${base}/api/buzon/${id}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo }), headers: cabeceras });
+/** Un alta sin nada mas que la llave: para las que se rechazan antes de mirar quien respalda. */
+const crear = (s: RelevoDePrueba, id: string, d: Dueno) => pedirFirmado(s, d, 'POST', '/api/buzon', { id, tipo: d.tipo, publica: d.publica });
+/** Un agente nuevo con su prueba y su codigo; `cabeceras` dice desde que IP. */
+async function altaNueva(s: RelevoDePrueba, cabeceras: Record<string, string>) {
+  const x = await identidadDeAgente();
+  return pedirFirmado(s, x.d, 'POST', '/api/buzon', await cuerpoDeAlta(s, x, codigoEn(s.dir, s.ts())), { cabeceras });
 }
-async function leer(s: { base: string; reloj: { t: number } }, id: string, d: Dueno, espera = 0, ts = s.reloj.t) {
+async function leer(s: RelevoDePrueba, id: string, d: Dueno, espera = 0, ts = s.ts()) {
   const ruta = `/api/buzon/${id}/mensajes`;
   const f = await d.firmar('GET', ruta, ts);
-  return fetch(`${s.base}${ruta}?espera=${espera}`, { headers: { 'x-santo-firma': f } });
+  return fetch(`${s.base}${ruta}?espera=${espera}&acuse=1`, { headers: { 'x-santo-firma': f } });
 }
 
 type Lectura = { epoca: string; mensajes: Array<{ n: number; cuerpo: unknown }> };
@@ -108,6 +113,57 @@ async function acusar(s: { base: string; reloj: { t: number } }, id: string, d: 
   return fetch(`${s.base}${ruta}`, { method: 'POST', body: texto, headers: { 'x-santo-firma': f } });
 }
 
+describe('las ayudas de las pruebas', () => {
+  it('codigoDeAlta da un codigo que sirve aunque caiga en el mismo instante en que arranco el relevo', async () => {
+    const s = await levantar();
+    const x = await identidadDeAgente();
+    const r = await pedirFirmado(s, x.d, 'POST', '/api/buzon', await cuerpoDeAlta(s, x, codigoEn(s.dir, s.reloj.t)));
+    expect(r.status).toBe(201);
+    expect(readFileSync(join(s.dir, 'agentes.json'), 'utf8')).toContain('"probado":true');
+  });
+
+  it('agenteDePrueba entra probado, respalda, deja, lee y acusa', async () => {
+    const s = await levantar();
+    const a = await agenteDePrueba(s);
+    const sesiones = [{ id: b64u(azar(16)), dura: 300 }];
+    const d = await duenoP256();
+    expect((await a.respaldar([d.publica], sesiones)).status).toBe(204);
+    expect(a.lista).toEqual({ telefonos: [d.publica], sesiones });
+    expect((await a.respaldar(['x'])).status).toBe(400);
+    const t = await telefonoDePrueba(s, a);
+    expect(a.lista).toEqual({ telefonos: [d.publica, t.d.publica], sesiones });
+    expect((await a.dejar(t.id, { t: 'x' })).status).toBe(202);
+    expect((await t.dejar(a.id, { t: 'y' })).status).toBe(202);
+    const { epoca, mensajes } = await a.leer();
+    expect(mensajes).toEqual([{ n: 1, cuerpo: { t: 'y' } }]);
+    expect((await a.acusar(epoca, 1)).status).toBe(204);
+    expect((await a.leer()).mensajes).toEqual([]);
+  });
+
+  it('telefonoDePrueba entra en la lista con el id de su llave, sin plazo, y lee y acusa', async () => {
+    const s = await levantar();
+    const { a, t } = await pareja(s);
+    expect(t.id).toBe(idBuzonTelefono(deB64u(t.d.publica)));
+    const { buzones } = JSON.parse(readFileSync(s.datos, 'utf8')) as { buzones: Record<string, { agente?: string; vence?: number }> };
+    expect(buzones[t.id]!.agente).toBe(a.id);
+    expect(buzones[t.id]!.vence).toBeUndefined();
+    await a.dejar(t.id, { t: 'x' });
+    const { epoca, mensajes } = await t.leer();
+    expect(mensajes.length).toBe(1);
+    expect((await t.acusar(epoca, 1)).status).toBe(204);
+  });
+
+  it('ClienteViejo se registra con un id al azar, deja sin firma y lee sin acusar', async () => {
+    const s = await levantar();
+    const [viejo, otro] = [new ClienteViejo(s), new ClienteViejo(s)];
+    expect(viejo.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect((await viejo.registrar()).status).toBe(201);
+    expect((await otro.dejar(viejo.id, { t: 'x' })).status).toBe(202);
+    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [{ n: 1, cuerpo: { t: 'x' } }] });
+    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [] });
+  });
+});
+
 describe('relevo', () => {
   it('salud', async () => {
     const s = await levantar();
@@ -116,112 +172,101 @@ describe('relevo', () => {
     expect(await r.json()).toEqual({ ok: true });
   });
 
-  it('crea, deja y lee (Ed25519 y P-256), y lo entregado no vuelve', async () => {
+  it('crea, deja y lee (Ed25519 y P-256), y lo acusado no vuelve', async () => {
     const s = await levantar();
-    for (const d of [duenoEd(), await duenoP256()]) {
-      const id = 'b' + d.tipo;
-      expect((await crear(s.base, id, d)).status).toBe(201);
-      expect((await dejar(s.base, id, { t: 'solicitud', enc: 'a', ct: 'b' })).status).toBe(202);
-      s.reloj.t += 1;
-      const r = await leer(s, id, d);
-      expect(r.status).toBe(200);
-      const j = (await r.json()) as { mensajes: Array<{ n: number; cuerpo: unknown }> };
+    const { a, t } = await pareja(s);
+    for (const [de, para] of [[t, a], [a, t]] as const) {
+      expect((await de.dejar(para.id, { t: 'solicitud', enc: 'a', ct: 'b' })).status).toBe(202);
+      const j = await para.leer();
       expect(j.mensajes).toEqual([{ n: 1, cuerpo: { t: 'solicitud', enc: 'a', ct: 'b' } }]);
-      s.reloj.t += 1;
-      const r2 = await leer(s, id, d);
-      expect(((await r2.json()) as { mensajes: unknown[] }).mensajes).toEqual([]);
+      expect((await para.acusar(j.epoca, 1)).status).toBe(204);
+      expect((await para.leer()).mensajes).toEqual([]);
     }
   });
 
   it('crear con otra llave da 409 y con la misma 201', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    expect((await crear(s.base, 'x1', d)).status).toBe(201);
-    expect((await crear(s.base, 'x1', d)).status).toBe(201);
-    expect((await crear(s.base, 'x1', duenoEd())).status).toBe(409);
+    const a = await agenteDePrueba(s);
+    expect((await a.pedir('POST', '/api/buzon', await cuerpoDeAlta(s, a))).status).toBe(201);
+    expect((await crear(s, a.id, duenoEd())).status).toBe(409);
   });
 
   it('mensaje de 65537 bytes da 413 y el 61 en un minuto da 429', async () => {
-    const s = await levantar({ topes: { depositosPorIpMin: 1000, mensajes: 1000 } });
-    const d = duenoEd();
-    await crear(s.base, 'm1', d);
-    expect((await dejar(s.base, 'm1', 'a'.repeat(65537))).status).toBe(413);
-    for (let i = 0; i < 60; i++) expect((await dejar(s.base, 'm1', { t: 'x' })).status).toBe(202);
-    expect((await dejar(s.base, 'm1', { t: 'x' })).status).toBe(429);
+    const s = await levantar({ topes: { mensajes: 1000 } });
+    const { a, t } = await pareja(s);
+    expect((await t.dejar(a.id, 'a'.repeat(65537))).status).toBe(413);
+    for (let i = 0; i < 60; i++) expect((await t.dejar(a.id, { t: 'x' })).status).toBe(202);
+    expect((await t.dejar(a.id, { t: 'x' })).status).toBe(429);
     s.reloj.t += 60_001;
-    expect((await dejar(s.base, 'm1', { t: 'x' })).status).toBe(202);
+    expect((await t.dejar(a.id, { t: 'x' })).status).toBe(202);
   });
 
   it('dejar en buzon inexistente da 404', async () => {
     const s = await levantar();
-    expect((await dejar(s.base, 'nada', { t: 'x' })).status).toBe(404);
+    const { t } = await pareja(s);
+    expect((await t.dejar('nada', { t: 'x' })).status).toBe(404);
   });
 
   it('leer sin firma, con firma ajena, repetida o fuera de ventana da 401', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'f1', d);
-    const ruta = '/api/buzon/f1/mensajes';
-    expect((await fetch(`${s.base}${ruta}`)).status).toBe(401);
-    expect((await leer(s, 'f1', duenoEd())).status).toBe(401);
-    expect((await leer(s, 'f1', await duenoP256())).status).toBe(401);
+    const { id, d } = await agenteDePrueba(s);
+    const ruta = `/api/buzon/${id}/mensajes`;
+    const url = `${s.base}${ruta}?acuse=1`;
+    expect((await fetch(url)).status).toBe(401);
+    expect((await leer(s, id, duenoEd())).status).toBe(401);
+    expect((await leer(s, id, await duenoP256())).status).toBe(401);
     const f = await d.firmar('GET', ruta, s.reloj.t);
     const h = { 'x-santo-firma': f };
-    expect((await fetch(`${s.base}${ruta}`, { headers: h })).status).toBe(200);
-    expect((await fetch(`${s.base}${ruta}`, { headers: h })).status).toBe(401);
-    expect((await leer(s, 'f1', d, 0, s.reloj.t - 121_000)).status).toBe(401);
-    expect((await leer(s, 'f1', d, 0, s.reloj.t + 121_000)).status).toBe(401);
-    expect((await leer(s, 'f1', d, 0, s.reloj.t - 120_000)).status).toBe(200);
+    expect((await fetch(url, { headers: h })).status).toBe(200);
+    expect((await fetch(url, { headers: h })).status).toBe(401);
+    expect((await leer(s, id, d, 0, s.reloj.t - 121_000)).status).toBe(401);
+    expect((await leer(s, id, d, 0, s.reloj.t + 121_000)).status).toBe(401);
+    expect((await leer(s, id, d, 0, s.reloj.t - 120_000)).status).toBe(200);
     // firma de otro metodo o ruta no sirve
     const g = await d.firmar('DELETE', ruta, s.reloj.t + 5);
-    expect((await fetch(`${s.base}${ruta}`, { headers: { 'x-santo-firma': g } })).status).toBe(401);
+    expect((await fetch(url, { headers: { 'x-santo-firma': g } })).status).toBe(401);
     // buzon desconocido: tambien 401
     expect((await leer(s, 'nada', d)).status).toBe(401);
   });
 
   it('sondeo largo despierta al llegar un mensaje', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'l1', d);
-    const p = leer(s, 'l1', d, 25);
+    const { a, t } = await pareja(s);
+    const p = a.leer(25);
     await new Promise((r) => setTimeout(r, 100));
-    await dejar(s.base, 'l1', { t: 'x' });
-    const r = await p;
-    expect(((await r.json()) as { mensajes: unknown[] }).mensajes.length).toBe(1);
+    await t.dejar(a.id, { t: 'x' });
+    expect((await p).mensajes.length).toBe(1);
   });
 
   it('sondeo largo vence con lista vacia', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'l2', d);
+    const a = await agenteDePrueba(s);
     const t0 = Date.now();
-    const r = await leer(s, 'l2', d, 1);
+    const j = await a.leer(1);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
-    expect(((await r.json()) as { mensajes: unknown[] }).mensajes).toEqual([]);
+    expect(j.mensajes).toEqual([]);
   });
 
   it('una lectura cortada se repite y no pierde nada', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a1', d);
-    await dejar(s.base, 'a1', { t: 'x' });
-    const primera = await leerConAcuse(s, 'a1', d);
+    const { a, t } = await pareja(s);
+    await t.dejar(a.id, { t: 'x' });
+    const primera = await leerConAcuse(s, a.id, a.d);
     expect(primera.mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
-    expect(await leerConAcuse(s, 'a1', d)).toEqual(primera);
-    expect((await acusar(s, 'a1', d, { epoca: primera.epoca, hasta: 1 })).status).toBe(204);
-    expect(await leerConAcuse(s, 'a1', d)).toEqual({ epoca: primera.epoca, mensajes: [] });
+    expect(await leerConAcuse(s, a.id, a.d)).toEqual(primera);
+    expect((await acusar(s, a.id, a.d, { epoca: primera.epoca, hasta: 1 })).status).toBe(204);
+    expect(await leerConAcuse(s, a.id, a.d)).toEqual({ epoca: primera.epoca, mensajes: [] });
   });
 
   it('acuse: 204 repetido, 409 de otra epoca, 400 fuera de rango, 401 sin firma o de otro dueño', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a2', d);
-    await dejar(s.base, 'a2', { t: 'x' });
-    const { epoca } = await leerConAcuse(s, 'a2', d);
+    const { a, t } = await pareja(s);
+    await t.dejar(a.id, { t: 'x' });
+    const { epoca } = await leerConAcuse(s, a.id, a.d);
     // lo que llega despues de la lectura no lo borra el acuse de lo leido
-    await dejar(s.base, 'a2', { t: 'y' });
+    await t.dejar(a.id, { t: 'y' });
 
-    const otra = await acusar(s, 'a2', d, { epoca: 'AAAAAAAAAAA', hasta: 1 });
+    const otra = await acusar(s, a.id, a.d, { epoca: 'AAAAAAAAAAA', hasta: 1 });
     expect(otra.status).toBe(409);
     expect(await otra.json()).toMatchObject({ codigo: 'epoca' });
     const malos: unknown[] = [
@@ -229,139 +274,131 @@ describe('relevo', () => {
       { epoca, hasta: 1, mas: 1 }, { epoca: 1, hasta: 1 }, '{roto', '[]',
     ];
     for (const mal of malos) {
-      const r = await acusar(s, 'a2', d, mal);
+      const r = await acusar(s, a.id, a.d, mal);
       expect(r.status, JSON.stringify(mal)).toBe(400);
       expect(await r.json()).toMatchObject({ codigo: 'invalido' });
     }
-    expect((await acusar(s, 'a2', d, 'x'.repeat(257))).status).toBe(413);
+    expect((await acusar(s, a.id, a.d, 'x'.repeat(257))).status).toBe(413);
 
     const cuerpo = JSON.stringify({ epoca, hasta: 2 });
-    const sinFirma = await fetch(`${s.base}/api/buzon/a2/acuse`, { method: 'POST', body: cuerpo });
+    const sinFirma = await fetch(`${s.base}/api/buzon/${a.id}/acuse`, { method: 'POST', body: cuerpo });
     expect(sinFirma.status).toBe(401);
     expect(await sinFirma.json()).toMatchObject({ codigo: 'firma' });
-    expect((await acusar(s, 'a2', duenoEd(), cuerpo)).status).toBe(401);
-    expect((await acusar(s, 'no-esta', d, cuerpo)).status).toBe(401);
-    expect((await leerConAcuse(s, 'a2', d)).mensajes.map((m) => m.n)).toEqual([1, 2]);
+    expect((await acusar(s, a.id, duenoEd(), cuerpo)).status).toBe(401);
+    expect((await acusar(s, 'no-esta', a.d, cuerpo)).status).toBe(401);
+    expect((await leerConAcuse(s, a.id, a.d)).mensajes.map((m) => m.n)).toEqual([1, 2]);
 
-    expect((await acusar(s, 'a2', d, { epoca, hasta: 1 })).status).toBe(204);
-    expect((await acusar(s, 'a2', d, { epoca, hasta: 1 })).status).toBe(204);
-    expect((await leerConAcuse(s, 'a2', d)).mensajes.map((m) => m.n)).toEqual([2]);
+    expect((await acusar(s, a.id, a.d, { epoca, hasta: 1 })).status).toBe(204);
+    expect((await acusar(s, a.id, a.d, { epoca, hasta: 1 })).status).toBe(204);
+    expect((await leerConAcuse(s, a.id, a.d)).mensajes.map((m) => m.n)).toEqual([2]);
   });
 
   it('dos lecturas en espera reciben el mismo mensaje', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a3', d);
-    const p1 = leerConAcuse(s, 'a3', d, 25);
+    const { a, t } = await pareja(s);
+    const p1 = leerConAcuse(s, a.id, a.d, 25);
     await new Promise((r) => setTimeout(r, 100));
-    const p2 = leerConAcuse(s, 'a3', d, 25);
+    const p2 = leerConAcuse(s, a.id, a.d, 25);
     await new Promise((r) => setTimeout(r, 100));
-    await dejar(s.base, 'a3', { t: 'x' });
-    const [a, b] = await Promise.all([p1, p2]);
-    expect(a.mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
-    expect(b).toEqual(a);
-    expect(await leerConAcuse(s, 'a3', d)).toEqual(a);
+    await t.dejar(a.id, { t: 'x' });
+    const [x, y] = await Promise.all([p1, p2]);
+    expect(x.mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
+    expect(y).toEqual(x);
+    expect(await leerConAcuse(s, a.id, a.d)).toEqual(x);
   });
 
   it('un acuse que llega con una lectura en espera no la despierta ni borra lo que llegue despues', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a4', d);
-    await dejar(s.base, 'a4', { t: 'x' });
-    const { epoca } = await leerConAcuse(s, 'a4', d);
-    expect((await acusar(s, 'a4', d, { epoca, hasta: 1 })).status).toBe(204);
+    const { a, t } = await pareja(s);
+    await t.dejar(a.id, { t: 'x' });
+    const { epoca } = await leerConAcuse(s, a.id, a.d);
+    expect((await acusar(s, a.id, a.d, { epoca, hasta: 1 })).status).toBe(204);
     let llego = false;
-    const p = leerConAcuse(s, 'a4', d, 25).then((j) => {
+    const p = leerConAcuse(s, a.id, a.d, 25).then((j) => {
       llego = true;
       return j;
     });
     await new Promise((r) => setTimeout(r, 100));
     // acuse repetido (la respuesta del primero se perdio)
-    expect((await acusar(s, 'a4', d, { epoca, hasta: 1 })).status).toBe(204);
+    expect((await acusar(s, a.id, a.d, { epoca, hasta: 1 })).status).toBe(204);
     await new Promise((r) => setTimeout(r, 50));
     expect(llego).toBe(false);
-    await dejar(s.base, 'a4', { t: 'y' });
+    await t.dejar(a.id, { t: 'y' });
     expect((await p).mensajes).toEqual([{ n: 2, cuerpo: { t: 'y' } }]);
-    expect((await leerConAcuse(s, 'a4', d)).mensajes.map((m) => m.n)).toEqual([2]);
+    expect((await leerConAcuse(s, a.id, a.d)).mensajes.map((m) => m.n)).toEqual([2]);
   });
 
   it('un lector de antes y uno con acuse esperando: el mensaje les llega a los dos', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a6', d);
+    const { a, t } = await pareja(s);
     // el de antes llega primero: sin orden, al despertar borraria el mensaje antes de que lo vea el otro
-    const viejo = leer(s, 'a6', d, 10);
+    const viejo = new ClienteViejo({ ...s, id: a.id, dueno: a.d }).leer(10);
     await new Promise((r) => setTimeout(r, 100));
-    const nuevo = leerConAcuse(s, 'a6', d, 10);
+    const nuevo = leerConAcuse(s, a.id, a.d, 10);
     await new Promise((r) => setTimeout(r, 100));
-    await dejar(s.base, 'a6', { t: 'x' });
+    await t.dejar(a.id, { t: 'x' });
     expect((await nuevo).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
     expect(((await (await viejo).json()) as Lectura).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
   });
 
-  it('una lectura en espera que se corta no se lleva el mensaje', async () => {
+  // el de antes va aparte: su lectura se acaba con la gracia
+  for (const [quien, query] of [['', '?espera=25&acuse=1'], [' (de un cliente de antes)', '?espera=25']]) it(`una lectura en espera que se corta no se lleva el mensaje${quien}`, async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a7', d);
-    const ruta = '/api/buzon/a7/mensajes';
-    for (const query of ['?espera=25&acuse=1', '?espera=25']) {
-      const f = await d.firmar('GET', ruta, ++s.reloj.t);
-      const corte = new AbortController();
-      const p = fetch(`${s.base}${ruta}${query}`, { headers: { 'x-santo-firma': f }, signal: corte.signal });
-      await new Promise((r) => setTimeout(r, 100));
-      corte.abort();
-      await expect(p).rejects.toThrow();
-      await new Promise((r) => setTimeout(r, 100));
-      await dejar(s.base, 'a7', { t: query });
-      const { epoca, mensajes } = await leerConAcuse(s, 'a7', d);
-      expect(mensajes.map((m) => m.cuerpo)).toEqual([{ t: query }]);
-      expect((await acusar(s, 'a7', d, { epoca, hasta: mensajes[0]!.n })).status).toBe(204);
-    }
+    const { a, t } = await pareja(s);
+    const corte = new AbortController();
+    const ruta = `/api/buzon/${a.id}/mensajes`;
+    const f = await a.d.firmar('GET', ruta, s.ts());
+    const p = fetch(`${s.base}${ruta}${query}`, { headers: { 'x-santo-firma': f }, signal: corte.signal });
+    p.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 100));
+    corte.abort();
+    await expect(p).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 100));
+    await t.dejar(a.id, { t: 'x' });
+    expect((await a.leer()).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
   });
 
   it('borrar el buzon durante una espera con acuse contesta una lista vacia sin epoca', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a8', d);
-    const p = leerConAcuse(s, 'a8', d, 25);
+    const a = await agenteDePrueba(s);
+    const p = leerConAcuse(s, a.id, a.d, 25);
     await new Promise((r) => setTimeout(r, 100));
-    const f = await d.firmar('DELETE', '/api/buzon/a8', ++s.reloj.t);
-    expect((await fetch(`${s.base}/api/buzon/a8`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
+    const f = await a.d.firmar('DELETE', `/api/buzon/${a.id}`, ++s.reloj.t);
+    expect((await fetch(`${s.base}/api/buzon/${a.id}`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
     expect(await p).toEqual({ epoca: '', mensajes: [] });
   });
 
   it('sin acuse=1 entrega y borra como siempre, sin epoca en la respuesta', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'a5', d);
-    await dejar(s.base, 'a5', { t: 'x' });
-    expect(await (await leer(s, 'a5', d)).json()).toEqual({ mensajes: [{ n: 1, cuerpo: { t: 'x' } }] });
+    const { a, t } = await pareja(s);
+    const viejo = new ClienteViejo({ ...s, id: a.id, dueno: a.d });
+    await t.dejar(a.id, { t: 'x' });
+    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [{ n: 1, cuerpo: { t: 'x' } }] });
     s.reloj.t += 1;
-    expect(await (await leer(s, 'a5', d)).json()).toEqual({ mensajes: [] });
+    expect(await (await viejo.leer()).json()).toEqual({ mensajes: [] });
     // tambien cuando estaba esperando
     s.reloj.t += 1;
-    const p = leer(s, 'a5', d, 25);
+    const p = viejo.leer(25);
     await new Promise((r) => setTimeout(r, 100));
-    await dejar(s.base, 'a5', { t: 'y' });
+    await t.dejar(a.id, { t: 'y' });
     expect(await (await p).json()).toEqual({ mensajes: [{ n: 2, cuerpo: { t: 'y' } }] });
-    expect((await leerConAcuse(s, 'a5', d)).mensajes).toEqual([]);
+    expect((await leerConAcuse(s, a.id, a.d)).mensajes).toEqual([]);
   });
 
   it('PUT push y aviso con solo {"t":"hay-algo"}; 410 borra la suscripcion', async () => {
     const pushes: Array<{ sub: unknown; carga: string }> = [];
     const s = await levantar({ pushes });
-    const d = duenoEd();
-    await crear(s.base, 'p1', d);
+    const { a, t } = await pareja(s);
     const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } };
     const cuerpo = JSON.stringify({ suscripcion: sub });
-    const ruta = '/api/buzon/p1/push';
+    const ruta = `/api/buzon/${t.id}/push`;
     const sinFirma = await fetch(`${s.base}${ruta}`, { method: 'PUT', body: cuerpo });
     expect(sinFirma.status).toBe(401);
-    const f = await d.firmar('PUT', ruta, s.reloj.t, cuerpo);
+    const f = await t.d.firmar('PUT', ruta, s.reloj.t, cuerpo);
     const r = await fetch(`${s.base}${ruta}`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
     expect(r.status).toBe(204);
     s.reloj.t += 1;
-    await dejar(s.base, 'p1', { t: 'solicitud', enc: 'secreto', ct: 'secreto' });
+    await a.dejar(t.id, { t: 'solicitud', enc: 'secreto', ct: 'secreto' });
     await new Promise((r) => setTimeout(r, 50));
     expect(pushes.length).toBe(1);
     expect(pushes[0]!.carga).toBe('{"t":"hay-algo"}');
@@ -371,18 +408,17 @@ describe('relevo', () => {
   it('el push sale solo por una solicitud, una clave generada o un aviso de la puerta, cada uno con su carga; r-panel no avisa', async () => {
     const pushes: Array<{ sub: unknown; carga: string }> = [];
     const s = await levantar({ pushes });
-    const d = duenoEd();
-    await crear(s.base, 'p3', d);
+    const { a, t } = await pareja(s);
     const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } } });
-    const f = await d.firmar('PUT', '/api/buzon/p3/push', s.reloj.t, cuerpo);
-    expect((await fetch(`${s.base}/api/buzon/p3/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } })).status).toBe(204);
-    for (const t of ['estado', 'resuelta', 'ktel', 'otro', 'r-panel', 'panel']) expect((await dejar(s.base, 'p3', { t, id: 'x' })).status).toBe(202);
-    expect((await dejar(s.base, 'p3', 'texto')).status).toBe(202);
+    const f = await t.d.firmar('PUT', `/api/buzon/${t.id}/push`, s.reloj.t, cuerpo);
+    expect((await fetch(`${s.base}/api/buzon/${t.id}/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } })).status).toBe(204);
+    for (const tipo of ['estado', 'resuelta', 'ktel', 'otro', 'r-panel', 'panel']) expect((await a.dejar(t.id, { t: tipo, id: 'x' })).status).toBe(202);
+    expect((await a.dejar(t.id, 'texto')).status).toBe(202);
     await new Promise((r) => setTimeout(r, 50));
     expect(pushes).toEqual([]);
-    expect((await dejar(s.base, 'p3', { t: 'generada', id: 'x', enc: 'e', ct: 'c' })).status).toBe(202);
-    expect((await dejar(s.base, 'p3', { t: 'solicitud', enc: 'e', ct: 'c' })).status).toBe(202);
-    expect((await dejar(s.base, 'p3', { t: 'aviso', enc: 'e', ct: 'c' })).status).toBe(202);
+    expect((await a.dejar(t.id, { t: 'generada', id: 'x', enc: 'e', ct: 'c' })).status).toBe(202);
+    expect((await a.dejar(t.id, { t: 'solicitud', enc: 'e', ct: 'c' })).status).toBe(202);
+    expect((await a.dejar(t.id, { t: 'aviso', enc: 'e', ct: 'c' })).status).toBe(202);
     await new Promise((r) => setTimeout(r, 50));
     expect(pushes.map((p) => p.carga)).toEqual(['{"t":"generada"}', '{"t":"hay-algo"}', CARGA_PUSH_AVISO]);
     expect(CARGA_PUSH_AVISO).toBe('{"t":"aviso"}');
@@ -391,52 +427,48 @@ describe('relevo', () => {
   it('push que da 410 elimina la suscripcion', async () => {
     const pushes: unknown[] = [];
     const s = await levantar({ pushes, fallo: 410 });
-    const d = duenoEd();
-    await crear(s.base, 'p2', d);
+    const { a, t } = await pareja(s);
     const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } } });
-    const f = await d.firmar('PUT', '/api/buzon/p2/push', s.reloj.t, cuerpo);
-    await fetch(`${s.base}/api/buzon/p2/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
-    await dejar(s.base, 'p2', { t: 'solicitud' });
+    const f = await t.d.firmar('PUT', `/api/buzon/${t.id}/push`, s.reloj.t, cuerpo);
+    await fetch(`${s.base}/api/buzon/${t.id}/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
+    await a.dejar(t.id, { t: 'solicitud' });
     await new Promise((r) => setTimeout(r, 50));
     s.reloj.t += 10;
-    await dejar(s.base, 'p2', { t: 'solicitud' });
+    await a.dejar(t.id, { t: 'solicitud' });
     await new Promise((r) => setTimeout(r, 50));
     expect(pushes.length).toBe(1);
   });
 
   it('DELETE firmado borra el buzon', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'd1', d);
-    const ruta = '/api/buzon/d1';
-    const f = await d.firmar('DELETE', ruta, s.reloj.t);
+    const { a, t } = await pareja(s);
+    const ruta = `/api/buzon/${a.id}`;
+    const f = await a.d.firmar('DELETE', ruta, s.reloj.t);
     expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE' })).status).toBe(401);
     expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
-    expect((await dejar(s.base, 'd1', { t: 'x' })).status).toBe(404);
+    expect((await t.dejar(a.id, { t: 'x' })).status).toBe(404);
   });
 
   it('crear exige la firma de la llave que se registra', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    const cuerpo = JSON.stringify({ id: 'c1', tipo: d.tipo, publica: d.publica });
+    const { t } = await pareja(s);
+    const x = await identidadDeAgente();
+    const cuerpo = JSON.stringify(await cuerpoDeAlta(s, x, codigoEn(s.dir, s.ts())));
+    const registrar = async (f?: string) => (await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: f === undefined ? {} : { 'x-santo-firma': f } })).status;
     // sin firma
-    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo })).status).toBe(401);
+    expect(await registrar()).toBe(401);
     // firmada por otra llave
-    const otra = await duenoP256();
-    const f1 = await otra.firmar('POST', '/api/buzon', s.reloj.t, cuerpo);
-    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f1 } })).status).toBe(401);
+    expect(await registrar(await (await duenoP256()).firmar('POST', '/api/buzon', s.reloj.t, cuerpo))).toBe(401);
     // firmada sobre otro cuerpo
-    const f2 = await d.firmar('POST', '/api/buzon', s.reloj.t, cuerpo + ' ');
-    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f2 } })).status).toBe(401);
+    expect(await registrar(await x.d.firmar('POST', '/api/buzon', s.reloj.t, cuerpo + ' '))).toBe(401);
     // fuera de ventana
-    const f3 = await d.firmar('POST', '/api/buzon', s.reloj.t - 121_000, cuerpo);
-    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f3 } })).status).toBe(401);
-    expect((await dejar(s.base, 'c1', { t: 'x' })).status).toBe(404);
+    expect(await registrar(await x.d.firmar('POST', '/api/buzon', s.reloj.t - 121_000, cuerpo))).toBe(401);
+    expect((await t.dejar(x.id, { t: 'x' })).status).toBe(404);
     // bien firmada: se crea; repetir la misma firma no vale
-    const f4 = await d.firmar('POST', '/api/buzon', s.reloj.t, cuerpo);
-    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f4 } })).status).toBe(201);
-    expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f4 } })).status).toBe(401);
-    expect((await dejar(s.base, 'c1', { t: 'x' })).status).toBe(202);
+    const f = await x.d.firmar('POST', '/api/buzon', s.reloj.t, cuerpo);
+    expect(await registrar(f)).toBe(201);
+    expect(await registrar(f)).toBe(401);
+    expect((await leer(s, x.id, x.d)).status).toBe(200);
   });
 
   it('topes por defecto del relevo', () => {
@@ -444,21 +476,20 @@ describe('relevo', () => {
   });
 
   it('64 buzones como mucho y el buzon lleno da 429 con acentos', async () => {
-    const s = await levantar({ topes: { creacionesPorIpHora: 1000, depositosPorIpMin: 1000 } });
-    const duenos = Array.from({ length: 64 }, () => duenoEd());
-    for (let i = 0; i < 64; i++) expect((await crear(s.base, 'n' + i, duenos[i]!)).status).toBe(201);
-    const nuevo = duenoEd();
-    const cuerpo = JSON.stringify({ id: 'n64', tipo: nuevo.tipo, publica: nuevo.publica });
-    const alta = { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': await nuevo.firmar('POST', '/api/buzon', s.reloj.t, cuerpo) } };
+    const s = await levantar({ topes: { creacionesPorIpHora: 1000, agentes: 1000 } });
+    const { a, t } = await pareja(s);
+    for (let i = 2; i < 63; i++) await agenteDePrueba(s);
+    const ultimo = await agenteDePrueba(s);
+    const nuevo = await identidadDeAgente();
+    const cuerpo = JSON.stringify(await cuerpoDeAlta(s, nuevo, codigoEn(s.dir, s.ts())));
+    const alta = { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': await nuevo.d.firmar('POST', '/api/buzon', s.reloj.t, cuerpo) } };
     const r = await fetch(`${s.base}/api/buzon`, alta);
     expect(r.status).toBe(429);
     // el alta rechazada no gasto su firma: con lugar, la misma peticion entra
-    const ruta = '/api/buzon/n63';
-    const fb = await duenos[63]!.firmar('DELETE', ruta, s.reloj.t);
-    expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE', headers: { 'x-santo-firma': fb } })).status).toBe(204);
+    expect((await ultimo.pedir('DELETE', `/api/buzon/${ultimo.id}`)).status).toBe(204);
     expect((await fetch(`${s.base}/api/buzon`, alta)).status).toBe(201);
-    for (let i = 0; i < 50; i++) expect((await dejar(s.base, 'n0', { t: 'x' })).status).toBe(202);
-    const l = await dejar(s.base, 'n0', { t: 'x' });
+    for (let i = 0; i < 50; i++) expect((await t.dejar(a.id, { t: 'x' })).status).toBe(202);
+    const l = await t.dejar(a.id, { t: 'x' });
     expect(l.status).toBe(429);
     expect(await l.json()).toEqual({ error: 'El buzón está lleno.', codigo: 'lleno' });
   });
@@ -466,8 +497,8 @@ describe('relevo', () => {
   it('con secreto de proxy, X-Forwarded-For solo cuenta si llega con X-Santo-Proxy correcto (otro proceso local no elige su IP)', async () => {
     const SECRETO = 'S'.repeat(43);
     const s = await levantar({ secretoProxy: SECRETO, topes: { depositosPorIpMin: 2, mensajes: 1000 } });
-    const d = duenoEd();
-    await crear(s.base, 'p1', d);
+    const a = await agenteDePrueba(s);
+    const viejo = new ClienteViejo(s);
     // sin la cabecera (o con una mala), cambiar el X-Forwarded-For no da otra cuenta: todo cuenta como el par local
     const falsos: Record<string, string>[] = [
       { 'x-forwarded-for': '203.0.113.1' },
@@ -475,16 +506,16 @@ describe('relevo', () => {
       { 'x-forwarded-for': '203.0.113.3', 'x-santo-proxy': 'S'.repeat(42) + 'T' },
       { 'x-forwarded-for': '203.0.113.4', 'x-santo-proxy': 'corto' },
     ];
-    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[0]!)).status).toBe(202);
-    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[1]!)).status).toBe(202);
-    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[2]!)).status).toBe(429);
-    expect((await dejar(s.base, 'p1', { t: 'x' }, falsos[3]!)).status).toBe(429);
+    expect((await viejo.dejar(a.id, { t: 'x' }, falsos[0]!)).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, falsos[1]!)).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, falsos[2]!)).status).toBe(429);
+    expect((await viejo.dejar(a.id, { t: 'x' }, falsos[3]!)).status).toBe(429);
     // Apache (que si conoce el secreto) sigue dando a cada cliente su cuenta
     const apache = (ip: string) => ({ 'x-forwarded-for': ip, 'x-santo-proxy': SECRETO });
-    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.1'))).status).toBe(202);
-    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.1'))).status).toBe(202);
-    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.1'))).status).toBe(429);
-    expect((await dejar(s.base, 'p1', { t: 'x' }, apache('198.51.100.2'))).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, apache('198.51.100.1'))).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, apache('198.51.100.1'))).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, apache('198.51.100.1'))).status).toBe(429);
+    expect((await viejo.dejar(a.id, { t: 'x' }, apache('198.51.100.2'))).status).toBe(202);
   });
 
   it('un secreto de proxy corto o con caracteres raros no deja arrancar', () => {
@@ -504,65 +535,63 @@ describe('relevo', () => {
 
   it('limite por IP de depositos: X-Forwarded-For solo si el par es 127.0.0.1 (Apache)', async () => {
     const s = await levantar({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
-    const d = duenoEd();
-    await crear(s.base, 'i1', d);
+    const a = await agenteDePrueba(s);
+    const viejo = new ClienteViejo(s);
     const desde = (ip: string) => ({ 'x-forwarded-for': `1.1.1.1, ${ip}` });
-    for (let i = 0; i < 3; i++) expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
-    const r = await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'));
+    for (let i = 0; i < 3; i++) expect((await viejo.dejar(a.id, { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
+    const r = await viejo.dejar(a.id, { t: 'x' }, desde('203.0.113.7'));
     expect(r.status).toBe(429);
     expect(await r.json()).toEqual({ error: 'Demasiados mensajes desde tu conexión; espera un minuto.', codigo: 'ritmo' });
     // otra IP (la ultima de la cadena, la que agrego Apache) tiene su propia cuenta
-    expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.8'))).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, desde('203.0.113.8'))).status).toBe(202);
     // al minuto se libera
     s.reloj.t += 60_001;
-    expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
   });
 
   it('limite por IP de creaciones de buzones', async () => {
     const s = await levantar({ topes: { creacionesPorIpHora: 2 } });
     const desde = { 'x-forwarded-for': '198.51.100.4' };
-    expect((await crear(s.base, 'k1', duenoEd(), 0, desde)).status).toBe(201);
-    expect((await crear(s.base, 'k2', duenoEd(), 0, desde)).status).toBe(201);
-    expect((await crear(s.base, 'k3', duenoEd(), 0, desde)).status).toBe(429);
-    expect((await crear(s.base, 'k3', duenoEd(), 0, { 'x-forwarded-for': '198.51.100.5' })).status).toBe(201);
+    expect((await altaNueva(s, desde)).status).toBe(201);
+    expect((await altaNueva(s, desde)).status).toBe(201);
+    expect((await altaNueva(s, desde)).status).toBe(429);
+    expect((await altaNueva(s, { 'x-forwarded-for': '198.51.100.5' })).status).toBe(201);
   });
 
   it('un buzon que su dueno no lee en 30 dias desaparece; leerlo lo mantiene', async () => {
     const s = await levantar();
-    // de telefono: uno de agente que no presenta su prueba sale antes, a los 14 dias
-    const a = await duenoP256();
-    const b = await duenoP256();
-    await crear(s.base, 'v1', a);
-    await crear(s.base, 'v2', b);
+    const { a, t: t1 } = await pareja(s);
+    const t2 = await telefonoDePrueba(s, a);
     s.reloj.t += 20 * 86_400_000;
-    expect((await leer(s, 'v2', b)).status).toBe(200);
+    await a.leer();
+    await t2.leer();
     s.reloj.t += 10 * 86_400_000 + 1;
     // la purga corre en cada vuelta; aqui se fuerza con la del deposito
-    expect((await dejar(s.base, 'v1', { t: 'x' })).status).toBe(404);
-    expect((await dejar(s.base, 'v2', { t: 'x' })).status).toBe(202);
+    expect((await a.dejar(t1.id, { t: 'x' })).status).toBe(404);
+    expect((await a.dejar(t2.id, { t: 'x' })).status).toBe(202);
   });
 
   it('textos de error con acentos', async () => {
     const s = await levantar();
+    const { t } = await pareja(s);
     const r = await fetch(`${s.base}/api/buzon/x/mensajes`, { method: 'PUT' });
     expect(await r.json()).toEqual({ error: 'Método no permitido.' });
-    const r2 = await fetch(`${s.base}/api/buzon/x/mensajes`);
+    const r2 = await fetch(`${s.base}/api/buzon/x/mensajes?acuse=1`);
     expect(await r2.json()).toEqual({ error: 'Firma no válida.', codigo: 'firma' });
-    const r3 = await dejar(s.base, 'nada', { t: 'x' });
+    const r3 = await t.dejar('nada', { t: 'x' });
     expect(await r3.json()).toEqual({ error: 'No existe ese buzón.', codigo: 'no-existe' });
   });
 
   it('reiniciar con el mismo archivo conserva lo no entregado; archivo 600', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'r1', d);
-    await dejar(s.base, 'r1', { t: 'x' });
+    const { a, t } = await pareja(s);
+    await t.dejar(a.id, { t: 'x' });
     await s.r.cerrar();
     cierres = [];
     expect(statSync(s.datos).mode & 0o777).toBe(0o600);
     const s2 = await levantar({ datos: s.datos, reloj: s.reloj });
     s2.reloj.t += 1;
-    const r = await leer(s2, 'r1', d);
+    const r = await leer(s2, a.id, a.d);
     expect(((await r.json()) as { mensajes: unknown[] }).mensajes.length).toBe(1);
   });
 
@@ -609,11 +638,11 @@ describe('relevo', () => {
   it('no registra cuerpos', async () => {
     const espias = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'info')];
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'g1', d);
-    await dejar(s.base, 'g1', { t: 'x', ct: 'CUERPO-SECRETO-123' });
-    await dejar(s.base, 'g1', 'a'.repeat(70000));
-    await fetch(`${s.base}/api/buzon/g1/mensajes`, { method: 'POST', body: '{roto CUERPO-SECRETO-123' });
+    const { a, t } = await pareja(s);
+    await t.dejar(a.id, { t: 'x', ct: 'CUERPO-SECRETO-123' });
+    await t.dejar(a.id, 'a'.repeat(70000));
+    const roto = await t.pedir('POST', `/api/buzon/${a.id}/mensajes`, '{roto CUERPO-SECRETO-123', { cabeceras: { [CABECERA_DE]: t.id } });
+    expect(roto.status).toBe(400);
     const vistos = JSON.stringify(espias.flatMap((e) => e.mock.calls));
     expect(vistos).not.toContain('CUERPO-SECRETO-123');
     expect(vistos).not.toContain('aaaaaaaaaa');
@@ -621,9 +650,8 @@ describe('relevo', () => {
 
   it('la variante de S alto de una firma P-256 usada no se acepta (maleabilidad)', async () => {
     const s = await levantar();
-    const d = await duenoP256();
-    await crear(s.base, 'h1', d);
-    const ruta = '/api/buzon/h1/mensajes';
+    const { t: { id, d } } = await pareja(s);
+    const ruta = `/api/buzon/${id}/mensajes`;
     const f = await d.firmar('GET', ruta, s.reloj.t);
     const [ts, sig] = f.split('.') as [string, string];
     const b = deB64u(sig);
@@ -632,16 +660,15 @@ describe('relevo', () => {
     const alto = new Uint8Array(64);
     alto.set(b.slice(0, 32));
     alto.set(Buffer.from((n - sv).toString(16).padStart(64, '0'), 'hex'), 32);
-    expect((await fetch(`${s.base}${ruta}`, { headers: { 'x-santo-firma': f } })).status).toBe(200);
-    const r = await fetch(`${s.base}${ruta}`, { headers: { 'x-santo-firma': `${ts}.${b64u(alto)}` } });
+    expect((await fetch(`${s.base}${ruta}?acuse=1`, { headers: { 'x-santo-firma': f } })).status).toBe(200);
+    const r = await fetch(`${s.base}${ruta}?acuse=1`, { headers: { 'x-santo-firma': `${ts}.${b64u(alto)}` } });
     expect(r.status).toBe(401);
   });
 
   it('rechaza suscripciones a destinos que no son servicios de push', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'q1', d);
-    const ruta = '/api/buzon/q1/push';
+    const { t: { id, d } } = await pareja(s);
+    const ruta = `/api/buzon/${id}/push`;
     const malos = ['https://127.0.0.1/x', 'http://fcm.googleapis.com/x', 'https://evil.example/x', 'https://fcm.googleapis.com.evil.example/x', 'https://x.push.apple.com:8443/x', 'https://u@fcm.googleapis.com/x'];
     for (const endpoint of malos) {
       const cuerpo = JSON.stringify({ suscripcion: { endpoint, keys: { p256dh: 'k', auth: 'a' } } });
@@ -662,13 +689,10 @@ describe('relevo', () => {
     await r.escuchar();
     cierres.push(() => r.cerrar());
     const base = `http://127.0.0.1:${puerto}`;
-    const d = duenoEd();
-    await crear(base, 'z1', d);
-    const ts = Date.now();
+    const { a, t } = await pareja({ base, dir, ts: horaQueCrece() });
     const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/x', keys: { p256dh: 'k', auth: 'a' } } });
-    const f = await d.firmar('PUT', '/api/buzon/z1/push', ts, cuerpo);
-    await fetch(`${base}/api/buzon/z1/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
-    expect((await dejar(base, 'z1', { t: 'solicitud' })).status).toBe(202);
+    expect((await t.pedir('PUT', `/api/buzon/${t.id}/push`, cuerpo)).status).toBe(204);
+    expect((await a.dejar(t.id, { t: 'solicitud' })).status).toBe(202);
     expect((await fetch(`${base}/api/salud`)).status).toBe(200);
   });
 
@@ -696,13 +720,11 @@ describe('relevo', () => {
     await r.escuchar();
     cierres.push(() => r.cerrar());
     const base = `http://127.0.0.1:${puerto}`;
-    const d = duenoEd();
-    await crear(base, 'w1', d);
+    const { a, t } = await pareja({ base, dir: datosDir, ts: horaQueCrece() });
     const cuerpo = JSON.stringify({ suscripcion: { endpoint: 'https://fcm.googleapis.com/x', keys: { p256dh: 'k', auth: 'a' } } });
-    const f = await d.firmar('PUT', '/api/buzon/w1/push', Date.now(), cuerpo);
-    await fetch(`${base}/api/buzon/w1/push`, { method: 'PUT', body: cuerpo, headers: { 'x-santo-firma': f } });
+    expect((await t.pedir('PUT', `/api/buzon/${t.id}/push`, cuerpo)).status).toBe(204);
     // el mensaje se guarda antes de que el push falle; despues guardar lanza
-    expect((await dejar(base, 'w1', { t: 'solicitud' })).status).toBe(202);
+    expect((await a.dejar(t.id, { t: 'solicitud' })).status).toBe(202);
     await new Promise((r) => setTimeout(r, 100));
     expect((await fetch(`${base}/api/salud`)).status).toBe(200);
     chmodSync(datosDir, 0o700);
@@ -712,48 +734,45 @@ describe('relevo', () => {
 describe('relevo: revision del 20/12', () => {
   it('un cuerpo JSON que no es un objeto (null, numero, lista) da 400 y no 500', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'n1', d);
+    const { a, t } = await pareja(s);
     for (const cuerpo of ['null', '7', '[]', '"x"']) {
       expect((await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': '1.x' } })).status).toBe(400);
-      expect((await fetch(`${s.base}/api/buzon/n1/mensajes`, { method: 'POST', body: cuerpo })).status).toBe(400);
+      expect((await t.pedir('POST', `/api/buzon/${a.id}/mensajes`, cuerpo, { cabeceras: { [CABECERA_DE]: t.id } })).status).toBe(400);
     }
-    const ruta = '/api/buzon/n1/push';
-    const f = await d.firmar('PUT', ruta, s.reloj.t, 'null');
-    expect((await fetch(`${s.base}${ruta}`, { method: 'PUT', body: 'null', headers: { 'x-santo-firma': f } })).status).toBe(400);
+    expect((await t.pedir('PUT', `/api/buzon/${t.id}/push`, 'null')).status).toBe(400);
   });
 
   it('las direcciones IPv6 de una misma red /64 comparten el limite por IP', async () => {
     const s = await levantar({ topes: { depositosPorIpMin: 3, mensajes: 1000 } });
-    await crear(s.base, 'v6', duenoEd());
+    const a = await agenteDePrueba(s);
+    const viejo = new ClienteViejo(s);
     const desde = (ip: string) => ({ 'x-forwarded-for': ip });
-    for (let i = 0; i < 3; i++) expect((await dejar(s.base, 'v6', { t: 'x' }, desde(`2001:db8:1:2::${i + 1}`))).status).toBe(202);
-    expect((await dejar(s.base, 'v6', { t: 'x' }, desde('2001:db8:1:2:ffff:1:2:9'))).status).toBe(429);
-    expect((await dejar(s.base, 'v6', { t: 'x' }, desde('2001:DB8:1:2::77'))).status).toBe(429);
+    for (let i = 0; i < 3; i++) expect((await viejo.dejar(a.id, { t: 'x' }, desde(`2001:db8:1:2::${i + 1}`))).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, desde('2001:db8:1:2:ffff:1:2:9'))).status).toBe(429);
+    expect((await viejo.dejar(a.id, { t: 'x' }, desde('2001:DB8:1:2::77'))).status).toBe(429);
     // otra red /64 tiene su propia cuenta
-    expect((await dejar(s.base, 'v6', { t: 'x' }, desde('2001:db8:1:3::1'))).status).toBe(202);
+    expect((await viejo.dejar(a.id, { t: 'x' }, desde('2001:db8:1:3::1'))).status).toBe(202);
   });
 
   it('la firma con que se creo un buzon no sirve para recrearlo despues de borrarlo', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    const ts = s.reloj.t + 5;
-    expect((await crear(s.base, 'b1', d, ts)).status).toBe(201);
-    const ruta = '/api/buzon/b1';
-    const f = await d.firmar('DELETE', ruta, s.reloj.t + 6);
-    expect((await fetch(`${s.base}${ruta}`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
-    expect((await crear(s.base, 'b1', d, ts)).status).toBe(401);
-    expect((await dejar(s.base, 'b1', { t: 'x' })).status).toBe(404);
+    const { t } = await pareja(s);
+    const x = await identidadDeAgente();
+    const cuerpo = JSON.stringify(await cuerpoDeAlta(s, x, codigoEn(s.dir, s.ts())));
+    const alta = { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': await x.d.firmar('POST', '/api/buzon', s.ts(), cuerpo) } };
+    expect((await fetch(`${s.base}/api/buzon`, alta)).status).toBe(201);
+    expect((await pedirFirmado(s, x.d, 'DELETE', `/api/buzon/${x.id}`)).status).toBe(204);
+    expect((await fetch(`${s.base}/api/buzon`, alta)).status).toBe(401);
+    expect((await t.dejar(x.id, { t: 'x' })).status).toBe(404);
   });
 
   it('un intento de crear un buzon ajeno con otra llave da 409 sin gastar memoria de firmas de ese buzon', async () => {
     const s = await levantar({ topes: { creacionesPorIpHora: 1e9 } });
-    const d = duenoEd();
-    await crear(s.base, 'c1', d);
-    for (let i = 0; i < 600; i++) expect((await crear(s.base, 'c1', duenoEd())).status).toBe(409);
+    const a = await agenteDePrueba(s);
+    for (let i = 0; i < 600; i++) expect((await crear(s, a.id, duenoEd())).status).toBe(409);
     // el dueño sigue pudiendo usar su buzon
     s.reloj.t += 1;
-    expect((await leer(s, 'c1', d)).status).toBe(200);
+    expect((await leer(s, a.id, a.d)).status).toBe(200);
   });
 
   it('con el archivo de datos dañado arranca vacio y aparta el archivo malo', async () => {
@@ -763,16 +782,15 @@ describe('relevo: revision del 20/12', () => {
     const errores = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const s = await levantar({ datos });
     expect((await fetch(`${s.base}/api/salud`)).status).toBe(200);
-    expect((await crear(s.base, 'm1', duenoEd())).status).toBe(201);
+    await agenteDePrueba(s);
     expect(readdirSync(dir).some((n) => n.startsWith('b.json.malo-'))).toBe(true);
     expect(errores).toHaveBeenCalled();
   });
 
   it('un buzon con forma invalida en el archivo se descarta y los demas se conservan', async () => {
     const s = await levantar();
-    const d = duenoEd();
-    await crear(s.base, 'ok1', d);
-    await dejar(s.base, 'ok1', { t: 'x' });
+    const { a, t } = await pareja(s);
+    await t.dejar(a.id, { t: 'x' });
     await s.r.cerrar();
     cierres = [];
     const j = JSON.parse(readFileSync(s.datos, 'utf8')) as { buzones: Record<string, unknown> };
@@ -780,10 +798,9 @@ describe('relevo: revision del 20/12', () => {
     j.buzones.otro = null;
     writeFileSync(s.datos, JSON.stringify(j), { mode: 0o600 });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const s2 = await levantar({ datos: s.datos, reloj: s.reloj });
-    s2.reloj.t += 1;
-    expect(((await (await leer(s2, 'ok1', d)).json()) as { mensajes: unknown[] }).mensajes.length).toBe(1);
-    expect((await dejar(s2.base, 'roto', { t: 'x' })).status).toBe(404);
+    Object.assign(s, await levantar({ datos: s.datos, reloj: s.reloj }));
+    expect((await a.leer()).mensajes.length).toBe(1);
+    expect((await t.dejar('roto', { t: 'x' })).status).toBe(404);
   });
 
   it('las respuestas JSON llevan nosniff', async () => {
@@ -794,35 +811,30 @@ describe('relevo: revision del 20/12', () => {
 });
 
 describe('alta del agente', () => {
-  type Servidor = Awaited<ReturnType<typeof levantar>>;
   const DIA = 86_400_000;
   const agentesDe = (s: { datos: string }) =>
     JSON.parse(readFileSync(join(dirname(s.datos), 'agentes.json'), 'utf8')) as { agentes: Record<string, { probado: boolean; desde: number }>; gastadas: Record<string, number> };
 
-  async function agente() {
-    const x = await hpkeNuevo();
-    return { id: b64u(x.publica), par: x.par, d: duenoEd() };
-  }
+  const agente = identidadDeAgente;
   type Agente = Awaited<ReturnType<typeof agente>>;
   const pkDe = async (s: Servidor) => ((await (await fetch(`${s.base}/api/relevo`)).json()) as { pk: string }).pk;
-  async function prueba(s: Servidor, a: Agente, publica = a.d.publica) {
-    const r = await sellarRegistro(deB64u(await pkDe(s)), a.par, deB64u(publica));
-    return { enc: b64u(r.enc), ct: b64u(r.ct) };
+  const prueba = async (s: Servidor, a: Agente, publica = a.d.publica) => (await cuerpoDeAlta(s, { ...a, d: { ...a.d, publica } })).prueba;
+  const codigoDeAlta = (s: Servidor, creado = s.ts()) => codigoEn(s.dir, creado);
+  /** uno que ya vencio: duran un dia */
+  const codigoVencido = (s: Servidor) => codigoDeAlta(s, s.reloj.t - DIA);
+  /** Con su prueba y un codigo nuevo, como un agente de verdad. */
+  const entrar = async (s: Servidor, a: Agente) =>
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) })).estado).toBe(201);
+  async function telefono(): Promise<Parte> {
+    const d = await duenoP256();
+    return { id: idBuzonTelefono(deB64u(d.publica)), d };
   }
-  const codigos = new Map<string, Array<{ huella: string; creado: number; vence: number; nota: string }>>();
-  // despues del arranque: uno creado en su mismo ms no vale
-  function codigoDeAlta(s: Servidor, creado = ++s.reloj.t, dura = 3_600_000): string {
-    const c = b64u(azar(16));
-    const lista = codigos.get(s.datos) ?? [];
-    codigos.set(s.datos, lista);
-    lista.push({ huella: huellaAlta(c), creado, vence: creado + dura, nota: '' });
-    writeFileSync(join(dirname(s.datos), 'altas.json'), JSON.stringify({ version: 1, codigos: lista }));
-    return c;
-  }
+  const respaldar = async (s: Servidor, a: Agente, telefonos: Parte[]) =>
+    expect((await pedirFirmado(s, a.d, 'PUT', `/api/buzon/${a.id}/telefonos`, { telefonos: telefonos.map((t) => t.d.publica), sesiones: [] })).status).toBe(204);
+  const dejar = async (s: Servidor, de: Parte, destino: string) =>
+    (await pedirFirmado(s, de.d, 'POST', `/api/buzon/${destino}/mensajes`, { cuerpo: { t: 'x' } }, { cabeceras: { [CABECERA_DE]: de.id } })).status;
   async function alta(s: Servidor, a: { id: string; d: Dueno }, mas: Record<string, unknown> = {}) {
-    const cuerpo = JSON.stringify({ id: a.id, tipo: a.d.tipo, publica: a.d.publica, ...mas });
-    const f = await a.d.firmar('POST', '/api/buzon', ++s.reloj.t, cuerpo);
-    const r = await fetch(`${s.base}/api/buzon`, { method: 'POST', body: cuerpo, headers: { 'x-santo-firma': f } });
+    const r = await pedirFirmado(s, a.d, 'POST', '/api/buzon', { id: a.id, tipo: a.d.tipo, publica: a.d.publica, ...mas });
     return { estado: r.status, ...((await r.json()) as { ok?: boolean; v?: number; error?: string; codigo?: string }) };
   }
   async function borrar(s: Servidor, a: Agente) {
@@ -848,9 +860,11 @@ describe('alta del agente', () => {
 
   it('el 201 trae v 2', async () => {
     const s = await levantar();
-    expect(await alta(s, { id: 'tel', d: await duenoP256() })).toEqual({ estado: 201, ok: true, v: 2 });
     const a = await agente();
     expect(await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) })).toEqual({ estado: 201, ok: true, v: 2 });
+    const t = await telefono();
+    await respaldar(s, a, [t]);
+    expect(await alta(s, t, { agente: a.id })).toEqual({ estado: 201, ok: true, v: 2 });
     expect(agentesDe(s).agentes[a.id]).toMatchObject({ probado: true, ed25519: a.d.publica });
     expect(Object.keys(agentesDe(s).gastadas).length).toBe(1);
   });
@@ -871,18 +885,16 @@ describe('alta del agente', () => {
     expect((await alta(s, a, { prueba: deAntes })).codigo).toBe('prueba');
   });
 
-  it('con codigo inventado, vencido o gastado: 403 alta-cerrada, con prueba o sin ella', async () => {
+  for (const conPrueba of [true, false]) it(`con codigo inventado, vencido o gastado: 403 alta-cerrada, ${conPrueba ? 'con prueba' : 'y mientras no se exige tambien sin ella'}`, async () => {
     const s = await levantar();
     const a = await agente();
     const gastado = codigoDeAlta(s);
     expect((await alta(s, a, { prueba: await prueba(s, a), alta: gastado })).estado).toBe(201);
     const b = await agente();
-    for (const c of [b64u(azar(16)), 'corto', codigoDeAlta(s, s.reloj.t - 3_600_000), gastado]) {
-      for (const mas of [{ prueba: await prueba(s, b) }, {}]) {
-        const r = await alta(s, b, { ...mas, alta: c });
-        expect([r.estado, r.codigo]).toEqual([403, 'alta-cerrada']);
-        expect(JSON.stringify(r)).not.toContain(c);
-      }
+    for (const c of [b64u(azar(16)), 'corto', codigoVencido(s), gastado]) {
+      const r = await alta(s, b, { ...(conPrueba ? { prueba: await prueba(s, b) } : {}), alta: c });
+      expect([r.estado, r.codigo]).toEqual([403, 'alta-cerrada']);
+      expect(JSON.stringify(r)).not.toContain(c);
     }
     expect(agentesDe(s).agentes).not.toHaveProperty(b.id);
   });
@@ -925,9 +937,11 @@ describe('alta del agente', () => {
   it('un buzon de agente en buzones.json que no este en agentes.json se adopta al arrancar, y probarse lo deja fijo', async () => {
     let s = await levantar();
     const [a, b] = [await agente(), await agente()];
-    await alta(s, a);
-    await alta(s, b);
-    await alta(s, { id: 'tel', d: await duenoP256() });
+    const t = await telefono();
+    await entrar(s, a);
+    await entrar(s, b);
+    await respaldar(s, a, [t]);
+    expect((await alta(s, t, { agente: a.id })).estado).toBe(201);
     rmSync(join(s.dir, 'agentes.json'));
     s = await reiniciar(s);
     expect(Object.keys(agentesDe(s).agentes).sort()).toEqual([a.id, b.id].sort());
@@ -937,19 +951,28 @@ describe('alta del agente', () => {
     expect(agentesDe(s).agentes[a.id]!.probado).toBe(false);
     expect((await alta(s, a, { prueba: await prueba(s, a) })).estado).toBe(201);
     expect(agentesDe(s).agentes[a.id]!.probado).toBe(true);
+    await respaldar(s, a, [t]);
     s.reloj.t += 14 * DIA;
-    expect((await dejar(s.base, a.id, { t: 'x' })).status).toBe(202);
+    expect(await dejar(s, t, a.id)).toBe(202);
     // el que no se probo pierde tambien su buzon
-    expect((await dejar(s.base, b.id, { t: 'x' })).status).toBe(404);
+    expect(await dejar(s, t, b.id)).toBe(404);
     expect(Object.keys(agentesDe(s).agentes)).toEqual([a.id]);
   });
+
+  /** Deja a esos agentes sin probar, como los que ya estaban antes de pedir la prueba. Con el relevo parado. */
+  function sinProbar(s: Servidor, ...ids: string[]) {
+    const j = agentesDe(s);
+    for (const id of ids) j.agentes[id]!.probado = false;
+    writeFileSync(join(s.dir, 'agentes.json'), JSON.stringify(j));
+  }
 
   it('volver a migrar le da otro plazo al agente que no se ha probado', async () => {
     let s = await levantar();
     const a = await agente();
-    await alta(s, a);
+    await entrar(s, a);
     await s.r.cerrar();
     cierres = [];
+    sinProbar(s, a.id);
     // el relevo viejo guardo el archivo otra vez como v1
     const j = JSON.parse(readFileSync(s.datos, 'utf8')) as Record<string, unknown>;
     s.reloj.t += 20 * DIA;
@@ -957,13 +980,16 @@ describe('alta del agente', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     s = await levantar({ datos: s.datos, reloj: s.reloj });
     s.reloj.t += DIA;
-    expect((await dejar(s.base, a.id, { t: 'x' })).status).toBe(202);
+    expect((await leer(s, a.id, a.d)).status).toBe(200);
+    expect(agentesDe(s).agentes[a.id]!.probado).toBe(false);
   });
 
   it('un adoptado sin buzon no lo crea solo con su prueba: le hace falta un codigo, y lo gasta', async () => {
-    const s = await levantar();
+    let s = await levantar();
     const a = await agente();
-    await alta(s, a);
+    await entrar(s, a);
+    rmSync(join(s.dir, 'agentes.json'));
+    s = await reiniciar(s);
     expect(agentesDe(s).agentes[a.id]!.probado).toBe(false);
     await borrar(s, a);
     const sin = await alta(s, a, { prueba: await prueba(s, a) });
@@ -988,15 +1014,16 @@ describe('alta del agente', () => {
 
   it('con llaves distintas en los dos archivos manda la probada: el otro buzon se borra al arrancar', async () => {
     let s = await levantar();
-    const [a, sinProbar] = [await agente(), await agente()];
+    const [a, otro] = [await agente(), await agente()];
     await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) });
-    await alta(s, sinProbar);
+    await entrar(s, otro);
     await s.r.cerrar();
     cierres = [];
+    sinProbar(s, otro.id);
     const [k2, k3] = [duenoEd(), duenoEd()];
     const j = JSON.parse(readFileSync(s.datos, 'utf8')) as { buzones: Record<string, { publica: string }> };
     j.buzones[a.id]!.publica = k2.publica;
-    j.buzones[sinProbar.id]!.publica = k3.publica;
+    j.buzones[otro.id]!.publica = k3.publica;
     writeFileSync(s.datos, JSON.stringify(j));
     const errores = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     s = await levantar({ datos: s.datos, reloj: s.reloj });
@@ -1009,7 +1036,7 @@ describe('alta del agente', () => {
     expect((await alta(s, { id: a.id, d: k2 })).codigo).toBe('otra-llave');
     expect((await alta(s, a, { prueba: await prueba(s, a) })).estado).toBe(201);
     // sin ninguna probada, el buzon sigue como estaba
-    expect((await leer(s, sinProbar.id, k3)).status).toBe(200);
+    expect((await leer(s, otro.id, k3)).status).toBe(200);
   });
 
   it('un codigo que no sirve u otra llave se rechazan sin abrir la prueba, y los fallos no gastan el cupo por IP', async () => {
@@ -1019,7 +1046,7 @@ describe('alta del agente', () => {
     expect((await alta(s, a, { prueba: await prueba(s, a), alta: usado })).estado).toBe(201);
     expect(apertura.veces).toBe(1);
     const mala = { enc: '', ct: '' };
-    for (const c of [b64u(azar(16)), 'corto', usado, codigoDeAlta(s, s.reloj.t - 3_600_000)]) {
+    for (const c of [b64u(azar(16)), 'corto', usado, codigoVencido(s)]) {
       for (const p of [await prueba(s, b), mala]) expect((await alta(s, b, { prueba: p, alta: c })).codigo).toBe('alta-cerrada');
     }
     // otra llave: con el buzon puesto, y solo con el registro
@@ -1046,15 +1073,17 @@ describe('alta del agente', () => {
     const s = await levantar({ topes: { agentes: 1, buzones: 2, creacionesPorIpHora: 3 } });
     const [a, b] = [await agente(), await agente()];
     await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) });
+    const [t1, t2, t3] = [await telefono(), await telefono(), await telefono()];
+    await respaldar(s, a, [t1, t2, t3]);
     const c = codigoDeAlta(s);
     const conAgentes = await alta(s, b, { prueba: await prueba(s, b), alta: c });
     expect([conAgentes.estado, conAgentes.codigo]).toEqual([429, 'cupo']);
-    await alta(s, { id: 't1', d: await duenoP256() });
-    const conBuzones = await alta(s, { id: 't2', d: await duenoP256() });
+    expect((await alta(s, t1, { agente: a.id })).estado).toBe(201);
+    const conBuzones = await alta(s, t2, { agente: a.id });
     expect([conBuzones.estado, conBuzones.codigo]).toEqual([429, 'cupo']);
     await borrar(s, a);
     expect((await alta(s, a, { prueba: await prueba(s, a) })).estado).toBe(201);
-    const porIp = await alta(s, { id: 't3', d: await duenoP256() });
+    const porIp = await alta(s, t3, { agente: a.id });
     expect([porIp.estado, porIp.codigo]).toEqual([429, 'ritmo']);
     expect(Object.keys(agentesDe(s).gastadas).length).toBe(1);
     expect(agentesDe(s).agentes).not.toHaveProperty(b.id);

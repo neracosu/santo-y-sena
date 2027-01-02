@@ -1,5 +1,5 @@
 // Dejar un mensaje con firma: quien puede dejarle a quien, cuanto, y que una firma sirva una sola vez.
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,12 +8,13 @@ import { azar, b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { CABECERA_DE, puedeDejar } from '../src/autorizar.js';
 import type { Buzon } from '../src/buzones.js';
 import { crearRelevo, type TopesRelevo } from '../src/servidor.js';
-import { duenoEd, duenoP256, type Dueno } from './ayuda.js';
+import { agenteDePrueba, type AgentePrueba, ClienteViejo, duenoEd, duenoP256, type Dueno, type Parte, telefonoDePrueba } from './ayuda.js';
 
 // TEMPORAL, con SIN_EXIGIR: para ver tambien lo que pasa al encender la exigencia
-const exigencia = vi.hoisted(() => ({ sinExigir: true }));
+const exigencia = vi.hoisted(() => ({ sinExigir: true, real: true }));
 vi.mock('../src/autorizar.js', async (original) => {
   const m = await original<typeof import('../src/autorizar.js')>();
+  exigencia.sinExigir = exigencia.real = m.SIN_EXIGIR;
   return {
     ...m,
     get SIN_EXIGIR() {
@@ -26,13 +27,21 @@ const T0 = 1_800_000_000_000;
 const DIA = 86_400_000;
 
 let cierres: Array<() => Promise<void>> = [];
+let carpetas: string[] = [];
+const carpeta = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'dp-'));
+  carpetas.push(dir);
+  return dir;
+};
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(async () => {
   for (const c of cierres) await c();
   cierres = [];
-  exigencia.sinExigir = true;
+  for (const d of carpetas) rmSync(d, { recursive: true, force: true });
+  carpetas = [];
+  exigencia.sinExigir = exigencia.real;
   vi.restoreAllMocks();
 });
 
@@ -88,9 +97,10 @@ interface Relevo {
   dir: string;
   reloj: { t: number };
   pushes: string[];
+  ts(): number;
 }
 async function levantar(x: { dir?: string; topes?: Partial<TopesRelevo> } = {}): Promise<Relevo> {
-  const dir = x.dir ?? mkdtempSync(join(tmpdir(), 'dp-'));
+  const dir = x.dir ?? carpeta();
   const reloj = { t: T0 };
   const pushes: string[] = [];
   for (let intento = 0; ; intento++) {
@@ -110,11 +120,10 @@ async function levantar(x: { dir?: string; topes?: Partial<TopesRelevo> } = {}):
       continue;
     }
     cierres.push(() => r.cerrar());
-    return { base: `http://127.0.0.1:${puerto}`, dir, reloj, pushes };
+    return { base: `http://127.0.0.1:${puerto}`, dir, reloj, pushes, ts: () => ++reloj.t };
   }
 }
 
-interface Parte { id: string; d: Dueno }
 interface Peticion { ruta: string; method: string; body?: string; headers: Record<string, string> }
 
 /** `202`, o el estado con su codigo. */
@@ -135,8 +144,17 @@ async function deposito(s: Relevo, de: Parte, destino: string, cuerpo: unknown =
   return { ...p, headers: { ...p.headers, [CABECERA_DE]: de.id, ...mas } };
 }
 const dejar = async (s: Relevo, de: Parte, a: Parte, cuerpo?: unknown) => enviar(s, await deposito(s, de, a.id, cuerpo));
-const sinFirma = (s: Relevo, id: string, cuerpo: unknown = { t: 'x' }) =>
-  enviar(s, { ruta: `/api/buzon/${id}/mensajes`, method: 'POST', body: JSON.stringify({ cuerpo }), headers: {} });
+/** Como lo deja un cliente de antes. */
+const sinFirma = async (s: Relevo, id: string, cuerpo: unknown = { t: 'x' }) => {
+  const r = await new ClienteViejo(s).dejar(id, cuerpo);
+  const { codigo } = (await r.json()) as { codigo?: string };
+  return codigo ? `${r.status} ${codigo}` : String(r.status);
+};
+/** El dueno lee y acusa todo. */
+async function vaciar(a: AgentePrueba): Promise<void> {
+  const { epoca, mensajes } = await a.leer();
+  expect((await a.acusar(epoca, mensajes.at(-1)!.n)).status).toBe(204);
+}
 
 const alta = async (s: Relevo, p: Parte, mas: object = {}) =>
   enviar(s, await firmada(s, p.d, 'POST', '/api/buzon', { id: p.id, tipo: p.d.tipo, publica: p.d.publica, ...mas }));
@@ -153,14 +171,10 @@ async function telefono(): Promise<Parte> {
   const d = await duenoP256();
   return { id: idBuzonTelefono(deB64u(d.publica)), d };
 }
-const agente = (): Parte => ({ id: b64u(azar(32)), d: duenoEd() });
 /** Un agente con un telefono en su lista, y ese telefono con push. */
-async function pareja(s: Relevo): Promise<{ a: Parte; t: Parte }> {
-  const a = agente();
-  const t = await telefono();
-  expect(await alta(s, a)).toBe('201');
-  expect(await alta(s, t, { agente: a.id })).toBe('201');
-  expect(await respaldar(s, a, [t])).toBe('204');
+async function pareja(s: Relevo) {
+  const a = await agenteDePrueba(s);
+  const t = await telefonoDePrueba(s, a);
   expect(await conPush(s, t)).toBe('204');
   return { a, t };
 }
@@ -180,8 +194,7 @@ describe('depositos firmados', () => {
   it('con la firma de otro, con x-santo-de cambiado o repetida: 401 y sin aviso push', async () => {
     const s = await levantar();
     const { a, t } = await pareja(s);
-    const otro = agente();
-    expect(await alta(s, otro)).toBe('201');
+    const otro = await agenteDePrueba(s);
     const solicitud = { t: 'solicitud' };
     // otro firma y dice ser el agente
     expect(await enviar(s, await deposito(s, { id: a.id, d: otro.d }, t.id, solicitud))).toBe('401 firma');
@@ -218,7 +231,7 @@ describe('depositos firmados', () => {
     const { a, t } = await pareja(s);
     for (let i = 0; i < 60; i++) expect(await dejar(s, t, a)).toBe(i < 50 ? '202' : '429 lleno');
     // los rechazados por lleno tampoco cuentan para el ritmo: faltan 10
-    expect(await enviar(s, await firmada(s, a.d, 'GET', `/api/buzon/${a.id}/mensajes`))).toBe('200');
+    await vaciar(a);
     for (let i = 0; i < 10; i++) expect(await dejar(s, t, a)).toBe('202');
     const p = await deposito(s, t, a.id);
     expect(await enviar(s, p)).toBe('429 ritmo');
@@ -233,29 +246,22 @@ describe('depositos firmados', () => {
     expect(await dejar(s, t, a)).toBe('202');
     const p = await deposito(s, t, a.id);
     expect(await enviar(s, p)).toBe('429 lleno');
-    expect(await enviar(s, await firmada(s, a.d, 'GET', `/api/buzon/${a.id}/mensajes`))).toBe('200');
+    await vaciar(a);
     expect(await enviar(s, p)).toBe('202');
-    expect(await enviar(s, await firmada(s, a.d, 'GET', `/api/buzon/${a.id}/mensajes`))).toBe('200');
+    await vaciar(a);
     expect(await enviar(s, p)).toBe('401 firma');
   });
 
   it('60 por minuto por quien deja y 60 por destino; la IP no cuenta', async () => {
     const s = await levantar({ topes: { mensajes: 1000, depositosPorIpMin: 1 } });
     const { a, t } = await pareja(s);
-    const t2 = await telefono();
-    expect(await alta(s, t2, { agente: a.id })).toBe('201');
-    expect(await respaldar(s, a, [t, t2])).toBe('204');
+    const t2 = await telefonoDePrueba(s, a);
     // por destino: entre los dos llenan el minuto del agente, y a cada uno le sobra del suyo
     for (let i = 0; i < 60; i++) expect(await dejar(s, i % 2 ? t : t2, a)).toBe('202');
     expect(await dejar(s, t, a)).toBe('429 ritmo');
     // por quien deja: el agente reparte 60 entre dos buzones
     for (let i = 0; i < 60; i++) expect(await dejar(s, a, i % 2 ? t : t2)).toBe('202');
     expect(await dejar(s, a, t)).toBe('429 ritmo');
-    // ninguno de los 120 gasto el minuto de la IP, que sigue siendo el de los depositos sin firma
-    const t3 = await telefono();
-    expect(await alta(s, t3)).toBe('201');
-    expect(await sinFirma(s, t3.id)).toBe('202');
-    expect(await sinFirma(s, t3.id)).toBe('429 ritmo');
     s.reloj.t += 60_001;
     expect(await dejar(s, a, t)).toBe('202');
   });
@@ -265,7 +271,6 @@ describe('depositos firmados', () => {
     const { a, t } = await pareja(s);
     expect(await dejar(s, await telefono(), a)).toBe('401 firma');
     expect(await dejar(s, a, await telefono())).toBe('404 no-existe');
-    expect(await sinFirma(s, 'nada')).toBe('404 no-existe');
     // sin firma buena no se averigua que buzones hay
     expect(await enviar(s, await deposito(s, { id: a.id, d: t.d }, 'nada'))).toBe('401 firma');
   });
@@ -275,22 +280,31 @@ describe('depositos firmados', () => {
     const { a, t } = await pareja(s);
     const grande = { t: 'x', r: 'y'.repeat(65536) };
     expect(await dejar(s, a, t, grande)).toBe('413 grande');
-    expect(await sinFirma(s, t.id, grande)).toBe('413 grande');
     expect(await dejar(s, a, t, 'y'.repeat(70_000))).toBe('413 grande');
     expect(await dejar(s, a, t, { t: 'x', r: 'y'.repeat(100) })).toBe('503 lleno-total');
-    expect(await sinFirma(s, t.id, { t: 'x', r: 'y'.repeat(100) })).toBe('503 lleno-total');
     for (let i = 0; i < 2; i++) expect(await dejar(s, a, t)).toBe('202');
     expect(await dejar(s, a, t)).toBe('429 lleno');
+    for (const malo of [7, null, false]) expect(await dejar(s, a, t, malo)).toBe('400 invalido');
+  });
+
+  it('los de un cliente de antes, sin firma: los mismos codigos, y solo ellos gastan el minuto de la IP', async () => {
+    const s = await levantar({ topes: { mensajes: 3, bytesTotal: 100, depositosPorIpMin: 3 } });
+    const { a, t } = await pareja(s);
+    expect(await dejar(s, a, t)).toBe('202');
+    expect(await sinFirma(s, 'nada')).toBe('404 no-existe');
+    expect(await sinFirma(s, t.id, { t: 'x', r: 'y'.repeat(65536) })).toBe('413 grande');
+    expect(await sinFirma(s, t.id, { t: 'x', r: 'y'.repeat(100) })).toBe('503 lleno-total');
+    for (const malo of [7, null, false]) expect(await sinFirma(s, t.id, malo)).toBe('400 invalido');
+    for (let i = 0; i < 2; i++) expect(await sinFirma(s, t.id)).toBe('202');
     expect(await sinFirma(s, t.id)).toBe('429 lleno');
-    for (const malo of [7, null, false]) {
-      expect(await dejar(s, a, t, malo)).toBe('400 invalido');
-      expect(await sinFirma(s, t.id, malo)).toBe('400 invalido');
-    }
+    expect(await sinFirma(s, a.id)).toBe('202');
+    expect(await sinFirma(s, a.id)).toBe('429 ritmo');
+    expect(await dejar(s, t, a)).toBe('202');
   });
 
   it('el id de antes de un telefono vale en la ruta y en x-santo-de, y no da un segundo uso a la firma', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dp-'));
-    const a = agente();
+    const dir = carpeta();
+    const a: Parte = { id: b64u(azar(32)), d: duenoEd() };
     const t = await telefono();
     const viejo: Parte = { id: 'telefonoUnoDe22caracte', d: t.d };
     const v1 = ({ d }: Parte) => ({ tipo: d.tipo, publica: d.publica, push: null, siguiente: 1, mensajes: [], leido: T0 - DIA });
@@ -311,10 +325,9 @@ describe('depositos firmados', () => {
 
   it('un provisional: tres emparejar a su agente, y borrar su buzon no le da otros tres', async () => {
     const s = await levantar();
-    const a = agente();
+    const a = await agenteDePrueba(s);
     const t = await telefono();
     const sesion = b64u(azar(16));
-    expect(await alta(s, a)).toBe('201');
     expect(await respaldar(s, a, [], [{ id: sesion, dura: 300 }])).toBe('204');
     expect(await alta(s, t, { agente: a.id, sesion })).toBe('201');
     exigencia.sinExigir = false;
@@ -339,7 +352,7 @@ describe('depositos firmados', () => {
       const { a, t } = await pareja(s);
       expect(await respaldar(s, a, [])).toBe('204');
       s.reloj.t += DIA - 100;
-      expect(await enviar(s, await firmada(s, t.d, 'GET', `/api/buzon/${t.id}/mensajes`))).toBe('200');
+      await t.leer();
       s.reloj.t += 200;
       expect(await (deja === 'telefono' ? dejar(s, t, a) : dejar(s, a, t))).toBe(codigo);
     }
@@ -348,8 +361,8 @@ describe('depositos firmados', () => {
   it('sin respaldo: mientras no se exige, entra pero no avisa; al exigirlo, 403', async () => {
     const s = await levantar();
     const { t } = await pareja(s);
-    const extrano = agente();
-    expect(await alta(s, extrano)).toBe('201');
+    const extrano = await agenteDePrueba(s);
+    exigencia.sinExigir = true;
     expect(await dejar(s, extrano, t, { t: 'solicitud' })).toBe('202');
     exigencia.sinExigir = false;
     expect(await dejar(s, extrano, t, { t: 'solicitud' })).toBe('403 sin-respaldo');
