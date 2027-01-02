@@ -92,7 +92,8 @@ export async function cargarDispositivo(ruta: string): Promise<Dispositivo> {
 
 // ---------- cliente ----------
 
-const SIN_ALTA = 'El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh.';
+const SIN_ALTA =
+  'Tu teléfono no puede recibir avisos de este servidor: falta darlo de alta. Vuelve a correr instalar.sh como administrador de este servidor.';
 
 export class ErrorRelevo extends Error {
   /**
@@ -156,6 +157,8 @@ async function codigoDe(r: Response): Promise<string | undefined> {
 }
 
 const FORMA_EPOCA = /^[A-Za-z0-9_-]{11}$/;
+/** Lo mas que la hora de las firmas puede ir por delante del reloj; el relevo admite 2 minutos. */
+const ADELANTO_MAX_MS = 60_000;
 const MARGEN_SONDEO_MS = 15_000;
 const LIMITE_PEDIDO_MS = 15_000;
 /**
@@ -222,9 +225,11 @@ export class ClienteRelevo {
     return this.ident.buzon;
   }
 
-  // ts estrictamente creciente: el relevo acepta cada firma una sola vez
+  // ts estrictamente creciente: el relevo acepta cada firma una sola vez. Si el reloj volvio atras, se empieza otra vez
+  // desde el: seguir por delante seria firmar en el futuro, y el relevo lo rechaza todo
   private firmado(metodo: string, ruta: string, cuerpo: Bytes): string {
-    this.ultimoTs = Math.max(this.reloj(), this.ultimoTs + 1);
+    const ahora = this.reloj();
+    this.ultimoTs = this.ultimoTs - ahora > ADELANTO_MAX_MS ? ahora : Math.max(ahora, this.ultimoTs + 1);
     const f = firmar(this.ident.firma.privada, bytesFirmaRelevo(metodo, ruta, this.ultimoTs, cuerpo));
     return `${this.ultimoTs}.${b64u(f)}`;
   }

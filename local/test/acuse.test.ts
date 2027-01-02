@@ -442,4 +442,34 @@ describe('el agente acusa lo recibido', () => {
     expect(relevo.lecturas().length).toBeLessThanOrEqual(3);
     expect(relevo.acuses()).toEqual([]);
   });
+
+  const mismo = { mensajes: [{ n: 1, cuerpo: 'x' }] };
+  it.each<[string, (i: number) => object, (acuse: number) => number]>([
+    ['el mismo mensaje, con el acuse aceptado', () => ({ epoca: 'AAAAAAAAAAA', ...mismo }), () => 204],
+    ['mensajes sin epoca', () => mismo, () => 204],
+    ['acuses aceptados y rechazados, uno y uno', () => ({ epoca: 'AAAAAAAAAAA', ...mismo }), (n) => (n % 2 ? 204 : 409)],
+  ])('un relevo que contesta siempre al instante no hace girar la lectura: %s', async (_n, lote, acuse) => {
+    await agente!.cerrar();
+    // el reloj solo avanza con las pausas; a la quinta, la lectura se queda en ella
+    let t = 0;
+    const pausas: number[] = [];
+    const sondeo = {
+      reloj: () => t,
+      dormir: (ms: number, senal: AbortSignal) => {
+        pausas.push(ms);
+        t += ms;
+        return pausas.length < 5 ? Promise.resolve() : new Promise<void>((_res, rej) => senal.addEventListener('abort', () => rej(senal.reason), { once: true }));
+      },
+    };
+    agente = new Agente({ rutas: r, ejecutores, sondeo });
+    await agente.escuchar();
+    relevo.lote = (i) => {
+      relevo.estadoAcuse = acuse(i);
+      return lote(i);
+    };
+    await escuchar();
+    await hasta(() => pausas.length === 5, 20_000);
+    expect(pausas).toEqual([1000, 1000, 1000, 1000, 1000]);
+    expect(relevo.lecturas()).toHaveLength(64);
+  }, 30_000);
 });

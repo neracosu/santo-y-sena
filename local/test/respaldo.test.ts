@@ -1,7 +1,7 @@
 // El agente ante el relevo: registro con prueba, respaldo de sus telefonos y depositos firmados. Relevo real en un puerto
 // al azar, detras de un espia que anota cada pedido y puede contestar en su lugar.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -15,7 +15,7 @@ import { Agente, type Ejecutores } from '../src/agente.js';
 import { opcionesArgon } from '../src/boveda.js';
 import { pedir, type Pedido } from '../src/protocolo.js';
 import { cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRelevo, type Dispositivo, type ListaRespaldo } from '../src/relevo-cliente.js';
-import { buzonDe, type TelefonoGuardado } from '../src/telefonos.js';
+import { buzonDe, leerTelefonos, type TelefonoGuardado } from '../src/telefonos.js';
 import { TOPES_PRUEBA } from './fijos/telefono.js';
 
 const dormir = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
@@ -235,7 +235,7 @@ describe('cliente del relevo: registro, respaldo y firma', () => {
     const c = cliente();
     const e = await falla(c.preparar());
     expect([e.estado, e.codigo]).toEqual([403, 'alta-cerrada']);
-    expect(e.message).toBe('El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh.');
+    expect(e.message).toBe('Tu teléfono no puede recibir avisos de este servidor: falta darlo de alta. Vuelve a correr instalar.sh como administrador de este servidor.');
     expect(readFileSync(rutaAlta(), 'utf8')).toBe(malo);
     expect(c.pendiente).toBe(true);
     expect(espia.registros()).toHaveLength(1);
@@ -427,6 +427,102 @@ describe('cliente del relevo: registro, respaldo y firma', () => {
     expect(espia.puts(disp.buzon)).toHaveLength(0);
   });
 
+  it('si el reloj retrocede 10 minutos, sigue entregando', async () => {
+    const t = await conectado();
+    let adelanto = 0;
+    espia.desfase = 600_000;
+    const c = cliente(() => Date.now() + 600_000 + adelanto);
+    await c.mandar(t.id, { t: 'estado' });
+    espia.desfase = 0;
+    adelanto = -600_000;
+    await c.mandar(t.id, { t: 'estado' });
+    expect(espia.depositos(t.id).map((p) => p.estado)).toEqual([202, 202]);
+    expect(espia.registros()).toHaveLength(1);
+  });
+
+  it('un retroceso corto no repite ni baja la hora de las firmas', async () => {
+    const t = await conectado();
+    let reloj = Date.now();
+    const c = cliente(() => reloj);
+    await c.mandar(t.id, { t: 'estado' });
+    reloj -= 30_000;
+    await c.mandar(t.id, { t: 'estado' });
+    const [a, b] = espia.depositos(t.id).map((p) => Number(String(p.cabeceras['x-santo-firma']).split('.')[0]));
+    expect(b).toBe(a! + 1);
+  });
+
+  it.each([401, 403])('%i al mandar la lista: se registra otra vez y la repite, una sola vez', async (estado) => {
+    espia.enLugar = ({ metodo, n }) => (metodo === 'PUT' && n === 1 ? { estado, cuerpo: { codigo: 'firma' } } : undefined);
+    const c = cliente();
+    await c.preparar();
+    expect(espia.registros()).toHaveLength(2);
+    expect(espia.puts(disp.buzon).map((p) => p.estado)).toEqual([estado, 204]);
+
+    // siempre (el tope del espia es para que, sin la guarda, la prueba termine)
+    espia.enLugar = ({ metodo, n }) => (metodo === 'PUT' && n <= 10 ? { estado, cuerpo: { codigo: 'firma' } } : undefined);
+    c.pedirRespaldo();
+    const e = await falla(c.preparar());
+    expect(e).not.toBeInstanceOf(ErrorLista);
+    expect([e.estado, e.codigo]).toEqual([estado, 'firma']);
+    expect(espia.registros()).toHaveLength(3);
+    expect(espia.puts(disp.buzon)).toHaveLength(4);
+  });
+
+  it('un 5xx al mandar la lista no es una lista rechazada: el envio falla y el siguiente la repite', async () => {
+    const t = await conectado();
+    espia.enLugar = ({ metodo, n }) => (metodo === 'PUT' && n === 1 ? { estado: 503, cuerpo: { codigo: 'lleno-total' } } : undefined);
+    const c = cliente();
+    const e = await falla(c.mandar(t.id, { t: 'estado' }));
+    expect(e).not.toBeInstanceOf(ErrorLista);
+    expect([e.estado, e.quizaLlego]).toEqual([503, false]);
+    expect(espia.depositos(t.id)).toHaveLength(0);
+    await c.mandar(t.id, { t: 'estado' });
+    expect(espia.puts(disp.buzon)).toHaveLength(2);
+  });
+
+  it('si lo olvidan mientras se registra, se registra otra vez', async () => {
+    let soltar!: () => void;
+    const suelto = new Promise<void>((res) => (soltar = res));
+    espia.enLugar = async ({ metodo, ruta, n }) => {
+      if (metodo === 'POST' && ruta === '/api/buzon' && n === 1) await suelto;
+      return undefined;
+    };
+    const c = cliente();
+    const p = c.preparar();
+    await hasta(() => espia.registros().length === 1);
+    c.olvidarRegistro();
+    soltar();
+    await p;
+    expect(espia.registros()).toHaveLength(2);
+    expect(c.pendiente).toBe(false);
+  });
+
+  it('si la lista cambia mientras el relevo la rechaza, manda la nueva', async () => {
+    let soltar!: () => void;
+    const suelto = new Promise<void>((res) => (soltar = res));
+    espia.enLugar = async ({ metodo, n }) => {
+      if (metodo !== 'PUT' || n > 1) return undefined;
+      await suelto;
+      return { estado: 409, cuerpo: { codigo: 'viejo' } };
+    };
+    const c = cliente();
+    const p = c.preparar();
+    await hasta(() => espia.puts(disp.buzon).length === 1);
+    const t = await duenoP256();
+    lista!.telefonos.push(t.publica);
+    c.pedirRespaldo();
+    soltar();
+    await p;
+    expect(espia.agente(disp.buzon)!.telefonos).toEqual([t.publica]);
+  });
+
+  it.each(['uno\ndos', 'x'.repeat(33), 'AAA', 7])('un `codigo` que no es una palabra no llega al registro del servicio (%#)', async (codigo) => {
+    espia.enLugar = ({ ruta }) => (ruta === '/api/buzon' ? { estado: 403, cuerpo: { codigo } } : undefined);
+    const e = await falla(cliente().preparar());
+    expect(e.codigo).toBeUndefined();
+    expect(e.message).toBe('El relevo respondió 403.');
+  });
+
   it('si se corta el registro, el mensaje no salio: quizaLlego es false', async () => {
     const t = await conectado();
     espia.enLugar = ({ ruta }) => {
@@ -446,6 +542,15 @@ describe('buzonDe', () => {
     const t = { pkLecturaP256: publica, buzonTel: 'deAntes' } as TelefonoGuardado;
     expect(buzonDe(t)).toBe(idBuzonTelefono(deB64u(publica)));
     expect(() => buzonDe({ ...t, pkLecturaP256: 'AA' })).toThrow();
+  });
+});
+
+describe('leerTelefonos', () => {
+  it('solo un archivo que no existe es una lista vacia; uno que no se alcanza lanza', () => {
+    expect(leerTelefonos(join(dir, 'telefonos.json'))).toEqual([]);
+    writeFileSync(join(dir, 'archivo'), '[]');
+    expect(() => leerTelefonos(join(dir, 'archivo', 'telefonos.json'))).toThrow();
+    expect(() => leerTelefonos(dir)).toThrow();
   });
 });
 
@@ -540,7 +645,7 @@ describe('el agente ante el relevo', () => {
     writeFileSync(join(dir, 'alta.codigo'), b64u(azar(16)), { mode: 0o600 });
     await arrancar();
     await hasta(() => fallosRelevo().length === 1);
-    expect(fallosRelevo()[0]![1]).toBe('El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh.');
+    expect(fallosRelevo()[0]![1]).toBe('Tu teléfono no puede recibir avisos de este servidor: falta darlo de alta. Vuelve a correr instalar.sh como administrador de este servidor.');
     await dormir(200);
     expect(espia.registros()).toHaveLength(1);
     revision();
@@ -625,6 +730,99 @@ describe('el agente ante el relevo', () => {
     await alDia([t.dueno.publica], 2);
   });
 
+  // root entra en una carpeta sin permisos: ahi no hay nada que probar
+  it.skipIf(process.getuid?.() === 0)('con telefonos.json inalcanzable (carpeta sin permisos) tampoco manda lista', async () => {
+    const carpeta = join(dir, 'aparte');
+    mkdirSync(carpeta);
+    r.telefonos = join(carpeta, 'telefonos.json');
+    const t = await guardado('uno');
+    escribir(t.fila);
+    await arrancar();
+    await alDia([t.dueno.publica], 1);
+    chmodSync(carpeta, 0o000);
+    try {
+      ahora += DIA;
+      revision();
+      await hasta(() => espia.registros().length === 2);
+      revision();
+      await dormir(150);
+      expect(espia.puts(await buzon())).toHaveLength(1);
+      expect(await respaldados()).toEqual([t.dueno.publica]);
+    } finally {
+      chmodSync(carpeta, 0o700);
+    }
+    revision();
+    await alDia([t.dueno.publica], 2);
+  });
+
+  it('una llave fuera de la curva o mas de 7 telefonos no dejan a los demas sin lista', async () => {
+    const buenos = await Promise.all(Array.from({ length: 9 }, (_x, i) => guardado(`t${i}`)));
+    const malo = { ...buenos[0]!.fila, id: 'malo', pkLecturaP256: b64u(new Uint8Array(65).fill(4)) };
+    const llaves = (desde: number) => buenos.slice(desde).map((t) => t.dueno.publica);
+    escribir(malo, ...buenos.slice(6).map((t) => t.fila));
+    await arrancar();
+    await alDia(llaves(6), 1);
+    const avisos = () => errores.mock.calls.filter((c: unknown[]) => String(c[0]).includes('no recibirán avisos'));
+    expect(avisos()).toHaveLength(1);
+    ahora += DIA;
+    revision();
+    await alDia(llaves(6), 2);
+    expect(avisos()).toHaveLength(1);
+    // de los que sobran salen los mas viejos
+    escribir(...buenos.map((t) => t.fila));
+    ahora += DIA;
+    revision();
+    await alDia(llaves(2), 3);
+    expect(avisos()).toHaveLength(2);
+  });
+
+  it('si olvida al ultimo telefono sin relevo y se reinicia, el relevo se entera al arrancar', async () => {
+    const t = await guardado('uno');
+    escribir(t.fila);
+    await arrancar();
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    await alDia([t.dueno.publica], 1);
+    espia.enLugar = () => ({ estado: 503 });
+    expect((await op({ op: 'olvidar', frase: FRASE, id: 'uno' })).ok).toBe(true);
+    await hasta(async () => espia.puts(await buzon()).some((p) => p.estado === 503));
+    await agente!.cerrar();
+    espia.enLugar = undefined;
+    expect(await respaldados()).toEqual([t.dueno.publica]);
+    await arrancar();
+    await hasta(async () => (await respaldados())?.length === 0);
+    // y ya no vuelve a hablar: no le quedan telefonos
+    await dormir(50);
+    const van = espia.pedidos.length;
+    ahora += DIA;
+    revision();
+    await dormir(100);
+    expect(espia.pedidos).toHaveLength(van);
+  });
+
+  it('con la lista rechazada sigue leyendo su buzon, y el registro del servicio lo dice una vez', async () => {
+    const t = await guardado('uno');
+    escribir(t.fila);
+    expect(await t.registrar()).toBe(201);
+    espia.enLugar = ({ metodo }) => (metodo === 'PUT' ? { estado: 409, cuerpo: { codigo: 'viejo' } } : undefined);
+    await arrancar();
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    const id = await buzon();
+    await hasta(() => espia.de('GET', `/api/buzon/${id}/mensajes`).length === 1);
+    const fallos = () => errores.mock.calls.filter((c: unknown[]) => String(c[0]).startsWith('agente: relevo:'));
+    for (let i = 2; i <= 4; i++) {
+      // entre revision y revision hay una lectura buena: un mensaje cualquiera la termina
+      const lecturas = espia.de('GET', `/api/buzon/${id}/mensajes`).length;
+      expect((await fetch(`${espia.base}/api/buzon/${id}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo: 'x' }) })).status).toBe(202);
+      await hasta(() => espia.de('GET', `/api/buzon/${id}/mensajes`).length > lecturas);
+      const puts = espia.puts(id).length;
+      revision();
+      await hasta(() => espia.puts(id).length > puts);
+      await dormir(50);
+    }
+    expect(fallos().map((c: unknown[]) => c.join(' '))).toEqual(['agente: relevo: no tomó la lista de teléfonos: El relevo respondió 409 (viejo).']);
+  });
+
   it('409 viejo queda para la revision, que manda la lista con otro ts', async () => {
     const t = await guardado('uno');
     escribir(t.fila);
@@ -669,8 +867,13 @@ describe('el agente ante el relevo', () => {
     expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
     expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
     await alDia([t.dueno.publica], 1);
+    // sin ningun envio en marcha: el que se rehace es el que lee, no un `estado` que llega tarde
+    await hasta(() => espia.depositos(t.id).some((p) => p.estado !== 0));
+    await dormir(300);
+    const depositos = espia.depositos(t.id).length;
     await espia.reiniciar('buzones.json');
     await hasta(async () => espia.puts(await buzon()).filter((p) => p.estado === 204).length === 2);
+    expect(espia.depositos(t.id)).toHaveLength(depositos);
     const mios = espia.de('POST', '/api/buzon');
     expect(mios.at(-1)!.estado).toBe(201);
     // vuelve a leer su buzon y a escribirle al telefono

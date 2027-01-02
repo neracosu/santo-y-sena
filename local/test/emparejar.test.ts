@@ -580,6 +580,25 @@ describe('la sesion de emparejar ante el relevo', () => {
     expect(listas().some((p) => p.estado === 204 && leerLista(p).telefonos.length === 2)).toBe(true);
   });
 
+  it('si la persona cierra mientras se entrega y la entrega falla, el telefono tambien sale de la lista', async () => {
+    const t = await conCodigoPedido();
+    let soltar!: () => void;
+    const retenida = new Promise<void>((res) => (soltar = res));
+    const entregas = () => pedidas.filter((p) => p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes`);
+    desvio = async (p) => (p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes` ? (await retenida, error(500)) : undefined);
+    t.d.codigo(t.codigo);
+    await hasta(() => entregas().length === 1);
+    t.d.s.destroy();
+    // al cerrarse, la lista sale sin la sesion y todavia con el telefono
+    await sinSesiones();
+    expect(respaldados()).toHaveLength(1);
+    soltar();
+    await hasta(() => respaldados().length === 0);
+    // la ranura se quita despues; la fila del registro es lo ultimo
+    await hasta(() => leerRegistro(r.registro, 10).some((f) => f.uso === 'emparejar' && f.resultado === 'rechazado'));
+    await nadaEmparejado();
+  });
+
   it('si el relevo no toma la lista con el telefono nuevo, no se le manda su llave y se deshace todo', async () => {
     const t = await conCodigoPedido();
     desvio = (p) => (esLista(p) && leerLista(p).telefonos.length === 1 ? error(409, 'viejo') : undefined);

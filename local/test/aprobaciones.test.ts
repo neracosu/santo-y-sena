@@ -1074,6 +1074,29 @@ describe('CLI y MCP mientras se espera al telefono', () => {
     expect((await estado()).desbloqueada).toBe(true);
   });
 
+  it('santo desbloquear: si el relevo no admite a este servidor, dice eso y no que no responde', async () => {
+    await emparejar();
+    const { createServer } = await import('node:http');
+    const pk = b64u((await hpkeNuevo()).publica);
+    const falso = createServer((req, res) => {
+      req.resume();
+      const alta = req.method === 'POST';
+      res.writeHead(alta ? 403 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(alta ? { error: 'x', codigo: 'alta-cerrada' } : { v: 2, pk }));
+    });
+    await new Promise<void>((res) => falso.listen(0, '127.0.0.1', () => res()));
+    try {
+      await reiniciar({ relevo: `http://127.0.0.1:${(falso.address() as { port: number }).port}`, abrir: false });
+      const x = io({ leerOculto: async () => FRASE });
+      expect(await conSocket(() => principal(['desbloquear'], x))).toBe(0);
+      expect(x.error.texto()).toContain('falta dar de alta este servidor. Para arreglarlo, vuelve a correr instalar.sh como administrador de este servidor.');
+      expect(x.error.texto()).not.toContain('no responde');
+    } finally {
+      falso.closeAllConnections();
+      await new Promise<void>((res) => falso.close(() => res()));
+    }
+  });
+
   it('un uso por la CLI muestra «Esperando tu aprobación en el teléfono…» en stderr', async () => {
     const t = await emparejar();
     const x = io();

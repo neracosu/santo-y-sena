@@ -35,6 +35,7 @@ const GRACIA_RESUELTAS_MS = 10 * 60_000;
 /**
  * Por que no se obtuvo la aprobacion. `sin-respuesta`: paso la espera de quien pidio y la solicitud
  * sigue pendiente (si se aprueba despues, igual vale); `vencida`: pasaron los 5 minutos sin respuesta;
+ * `relevo`: no salio hacia ningun telefono (`detalle`: el codigo del relevo, si contesto con uno);
  * `fallo`: se aprobo pero la accion no se pudo completar; `cancelada`: quien pidio se fue (solo agregar).
  */
 export type Motivo =
@@ -270,6 +271,7 @@ export class Aprobaciones {
   private async enviar(v: Viva, texto: string, ultimaPrevia: number | undefined, tels: TelefonoGuardado[]): Promise<void> {
     let enviadas = 0;
     let quizaLlego = false;
+    let codigo: string | undefined;
     try {
       const pkEfimera = v.ikmEfimera ? (await hpkeNuevoDesde(v.ikmEfimera)).publica : vacio;
       const canonica = codificarSolicitud({ id: v.id, tipo: v.tipo, detalle: texto, quien: v.quien, pkEfimera, creada: v.creada, vence: v.vence });
@@ -283,7 +285,9 @@ export class Aprobaciones {
         }),
       );
       enviadas = envios.filter((e) => e.status === 'fulfilled').length;
-      quizaLlego = envios.some((e) => e.status === 'rejected' && e.reason instanceof ErrorRelevo && e.reason.quizaLlego);
+      const fallos = envios.flatMap((e) => (e.status === 'rejected' && e.reason instanceof ErrorRelevo ? [e.reason] : []));
+      quizaLlego = fallos.some((e) => e.quizaLlego);
+      codigo = fallos.find((e) => e.codigo !== undefined)?.codigo;
     } catch {
       enviadas = 0;
     }
@@ -302,7 +306,7 @@ export class Aprobaciones {
       v.datos = undefined;
       void this.mandarResuelta(v.clave, null);
     } else this.descartar(v);
-    this.avisar(v, { ok: false, motivo: 'relevo' });
+    this.avisar(v, { ok: false, motivo: 'relevo', ...(codigo === undefined ? {} : { detalle: codigo }) });
   }
 
   private esperar(v: Viva, esperaMs: number, senal: AbortSignal, cancelarAlIrse: boolean): Promise<ResultadoPedir> {

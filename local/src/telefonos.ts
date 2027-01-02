@@ -1,11 +1,12 @@
 // Telefonos emparejados (<estado>/telefonos.json, 600) y escritura atomica de los archivos de estado.
 // Solo datos publicos: la K_tel de cada telefono nunca toca el disco del agente (vive en su ranura).
 import { open, rename, unlink, chmod, link } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
-import { deB64u } from '@santo-y-sena/nucleo/primitivas';
+import { concatenar, deB64u } from '@santo-y-sena/nucleo/primitivas';
+import { PREFIJO_SPKI_P256, spkiP256Valido } from '@santo-y-sena/nucleo/aprobacion-local';
 
 export type TelefonoGuardado = {
   /** idTel: 8 bytes al azar en base64url (11 caracteres); la ranura es tel:<id> */
@@ -54,13 +55,22 @@ export function buzonDe(t: TelefonoGuardado): string {
   return idBuzonTelefono(deB64u(t.pkLecturaP256));
 }
 
-/** Lista de telefonos emparejados; vacia si el archivo no existe. */
+/** Si su llave de lectura es un punto de la curva P-256: con otra, el relevo no lo acepta. */
+export function llaveLecturaValida(t: TelefonoGuardado): boolean {
+  try {
+    return spkiP256Valido(concatenar(PREFIJO_SPKI_P256, deB64u(t.pkLecturaP256)));
+  } catch {
+    return false;
+  }
+}
+
+/** Lista de telefonos emparejados; vacia solo si el archivo no existe. Si no se puede alcanzar o leer, lanza. */
 export function leerTelefonos(ruta: string): TelefonoGuardado[] {
-  if (!existsSync(ruta)) return [];
   let v: unknown;
   try {
     v = JSON.parse(readFileSync(ruta, 'utf8'));
-  } catch {
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw new ErrorTelefonos();
   }
   if (!Array.isArray(v) || !v.every(valido)) throw new ErrorTelefonos();
