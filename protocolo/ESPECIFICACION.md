@@ -679,7 +679,8 @@ que va al relevo y no a un buzón. Ningún tipo es prefijo de otro. El receptor 
   reloj y cada firma **una sola vez**: recuerda el SHA-256 de los bytes firmados, no la firma, así que otra firma ECDSA de
   los mismos bytes tampoco sirve. En las rutas del dueño lo recuerda por el id de buzón enviado; en los depósitos, por
   la llave pública de quien deja. Guarda como máximo 2048 por cada uno; con ese tope lleno no acepta más hasta que
-  caduquen. El método
+  caduquen. Lo recuerda solo en memoria: tras reiniciar el relevo, una petición capturada se puede repetir una vez mientras su
+  `ts` siga dentro de los 120 s. La última lista de cada agente y los códigos gastados sí están en disco. El método
   empieza por una letra ASCII y `uint64_be(ts)` de un tiempo actual empieza por `0x00`: las dos firmas de la llave de
   lectura que llevan esta etiqueta no se confunden, y la de un rechazo (32 bytes sin etiqueta) tampoco.
 - **Rutas del relevo.** Las firma el dueño del buzón, salvo el depósito, que lo firma quien deja el mensaje:
@@ -751,13 +752,25 @@ que va al relevo y no a un buzón. Ningún tipo es prefijo de otro. El receptor 
   rechazada no lo gasta.
 
   La admisión no vence: un agente probado sigue admitido, y ocupa uno de los 32 lugares, aunque su buzón se borre. Solo
-  deja de estarlo si quien administra el relevo lo saca de `agentes.json`.
+  deja de estarlo si quien administra el relevo lo saca con una orden:
+
+  | Orden | Qué hace |
+  |---|---|
+  | `altas.mjs agentes` | lista los agentes admitidos: su id, si consta como probado, desde cuándo, cuántos teléfonos tiene, si tiene buzón y si está por quitar |
+  | `altas.mjs quitar-agente <id>` | deja una marca para ese agente en `quitados.json`; el id puede ser el completo o sus 8 primeros caracteres |
+
+  El relevo aplica las marcas al arrancar y cada minuto, sin detenerse: borra el buzón del agente, da 24 h a los de sus
+  teléfonos y lo saca de `agentes.json`, donde anota la marca aplicada para no aplicarla dos veces. Si vuelve un archivo de
+  buzones viejo, ese agente sale otra vez en lugar de adoptarse. Para volver a entrar necesita la prueba y un código de alta
+  nuevo. Si `agentes.json` se pierde, las marcas se aplican de nuevo, también a un agente que había vuelto a entrar. Con
+  `quitados.json` dañado el relevo sigue funcionando, lo dice en su diario y lo intenta otra vez cada minuto.
 - **Archivos de la admisión** (modo `600`, junto al de buzones). Cada uno tiene un solo escritor:
 
   | Archivo | Lo escribe | Contiene |
   |---|---|---|
   | `altas.json` | la orden de quien administra (`altas.mjs`) | de cada código, su huella, cuándo se creó, cuándo vence y una nota; nunca el código |
-  | `agentes.json` | el relevo | los agentes admitidos con su llave y su última lista, y las huellas de los códigos gastados hasta que vencen |
+  | `quitados.json` | la orden de quien administra (`altas.mjs`) | el id de cada agente que se mandó sacar y su marca, distinta en cada orden |
+  | `agentes.json` | el relevo | los agentes admitidos con su llave y su última lista, las huellas de los códigos gastados hasta que vencen y las marcas de `quitados.json` ya aplicadas |
 
   Si `agentes.json` falta al arrancar, o está dañado (se aparta una copia), el relevo lo crea con una **marca** de la hora: los
   códigos creados hasta ella, incluida, ya no sirven, porque no se sabe cuáles se gastaron. Los agentes que tienen buzón
@@ -909,7 +922,7 @@ No cubre:
 - **Mensajes sin firma durante la gracia** (§11.8): quien conozca el id del buzón **del agente** puede dejarle mensajes sin
   firma y llenarlo con unos cuatro de 64 KiB. Mientras esté lleno, las respuestas de los teléfonos reciben `429` `lleno`,
   hasta que el agente lee y acusa. El buzón de un teléfono deja de aceptarlos en cuanto el relevo recibe la primera lista
-  de su agente; hasta entonces, quien conozca su id también puede llenarlo y provocar avisos push. En ningún caso puede fabricar una solicitud ni una respuesta: los sellos y
+  de su agente que lo incluya; hasta entonces, quien conozca su id también puede llenarlo y provocar avisos push. En ningún caso puede fabricar una solicitud ni una respuesta: los sellos y
   las firmas de §11.5 a §11.7 no dependen del relevo. Lo que va en claro (`resuelta`) ya se trata solo como un aviso.
 - **Enlace de emparejar filtrado**: quien lo tenga puede ocupar los 3 buzones provisionales de esa sesión, y el teléfono
   verdadero recibe `429` `cupo`. Se resuelve con otra sesión.
@@ -950,7 +963,8 @@ pone el `info` de una solicitud y caen los secretos de `K_tel` y `DK`: el relevo
 un `desbloquear` suyo como texto, y el teléfono lo toma por auténtico.
 
 El código de alta, el respaldo, el acuse y los depósitos firmados no se modelan: protegen la disponibilidad y evitan el
-abuso del relevo, no el secreto ni la autenticidad. En el modelo el relevo ya es el canal del atacante.
+abuso del relevo, no el secreto ni la autenticidad. En el modelo el relevo ya es el canal del atacante. Tampoco se modela
+que una petición firmada ante el relevo se puede repetir una vez, dentro de sus 120 s, si el relevo se reinicia (§11.8).
 
 Los vectores de prueba de la solicitud, el `challenge`, el código de emparejamiento y la bóveda v2 se publican en
 `protocolo/vectores-v1.json` (bajo `aprobacion_local`; la bóveda en `aprobacion_local.boveda_v2`). Los genera
