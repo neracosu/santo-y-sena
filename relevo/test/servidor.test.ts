@@ -11,10 +11,26 @@ import { azar, b64u, deB64u, hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
 import { symlinkSync } from 'node:fs';
 import { duenoEd, duenoP256, type Dueno } from './ayuda.js';
 
+// para contar las veces que se abre una prueba de alta, y para meterse mientras se abre
+const apertura = vi.hoisted(() => ({ veces: 0, alAbrir: undefined as (() => void) | undefined }));
+vi.mock('@santo-y-sena/nucleo/buzon', async (original) => {
+  const m = await original<typeof import('@santo-y-sena/nucleo/buzon')>();
+  return {
+    ...m,
+    abrirRegistro: async (...a: Parameters<typeof m.abrirRegistro>) => {
+      apertura.veces++;
+      const ed = await m.abrirRegistro(...a);
+      apertura.alAbrir?.();
+      return ed;
+    },
+  };
+});
+
 let cierres: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const c of cierres) await c();
   cierres = [];
+  Object.assign(apertura, { veces: 0, alAbrir: undefined });
   vi.restoreAllMocks();
 });
 
@@ -794,7 +810,8 @@ describe('alta del agente', () => {
     return { enc: b64u(r.enc), ct: b64u(r.ct) };
   }
   const codigos = new Map<string, Array<{ huella: string; creado: number; vence: number; nota: string }>>();
-  function codigoDeAlta(s: Servidor, creado = s.reloj.t, dura = 3_600_000): string {
+  // despues del arranque: uno creado en su mismo ms no vale
+  function codigoDeAlta(s: Servidor, creado = ++s.reloj.t, dura = 3_600_000): string {
     const c = b64u(azar(16));
     const lista = codigos.get(s.datos) ?? [];
     codigos.set(s.datos, lista);
@@ -941,6 +958,88 @@ describe('alta del agente', () => {
     s = await levantar({ datos: s.datos, reloj: s.reloj });
     s.reloj.t += DIA;
     expect((await dejar(s.base, a.id, { t: 'x' })).status).toBe(202);
+  });
+
+  it('un adoptado sin buzon no lo crea solo con su prueba: le hace falta un codigo, y lo gasta', async () => {
+    const s = await levantar();
+    const a = await agente();
+    await alta(s, a);
+    expect(agentesDe(s).agentes[a.id]!.probado).toBe(false);
+    await borrar(s, a);
+    const sin = await alta(s, a, { prueba: await prueba(s, a) });
+    expect([sin.estado, sin.codigo]).toEqual([403, 'alta-cerrada']);
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: b64u(azar(16)) })).codigo).toBe('alta-cerrada');
+    const c = codigoDeAlta(s);
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: c })).estado).toBe(201);
+    expect(agentesDe(s).agentes[a.id]!.probado).toBe(true);
+    expect(Object.keys(agentesDe(s).gastadas)).toEqual([huellaAlta(c)]);
+  });
+
+  it('borrar agentes.json no revive un codigo usado; uno creado despues de reiniciar sirve', async () => {
+    let s = await levantar();
+    const [a, b] = [await agente(), await agente()];
+    const c = codigoDeAlta(s);
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: c })).estado).toBe(201);
+    rmSync(join(s.dir, 'agentes.json'));
+    s = await reiniciar(s);
+    expect((await alta(s, b, { prueba: await prueba(s, b), alta: c })).codigo).toBe('alta-cerrada');
+    expect((await alta(s, b, { prueba: await prueba(s, b), alta: codigoDeAlta(s) })).estado).toBe(201);
+  });
+
+  it('con llaves distintas en los dos archivos manda la probada: el otro buzon se borra al arrancar', async () => {
+    let s = await levantar();
+    const [a, sinProbar] = [await agente(), await agente()];
+    await alta(s, a, { prueba: await prueba(s, a), alta: codigoDeAlta(s) });
+    await alta(s, sinProbar);
+    await s.r.cerrar();
+    cierres = [];
+    const [k2, k3] = [duenoEd(), duenoEd()];
+    const j = JSON.parse(readFileSync(s.datos, 'utf8')) as { buzones: Record<string, { publica: string }> };
+    j.buzones[a.id]!.publica = k2.publica;
+    j.buzones[sinProbar.id]!.publica = k3.publica;
+    writeFileSync(s.datos, JSON.stringify(j));
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    s = await levantar({ datos: s.datos, reloj: s.reloj });
+    expect(errores).toHaveBeenCalledTimes(1);
+    const linea = String(errores.mock.calls[0]![0]);
+    expect(linea).toContain('se borro 1 buzon');
+    for (const x of [a.id, a.d.publica, k2.publica]) expect(linea).not.toContain(x);
+    s.reloj.t++;
+    expect((await leer(s, a.id, k2)).status).toBe(401);
+    expect((await alta(s, { id: a.id, d: k2 })).codigo).toBe('otra-llave');
+    expect((await alta(s, a, { prueba: await prueba(s, a) })).estado).toBe(201);
+    // sin ninguna probada, el buzon sigue como estaba
+    expect((await leer(s, sinProbar.id, k3)).status).toBe(200);
+  });
+
+  it('un codigo que no sirve u otra llave se rechazan sin abrir la prueba, y los fallos no gastan el cupo por IP', async () => {
+    const s = await levantar({ topes: { creacionesPorIpHora: 2 } });
+    const [a, b] = [await agente(), await agente()];
+    const usado = codigoDeAlta(s);
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: usado })).estado).toBe(201);
+    expect(apertura.veces).toBe(1);
+    const mala = { enc: '', ct: '' };
+    for (const c of [b64u(azar(16)), 'corto', usado, codigoDeAlta(s, s.reloj.t - 3_600_000)]) {
+      for (const p of [await prueba(s, b), mala]) expect((await alta(s, b, { prueba: p, alta: c })).codigo).toBe('alta-cerrada');
+    }
+    // otra llave: con el buzon puesto, y solo con el registro
+    const ajena = { id: a.id, d: duenoEd() };
+    expect((await alta(s, ajena, { prueba: mala })).codigo).toBe('otra-llave');
+    await borrar(s, a);
+    expect((await alta(s, ajena, { prueba: mala })).codigo).toBe('otra-llave');
+    expect(apertura.veces).toBe(1);
+    expect((await alta(s, b, { prueba: await prueba(s, b), alta: codigoDeAlta(s) })).estado).toBe(201);
+    expect(apertura.veces).toBe(2);
+  });
+
+  it('un codigo anulado mientras se abre la prueba ya no sirve', async () => {
+    const s = await levantar();
+    const a = await agente();
+    const c = codigoDeAlta(s);
+    apertura.alAbrir = () => writeFileSync(join(s.dir, 'altas.json'), '{"version":1,"codigos":[]}');
+    expect((await alta(s, a, { prueba: await prueba(s, a), alta: c })).codigo).toBe('alta-cerrada');
+    expect(apertura.veces).toBe(1);
+    expect(agentesDe(s).agentes).toEqual({});
   });
 
   it('sin lugar: 429 cupo; muchas altas: 429 ritmo; y el codigo sigue sirviendo', async () => {

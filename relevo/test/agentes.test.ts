@@ -1,5 +1,5 @@
 // Los agentes admitidos (agentes.json) y la decision de quien entra.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +12,13 @@ const T0 = 1_800_000_000_000;
 const HORA = 3_600_000;
 const llave = (): string => duenoEd().publica;
 const codigo = (x: string, creado = T0) => ({ huella: `huella-${x}`, creado, vence: creado + HORA });
-const nueva = () => join(mkdtempSync(join(tmpdir(), 'ag-')), 'agentes.json');
+const sinArchivo = () => join(mkdtempSync(join(tmpdir(), 'ag-')), 'agentes.json');
+// la lista vacia de un relevo que ya arranco antes
+const nueva = () => {
+  const ruta = sinArchivo();
+  writeFileSync(ruta, '{"version":1,"agentes":{},"gastadas":{}}', { mode: 0o600 });
+  return ruta;
+};
 type Archivo = { version: number; agentes: Record<string, RegistroAgente>; gastadas: Record<string, number>; apartado?: number };
 const leer = (ruta: string) => JSON.parse(readFileSync(ruta, 'utf8')) as Archivo;
 
@@ -60,6 +66,14 @@ describe('decidirAltaAgente', () => {
     }
   });
 
+  it('un adoptado que tiene que crear su buzon necesita ademas el codigo', () => {
+    const x = { ...nuevo, registro: registro({ probado: false }) } as const;
+    for (const alta of ['falta', 'mala'] as const) expect(decidirAltaAgente({ ...x, alta })).toBe('alta-cerrada');
+    expect(decidirAltaAgente({ ...x, alta: 'buena' })).toBe('ok');
+    // el que lo reconfirma, no
+    expect(decidirAltaAgente({ ...x, existe: true, alta: 'falta' })).toBe('ok');
+  });
+
   it('un admitido que tiene que crear su buzon otra vez necesita la prueba', () => {
     for (const probado of [true, false]) {
       expect(decidirAltaAgente({ ...nuevo, registro: registro({ probado }), prueba: 'falta', alta: 'falta' })).toBe('prueba');
@@ -68,10 +82,41 @@ describe('decidirAltaAgente', () => {
 });
 
 describe('Agentes', () => {
+  it('sin archivo se crea en el acto con la hora: borrarlo no revive un codigo usado', () => {
+    const ruta = sinArchivo();
+    new Agentes(ruta, () => T0);
+    expect(leer(ruta)).toEqual({ version: 1, agentes: {}, gastadas: {}, apartado: T0 });
+    expect(statSync(ruta).mode & 0o777).toBe(0o600);
+    expect(errores).not.toHaveBeenCalled();
+    const { ino } = statSync(ruta);
+    const a = new Agentes(ruta, () => T0 + 2);
+    expect(statSync(ruta).ino).toBe(ino);
+    expect(a.admitir('a1', llave(), codigo('1', T0 + 1))).toBe('ok');
+    rmSync(ruta);
+    const b = new Agentes(ruta, () => T0 + 10);
+    expect(b.admitir('a2', llave(), codigo('1', T0 + 1))).toBe('gastada');
+    expect(b.admitir('a2', llave(), codigo('2', T0 + 10))).toBe('gastada');
+    expect(b.admitir('a2', llave(), codigo('3', T0 + 11))).toBe('ok');
+  });
+
+  it('a un adoptado, admitir le exige el codigo y lo gasta; no cuenta otra vez para el tope', () => {
+    const ruta = nueva();
+    let t = T0;
+    const a = new Agentes(ruta, () => t, 1);
+    const ed = llave();
+    a.adoptar('a1', ed);
+    a.respaldar('a1', ['tel'], [], T0);
+    t++;
+    expect(a.admitir('a1', ed, null)).toBe('gastada');
+    expect(a.obtener('a1')!.probado).toBe(false);
+    expect(a.admitir('a1', ed, codigo('1'))).toBe('ok');
+    expect(a.gastada('huella-1')).toBe(true);
+    expect(leer(ruta).agentes.a1).toEqual({ ed25519: ed, desde: T0, probado: true, telefonos: ['tel'], sesiones: [], respaldoTs: T0 });
+  });
+
   it('admitir y gastar el codigo van en una sola escritura', () => {
     const ruta = nueva();
     const a = new Agentes(ruta, () => T0);
-    expect(readdirSync(dirname(ruta))).toEqual([]);
     const ed = llave();
     // el temporal ocupado por una carpeta: no se puede escribir, y no queda ni lo uno ni lo otro
     const tmp = join(dirname(ruta), `.${basename(ruta)}.tmp`);
@@ -173,7 +218,7 @@ describe('Agentes', () => {
   });
 
   it('un archivo que no se puede leer no se toma por vacio: lanza', () => {
-    const ruta = nueva();
+    const ruta = sinArchivo();
     mkdirSync(ruta);
     expect(() => new Agentes(ruta, () => T0)).toThrow(/No se pudo leer el archivo de agentes.*EISDIR/);
   });

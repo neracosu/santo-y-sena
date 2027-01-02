@@ -5,8 +5,8 @@ import type { RegistroAgente } from './agentes.js';
 export const SIN_EXIGIR: boolean = true;
 
 /**
- * Si un agente puede registrar su buzon. Para crearlo hace falta la prueba, y un codigo si no esta admitido; para
- * reconfirmar uno que ya `existe` con su misma llave, no (el agente de antes, durante la gracia). Una prueba mala no pasa nunca.
+ * Si un agente puede registrar su buzon. Para crearlo hace falta la prueba, y un codigo si no consta ya como probado (a un
+ * adoptado tambien se le pide); para reconfirmar uno que ya `existe` con su misma llave, no (el agente de antes, durante la gracia). Una prueba mala no pasa nunca.
  */
 export function decidirAltaAgente(x: {
   registro: RegistroAgente | undefined;
@@ -20,7 +20,7 @@ export function decidirAltaAgente(x: {
   if (x.prueba === 'mala') return 'prueba';
   if (x.existe) return 'ok';
   if (x.prueba === 'falta') return 'prueba';
-  return x.registro || x.alta === 'buena' ? 'ok' : 'alta-cerrada';
+  return x.registro?.probado || x.alta === 'buena' ? 'ok' : 'alta-cerrada';
 }
 
 /** Buzones provisionales vivos a la vez por sesion de emparejar. */

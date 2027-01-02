@@ -334,6 +334,26 @@ describe('una orden a la vez', () => {
   });
 });
 
+describe('codigos de antes de que el relevo perdiera agentes.json', () => {
+  const apartar = (): void => writeFileSync(join(dir, 'agentes.json'), JSON.stringify({ version: 1, agentes: {}, gastadas: {}, apartado: ahora }));
+
+  it('lista dice que ya no sirven, y no cuentan para el tope', () => {
+    const muertos = Array.from({ length: 32 }, () => crear());
+    apartar();
+    // en el mismo ms de la marca: el que se entrega sirve
+    const vivo = crear();
+    const filas = orden('lista').dicho;
+    for (const c of muertos) expect(filas.find((l) => l.startsWith(idDe(c)))).toContain('ya no sirve');
+    expect(filas.find((l) => l.startsWith(idDe(vivo)))).toContain('sin usar');
+    expect(buscarAlta(ruta, vivo, ahora)!.creado).toBeGreaterThan(ahora);
+  });
+
+  it('una marca que no es una hora cuenta como archivo dañado', () => {
+    writeFileSync(join(dir, 'agentes.json'), '{"gastadas":{},"apartado":"ayer"}');
+    expect(orden('lista').errores[0]).toContain('agentes.json');
+  });
+});
+
 describe('anular un codigo ya usado', () => {
   it('lo anula y dice que el servidor que entro sigue admitido', () => {
     const codigo = crear();

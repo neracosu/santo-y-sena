@@ -27,7 +27,7 @@ interface Contenido {
   agentes: Map<string, RegistroAgente>;
   /** huella de un codigo gastado -> cuando vence */
   gastadas: Map<string, number>;
-  /** hora (ms) en que se aparto un archivo dañado: lo gastado hasta ahi se olvido */
+  /** hora (ms) en que se empezo sin lista (no habia archivo, o estaba dañado): lo gastado hasta ahi no se sabe */
   apartado?: number;
 }
 
@@ -70,7 +70,11 @@ export class Agentes {
         throw e;
       }
     });
-    if (crudo === null) return;
+    if (crudo === null) {
+      // en el acto: asi, desde el primer arranque, que falte solo puede ser que lo borraron, y un codigo usado no revive
+      alArrancar('crear el archivo de agentes', ruta, () => this.guardar({ ...this.c, apartado: reloj() }));
+      return;
+    }
     try {
       this.c = interpretar(crudo);
     } catch {
@@ -153,27 +157,24 @@ export class Agentes {
     return this.c.gastadas.has(huella);
   }
 
-  /** Si ese codigo todavia puede admitir a alguien: ni gastado, ni de antes de apartar un archivo dañado. */
+  /** Si ese codigo todavia puede admitir a alguien: ni gastado, ni de antes de empezar sin lista. */
   sirve(alta: Pick<Alta, 'huella' | 'creado'>): boolean {
     return !this.gastada(alta.huella) && (this.c.apartado === undefined || alta.creado > this.c.apartado);
   }
 
   /**
-   * Admite a un agente que ya presento su prueba y gasta su codigo, en una sola escritura. A quien ya estaba no le gasta
-   * nada. `gastada`: el codigo no sirve, o uno nuevo no trae.
+   * Admite a un agente que ya presento su prueba y gasta su codigo, en una sola escritura. A quien ya consta como
+   * probado no le gasta nada; a un adoptado, si. `gastada`: el codigo no sirve, o no lo trae y le hacia falta.
    */
   admitir(id: string, ed25519: string, alta: Pick<Alta, 'huella' | 'creado' | 'vence'> | null): 'ok' | 'tope' | 'otra-llave' | 'gastada' {
     const r = this.obtener(id);
-    if (r) {
-      if (r.ed25519 !== ed25519) return 'otra-llave';
-      this.probar(id);
-      return 'ok';
-    }
+    if (r && r.ed25519 !== ed25519) return 'otra-llave';
+    if (r?.probado) return 'ok';
     if (!alta || !this.sirve(alta)) return 'gastada';
-    if (!this.hayLugar()) return 'tope';
+    if (!r && !this.hayLugar()) return 'tope';
     this.guardar({
       ...this.c,
-      agentes: new Map(this.c.agentes).set(id, this.nuevo(ed25519, true)),
+      agentes: new Map(this.c.agentes).set(id, r ? { ...r, probado: true } : this.nuevo(ed25519, true)),
       gastadas: new Map(this.c.gastadas).set(alta.huella, alta.vence),
     });
     return 'ok';

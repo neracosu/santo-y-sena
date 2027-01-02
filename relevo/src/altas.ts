@@ -49,14 +49,15 @@ function leerAltas(ruta: string): Alta[] {
   return j.codigos;
 }
 
-// Las huellas que el relevo ya gasto. Lanza si agentes.json esta dañado.
-function leerGastadas(ruta: string): Set<string> {
+// Las huellas que el relevo ya gasto y, si alguna vez empezo sin lista, la hora: los codigos creados hasta ella ya no
+// valen. Lanza si agentes.json esta dañado.
+function leerGastadas(ruta: string): { gastadas: Set<string>; apartado: number } {
   const j = leerJson(ruta);
-  if (j === undefined) return new Set();
+  if (j === undefined) return { gastadas: new Set(), apartado: -Infinity };
   if (!objeto(j)) throw new Error('forma');
-  const { gastadas = {} } = j;
-  if (!objeto(gastadas)) throw new Error('forma');
-  return new Set(Object.keys(gastadas));
+  const { gastadas = {}, apartado } = j;
+  if (!objeto(gastadas) || (apartado !== undefined && !Number.isSafeInteger(apartado))) throw new Error('forma');
+  return { gastadas: new Set(Object.keys(gastadas)), apartado: (apartado as number | undefined) ?? -Infinity };
 }
 
 /**
@@ -184,12 +185,14 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
   const crear = (o: NonNullable<ReturnType<typeof opciones>>): number => {
     const ahora = io.ahora();
     const codigos = vigentes(ahora);
-    const gastadas = abrir('agentes.json', leerGastadas);
-    if (codigos.filter((a) => !gastadas.has(a.huella)).length >= MAX_VIGENTES) {
+    const { gastadas, apartado } = abrir('agentes.json', leerGastadas);
+    if (codigos.filter((a) => !gastadas.has(a.huella) && a.creado > apartado).length >= MAX_VIGENTES) {
       return mal(`Ya hay ${MAX_VIGENTES} códigos sin usar. Anula alguno o espera a que venza.`);
     }
     const codigo = b64u(azar(16));
-    const alta: Alta = { huella: huellaAlta(codigo), creado: ahora, vence: ahora + o.horas * HORA_MS, nota: o.nota };
+    // es posterior a la marca aunque caiga en su mismo ms o el reloj se haya atrasado: si no, naceria muerto
+    const creado = Math.max(ahora, apartado + 1);
+    const alta: Alta = { huella: huellaAlta(codigo), creado, vence: ahora + o.horas * HORA_MS, nota: o.nota };
     // primero se guarda: nunca se entrega un codigo que el relevo no va a reconocer
     guardar([...codigos, alta]);
     if (o.soloCodigo) {
@@ -210,7 +213,7 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
     io.decir('Anulado: ese código ya no sirve.');
     // agentes.json dañado no impide anular
     try {
-      const gastadas = abrir('agentes.json', leerGastadas);
+      const { gastadas } = abrir('agentes.json', leerGastadas);
       if (anulados.some((a) => gastadas.has(a.huella))) {
         io.decir('Ojo: ya se había usado; el servidor que entró con él sigue admitido. Anular el código no lo saca.');
       }
@@ -231,10 +234,10 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
 
     if (orden === 'lista' && resto.length === 0) {
       const codigos = vigentes(io.ahora());
-      const gastadas = abrir('agentes.json', leerGastadas);
+      const { gastadas, apartado } = abrir('agentes.json', leerGastadas);
       if (codigos.length === 0) io.decir('No hay códigos.');
       for (const a of codigos) {
-        const uso = gastadas.has(a.huella) ? 'ya se usó' : 'sin usar';
+        const uso = gastadas.has(a.huella) ? 'ya se usó' : a.creado <= apartado ? 'ya no sirve' : 'sin usar';
         const nota = a.nota === '' ? 'sin nota' : `«${a.nota}»`;
         io.decir(`${a.huella.slice(0, LARGO_ID)}  vale hasta ${fecha(a.vence)}  ${uso}  ${nota}`);
       }

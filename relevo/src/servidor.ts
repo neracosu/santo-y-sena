@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { abrirRegistro, idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { b64u, deB64u, hpkeNuevo, sha256 } from '@santo-y-sena/nucleo/primitivas';
-import { Agentes, MAX_AGENTES } from './agentes.js';
-import { buscarAlta } from './altas.js';
+import { Agentes, MAX_AGENTES, type RegistroAgente } from './agentes.js';
+import { buscarAlta, type Alta } from './altas.js';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
 import { decidirAltaAgente, decidirAltaTelefono, PROVISIONALES_POR_SESION, SIN_EXIGIR } from './autorizar.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
@@ -229,6 +229,15 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   const topes: TopesRelevo = { ...TOPES_RELEVO, ...o.topes };
   const buzones = new Buzones(o.datos, reloj, topes);
   const agentes = new Agentes(o.agentes ?? join(dirname(o.datos), 'agentes.json'), reloj, topes.agentes);
+  // quien probo su llave manda: con el relevo viejo otro pudo tomar su id, y su buzon lo dejaria fuera para siempre
+  const ajenos = buzones.agentes().filter(({ id, publica }) => {
+    const reg = agentes.obtener(id);
+    return reg?.probado && reg.ed25519 !== publica;
+  });
+  if (ajenos.length > 0) {
+    alArrancar('guardar el archivo de buzones', o.datos, () => ajenos.forEach(({ id }) => buzones.borrar(id)));
+    console.error(`relevo: se borro ${ajenos.length} buzon(es) de agente que tenia otra llave; el agente admitido lo crea de nuevo solo`);
+  }
   // un buzon de agente que no este en la lista es de antes de ella, o la lista se perdio
   alArrancar('guardar el archivo de agentes', agentes.ruta, () => agentes.adoptarTodos(buzones.agentes(), buzones.migrado));
   alArrancar('guardar el archivo de buzones', o.datos, () => buzones.aplicarRespaldos(agentes.conLista()));
@@ -443,40 +452,61 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!f || Math.abs(reloj() - f.ts) > VENTANA_MS || !firmaValida(tipo, publica, f, 'POST', ruta, cuerpo)) {
         return json(res, 401, { error: 'Firma no válida.' });
       }
-      const prueba = sobre ? await probarAlta(j.id, publica, sobre) : 'falta';
-      // desde aqui hasta `crear` no hay ningun await: dos altas a la vez no gastan el mismo codigo ni pasan un tope
-      const ahora = reloj();
-      // el id de antes de un telefono lleva a su buzon; la firma ya se comprobo sobre el cuerpo enviado
-      const id = buzones.resolver(j.id);
-      // con el plazo cumplido ya no es suyo, aunque falte la purga de este minuto
-      if (buzones.vencido(id)) purgar();
-      const previo = buzones.obtener(id);
-      const existe = previo !== undefined;
+      const idEnviado = j.id;
       const otraLlave = { error: 'El buzón ya existe con otra llave.', codigo: 'otra-llave' };
       const cerrada = { error: 'Este servidor necesita un código de alta que sirva.', codigo: 'alta-cerrada' };
       const sinSitio = { error: 'Hay demasiados buzones.', codigo: 'cupo' };
       const sinSitioAgentes = { error: 'Este relevo ya no recibe más servidores.', codigo: 'cupo' };
       const sinSitioTelefonos = { error: 'Hay demasiados teléfonos conectándose a tu servidor. Espera unos minutos y vuelve a intentar.', codigo: 'cupo' };
-      // de otro dueño: se rechaza antes de recordar la firma (nadie llena la memoria de un buzon ajeno)
-      if (previo && (previo.tipo !== tipo || previo.publica !== publica)) return json(res, 409, otraLlave);
-      const registro = esAgente ? agentes.obtener(id) : undefined;
-      // el codigo solo se mira si hace falta: a un admitido no se le gasta
-      let alta: ReturnType<typeof buscarAlta> = null;
-      if (esAgente) {
-        if (!registro && prueba !== 'mala' && codigo !== undefined) {
-          alta = buscarAlta(rutaAltas, codigo, ahora, avisarAltas);
-          if (alta && !agentes.sirve(alta)) alta = null;
-        }
-        const conAlta = alta ? 'buena' : !registro && codigo !== undefined ? 'mala' : 'falta';
+      type Mirada = {
+        ahora: number;
+        id: string;
+        existe: boolean;
+        registro?: RegistroAgente | undefined;
+        alta?: Alta | null;
+        /** estado y cuerpo de la respuesta, si no puede entrar */
+        no?: [number, { error: string; codigo: string }];
+      };
+      const mirar = (prueba: 'buena' | 'mala' | 'falta'): Mirada => {
+        const ahora = reloj();
+        // el id de antes de un telefono lleva a su buzon; la firma ya se comprobo sobre el cuerpo enviado
+        const id = buzones.resolver(idEnviado);
+        // con el plazo cumplido ya no es suyo, aunque falte la purga de este minuto
+        if (buzones.vencido(id)) purgar();
+        const previo = buzones.obtener(id);
+        const existe = previo !== undefined;
+        // de otro dueño: se rechaza antes de recordar la firma (nadie llena la memoria de un buzon ajeno)
+        if (previo && (previo.tipo !== tipo || previo.publica !== publica)) return { ahora, id, existe, no: [409, otraLlave] };
+        if (!esAgente) return { ahora, id, existe };
+        const registro = agentes.obtener(id);
+        // el codigo solo se mira si hace falta: a quien ya se probo, o solo reconfirma su buzon, no se le gasta
+        const trae = codigo !== undefined && !existe && !registro?.probado;
+        let alta = trae ? buscarAlta(rutaAltas, codigo, ahora, avisarAltas) : null;
+        if (alta && !agentes.sirve(alta)) alta = null;
+        const conAlta = alta ? 'buena' : trae ? 'mala' : 'falta';
         let d = decidirAltaAgente({ registro, existe, ed25519: publica, prueba, alta: conAlta });
-        // TEMPORAL: lo que falta no cierra el paso; lo malo si
-        if (SIN_EXIGIR && ((d === 'prueba' && prueba === 'falta') || (d === 'alta-cerrada' && conAlta === 'falta'))) {
+        // TEMPORAL: lo que falta no cierra el paso, salvo el codigo de un adoptado que se prueba; lo malo si
+        if (SIN_EXIGIR && ((d === 'prueba' && prueba === 'falta') || (d === 'alta-cerrada' && conAlta === 'falta' && !registro))) {
           d = conAlta === 'mala' ? 'alta-cerrada' : 'ok';
         }
-        if (d === 'otra-llave') return json(res, 409, otraLlave);
-        if (d === 'prueba') return json(res, 403, { error: 'No se pudo comprobar la identidad de este servidor.', codigo: 'prueba' });
-        if (d === 'alta-cerrada') return json(res, 403, cerrada);
+        const base = { ahora, id, existe, registro, alta };
+        if (d === 'otra-llave') return { ...base, no: [409, otraLlave] };
+        if (d === 'prueba') return { ...base, no: [403, { error: 'No se pudo comprobar la identidad de este servidor.', codigo: 'prueba' }] };
+        if (d === 'alta-cerrada') return { ...base, no: [403, cerrada] };
+        return base;
+      };
+      // abrir la prueba es lo caro: antes se descarta a quien no entraria ni con una buena. Los fallos no cuentan por IP,
+      // porque las demas cuentas del servidor comparten la del agente local y lo dejarian fuera
+      let prueba: 'buena' | 'mala' | 'falta' = sobre ? 'buena' : 'falta';
+      let m = mirar(prueba);
+      if (sobre && !m.no) {
+        prueba = await probarAlta(idEnviado, publica, sobre);
+        // otra vez, que es lo que decide: desde aqui hasta `crear` no hay ningun await, asi que dos altas a la vez no
+        // gastan el mismo codigo ni pasan un tope
+        m = mirar(prueba);
       }
+      if (m.no) return json(res, ...m.no);
+      const { ahora, id, existe, registro, alta = null } = m;
       const suAgente = agente === undefined ? undefined : agentes.obtener(agente);
       let respaldo: Respaldo = {};
       if (!esAgente) {
@@ -504,7 +534,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       }
       if (!existe && !buzones.hayLugar()) return json(res, 429, sinSitio);
       if (!existe && agente !== undefined && !buzones.hayLugarDe(agente)) return json(res, 429, sinSitioTelefonos);
-      if (admite && !agentes.hayLugar()) return json(res, 429, sinSitioAgentes);
+      if (admite && !registro && !agentes.hayLugar()) return json(res, 429, sinSitioAgentes);
       // por el id enviado, como en `autenticar`
       if (!usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)) {
         return json(res, 401, { error: 'Firma no válida.' });
