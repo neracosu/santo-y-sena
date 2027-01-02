@@ -111,8 +111,8 @@ export class ClienteRelevo {
   }
 
   /**
-   * Borra del buzon propio lo recibido hasta `hasta` (incluido). Un 409 (el buzon se creo de nuevo) y un 400 no se
-   * arreglan repitiendo: se dan por cerrados.
+   * Borra del buzon propio lo recibido hasta `hasta` (incluido). Lanza con todo lo que no sea un 204: quien llama decide
+   * si repetirlo sirve (un 409, el buzon se creo de nuevo, o un 400 no se arreglan asi).
    */
   async acusar(epoca: string, hasta: number): Promise<void> {
     const ruta = `/api/buzon/${this.o.buzon}/acuse`;
@@ -128,7 +128,7 @@ export class ClienteRelevo {
         body: cuerpo.slice().buffer as ArrayBuffer,
         signal: ctl.signal,
       });
-      if (r.status !== 204 && r.status !== 409 && r.status !== 400) throw new ErrorRelevo(r.status);
+      if (r.status !== 204) throw new ErrorRelevo(r.status);
     } finally {
       clearTimeout(plazo);
     }

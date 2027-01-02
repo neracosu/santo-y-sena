@@ -155,6 +155,8 @@ export class Telefono {
   private registrado = false;
   /** el ultimo acuse de cada buzon, hasta que se sabe que no hace falta repetirlo */
   private readonly acuses = new Map<string, Acuse>();
+  /** el ultimo acuse de cada buzon que se cerro sin lograrlo, hasta que uno funcione (ver `recibir`) */
+  private readonly rechazados = new Map<string, Marca & { fallo: unknown }>();
   /** r-panel que se esperan, por el `ts` del pedido */
   private tsMemoria = 0;
   private envioPanel: Promise<unknown> = Promise.resolve();
@@ -512,7 +514,10 @@ export class Telefono {
     return a;
   }
 
-  /** Espera el acuse pendiente de ese buzon y, si fallo, lo repite una vez. Lanza si vuelve a fallar. */
+  /**
+   * Espera el acuse pendiente de ese buzon y, si fallo por algo pasajero, lo repite una vez; lanza si vuelve a fallar.
+   * Cualquier otro rechazo lo cierra y deja leer (lo nuevo siempre entra), pero se recuerda.
+   */
   private async cerrarAcuse(t: DatosTel): Promise<void> {
     let a = this.acuses.get(t.buzonTel);
     if (!a) return;
@@ -523,6 +528,8 @@ export class Telefono {
       if (seRepite(fallo)) throw fallo;
     }
     if (this.acuses.get(t.buzonTel) === a) this.acuses.delete(t.buzonTel);
+    if (fallo) this.rechazados.set(t.buzonTel, { epoca: a.epoca, hasta: a.hasta, fallo });
+    else this.rechazados.delete(t.buzonTel);
     // el relevo no conoce el buzon: se registra en esta misma lectura
     if (fallo instanceof ErrorRelevo && fallo.estado === 401) this.registrado = false;
   }
@@ -561,11 +568,14 @@ export class Telefono {
       await this.cambiarMarca(buzon, (m) => (m?.epoca === epoca && m.hasta === previa.hasta ? undefined : m));
     }
     const eventos: Evento[] = [];
+    let hayNuevo = false;
     for (const { n, cuerpo } of mensajes) {
       const m = leerMensajeEntrante(cuerpo);
       const marca = await this.marcaDe(buzon);
+      const visto = marca?.epoca === epoca && n <= marca.hasta;
+      if (!visto) hayNuevo = true;
       // un r-panel pasa siempre: la marca pudo subirla otra ventana, y quien lo espera puede estar en esta
-      if (marca?.epoca === epoca && n <= marca.hasta && m?.t !== 'r-panel') continue;
+      if (visto && m?.t !== 'r-panel') continue;
       // otra conexion en su sitio: lo que falta espera en el relevo por si esta vuelve
       if ((await this.datos())?.buzonTel !== buzon) return eventos;
       const origen: Origen = { buzon, epoca, n };
@@ -578,6 +588,10 @@ export class Telefono {
       if (!(await this.subirMarca(origen))) return eventos;
     }
     this.acusar(t, epoca, ultimo);
+    // solo vino lo ya visto, y el relevo (o algo en medio) ya habia rechazado acusarlo: volveria a entregarlo al
+    // instante una y otra vez. Cuenta como lectura fallida, para que quien lee haga su pausa
+    const r = this.rechazados.get(buzon);
+    if (!hayNuevo && r?.epoca === epoca && ultimo <= r.hasta) throw r.fallo;
     return eventos;
   }
 

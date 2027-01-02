@@ -9,6 +9,8 @@ export const PLAZO_TOQUE_MS = 4000;
  * Hasta cuando una lectura cuenta como en marcha. El relevo contesta a los 25 s como mucho: pasado esto la conexion se
  * murio sin avisar (el telefono durmio, cambio de red) y lo que trajera sigue en el relevo. Se deja de esperarla, sin
  * cortarla: si aun asi llega algo, se guarda lo que no se haya visto ya.
+ * Una lectura sana tambien puede pasarse, si antes espera un acuse colgado (15 s, y otros 15 al repetirlo): entonces
+ * puede empezar otra a la vez. El telefono salta lo que la otra ya haya marcado.
  */
 export const PLAZO_LECTURA_MS = 45_000;
 

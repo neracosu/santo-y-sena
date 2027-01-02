@@ -19,6 +19,7 @@ import { AlmacenMemoria } from '../src/almacen.js';
 import { firmarP256 } from '../src/cripto.js';
 import type { Candado } from '../src/enlaces.js';
 import { buzonDelAgente, bytesControl, infoRelevo, leerEnlace, AVISO_SIN_PRF } from '../src/logica.js';
+import { crearSondeo, Lecturas } from '../src/lecturas.js';
 import { ENTRADA_PRF, type Credenciales } from '../src/passkey.js';
 import { ClienteRelevo } from '../src/relevo.js';
 import { CLAVES_TELEFONO, Telefono, type DatosTel } from '../src/telefono.js';
@@ -1145,6 +1146,78 @@ describe('acusar despues de guardar', () => {
     expect(red.acuses).toEqual([]);
     red.entrega = null;
     expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+  });
+
+  it.each([400, 403, 406])('con el acuse siempre en %i, lo ya visto hace pausa y lo nuevo se muestra en la primera lectura', async (n) => {
+    const { agente, j, tel, red } = await conectado();
+    const una = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    red.alAcusar = contesta(n);
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(una.s.id) }]);
+    for (let i = 0; i < 2; i++) await expect(tel.recibir(0)).rejects.toMatchObject({ name: 'ErrorRelevo', estado: n });
+    const otra = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(otra.s.id) }]);
+    await expect(tel.recibir(0)).rejects.toMatchObject({ estado: n });
+    // vuelve a funcionar: el acuse que sale con esta lectura vacia el buzon, y un 204 olvida el fallo
+    await vi.waitFor(() => expect(red.acuses).toHaveLength(5));
+    red.alAcusar = null;
+    await expect(tel.recibir(0)).rejects.toMatchObject({ estado: n });
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(await tel.recibir(0)).toEqual([]);
+  });
+
+  it('un r-panel ya visto que no se puede acusar tambien hace pausa', async () => {
+    const { agente, j, tel, red, buzon } = await conectado();
+    const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo('r-panel'), vacio, utf8('{"t":"r-panel","ts":1,"ok":true,"datos":1}'));
+    await agente.dejar(buzon, { t: 'r-panel', enc: b64u(c.enc), ct: b64u(c.ct) });
+    red.alAcusar = contesta(403);
+    expect(await tel.recibir(0)).toEqual([]);
+    await expect(tel.recibir(0)).rejects.toMatchObject({ estado: 403 });
+  });
+
+  it('con el acuse siempre en 403, el sondeo no gira: hace su pausa y muestra lo nuevo', async () => {
+    const { agente, j, tel, red } = await conectado();
+    const una = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    red.alAcusar = contesta(403);
+    const lecturas = new Lecturas();
+    const vistos: string[] = [];
+    let vista = true;
+    const sondeo = crearSondeo({
+      lecturas,
+      aLaVista: () => vista,
+      hayBuzon: async () => true,
+      leer: (espera) => lecturas.anotar(tel.recibir(espera).then((ev) => void vistos.push(...ev.map((e) => ('id' in e ? e.id : e.t))))),
+    })();
+    await vi.waitFor(() => expect(red.lecturas).toBe(2));
+    const otra = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    // pausa de 2 s: nada mas se lee antes, y la primera lectura despues trae lo nuevo
+    await new Promise((ok) => setTimeout(ok, 1500));
+    expect(red.lecturas).toBe(2);
+    expect(vistos).toEqual([b64u(una.s.id)]);
+    await vi.waitFor(() => expect(vistos).toEqual([b64u(una.s.id), b64u(otra.s.id)]), { timeout: 3000 });
+    await new Promise((ok) => setTimeout(ok, 1000));
+    expect(red.lecturas).toBe(4);
+    vista = false;
+    await sondeo;
+  }, 15_000);
+
+  it('si falla guardar la marca, lo guardado queda, la lectura falla y nada se acusa; la siguiente lo acusa', async () => {
+    const { agente, j, tel, red, almacen, datos, marcas } = await conectado();
+    const antes = await marcas();
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    const real = almacen.guardar.bind(almacen);
+    const guardar = vi.spyOn(almacen, 'guardar').mockImplementation(async (clave, valor) => {
+      if (clave === 'leidoBuzon') throw new Error('sin espacio');
+      await real(clave, valor);
+    });
+    await expect(tel.recibir(0)).rejects.toThrow('sin espacio');
+    guardar.mockRestore();
+    expect((await tel.solicitudes()).map((p) => p.id)).toEqual([b64u(s.id)]);
+    expect(await marcas()).toEqual(antes);
+    expect((await enElRelevo(datos)).mensajes).toHaveLength(1);
+    expect(red.acuses).toEqual([]);
+    await tel.recibir(0);
+    expect(await tel.solicitudes()).toHaveLength(1);
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
   });
 
   it('olvidar borra leidoBuzon', async () => {
