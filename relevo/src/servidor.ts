@@ -33,6 +33,7 @@ const PURGA_MS = 60_000;
 export const PLAZO_PETICION_MS = 150_000;
 const TOPE_CUERPO_PETICION = TOPE_MENSAJE + 1024;
 const TOPE_CUERPO_PUSH = 8192;
+const TOPE_CUERPO_ACUSE = 256;
 const ID_RE = '[A-Za-z0-9_-]{1,64}';
 
 export interface OpcionesRelevo {
@@ -248,7 +249,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
     const ahora = reloj();
     if (!b || !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(b.tipo as Tipo, b.publica, f, metodo, ruta, cuerpo) || !usadas.usar(id, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora)) {
-      json(res, 401, { error: 'Firma no válida.' });
+      json(res, 401, { error: 'Firma no válida.', codigo: 'firma' });
       return false;
     }
     buzones.leido(id);
@@ -340,7 +341,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       return json(res, 201, { ok: true });
     }
 
-    const m = new RegExp(`^/api/buzon/(${ID_RE})(?:/(mensajes|push))?$`).exec(ruta);
+    const m = new RegExp(`^/api/buzon/(${ID_RE})(?:/(mensajes|push|acuse))?$`).exec(ruta);
     if (!m) return json(res, 404, { error: 'No encontrado.' });
     const id = m[1]!;
     const ruido = { error: 'No existe ese buzón.' };
@@ -384,8 +385,11 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!autenticar(req, res, id, 'GET', ruta, Buffer.alloc(0))) return;
       const pe = /(?:^|&)espera=([0-9]{1,3})(?:&|$)/.exec(query);
       const espera = Math.min(pe ? Number(pe[1]) : 0, ESPERA_MAX_S);
-      const hay = buzones.tomar(id);
-      if (hay.length > 0 || espera <= 0) return json(res, 200, { mensajes: hay });
+      // con acuse=1 se entrega sin borrar (una lectura cortada se repite); sin el, como los clientes de antes
+      const conAcuse = /(?:^|&)acuse=1(?:&|$)/.test(query);
+      const entregar = () => (conAcuse ? buzones.pendientes(id) : { mensajes: buzones.tomar(id) });
+      const ya = entregar();
+      if (ya.mensajes.length > 0 || espera <= 0) return json(res, 200, ya);
       await new Promise<void>((fin) => {
         const set = esperas.get(id) ?? new Set<() => void>();
         esperas.set(id, set);
@@ -398,7 +402,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
           if (set.size === 0) esperas.delete(id);
           if (responder) {
             try {
-              json(res, 200, { mensajes: buzones.tomar(id) });
+              json(res, 200, entregar());
             } catch {
               json(res, 500, { error: 'Error interno.' });
             }
@@ -417,6 +421,25 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         res.on('close', () => terminar(false));
       });
       return;
+    }
+
+    // no despierta a quien espera: un acuse solo quita mensajes
+    if (sub === 'acuse' && metodo === 'POST') {
+      const cuerpo = await leerCuerpo(req, TOPE_CUERPO_ACUSE);
+      if (!autenticar(req, res, id, 'POST', ruta, cuerpo)) return;
+      const malo = { error: 'Acuse no válido.', codigo: 'invalido' };
+      let j: Record<string, unknown>;
+      try {
+        j = objetoJson(cuerpo);
+      } catch {
+        return json(res, 400, malo);
+      }
+      const { epoca, hasta } = j;
+      if (Object.keys(j).length !== 2 || typeof epoca !== 'string' || typeof hasta !== 'number') return json(res, 400, malo);
+      const r = buzones.acusar(id, epoca, hasta);
+      if (r === 'epoca') return json(res, 409, { error: 'El buzón cambió; hay que leerlo de nuevo.', codigo: 'epoca' });
+      if (r === 'invalido') return json(res, 400, malo);
+      return json(res, 204);
     }
 
     if (sub === 'push' && metodo === 'PUT') {

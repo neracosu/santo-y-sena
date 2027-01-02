@@ -75,6 +75,22 @@ async function leer(s: { base: string; reloj: { t: number } }, id: string, d: Du
   return fetch(`${s.base}${ruta}?espera=${espera}`, { headers: { 'x-santo-firma': f } });
 }
 
+type Lectura = { epoca: string; mensajes: Array<{ n: number; cuerpo: unknown }> };
+// cada firma sirve una vez: las peticiones con acuse adelantan el reloj antes de firmar
+async function leerConAcuse(s: { base: string; reloj: { t: number } }, id: string, d: Dueno, espera = 0) {
+  const ruta = `/api/buzon/${id}/mensajes`;
+  const f = await d.firmar('GET', ruta, ++s.reloj.t);
+  const r = await fetch(`${s.base}${ruta}?espera=${espera}&acuse=1`, { headers: { 'x-santo-firma': f } });
+  expect(r.status).toBe(200);
+  return (await r.json()) as Lectura;
+}
+async function acusar(s: { base: string; reloj: { t: number } }, id: string, d: Dueno, cuerpo: unknown) {
+  const ruta = `/api/buzon/${id}/acuse`;
+  const texto = typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo);
+  const f = await d.firmar('POST', ruta, ++s.reloj.t, texto);
+  return fetch(`${s.base}${ruta}`, { method: 'POST', body: texto, headers: { 'x-santo-firma': f } });
+}
+
 describe('relevo', () => {
   it('salud', async () => {
     const s = await levantar();
@@ -165,6 +181,108 @@ describe('relevo', () => {
     const r = await leer(s, 'l2', d, 1);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
     expect(((await r.json()) as { mensajes: unknown[] }).mensajes).toEqual([]);
+  });
+
+  it('una lectura cortada se repite y no pierde nada', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a1', d);
+    await dejar(s.base, 'a1', { t: 'x' });
+    const primera = await leerConAcuse(s, 'a1', d);
+    expect(primera.mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
+    expect(await leerConAcuse(s, 'a1', d)).toEqual(primera);
+    expect((await acusar(s, 'a1', d, { epoca: primera.epoca, hasta: 1 })).status).toBe(204);
+    expect(await leerConAcuse(s, 'a1', d)).toEqual({ epoca: primera.epoca, mensajes: [] });
+  });
+
+  it('acuse: 204 repetido, 409 de otra epoca, 400 fuera de rango, 401 sin firma o de otro dueño', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a2', d);
+    await dejar(s.base, 'a2', { t: 'x' });
+    const { epoca } = await leerConAcuse(s, 'a2', d);
+    // lo que llega despues de la lectura no lo borra el acuse de lo leido
+    await dejar(s.base, 'a2', { t: 'y' });
+
+    const otra = await acusar(s, 'a2', d, { epoca: 'AAAAAAAAAAA', hasta: 1 });
+    expect(otra.status).toBe(409);
+    expect(await otra.json()).toMatchObject({ codigo: 'epoca' });
+    const malos: unknown[] = [
+      { epoca, hasta: 3 }, { epoca, hasta: -1 }, { epoca, hasta: 1.5 }, { epoca, hasta: '1' }, { epoca }, { hasta: 1 },
+      { epoca, hasta: 1, mas: 1 }, { epoca: 1, hasta: 1 }, '{roto', '[]',
+    ];
+    for (const mal of malos) {
+      const r = await acusar(s, 'a2', d, mal);
+      expect(r.status, JSON.stringify(mal)).toBe(400);
+      expect(await r.json()).toMatchObject({ codigo: 'invalido' });
+    }
+    expect((await acusar(s, 'a2', d, 'x'.repeat(257))).status).toBe(413);
+
+    const cuerpo = JSON.stringify({ epoca, hasta: 2 });
+    const sinFirma = await fetch(`${s.base}/api/buzon/a2/acuse`, { method: 'POST', body: cuerpo });
+    expect(sinFirma.status).toBe(401);
+    expect(await sinFirma.json()).toMatchObject({ codigo: 'firma' });
+    expect((await acusar(s, 'a2', duenoEd(), cuerpo)).status).toBe(401);
+    expect((await acusar(s, 'no-esta', d, cuerpo)).status).toBe(401);
+    expect((await leerConAcuse(s, 'a2', d)).mensajes.map((m) => m.n)).toEqual([1, 2]);
+
+    expect((await acusar(s, 'a2', d, { epoca, hasta: 1 })).status).toBe(204);
+    expect((await acusar(s, 'a2', d, { epoca, hasta: 1 })).status).toBe(204);
+    expect((await leerConAcuse(s, 'a2', d)).mensajes.map((m) => m.n)).toEqual([2]);
+  });
+
+  it('dos lecturas en espera reciben el mismo mensaje', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a3', d);
+    const p1 = leerConAcuse(s, 'a3', d, 25);
+    await new Promise((r) => setTimeout(r, 100));
+    const p2 = leerConAcuse(s, 'a3', d, 25);
+    await new Promise((r) => setTimeout(r, 100));
+    await dejar(s.base, 'a3', { t: 'x' });
+    const [a, b] = await Promise.all([p1, p2]);
+    expect(a.mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
+    expect(b).toEqual(a);
+    expect(await leerConAcuse(s, 'a3', d)).toEqual(a);
+  });
+
+  it('un acuse que llega con una lectura en espera no la despierta ni borra lo que llegue despues', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a4', d);
+    await dejar(s.base, 'a4', { t: 'x' });
+    const { epoca } = await leerConAcuse(s, 'a4', d);
+    expect((await acusar(s, 'a4', d, { epoca, hasta: 1 })).status).toBe(204);
+    let llego = false;
+    const p = leerConAcuse(s, 'a4', d, 25).then((j) => {
+      llego = true;
+      return j;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    // acuse repetido (la respuesta del primero se perdio)
+    expect((await acusar(s, 'a4', d, { epoca, hasta: 1 })).status).toBe(204);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(llego).toBe(false);
+    await dejar(s.base, 'a4', { t: 'y' });
+    expect((await p).mensajes).toEqual([{ n: 2, cuerpo: { t: 'y' } }]);
+    expect((await leerConAcuse(s, 'a4', d)).mensajes.map((m) => m.n)).toEqual([2]);
+  });
+
+  it('sin acuse=1 entrega y borra como siempre, sin epoca en la respuesta', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a5', d);
+    await dejar(s.base, 'a5', { t: 'x' });
+    expect(await (await leer(s, 'a5', d)).json()).toEqual({ mensajes: [{ n: 1, cuerpo: { t: 'x' } }] });
+    s.reloj.t += 1;
+    expect(await (await leer(s, 'a5', d)).json()).toEqual({ mensajes: [] });
+    // tambien cuando estaba esperando
+    s.reloj.t += 1;
+    const p = leer(s, 'a5', d, 25);
+    await new Promise((r) => setTimeout(r, 100));
+    await dejar(s.base, 'a5', { t: 'y' });
+    expect(await (await p).json()).toEqual({ mensajes: [{ n: 2, cuerpo: { t: 'y' } }] });
+    expect((await leerConAcuse(s, 'a5', d)).mensajes).toEqual([]);
   });
 
   it('PUT push y aviso con solo {"t":"hay-algo"}; 410 borra la suscripcion', async () => {
@@ -366,7 +484,7 @@ describe('relevo', () => {
     const r = await fetch(`${s.base}/api/buzon/x/mensajes`, { method: 'PUT' });
     expect(await r.json()).toEqual({ error: 'Método no permitido.' });
     const r2 = await fetch(`${s.base}/api/buzon/x/mensajes`);
-    expect(await r2.json()).toEqual({ error: 'Firma no válida.' });
+    expect(await r2.json()).toEqual({ error: 'Firma no válida.', codigo: 'firma' });
     const r3 = await dejar(s.base, 'nada', { t: 'x' });
     expect(await r3.json()).toEqual({ error: 'No existe ese buzón.' });
   });

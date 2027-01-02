@@ -3,6 +3,7 @@
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { suscripcionValida } from './push.js';
 import { dirname, basename, join } from 'node:path';
+import { azar, b64u } from '@santo-y-sena/nucleo/primitivas';
 
 export const VENCE_MAX_MS = 86_400_000;
 
@@ -48,6 +49,12 @@ export interface Buzon {
   mensajes: Mensaje[];
   /** ultima vez que el dueno lo creo o lo leyo (ms) */
   leido: number;
+  /** cambia si el buzon se crea de nuevo: un acuse de antes no borra mensajes con el mismo n */
+  epoca: string;
+}
+
+function epocaNueva(): string {
+  return b64u(azar(8));
 }
 
 // lo que ocupa en el archivo: el texto ya escapado (un caracter de control cuenta 6 bytes, no 1)
@@ -94,6 +101,7 @@ export class Buzones {
       }
       const ahora = this.reloj();
       let descartados = 0;
+      let sinEpoca = false;
       for (const [id, b] of Object.entries(j.buzones ?? {})) {
         if (!buzonValido(b)) {
           descartados++;
@@ -102,12 +110,24 @@ export class Buzones {
         if (b.push && !suscripcionValida(b.push)) b.push = null;
         // archivos de antes de los topes: sin hora de lectura cuenta desde ahora
         if (typeof b.leido !== 'number') b.leido = ahora;
+        // archivos de antes del acuse
+        if (typeof b.epoca !== 'string') {
+          b.epoca = epocaNueva();
+          sinEpoca = true;
+        }
         for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
         this.mapa.set(id, b);
       }
       if (descartados > 0) console.error(`relevo: ${descartados} buzon(es) con forma invalida en el archivo se descartaron`);
       this.recontar();
       this.purgar();
+      if (sinEpoca) {
+        try {
+          this.guardar();
+        } catch {
+          // queda en memoria; se guarda con el proximo cambio (si no, al reiniciar sale otra y se repite la entrega)
+        }
+      }
     }
   }
 
@@ -138,7 +158,7 @@ export class Buzones {
       return 'creado';
     }
     if (this.mapa.size >= this.topes.buzones) return 'tope';
-    this.mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [], leido: this.reloj() });
+    this.mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [], leido: this.reloj(), epoca: epocaNueva() });
     if (persistir) {
       try {
         this.guardar();
@@ -210,6 +230,37 @@ export class Buzones {
       }
     }
     return salida;
+  }
+
+  /** Entrega lo vigente sin borrarlo: se borra cuando el dueno lo acusa. */
+  pendientes(id: string): { epoca: string; mensajes: Array<{ n: number; cuerpo: unknown }> } {
+    const b = this.mapa.get(id);
+    if (!b) return { epoca: '', mensajes: [] };
+    this.vencidos(b);
+    return { epoca: b.epoca, mensajes: b.mensajes.map((m) => ({ n: m.n, cuerpo: m.cuerpo })) };
+  }
+
+  /** Borra lo entregado hasta `hasta` (incluido). Repetirlo no hace nada. */
+  acusar(id: string, epoca: string, hasta: number): 'ok' | 'epoca' | 'invalido' {
+    const b = this.mapa.get(id);
+    if (!b || b.epoca !== epoca) return 'epoca';
+    if (!Number.isSafeInteger(hasta) || hasta < 0 || hasta >= b.siguiente) return 'invalido';
+    this.vencidos(b);
+    const antes = b.mensajes;
+    const quedan = antes.filter((m) => m.n > hasta);
+    if (quedan.length === antes.length) return 'ok';
+    const bytes = Buzones.bytesBuzon(b);
+    b.mensajes = quedan;
+    const liberados = bytes - Buzones.bytesBuzon(b);
+    this.total -= liberados;
+    try {
+      this.guardar();
+    } catch (e) {
+      b.mensajes = antes;
+      this.total += liberados;
+      throw e;
+    }
+    return 'ok';
   }
 
   hayPendientes(id: string): boolean {

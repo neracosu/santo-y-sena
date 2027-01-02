@@ -146,6 +146,87 @@ describe('buzones', () => {
   });
 });
 
+describe('buzones: entregar sin borrar y acusar', () => {
+  function conTres() {
+    const rel = { t: 1000 };
+    const x = nuevo(rel);
+    x.b.crear('a', 'ed25519', 'K');
+    for (const t of ['x', 'y', 'z']) x.b.dejar('a', { t });
+    return { ...x, rel, e: x.b.pendientes('a').epoca };
+  }
+  const ns = (b: Buzones) => b.pendientes('a').mensajes.map((m) => m.n);
+
+  it('pendientes no borra; acusar borra hasta n y guarda', () => {
+    const { b, ruta, e } = conTres();
+    expect(e).toMatch(/^[A-Za-z0-9_-]{11}$/);
+    expect(ns(b)).toEqual([1, 2, 3]);
+    expect(ns(b)).toEqual([1, 2, 3]);
+    expect(b.acusar('a', e, 2)).toBe('ok');
+    expect(b.pendientes('a').mensajes).toEqual([{ n: 3, cuerpo: { t: 'z' } }]);
+    const b2 = new Buzones(ruta, () => 1000);
+    expect(ns(b2)).toEqual([3]);
+    expect(b2.pendientes('a').epoca).toBe(e);
+  });
+
+  it('acusar libera el espacio', () => {
+    const b = new Buzones(join(mkdtempSync(join(tmpdir(), 'bz-')), 'b.json'), () => 1000, { bytesTotal: 100_000 });
+    b.crear('a', 'ed25519', 'K');
+    b.crear('c', 'ed25519', 'K');
+    b.dejar('a', 'x'.repeat(60_000));
+    expect(b.dejar('c', 'x'.repeat(60_000))).toBe('lleno-total');
+    expect(b.acusar('a', b.pendientes('a').epoca, 1)).toBe('ok');
+    expect(b.dejar('c', 'x'.repeat(60_000))).toBe('ok');
+  });
+
+  it('acusar dos veces es ok', () => {
+    const { b, e } = conTres();
+    expect(b.acusar('a', e, 2)).toBe('ok');
+    expect(b.acusar('a', e, 2)).toBe('ok');
+    expect(ns(b)).toEqual([3]);
+  });
+
+  it('otra epoca no borra nada', () => {
+    const { b } = conTres();
+    expect(b.acusar('a', 'AAAAAAAAAAA', 3)).toBe('epoca');
+    expect(b.acusar('no-esta', 'AAAAAAAAAAA', 0)).toBe('epoca');
+    expect(ns(b)).toEqual([1, 2, 3]);
+  });
+
+  it('hasta fuera de rango es invalido', () => {
+    const { b, e } = conTres();
+    for (const hasta of [4, -1, 1.5, Number.NaN]) expect(b.acusar('a', e, hasta)).toBe('invalido');
+    expect(b.acusar('a', e, 0)).toBe('ok');
+    expect(ns(b)).toEqual([1, 2, 3]);
+  });
+
+  it('si se borra y se crea de nuevo, la epoca cambia', () => {
+    const { b, e } = conTres();
+    b.borrar('a');
+    b.crear('a', 'ed25519', 'K');
+    expect(b.pendientes('a').epoca).not.toBe(e);
+    expect(b.acusar('a', e, 0)).toBe('epoca');
+  });
+
+  it('un buzon del archivo sin epoca recibe una al cargar, y queda guardada', () => {
+    const { ruta } = nuevo({ t: 1000 });
+    writeFileSync(ruta, JSON.stringify({ buzones: { a: { tipo: 'ed25519', publica: 'K', siguiente: 1, mensajes: [], push: null, leido: 1000 } } }));
+    const e = new Buzones(ruta, () => 1000).pendientes('a').epoca;
+    expect(e).toMatch(/^[A-Za-z0-9_-]{11}$/);
+    expect(new Buzones(ruta, () => 1000).pendientes('a').epoca).toBe(e);
+  });
+
+  it('si guardar falla, acusar deja la memoria como estaba', () => {
+    const { b, e } = conTres();
+    vi.spyOn(b, 'guardar').mockImplementationOnce(() => {
+      throw new Error('ENOSPC');
+    });
+    expect(() => b.acusar('a', e, 3)).toThrow();
+    expect(ns(b)).toEqual([1, 2, 3]);
+    expect(b.acusar('a', e, 3)).toBe('ok');
+    expect(ns(b)).toEqual([]);
+  });
+});
+
 describe('buzones: el disco falla al guardar el JSON', () => {
   it('una escritura corta nunca reemplaza el archivo bueno por uno cortado', () => {
     const { ruta, b } = nuevo({ t: 1000 });
