@@ -7,7 +7,7 @@ import {
   azar, b64u, concatenar, hpkeAbrirAuth, hpkeSellar, type Bytes,
 } from '@santo-y-sena/nucleo/primitivas';
 import { bytesPanel } from '@santo-y-sena/nucleo/puerta';
-import type { Almacen } from './almacen.js';
+import { ErrorAlmacen, vigilado, type Almacen } from './almacen.js';
 import {
   aesNueva, cifrarAes, descifrarAes, firmarP256, llavePrfDe, p256Nueva, parX25519, publicaP256, x25519Nueva, type Cifrado,
 } from './cripto.js';
@@ -51,6 +51,13 @@ type KtelGuardado = { sesion: Bytes; idTel: string; enc: Bytes; ct: Bytes };
 type Marca = { epoca: string; hasta: number };
 /** De donde salio un mensaje. */
 type Origen = { buzon: string; epoca: string; n: number };
+/**
+ * Lo que un mensaje cambia en lo guardado: se corre dentro de `enLista`, junto con la marca. Un evento (o null) es que ya
+ * esta hecho, o que no hay nada que guardar.
+ */
+type Cambio = Evento | null | (() => Promise<Evento | null>);
+/** En que quedo un mensaje del lote. `fallo`: el almacen no pudo, y hay que volver a leerlo. */
+type Hecho = { ev: Evento | null; nuevo: boolean; otraConexion?: boolean; fallo?: ErrorAlmacen };
 /** Un acuse que salio: `fin` nunca se rechaza, da el fallo (o null). */
 type Acuse = Marca & { fin: Promise<unknown> };
 type GeneradaGuardada = { id: Bytes; enc: Bytes; ct: Bytes; recibida: number };
@@ -64,7 +71,9 @@ export type Evento =
   | { t: 'emparejado' }
   | { t: 'falta-huella' }
   | { t: 'generada'; id: string }
-  | { t: 'aviso' };
+  | { t: 'aviso' }
+  /** llego algo y el almacen no pudo guardarlo tras varios intentos: se perdio */
+  | { t: 'no-guardado' };
 
 /** `contestada`: ya hay una respuesta en camino, o una que no se sabe si llego; no se manda otra. */
 export type ResultadoRespuesta = 'ok' | 'vencida' | 'no-esta' | 'contestada';
@@ -114,6 +123,8 @@ const TOPE_CUERPO_PANEL = 40_000;
 /** cuanto espera un r-panel (13.3) */
 export const ESPERA_PANEL_MS = 20_000;
 export const MENSAJE_SIN_RESPUESTA = 'El servidor no respondió';
+/** veces que se intenta guardar un mensaje antes de saltarlo, para que no frene a los demas */
+const INTENTOS_GUARDAR = 3;
 const GRACIA_VENCIDA_MS = 10 * 60_000;
 const VIDA_EMPAREJO_MS = 10 * 60_000;
 
@@ -137,6 +148,9 @@ function seRepite(fallo: unknown): boolean {
   return fallo instanceof ErrorRelevo && (fallo.estado === 0 || fallo.estado === 429 || fallo.estado >= 500);
 }
 
+const yaPaso = (m: Marca | undefined, o: Origen): boolean => m?.epoca === o.epoca && o.n <= m.hasta;
+const claveDe = (o: Origen): string => `${o.epoca}:${o.n}`;
+
 /** Espera a `p`, y a lo sumo `ms`. */
 async function esperar(p: Promise<unknown>, ms: number): Promise<void> {
   let reloj: ReturnType<typeof setTimeout> | undefined;
@@ -157,6 +171,12 @@ export class Telefono {
   private readonly acuses = new Map<string, Acuse>();
   /** el ultimo acuse de cada buzon que se cerro sin lograrlo, hasta que uno funcione (ver `recibir`) */
   private readonly rechazados = new Map<string, Marca & { fallo: unknown }>();
+  /** cuantas veces fallo el almacen con cada mensaje (`claveDe`) */
+  private readonly intentos = new Map<string, number>();
+  /** mensajes ya tratados en esta ventana cuya marca no subio: no se tratan ni se avisan otra vez */
+  private readonly sinMarcar = new Set<string>();
+  /** la ultima lectura de ese buzon dejo algo sin guardar: la siguiente falla una vez, para que quien lee haga su pausa */
+  private pausa: { buzon: string; fallo: ErrorAlmacen } | null = null;
   /** r-panel que se esperan, por el `ts` del pedido */
   private tsMemoria = 0;
   private envioPanel: Promise<unknown> = Promise.resolve();
@@ -170,7 +190,10 @@ export class Telefono {
   /** ids que se estan contestando aqui, desde antes de la huella hasta que el envio termina */
   private readonly contestando = new Set<string>();
 
-  constructor(private readonly d: Dependencias) {
+  private readonly d: Dependencias;
+
+  constructor(d: Dependencias) {
+    this.d = { ...d, almacen: vigilado(d.almacen) };
     this.reloj = d.reloj ?? (() => Date.now());
     this.lecturas = d.lecturas ?? new Lecturas();
     this.candado = d.candado === undefined ? (candadoDelNavegador() ?? SIN_CANDADO) : (d.candado ?? SIN_CANDADO);
@@ -487,24 +510,16 @@ export class Telefono {
   }
 
   /**
-   * Cambia la marca de un buzon y quita las de buzones que ya no son de este telefono. false, sin escribir, si el propio
-   * ya no lo es. Nunca dentro de otra `enLista`.
+   * Cambia la marca de un buzon y quita las de buzones que ya no son de este telefono. No escribe si el propio ya no lo es.
+   * Solo dentro de `enLista`.
    */
-  private cambiarMarca(buzon: string, f: (m: Marca | undefined) => Marca | undefined): Promise<boolean> {
-    return this.enLista(async () => {
-      const vivos = [await this.datos(), await this.d.almacen.leer<DatosTel>('telAnterior')].map((t) => t?.buzonTel);
-      if (!vivos.includes(buzon)) return false;
-      const marcas = (await this.d.almacen.leer<Record<string, Marca>>('leidoBuzon')) ?? {};
-      const m = f(marcas[buzon]);
-      const quedan = Object.entries(marcas).filter(([b]) => b !== buzon && vivos.includes(b));
-      await this.d.almacen.guardar('leidoBuzon', Object.fromEntries(m ? [...quedan, [buzon, m]] : quedan));
-      return true;
-    });
-  }
-
-  /** Con la misma epoca la marca solo sube. */
-  private subirMarca({ buzon, epoca, n }: Origen): Promise<boolean> {
-    return this.cambiarMarca(buzon, (m) => ({ epoca, hasta: m?.epoca === epoca ? Math.max(m.hasta, n) : n }));
+  private async cambiarMarca(buzon: string, f: (m: Marca | undefined) => Marca | undefined): Promise<void> {
+    const vivos = [await this.datos(), await this.d.almacen.leer<DatosTel>('telAnterior')].map((t) => t?.buzonTel);
+    if (!vivos.includes(buzon)) return;
+    const marcas = (await this.d.almacen.leer<Record<string, Marca>>('leidoBuzon')) ?? {};
+    const m = f(marcas[buzon]);
+    const quedan = Object.entries(marcas).filter(([b]) => b !== buzon && vivos.includes(b));
+    await this.d.almacen.guardar('leidoBuzon', Object.fromEntries(m ? [...quedan, [buzon, m]] : quedan));
   }
 
   /** Manda el acuse sin esperarlo. Si falla se recuerda, y lo trata la lectura siguiente (`cerrarAcuse`). */
@@ -537,10 +552,15 @@ export class Telefono {
   /**
    * Lee el buzon (sondeo largo de `espera` s), procesa lo que llegue y despues lo acusa: el relevo no borra nada que no
    * este ya guardado aqui. Lo que se lee repetido no se procesa otra vez.
+   * Si el almacen falla con un mensaje, los demas se guardan y se muestran igual, pero desde ese no se marca ni se acusa:
+   * la lectura siguiente falla sin preguntar nada, y la otra lo vuelve a traer.
    */
   async recibir(espera: number): Promise<Evento[]> {
     await this.restaurarSiVencio();
     const t = await this.datosSeguro();
+    const { pausa } = this;
+    this.pausa = null;
+    if (pausa?.buzon === t.buzonTel) throw pausa.fallo;
     await this.cerrarAcuse(t);
     // la primera lectura de cada apertura vuelve a registrar el buzon (idempotente): el relevo borra los
     // que su dueno no lee en 30 dias
@@ -565,29 +585,28 @@ export class Telefono {
     // todo por debajo de la marca que habia antes de preguntar: la numeracion retrocedio (el relevo volvio a una copia de
     // su archivo) y son mensajes nuevos. Se empieza de cero, salvo que otra ventana ya haya movido la marca
     if (previa?.epoca === epoca && ultimo < previa.hasta) {
-      await this.cambiarMarca(buzon, (m) => (m?.epoca === epoca && m.hasta === previa.hasta ? undefined : m));
+      await this.enLista(() => this.cambiarMarca(buzon, (m) => (m?.epoca === epoca && m.hasta === previa.hasta ? undefined : m)));
+      this.intentos.clear();
+      this.sinMarcar.clear();
     }
     const eventos: Evento[] = [];
     let hayNuevo = false;
+    let fallo: ErrorAlmacen | undefined;
+    let acusable = 0;
     for (const { n, cuerpo } of mensajes) {
-      const m = leerMensajeEntrante(cuerpo);
-      const marca = await this.marcaDe(buzon);
-      const visto = marca?.epoca === epoca && n <= marca.hasta;
-      if (!visto) hayNuevo = true;
-      // un r-panel pasa siempre: la marca pudo subirla otra ventana, y quien lo espera puede estar en esta
-      if (visto && m?.t !== 'r-panel') continue;
+      const h = await this.tratar(cuerpo, t, { buzon, epoca, n }, !fallo);
+      if (h.ev) eventos.push(h.ev);
+      if (h.nuevo) hayNuevo = true;
       // otra conexion en su sitio: lo que falta espera en el relevo por si esta vuelve
-      if ((await this.datos())?.buzonTel !== buzon) return eventos;
-      const origen: Origen = { buzon, epoca, n };
-      try {
-        const ev = m && (await this.procesar(m, t, origen));
-        if (ev) eventos.push(ev);
-      } catch {
-        // un mensaje que no abre se descarta sin mostrarlo (11.5)
-      }
-      if (!(await this.subirMarca(origen))) return eventos;
+      if (h.otraConexion) return eventos;
+      fallo ??= h.fallo;
+      if (!fallo) acusable = Math.max(acusable, n);
     }
-    this.acusar(t, epoca, ultimo);
+    if (acusable > 0) this.acusar(t, epoca, acusable);
+    if (fallo) {
+      this.pausa = { buzon, fallo };
+      return eventos;
+    }
     // solo vino lo ya visto, y el relevo (o algo en medio) ya habia rechazado acusarlo: volveria a entregarlo al
     // instante una y otra vez. Cuenta como lectura fallida, para que quien lee haga su pausa
     const r = this.rechazados.get(buzon);
@@ -595,26 +614,95 @@ export class Telefono {
     return eventos;
   }
 
-  /** `t`: la conexion con la que se leyo. */
-  private async procesar(m: MensajeEntrante, t: DatosTel, _origen: Origen): Promise<Evento | null> {
+  /**
+   * Un mensaje del lote, de punta a punta. Lo que cambia las listas va en una misma `enLista` con mirar la marca y subirla:
+   * dos ventanas que leen el mismo lote no se pisan ni lo guardan dos veces. Descifrar queda fuera del turno.
+   * Sin `marcar` (uno anterior del lote no se pudo guardar), se trata igual pero la marca no lo pasa.
+   */
+  private async tratar(cuerpo: unknown, t: DatosTel, origen: Origen, marcar: boolean): Promise<Hecho> {
+    const clave = claveDe(origen);
+    const tratado = this.sinMarcar.has(clave);
+    let ev: Evento | null = null;
+    let guardado = tratado;
+    const pasar = (cambio: Cambio): Promise<boolean> =>
+      this.enLista(async () => {
+        if ((await this.datos())?.buzonTel !== origen.buzon) return false;
+        if (!yaPaso(await this.marcaDe(origen.buzon), origen)) {
+          if (typeof cambio === 'function') ev = await this.siSirve(cambio);
+          guardado = true;
+          if (!marcar) {
+            this.sinMarcar.add(clave);
+            return true;
+          }
+          const { epoca, n } = origen;
+          await this.cambiarMarca(origen.buzon, (m) => ({ epoca, hasta: m?.epoca === epoca ? Math.max(m.hasta, n) : n }));
+        }
+        this.sinMarcar.delete(clave);
+        this.intentos.delete(clave);
+        return true;
+      });
+    try {
+      const m = leerMensajeEntrante(cuerpo);
+      const visto = yaPaso(await this.marcaDe(origen.buzon), origen);
+      // un r-panel pasa siempre: la marca pudo subirla otra ventana, y quien lo espera puede estar en esta
+      if (visto && m?.t !== 'r-panel') return { ev, nuevo: false };
+      const cambio = m && !tratado ? await this.siSirve(() => this.procesar(m, t, origen)) : null;
+      if (typeof cambio !== 'function') {
+        ev = cambio;
+        // K_tel ya quedo guardada, o no habia nada que guardar: lo que falle desde aqui es solo la marca
+        guardado = true;
+      }
+      const sigue = await pasar(cambio);
+      return { ev, nuevo: !visto && !tratado, otraConexion: !sigue };
+    } catch (e) {
+      if (!(e instanceof ErrorAlmacen)) throw e;
+      const van = (this.intentos.get(clave) ?? 0) + 1;
+      this.intentos.set(clave, van);
+      if (guardado) this.sinMarcar.add(clave);
+      if (van < INTENTOS_GUARDAR) return { ev, nuevo: !tratado, fallo: e };
+      // ya se intento bastante: se pasa de largo, o frenaria para siempre todo lo que viene detras. Si al menos quedo
+      // guardado no se pierde nada, y un acuse sin marca solo puede repetirlo
+      if (!guardado) ev = { t: 'no-guardado' };
+      this.sinMarcar.add(clave);
+      await pasar(null).catch(() => undefined);
+      return { ev, nuevo: !tratado };
+    }
+  }
+
+  /** Lo que da `f`, o null si el mensaje no sirve: uno que no abre se descarta sin mostrarlo (11.5). */
+  private async siSirve<T>(f: () => Promise<T>): Promise<T | null> {
+    try {
+      return await f();
+    } catch (e) {
+      if (e instanceof ErrorAlmacen) throw e;
+      return null;
+    }
+  }
+
+  /**
+   * Abre un mensaje y dice que cambia en lo guardado. `t`: la conexion con la que se leyo. Algo que ya estaba en su lista
+   * da su evento igual: llega aqui solo si su marca no subio, y la pantalla pudo no enterarse.
+   */
+  private async procesar(m: MensajeEntrante, t: DatosTel, origen: Origen): Promise<Cambio> {
     const vacio = new Uint8Array(0);
     switch (m.t) {
       case 'solicitud': {
         const canonica = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('solicitud'), vacio, m.ct);
         const solicitud = decodificarSolicitud(canonica);
         const id = b64u(solicitud.id);
-        return this.enLista(async () => {
+        return async () => {
           // una que ya se aprobo, rechazo o resolvio no se vuelve a mostrar (el relevo puede repetirla)
           if (await this.yaResuelta(id)) return null;
           const lista = await this.listaCruda();
-          if (lista.some((p) => p.id === id)) return null;
-          await this.d.almacen.guardar('solicitudes', [...lista, { id, canonica, recibida: this.reloj() }].slice(-TOPE_PENDIENTES));
+          if (!lista.some((p) => p.id === id)) {
+            await this.d.almacen.guardar('solicitudes', [...lista, { id, canonica, recibida: this.reloj() }].slice(-TOPE_PENDIENTES));
+          }
           return { t: 'solicitud', id };
-        });
+        };
       }
       case 'resuelta': {
         const id = b64u(m.id);
-        await this.enLista(async () => {
+        return async () => {
           const p = (await this.listaCruda()).find((x) => x.id === id);
           let vence = this.reloj() + VIGENCIA_LOCAL_MS;
           try {
@@ -624,15 +712,17 @@ export class Telefono {
           }
           await this.anotarResuelta(id, vence);
           await this.quitar(id);
-        });
-        return { t: 'resuelta', id };
+          return { t: 'resuelta', id };
+        };
       }
       case 'estado': {
         const texto = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('estado'), vacio, m.ct);
         const e = leerEstado(new TextDecoder('utf-8', { fatal: true }).decode(texto));
         if (!e) return null;
-        await this.d.almacen.guardar('estado', { ...e, recibido: this.reloj() });
-        return { t: 'estado' };
+        return async () => {
+          await this.d.almacen.guardar('estado', { ...e, recibido: this.reloj() });
+          return { t: 'estado' };
+        };
       }
       case 'ktel': {
         if (t.ktel || b64u(m.sesion) !== b64u(t.idSesion)) return null;
@@ -666,19 +756,27 @@ export class Telefono {
         const texto = await hpkeAbrirAuth(await this.parLectura(t), t.pkAgente, m.enc, infoRelevo('aviso'), vacio, m.ct);
         const a = leerAviso(new TextDecoder('utf-8', { fatal: true }).decode(texto));
         if (!a) return null;
-        const lista = (await this.d.almacen.leer<AvisoGuardado[]>('avisosPuerta')) ?? [];
-        lista.push({ ...a, recibido: this.reloj() });
-        await this.d.almacen.guardar('avisosPuerta', lista.slice(-TOPE_AVISOS));
-        await this.anotarPuerta();
-        return { t: 'aviso' };
+        const de = claveDe(origen);
+        return async () => {
+          // antes que el aviso: si esto falla, el aviso no queda a medias
+          await this.anotarPuerta();
+          const lista = (await this.d.almacen.leer<AvisoGuardado[]>('avisosPuerta')) ?? [];
+          // con la hora: un relevo que vuelve a una copia puede repetir el numero con otro aviso
+          if (!lista.some((x) => x.de === de && x.hora === a.hora)) {
+            await this.d.almacen.guardar('avisosPuerta', [...lista, { ...a, recibido: this.reloj(), de }].slice(-TOPE_AVISOS));
+          }
+          return { t: 'aviso' };
+        };
       }
       case 'generada': {
-        const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
         const id = b64u(m.id);
-        if (lista.some((g) => b64u(g.id) === id)) return null;
-        lista.push({ id: m.id, enc: m.enc, ct: m.ct, recibida: this.reloj() });
-        await this.d.almacen.guardar('generadas', lista.slice(-TOPE_GENERADAS));
-        return { t: 'generada', id };
+        return async () => {
+          const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
+          if (!lista.some((g) => b64u(g.id) === id)) {
+            await this.d.almacen.guardar('generadas', [...lista, { id: m.id, enc: m.enc, ct: m.ct, recibida: this.reloj() }].slice(-TOPE_GENERADAS));
+          }
+          return { t: 'generada', id };
+        };
       }
     }
   }
@@ -1034,7 +1132,8 @@ export class Telefono {
   }
 
   async descartarAvisosPuerta(): Promise<void> {
-    await this.d.almacen.borrar('avisosPuerta');
+    // en el turno: uno que se este guardando en otra ventana no devuelve los descartados
+    await this.enLista(() => this.d.almacen.borrar('avisosPuerta'));
   }
 
   /** Las personas de la ultima lectura del panel: para cortar aunque la boveda este bloqueada (solo id y nombre). */
@@ -1085,8 +1184,10 @@ export class Telefono {
   }
 
   async olvidarGenerada(id: string): Promise<void> {
-    const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
-    await this.d.almacen.guardar('generadas', lista.filter((g) => b64u(g.id) !== id));
+    await this.enLista(async () => {
+      const lista = (await this.d.almacen.leer<GeneradaGuardada[]>('generadas')) ?? [];
+      await this.d.almacen.guardar('generadas', lista.filter((g) => b64u(g.id) !== id));
+    });
   }
 
   // ---------- avisos ----------

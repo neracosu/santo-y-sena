@@ -1642,9 +1642,14 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
 // las pantallas que ya van despues de conectar: el aviso de que quedo conectado no las repite
 const TRAS_CONECTAR = ['dejar-avisar', 'instalar-android', 'emparejado'];
 
+const AVISO_NO_GUARDADO = 'Llegó algo que este teléfono no pudo guardar. Libera espacio y pídelo de nuevo.';
+
 async function alEventos(ev: Evento[]): Promise<void> {
+  // solo cabe un aviso a la vez: gana el de lo que se perdio, que no queda en ninguna lista
+  const perdido = ev.some((e) => e.t === 'no-guardado');
+  if (perdido) P.avisar(AVISO_NO_GUARDADO);
   for (const e of ev) {
-    if (e.t === 'aviso') P.avisar(AVISO_PUERTA);
+    if (e.t === 'aviso' && !perdido) P.avisar(AVISO_PUERTA);
     // puede que ya este ahi (la respuesta llego mientras se cancelaba)
     if (e.t === 'emparejado') return TRAS_CONECTAR.includes(vista.v) ? undefined : irSolo(trasConectar());
     if (e.t === 'falta-huella') return irSolo({ v: 'falta-huella' });

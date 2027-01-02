@@ -49,11 +49,12 @@ export function leerRPanel(texto: string): { ts: number; res: RespuestaPanel } |
 // ---------- avisos ----------
 
 export type ClaseAviso = 'ritmo' | 'clave-cambiada' | 'entrada-fallida' | 'salud';
-export type AvisoGuardado = { clase: ClaseAviso; persona: string | null; sistema: string | null; hora: string; recibido: number };
+/** `de`: el mensaje del buzon que lo trajo, "<epoca>:<n>"; con el, uno repetido no se guarda otra vez. */
+export type AvisoGuardado = { clase: ClaseAviso; persona: string | null; sistema: string | null; hora: string; recibido: number; de?: string };
 const CLASES: string[] = ['ritmo', 'clave-cambiada', 'entrada-fallida', 'salud'];
 
 /** El texto de un `aviso` (13.3). null si no tiene la forma exacta. */
-export function leerAviso(texto: string): Omit<AvisoGuardado, 'recibido'> | null {
+export function leerAviso(texto: string): Omit<AvisoGuardado, 'recibido' | 'de'> | null {
   let v: unknown;
   try {
     v = JSON.parse(texto);

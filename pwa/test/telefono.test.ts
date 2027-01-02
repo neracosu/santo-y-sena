@@ -15,7 +15,7 @@ import {
 import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
 import { crearRelevo, type TopesRelevo } from '../../relevo/src/servidor.js';
 import { bytesFirmados } from '../../relevo/src/auth.js';
-import { AlmacenMemoria } from '../src/almacen.js';
+import { AlmacenMemoria, ErrorAlmacen } from '../src/almacen.js';
 import { firmarP256 } from '../src/cripto.js';
 import type { Candado } from '../src/enlaces.js';
 import { buzonDelAgente, bytesControl, infoRelevo, leerEnlace, AVISO_SIN_PRF } from '../src/logica.js';
@@ -866,6 +866,16 @@ describe('desconectar y reponer', () => {
   });
 });
 
+/** Candado compartido, como Web Locks entre dos ventanas. */
+function candadoCompartido(): Candado {
+  let cola: Promise<unknown> = Promise.resolve();
+  return (_n, f) => {
+    const p = cola.then(f, f);
+    cola = p.catch(() => undefined);
+    return p;
+  };
+}
+
 describe('acusar despues de guardar', () => {
   const DETALLE = { alias: 'a', tipo: 'mysql', destino: 'd' };
   type Marcas = Record<string, { epoca: string; hasta: number }>;
@@ -913,16 +923,39 @@ describe('acusar despues de guardar', () => {
   /** Lo que el relevo tiene guardado para ese telefono, sin borrarlo. */
   const enElRelevo = (t: DatosTel) => clienteDe(t).recibir(0);
 
-  /** Un telefono conectado, con su buzon vacio y la red anotada. */
+  /** Como IndexedDB: cada lectura da una copia y tarda un poco. `falla` decide que escritura no se puede hacer. */
+  class AlmacenDeVentanas extends AlmacenMemoria {
+    falla: ((clave: string, valor: unknown) => boolean) | null = null;
+    private copia<T>(v: T): T {
+      return Array.isArray(v) ? (v.map((x) => this.copia(x)) as T) : v && Object.getPrototypeOf(v) === Object.prototype ? ({ ...v }) : v;
+    }
+    override async leer<T>(clave: string): Promise<T | undefined> {
+      await new Promise((ok) => setTimeout(ok, 1));
+      return this.copia(await super.leer<T>(clave));
+    }
+    override async guardar(clave: string, valor: unknown): Promise<void> {
+      await new Promise((ok) => setTimeout(ok, 1));
+      if (this.falla?.(clave, valor)) throw new DOMException('sin espacio', 'QuotaExceededError');
+      await super.guardar(clave, this.copia(valor));
+    }
+  }
+
+  /** Un telefono conectado, con su buzon vacio y la red anotada. `abrir` es otra ventana de la misma app. */
   async function conectado() {
-    const e = await emparejados();
+    const { almacen: original, ...e } = { ...(await emparejados()) };
     await e.tel.recibir(0);
-    const datos = (await e.almacen.leer<DatosTel>('tel'))!;
+    const almacen = new AlmacenDeVentanas();
+    for (const k of CLAVES_TELEFONO) {
+      const v = await original.leer(k);
+      if (v !== undefined) await almacen.guardar(k, v);
+    }
+    const datos = (await almacen.leer<DatosTel>('tel'))!;
     await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
     const red = redAnotada();
-    const abrir = () => new Telefono({ almacen: e.almacen, credenciales: e.cred.c, base, fetch: red.f });
-    const marcas = async () => (await e.almacen.leer<Marcas>('leidoBuzon')) ?? {};
-    return { ...e, red, abrir, datos, tel: abrir(), buzon: datos.buzonTel, marcas };
+    const candado = candadoCompartido();
+    const abrir = (f = red.f) => new Telefono({ almacen, credenciales: e.cred.c, base, fetch: f, candado });
+    const marcas = async () => (await almacen.leer<Marcas>('leidoBuzon')) ?? {};
+    return { ...e, almacen, red, abrir, datos, tel: abrir(), buzon: datos.buzonTel, marcas };
   }
 
   it('un acuse cortado no esconde la solicitud', async () => {
@@ -1202,24 +1235,245 @@ describe('acusar despues de guardar', () => {
     await sondeo;
   }, 15_000);
 
-  it('si falla guardar la marca, lo guardado queda, la lectura falla y nada se acusa; la siguiente lo acusa', async () => {
+  it('si falla guardar la marca, lo guardado se muestra igual y nada se acusa; la lectura siguiente a la pausa lo acusa', async () => {
     const { agente, j, tel, red, almacen, datos, marcas } = await conectado();
     const antes = await marcas();
     const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
-    const real = almacen.guardar.bind(almacen);
-    const guardar = vi.spyOn(almacen, 'guardar').mockImplementation(async (clave, valor) => {
-      if (clave === 'leidoBuzon') throw new Error('sin espacio');
-      await real(clave, valor);
-    });
-    await expect(tel.recibir(0)).rejects.toThrow('sin espacio');
-    guardar.mockRestore();
+    almacen.falla = (clave) => clave === 'leidoBuzon';
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    almacen.falla = null;
     expect((await tel.solicitudes()).map((p) => p.id)).toEqual([b64u(s.id)]);
     expect(await marcas()).toEqual(antes);
     expect((await enElRelevo(datos)).mensajes).toHaveLength(1);
     expect(red.acuses).toEqual([]);
-    await tel.recibir(0);
+    await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+    // ya se mostro en esta ventana: se marca y se acusa, sin avisar otra vez
+    expect(await tel.recibir(0)).toEqual([]);
     expect(await tel.solicitudes()).toHaveLength(1);
     await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+  });
+
+  // ---------- dos ventanas, avisos sin repetir y el almacen que falla ----------
+
+  /** Lo que el agente manda sellado para la llave de lectura. */
+  async function sellado(agente: Agente, j: Record<string, unknown>, t: 'aviso' | 'estado' | 'r-panel', texto: object) {
+    const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo(t), vacio, utf8(JSON.stringify(texto)));
+    await agente.dejar(j.buzonTel as string, { t, enc: b64u(c.enc), ct: b64u(c.ct) });
+  }
+  async function mandarGenerada(agente: Agente, j: Record<string, unknown>) {
+    const id = azar(16);
+    const c = await hpkeSellarAuth(deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('generada', id), vacio, utf8('x'));
+    await agente.dejar(j.buzonTel as string, { t: 'generada', id: b64u(id), enc: b64u(c.enc), ct: b64u(c.ct) });
+    return b64u(id);
+  }
+  const mandarAviso = (agente: Agente, j: Record<string, unknown>, persona = 'Ana') =>
+    sellado(agente, j, 'aviso', { t: 'aviso', clase: 'ritmo', persona, sistema: 'Panel', hora: '2027-01-01T10:00:00.000Z' });
+  const mandarEstado = (agente: Agente, j: Record<string, unknown>, desbloqueada: boolean) =>
+    sellado(agente, j, 'estado', { t: 'estado', desbloqueada, permisos: [] });
+  const tiene = (valor: unknown, id: string) => (valor as Array<{ id: string }>).some((x) => x.id === id);
+
+  /** Dos ventanas ya registradas (una por vez: el relevo no acepta dos altas firmadas en el mismo milisegundo). */
+  async function dosVentanas() {
+    const e = await conectado();
+    const otra = e.abrir();
+    await e.tel.recibir(0);
+    await otra.recibir(0);
+    return { ...e, otra };
+  }
+
+  it('dos ventanas y dos generadas seguidas: quedan las dos', async () => {
+    const { agente, j, tel, otra, red, datos, almacen } = await dosVentanas();
+    const ids = [await mandarGenerada(agente, j), await mandarGenerada(agente, j)];
+    red.entrega = await enElRelevo(datos);
+    // la primera que escribe tarda: la otra tendria tiempo de guardar las dos, y esa escritura vieja taparia la segunda
+    const guardar = almacen.guardar.bind(almacen);
+    let primera = true;
+    vi.spyOn(almacen, 'guardar').mockImplementation(async (clave, valor) => {
+      if (clave === 'generadas' && primera) {
+        primera = false;
+        await new Promise((ok) => setTimeout(ok, 300));
+      }
+      await guardar(clave, valor);
+    });
+    await Promise.all([tel.recibir(0), otra.recibir(0)]);
+    expect((await tel.generadas()).map((g) => g.id).sort()).toEqual([...ids].sort());
+  });
+
+  it('olvidar una generada en una ventana no borra la que llega por la otra', async () => {
+    const { agente, j, tel, abrir, almacen } = await conectado();
+    const una = await mandarGenerada(agente, j);
+    await tel.recibir(0);
+    const dos = await mandarGenerada(agente, j);
+    // quien olvida ya tiene la lista en la mano y tarda en escribirla
+    const leer = almacen.leer.bind(almacen);
+    let primera = true;
+    vi.spyOn(almacen, 'leer').mockImplementation(async (clave) => {
+      const v = await leer(clave);
+      if (clave === 'generadas' && primera) {
+        primera = false;
+        await new Promise((ok) => setTimeout(ok, 300));
+      }
+      return v as never;
+    });
+    const olvidar = tel.olvidarGenerada(una);
+    await vi.waitFor(() => expect(primera).toBe(false));
+    expect(await abrir().recibir(0)).toEqual([{ t: 'generada', id: dos }]);
+    await olvidar;
+    expect((await tel.generadas()).map((g) => g.id)).toEqual([dos]);
+  });
+
+  it('r-panel leido antes por la otra ventana llega a quien lo espera', async () => {
+    const { agente, j, tel, abrir, red, buzon, datos, marcas } = await conectado();
+    let soltar: () => void = () => undefined;
+    const retenida = new Promise<void>((ok) => (soltar = ok));
+    red.antesDeEntregar = () => retenida;
+    const pedido = tel.pedirPanel('equipo', {}, { esperaMs: 5000 });
+    let m: { t: string; enc: string; ct: string } | undefined;
+    await vi.waitFor(async () => expect((m ??= (await agente.leer()).find((x) => x.t === 'panel'))).toBeDefined());
+    const { ts } = await agente.abrir(m!);
+    await sellado(agente, j, 'r-panel', { t: 'r-panel', ts, ok: true, datos: { bien: 1 } });
+    // la otra lo lee entero y sube la marca, pero su acuse todavia no llego al relevo
+    const suya = redAnotada();
+    suya.alAcusar = contesta(204);
+    expect(await abrir(suya.f).recibir(0)).toEqual([]);
+    const { epoca, mensajes } = await enElRelevo(datos);
+    expect((await marcas())[buzon]).toEqual({ epoca, hasta: mensajes.at(-1)!.n });
+    soltar();
+    expect(await pedido).toEqual({ bien: 1 });
+  });
+
+  it('un estado viejo no pisa al nuevo entre ventanas', async () => {
+    const { agente, j, tel, abrir, almacen } = await conectado();
+    await mandarEstado(agente, j, true);
+    // la primera ventana ya miro la marca y esta abriendo el estado viejo cuando la otra guarda los dos
+    let soltar: (() => void) | undefined;
+    const leer = almacen.leer.bind(almacen);
+    vi.spyOn(almacen, 'leer').mockImplementation(async (clave) => {
+      if (clave === 'aparato' && !soltar) await new Promise<void>((ok) => (soltar = ok));
+      return leer(clave) as never;
+    });
+    const vieja = tel.recibir(0);
+    await vi.waitFor(() => expect(soltar).toBeDefined());
+    await mandarEstado(agente, j, false);
+    expect(await abrir().recibir(0)).toEqual([{ t: 'estado' }, { t: 'estado' }]);
+    soltar!();
+    expect(await vieja).toEqual([]);
+    expect(await tel.estado()).toMatchObject({ desbloqueada: false });
+  });
+
+  it('un aviso se guarda una vez aunque la app se cierre entre guardarlo y marcarlo', async () => {
+    const { agente, j, tel, abrir, almacen } = await conectado();
+    await mandarAviso(agente, j);
+    almacen.falla = (clave) => clave === 'leidoBuzon';
+    expect(await tel.recibir(0)).toEqual([{ t: 'aviso' }]);
+    almacen.falla = null;
+    const otra = abrir();
+    await otra.recibir(0);
+    expect(await otra.avisosPuerta()).toHaveLength(1);
+    // dos avisos iguales pero distintos mensajes siguen siendo dos
+    await mandarAviso(agente, j);
+    await otra.recibir(0);
+    expect(await otra.avisosPuerta()).toHaveLength(2);
+  });
+
+  it('dos ventanas leen el mismo aviso: se guarda y se dice una vez', async () => {
+    const { agente, j, tel, otra, red, datos } = await dosVentanas();
+    await mandarAviso(agente, j);
+    red.entrega = await enElRelevo(datos);
+    const eventos = (await Promise.all([tel.recibir(0), otra.recibir(0)])).flat();
+    expect(eventos).toEqual([{ t: 'aviso' }]);
+    expect(await tel.avisosPuerta()).toHaveLength(1);
+  });
+
+  /** Tres solicitudes en el buzon; guardar la segunda falla siempre. */
+  async function segundaQueNoCabe() {
+    const e = await conectado();
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push(b64u((await mandarSolicitud(e.agente, e.j, 'permiso', DETALLE)).s.id));
+    const { epoca, mensajes } = await enElRelevo(e.datos);
+    e.almacen.falla = (clave, valor) => clave === 'solicitudes' && tiene(valor, ids[1]!);
+    return { ...e, ids, epoca, ns: mensajes.map((m) => m.n) };
+  }
+
+  it('si el almacen falla con un mensaje, los demas se muestran y solo se acusa lo anterior', async () => {
+    const { tel, red, ids, epoca, ns, marcas, buzon, datos } = await segundaQueNoCabe();
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: ids[0] }, { t: 'solicitud', id: ids[2] }]);
+    expect((await marcas())[buzon]).toEqual({ epoca, hasta: ns[0] });
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes.map((m) => m.n)).toEqual(ns.slice(1)));
+    expect(red.acuses).toEqual([{ epoca, hasta: ns[0] }]);
+    expect((await tel.solicitudes()).map((p) => p.id)).toEqual([ids[2], ids[0]]);
+  });
+
+  it('despues de un fallo del almacen la lectura siguiente hace pausa', async () => {
+    const { tel, red, almacen, ids } = await segundaQueNoCabe();
+    await tel.recibir(0);
+    await vi.waitFor(() => expect(red.acuses).toHaveLength(1));
+    const antes = { lecturas: red.lecturas, altas: red.altas };
+    await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+    expect({ lecturas: red.lecturas, altas: red.altas }).toEqual(antes);
+    expect(red.acuses).toHaveLength(1);
+    // hay lugar otra vez: entra la que faltaba, y la que ya se mostro no se repite
+    almacen.falla = null;
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: ids[1] }]);
+    expect(red.lecturas).toBe(antes.lecturas + 1);
+  });
+
+  it('al tercer intento se salta, se acusa y se avisa', async () => {
+    const { tel, red, ids, ns, epoca, agente, j, marcas, buzon, datos } = await segundaQueNoCabe();
+    for (let i = 0; i < 2; i++) {
+      expect(await tel.recibir(0)).not.toContainEqual({ t: 'no-guardado' });
+      await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+    }
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    expect(await tel.recibir(0)).toEqual([{ t: 'no-guardado' }, { t: 'solicitud', id: b64u(s.id) }]);
+    expect((await marcas())[buzon]).toEqual({ epoca, hasta: ns[2]! + 1 });
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+    expect(red.acuses.at(-1)).toEqual({ epoca, hasta: ns[2]! + 1 });
+    // sin pausa ni avisos de mas
+    expect(await tel.recibir(0)).toEqual([]);
+    expect((await tel.solicitudes()).map((p) => p.id)).not.toContain(ids[1]);
+  });
+
+  it('si la marca no se puede guardar nunca, al tercer intento se acusa: nada se pierde ni se repite', async () => {
+    const { agente, j, tel, red, almacen, datos } = await conectado();
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    almacen.falla = (clave) => clave === 'leidoBuzon';
+    const vistos = [];
+    for (let i = 0; i < 3; i++) {
+      vistos.push(...(await tel.recibir(0)));
+      if (i < 2) await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+    }
+    expect(vistos).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+    expect(red.acuses).toHaveLength(1);
+  });
+
+  it('sin poder guardar la marca y con el acuse siempre en 403, tambien hace pausa', async () => {
+    const { agente, j, tel, red, almacen } = await conectado();
+    await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    almacen.falla = (clave) => clave === 'leidoBuzon';
+    red.alAcusar = contesta(403);
+    for (let i = 0; i < 3; i++) {
+      await tel.recibir(0);
+      if (i < 2) await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+    }
+    for (let i = 0; i < 2; i++) await expect(tel.recibir(0)).rejects.toMatchObject({ name: 'ErrorRelevo', estado: 403 });
+  });
+
+  it('un fallo al leer el almacen no se confunde con un mensaje que no abre', async () => {
+    const { agente, j, tel, red, almacen, datos } = await conectado();
+    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+    const leer = almacen.leer.bind(almacen);
+    const espia = vi.spyOn(almacen, 'leer').mockImplementation(async (clave) => {
+      if (clave === 'aparato') throw new Error('roto');
+      return leer(clave) as never;
+    });
+    expect(await tel.recibir(0)).toEqual([]);
+    expect(red.acuses).toEqual([]);
+    expect((await enElRelevo(datos)).mensajes).toHaveLength(1);
+    espia.mockRestore();
+    await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+    expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
   });
 
   it('olvidar borra leidoBuzon', async () => {
@@ -1278,16 +1532,6 @@ describe('una sola respuesta por solicitud', () => {
       return fetch(u, init);
     };
     return { f, envios };
-  }
-
-  /** Candado compartido, como Web Locks entre dos ventanas. */
-  function candadoCompartido(): Candado {
-    let cola: Promise<unknown> = Promise.resolve();
-    return (_n, f) => {
-      const p = cola.then(f, f);
-      cola = p.catch(() => undefined);
-      return p;
-    };
   }
 
   async function conSolicitud(reloj?: () => number) {

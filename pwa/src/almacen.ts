@@ -24,6 +24,31 @@ export class AlmacenMemoria implements Almacen {
   }
 }
 
+/** El telefono no pudo leer o guardar (sin espacio, casi siempre). No dice nada de lo que se iba a guardar. */
+export class ErrorAlmacen extends Error {
+  constructor(causa: unknown) {
+    super('Este teléfono no pudo guardar o leer sus datos. Libera espacio y vuelve a intentar.', { cause: causa });
+    this.name = 'ErrorAlmacen';
+  }
+}
+
+/** El mismo almacen, con todo fallo convertido en `ErrorAlmacen`: asi no se confunde con otro error. */
+export function vigilado(a: Almacen): Almacen {
+  const vigilar = async <T>(f: () => Promise<T>): Promise<T> => {
+    try {
+      return await f();
+    } catch (e) {
+      throw e instanceof ErrorAlmacen ? e : new ErrorAlmacen(e);
+    }
+  };
+  return {
+    leer: <T>(clave: string) => vigilar(() => a.leer<T>(clave)),
+    guardar: (clave, valor) => vigilar(() => a.guardar(clave, valor)),
+    borrar: (clave) => vigilar(() => a.borrar(clave)),
+    vaciar: () => vigilar(() => a.vaciar()),
+  };
+}
+
 const BASE = 'santo-y-sena';
 const TABLA = 'kv';
 
@@ -46,20 +71,31 @@ export class AlmacenIndexado implements Almacen {
     });
   }
 
-  private async tabla(modo: IDBTransactionMode): Promise<IDBObjectStore> {
-    return (await this.db).transaction(TABLA, modo).objectStore(TABLA);
+  /**
+   * Termina cuando termina la transaccion, no el pedido: con `onsuccess` todavia puede abortar por falta de espacio, y
+   * quien llama ya habria dado por guardado (y acusado al relevo) algo que no quedo.
+   */
+  private async escribir(f: (tabla: IDBObjectStore) => IDBRequest): Promise<void> {
+    const db = await this.db;
+    await new Promise<void>((ok, mal) => {
+      const tx = db.transaction(TABLA, 'readwrite');
+      tx.oncomplete = () => ok();
+      tx.onerror = (e) => mal(tx.error ?? (e.target as IDBRequest).error);
+      tx.onabort = () => mal(tx.error ?? new Error('La transaccion se corto'));
+      f(tx.objectStore(TABLA));
+    });
   }
 
   async leer<T>(clave: string): Promise<T | undefined> {
-    return (await pedido((await this.tabla('readonly')).get(clave))) as T | undefined;
+    return (await pedido((await this.db).transaction(TABLA, 'readonly').objectStore(TABLA).get(clave))) as T | undefined;
   }
-  async guardar(clave: string, valor: unknown): Promise<void> {
-    await pedido((await this.tabla('readwrite')).put(valor, clave));
+  guardar(clave: string, valor: unknown): Promise<void> {
+    return this.escribir((t) => t.put(valor, clave));
   }
-  async borrar(clave: string): Promise<void> {
-    await pedido((await this.tabla('readwrite')).delete(clave));
+  borrar(clave: string): Promise<void> {
+    return this.escribir((t) => t.delete(clave));
   }
-  async vaciar(): Promise<void> {
-    await pedido((await this.tabla('readwrite')).clear());
+  vaciar(): Promise<void> {
+    return this.escribir((t) => t.clear());
   }
 }
