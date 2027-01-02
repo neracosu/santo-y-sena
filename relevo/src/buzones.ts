@@ -1,6 +1,6 @@
 // Almacen de buzones: JSON en disco (escritura atomica, modo 600), cargado en memoria al arrancar.
 // Los mensajes son opacos: el relevo nunca los interpreta.
-import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { suscripcionValida } from './push.js';
 import { dirname, basename, join } from 'node:path';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
@@ -69,6 +69,9 @@ export interface Buzon {
   leyoConAcuse?: boolean;
 }
 
+/** Los ids que la app del telefono elegia al azar. Uno de otro largo es de un agente o de otra llave: no se hace alias. */
+const LARGO_ID_VIEJO = 22;
+
 const FORMA_EPOCA = /^[A-Za-z0-9_-]{11}$/;
 
 function epocaNueva(): string {
@@ -91,6 +94,30 @@ function buzonValido(b: unknown): b is Buzon {
   );
 }
 
+/** El relevo no puede arrancar por su archivo de buzones. El mensaje es para el dueno del servidor: una linea, sin traza. */
+export class ErrorArchivoBuzones extends Error {
+  readonly code: string | undefined;
+  constructor(que: string, ruta: string, causa: unknown) {
+    const code = (causa as NodeJS.ErrnoException | null)?.code;
+    super(
+      `No se pudo ${que} (${ruta}). El relevo no arranca para no perder los teléfonos conectados; ese archivo quedó intacto. ` +
+        `Revisa que el archivo y su carpeta sean del usuario del servicio, que tenga permiso para leerlos y escribirlos, y que quede espacio en el disco. ` +
+        `Código del error: ${code ?? 'desconocido'}.`,
+      { cause: causa },
+    );
+    this.name = 'ErrorArchivoBuzones';
+    this.code = code;
+  }
+}
+
+function alArrancar<T>(que: string, ruta: string, f: () => T): T {
+  try {
+    return f();
+  } catch (e) {
+    throw new ErrorArchivoBuzones(que, ruta, e);
+  }
+}
+
 /** Sincroniza la carpeta: un archivo nuevo o un cambio de nombre tambien debe llegar al disco. */
 function sincronizarCarpeta(ruta: string): void {
   try {
@@ -107,33 +134,37 @@ function sincronizarCarpeta(ruta: string): void {
 
 /**
  * Copia identica del archivo v1, modo 600, junto al original: `<archivo>.v1-<AAAAMMDDTHHMMSSZ>`, con `-2`, `-3`... si
- * ya hay una con ese nombre. Lanza si no se pudo escribir entera, y no deja una a medias.
+ * ya hay una con ese nombre. Se escribe en un temporal y toma su nombre ya entera: un corte no deja una a medias que
+ * parezca buena. Lanza si no se pudo.
  */
 function copiarV1(ruta: string, datos: Buffer, ahora: number): string {
   const base = `${ruta}.v1-${new Date(ahora).toISOString().replace(/\.\d+Z$/, 'Z').replace(/[-:]/g, '')}`;
-  for (let i = 1; ; i++) {
-    const copia = i === 1 ? base : `${base}-${i}`;
-    let fd: number;
+  const tmp = join(dirname(ruta), `.${basename(ruta)}.v1.tmp`);
+  // se quita, no se reescribe: tras un corte puede ser el mismo archivo que una copia ya terminada
+  rmSync(tmp, { force: true });
+  try {
+    const fd = openSync(tmp, 'wx', 0o600);
     try {
-      fd = openSync(copia, 'wx', 0o600);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw e;
+      fchmodSync(fd, 0o600);
+      writeFileSync(fd, datos);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
     }
-    try {
+    for (let i = 1; ; i++) {
+      const copia = i === 1 ? base : `${base}-${i}`;
       try {
-        fchmodSync(fd, 0o600);
-        writeFileSync(fd, datos);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+        // a diferencia de rename, no pisa una que ya exista
+        linkSync(tmp, copia);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw e;
       }
-    } catch (e) {
-      quitar(copia);
-      throw e;
+      return copia;
     }
+  } finally {
+    quitar(tmp);
     sincronizarCarpeta(ruta);
-    return copia;
   }
 }
 
@@ -181,7 +212,7 @@ export class Buzones {
     this.topes = { ...TOPES_BUZONES, ...topes };
     if (!existsSync(ruta)) return;
     // si no se puede leer (permisos, disco) no esta dañado: lanza y el archivo queda donde esta
-    const crudo = readFileSync(ruta);
+    const crudo = alArrancar('leer el archivo de buzones', ruta, () => readFileSync(ruta));
     let j: { version?: unknown; buzones?: Record<string, unknown>; alias?: unknown };
     try {
       const leido: unknown = JSON.parse(crudo.toString('utf8'));
@@ -192,12 +223,12 @@ export class Buzones {
       // un archivo dañado no impide arrancar (systemd reiniciaria en bucle): se aparta y se empieza vacio;
       // los dueños vuelven a registrar su buzon con su llave
       const malo = `${ruta}.malo-${this.reloj()}`;
-      renameSync(ruta, malo);
+      alArrancar('apartar el archivo de buzones, que está dañado', ruta, () => renameSync(ruta, malo));
       console.error(`relevo: el archivo de buzones no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
       return;
     }
     // sin copia no se migra ni se arranca: esto lanza y el archivo queda intacto
-    const copia = j.version === 2 ? null : copiarV1(ruta, crudo, this.reloj());
+    const copia = j.version === 2 ? null : alArrancar('hacer la copia del archivo de buzones', ruta, () => copiarV1(ruta, crudo, this.reloj()));
     const epocaCambiada = this.cargar(j.buzones ?? {}, copia !== null);
     if (copia === null) this.cargarAlias(j.alias);
     // nunca se reutiliza un `n`: un archivo restaurado de una copia vieja retrocede la numeracion con la misma epoca, y
@@ -207,16 +238,18 @@ export class Buzones {
     if (copia !== null) {
       this.migrado = true;
       // en el acto: si no, cada reinicio volveria a contar la gracia
-      try {
-        this.guardar();
-      } catch (e) {
-        // el original sigue en su sitio; sin esto, cada reintento de systemd dejaria otra copia
-        quitar(copia);
-        throw e;
-      }
+      alArrancar('guardar el archivo de buzones en su formato nuevo', ruta, () => {
+        try {
+          this.guardar();
+        } catch (e) {
+          // el original sigue en su sitio; sin esto, cada reintento de systemd dejaria otra copia
+          quitar(copia);
+          throw e;
+        }
+      });
       console.error(`relevo: el archivo de buzones paso a la version 2; el de antes quedo en ${basename(copia)}`);
     }
-    this.purgar();
+    alArrancar('guardar el archivo de buzones', ruta, () => this.purgar());
     if (epocaCambiada && copia === null) {
       try {
         this.guardar();
@@ -247,6 +280,12 @@ export class Buzones {
         epocaCambiada = true;
       }
       for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
+      if (migrar) {
+        // restos de una migracion anterior (volvio el relevo viejo y guardo como v1): no valen para esta
+        delete b.leyoConAcuse;
+        delete b.sesion;
+        delete b.vence;
+      }
       if (!migrar || b.tipo !== 'p256') {
         this.mapa.set(id, b);
         continue;
@@ -261,7 +300,7 @@ export class Buzones {
       // el id derivado es de quien tiene esa llave: si otro dueño lo ocupaba, sale
       if (this.mapa.has(nuevo)) descartados++;
       this.mapa.set(nuevo, juntar(grupo.map((x) => x.b)));
-      for (const { id } of grupo) if (id !== nuevo) this.alias.set(id, nuevo);
+      for (const { id } of grupo) if (id !== nuevo && id.length === LARGO_ID_VIEJO) this.alias.set(id, nuevo);
     }
     // un id que tiene buzon propio no es alias de otro
     for (const id of this.mapa.keys()) this.alias.delete(id);

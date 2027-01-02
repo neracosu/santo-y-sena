@@ -252,12 +252,15 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     });
   };
 
-  /** Autentica al dueno del buzon; responde 401 y devuelve false si falla. */
-  const autenticar = (req: IncomingMessage, res: ServerResponse, id: string, metodo: string, ruta: string, cuerpo: Buffer): boolean => {
+  /**
+   * Autentica al dueno del buzon; responde 401 y devuelve false si falla. La firma usada se recuerda por el id enviado (el
+   * que firma la ruta), no por el resuelto: un alias se borra con su buzon, y la misma firma volveria a servir.
+   */
+  const autenticar = (req: IncomingMessage, res: ServerResponse, id: string, enviado: string, metodo: string, ruta: string, cuerpo: Buffer): boolean => {
     const b = buzones.obtener(id);
     const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
     const ahora = reloj();
-    if (!b || !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(b.tipo as Tipo, b.publica, f, metodo, ruta, cuerpo) || !usadas.usar(id, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora)) {
+    if (!b || !f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(b.tipo as Tipo, b.publica, f, metodo, ruta, cuerpo) || !usadas.usar(enviado, b64u(sha256(bytesFirmados(metodo, ruta, f.ts, cuerpo))), ahora)) {
       json(res, 401, { error: 'Firma no válida.', codigo: 'firma' });
       return false;
     }
@@ -342,9 +345,8 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       // los topes van antes de recordar la firma: un alta rechazada no deja nada en memoria
       if (!existe && !creacionesPorIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.' });
       if (!existe && !buzones.hayLugar()) return json(res, 429, { error: 'Hay demasiados buzones.' });
-      const usada = b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo)));
-      // tambien bajo el id enviado: si el buzon se borra, su alias se va con el y esta firma no debe servir para recrearlo
-      if (!usadas.usar(id, usada, ahora) || (id !== j.id && !usadas.usar(j.id, usada, ahora))) {
+      // por el id enviado, como en `autenticar`
+      if (!usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)) {
         return json(res, 401, { error: 'Firma no válida.' });
       }
       const r = buzones.crear(id, j.tipo, j.publica);
@@ -356,8 +358,9 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
 
     const m = new RegExp(`^/api/buzon/(${ID_RE})(?:/(mensajes|push|acuse))?$`).exec(ruta);
     if (!m) return json(res, 404, { error: 'No encontrado.' });
-    // una sola vez: buzon, firmas usadas, ritmo y esperas van por el id resuelto; la firma, por la ruta enviada
-    const id = buzones.resolver(m[1]!);
+    // una sola vez: buzon, ritmo y esperas van por el id resuelto; la firma y su memoria, por el enviado
+    const enviado = m[1]!;
+    const id = buzones.resolver(enviado);
     const ruido = { error: 'No existe ese buzón.' };
     const sub = m[2];
 
@@ -396,7 +399,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     }
 
     if (sub === 'mensajes' && metodo === 'GET') {
-      if (!autenticar(req, res, id, 'GET', ruta, Buffer.alloc(0))) return;
+      if (!autenticar(req, res, id, enviado, 'GET', ruta, Buffer.alloc(0))) return;
       const pe = /(?:^|&)espera=([0-9]{1,3})(?:&|$)/.exec(query);
       const espera = Math.min(pe ? Number(pe[1]) : 0, ESPERA_MAX_S);
       // con acuse=1 se entrega sin borrar (una lectura cortada se repite); sin el, como los clientes de antes
@@ -443,7 +446,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     // no despierta a quien espera: un acuse solo quita mensajes
     if (sub === 'acuse' && metodo === 'POST') {
       const cuerpo = await leerCuerpo(req, TOPE_CUERPO_ACUSE);
-      if (!autenticar(req, res, id, 'POST', ruta, cuerpo)) return;
+      if (!autenticar(req, res, id, enviado, 'POST', ruta, cuerpo)) return;
       const malo = { error: 'Acuse no válido.', codigo: 'invalido' };
       let j: Record<string, unknown>;
       try {
@@ -461,7 +464,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
 
     if (sub === 'push' && metodo === 'PUT') {
       const cuerpo = await leerCuerpo(req, TOPE_CUERPO_PUSH);
-      if (!autenticar(req, res, id, 'PUT', ruta, cuerpo)) return;
+      if (!autenticar(req, res, id, enviado, 'PUT', ruta, cuerpo)) return;
       let j: { suscripcion?: unknown };
       try {
         j = objetoJson(cuerpo);
@@ -475,7 +478,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     }
 
     if (sub === undefined && metodo === 'DELETE') {
-      if (!autenticar(req, res, id, 'DELETE', ruta, Buffer.alloc(0))) return;
+      if (!autenticar(req, res, id, enviado, 'DELETE', ruta, Buffer.alloc(0))) return;
       buzones.borrar(id);
       ritmo.olvidar(id);
       json(res, 204);

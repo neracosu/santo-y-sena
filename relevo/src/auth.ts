@@ -67,7 +67,7 @@ export function firmaValida(tipo: Tipo, publica: string, f: Firma, metodo: strin
 /** Firmas recordadas por buzon dentro de la ventana (un dueño legitimo usa unas pocas por minuto). */
 export const MAX_USADAS_POR_BUZON = 2048;
 
-/** Memoria de firmas usadas: una sola vez por buzon dentro de la ventana. */
+/** Memoria de firmas usadas: una sola vez por buzon (por el id que va en lo firmado) dentro de la ventana. */
 export class Usadas {
   private porBuzon = new Map<string, Map<string, number>>();
   constructor(private readonly tope = MAX_USADAS_POR_BUZON) {}

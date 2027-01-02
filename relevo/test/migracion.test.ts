@@ -1,13 +1,32 @@
 // El archivo v1 pasa a v2 una sola vez, con copia; los telefonos ya conectados siguen entrando por su id de antes.
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
-import { Buzones, GRACIA_MS, TOPES_BUZONES, type Buzon } from '../src/buzones.js';
+import { Buzones, ErrorArchivoBuzones, GRACIA_MS, TOPES_BUZONES, type Buzon } from '../src/buzones.js';
 import { crearRelevo } from '../src/servidor.js';
 import { duenoEd, duenoP256, type Dueno } from './ayuda.js';
+
+// un corte en la operacion de archivo numero `en`: la escritura queda a medias y nada de lo que sigue llega al disco
+const corte = vi.hoisted(() => ({ en: 0, van: 0 }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  const o: Record<string, unknown> = { ...fs };
+  for (const k of ['openSync', 'writeFileSync', 'fsyncSync', 'fchmodSync', 'chmodSync', 'linkSync', 'renameSync', 'rmSync'] as const) {
+    const real = fs[k] as (...a: unknown[]) => unknown;
+    o[k] = (...a: unknown[]) => {
+      if (corte.en === 0 || ++corte.van < corte.en) return real(...a);
+      if (k === 'writeFileSync' && corte.van === corte.en) {
+        const b = Buffer.from(a[1] as string);
+        real(a[0], b.subarray(0, b.length >> 1));
+      }
+      throw Object.assign(new Error('corte'), { code: 'EIO' });
+    };
+  }
+  return o;
+});
 
 const T0 = Date.UTC(2027, 0, 2, 3, 4, 5, 678);
 const COPIA = 'b.json.v1-20270102T030405Z';
@@ -52,6 +71,7 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 afterEach(async () => {
+  corte.en = 0;
   for (const c of cierres) await c();
   cierres = [];
   vi.restoreAllMocks();
@@ -163,6 +183,91 @@ describe('migracion del archivo v1', () => {
     expect(b.pendientes(derivado(t1)).mensajes.map((m) => m.n)).toEqual([7, 8]);
     for (const c of copias(ruta)) expect(readFileSync(join(dir, c)).equals(original)).toBe(true);
     expect(readdirSync(dir).sort()).toEqual(['b.json', COPIA, `${COPIA}-2`]);
+  });
+
+  it('un corte en cualquier operacion de archivo: el archivo es el v1 o el v2 entero, y ninguna copia queda a medias', async () => {
+    const { t1, ruta } = await tres();
+    const original = readFileSync(ruta);
+    let cortes = 0;
+    for (let en = 1; ; en++) {
+      const dir = mkdtempSync(join(tmpdir(), 'mg-'));
+      const r = join(dir, 'b.json');
+      writeFileSync(r, original, { mode: 0o600 });
+      Object.assign(corte, { en, van: 0 });
+      try {
+        new Buzones(r, () => T0);
+      } catch {
+        // como si el proceso hubiera muerto ahi
+      }
+      const llego = corte.van >= en;
+      corte.en = 0;
+      if (!llego) break;
+      cortes++;
+      for (const c of copias(r)) expect(readFileSync(join(dir, c)).equals(original), `corte ${en}`).toBe(true);
+      if (!readFileSync(r).equals(original)) {
+        expect(leerArchivo(r).version).toBe(2);
+        expect(copias(r).length).toBe(1);
+      }
+      const b = new Buzones(r, () => T0 + 1000);
+      expect(b.pendientes(b.resolver(VIEJO1)).mensajes.map((m) => m.n)).toEqual([7, 8]);
+      expect(b.resolver(VIEJO1)).toBe(derivado(t1));
+      for (const c of copias(r)) expect(readFileSync(join(dir, c)).equals(original), `tras el corte ${en}`).toBe(true);
+    }
+    expect(cortes).toBeGreaterThan(10);
+  });
+
+  it('el temporal que dejo un corte no se reescribe: puede ser el mismo archivo que una copia terminada', async () => {
+    const { ruta } = await tres();
+    const dir = dirname(ruta);
+    const original = readFileSync(ruta);
+    writeFileSync(join(dir, '.b.json.v1.tmp'), 'copia de otro arranque');
+    linkSync(join(dir, '.b.json.v1.tmp'), join(dir, COPIA));
+    new Buzones(ruta, () => T0);
+    expect(readFileSync(join(dir, COPIA), 'utf8')).toBe('copia de otro arranque');
+    expect(readFileSync(join(dir, `${COPIA}-2`)).equals(original)).toBe(true);
+    expect(readdirSync(dir).sort()).toEqual(['b.json', COPIA, `${COPIA}-2`]);
+  });
+
+  it('una segunda migracion no hereda leyoConAcuse, sesion ni vence', async () => {
+    const t1 = await duenoP256();
+    const restos = { leyoConAcuse: true, sesion: 's', vence: T0 - 1, agente: AGENTE };
+    const ruta = escribir({ [AGENTE]: buzonV1(duenoEd(), restos), [derivado(t1)]: buzonV1(t1, restos) });
+    new Buzones(ruta, () => T0);
+    const { buzones } = leerArchivo(ruta);
+    for (const id of [AGENTE, derivado(t1)]) {
+      for (const k of ['leyoConAcuse', 'sesion', 'vence']) expect(buzones[id]).not.toHaveProperty(k);
+      expect(buzones[id]!.agente).toBe(AGENTE);
+    }
+    // con v2 si se conservan
+    const j = leerArchivo(ruta);
+    j.buzones[derivado(t1)]!.leyoConAcuse = true;
+    writeFileSync(ruta, JSON.stringify(j));
+    expect(new Buzones(ruta, () => T0).obtener(derivado(t1))!.leyoConAcuse).toBe(true);
+  });
+
+  it('solo un id de 22 caracteres deja alias: el de un agente o el derivado de otro, no', async () => {
+    const t1 = await duenoP256();
+    const ausente = await duenoP256();
+    const ruta = escribir({ [AGENTE]: buzonV1(t1), [derivado(ausente)]: buzonV1(t1), [VIEJO1]: buzonV1(t1) });
+    const b = new Buzones(ruta, () => T0);
+    expect(leerArchivo(ruta).alias).toEqual({ [VIEJO1]: derivado(t1) });
+    expect(b.crear(b.resolver(derivado(ausente)), 'p256', ausente.publica)).toBe('creado');
+  });
+
+  it('el error de arranque es una linea en español: que archivo, que revisar y que quedo intacto', async () => {
+    const { ruta } = await tres();
+    mkdirSync(join(dirname(ruta), '.b.json.tmp'));
+    let e: unknown;
+    try {
+      new Buzones(ruta, () => T0);
+    } catch (x) {
+      e = x;
+    }
+    expect(e).toBeInstanceOf(ErrorArchivoBuzones);
+    const { message, code } = e as ErrorArchivoBuzones;
+    expect(code).toBe('EISDIR');
+    for (const t of ['No se pudo guardar', ruta, 'quedó intacto', 'permiso', 'espacio en el disco']) expect(message).toContain(t);
+    expect(message).not.toMatch(/\n|illegal operation/);
   });
 
   it.skipIf(process.getuid?.() === 0)('un archivo que no se puede leer no se aparta ni se empieza vacio: lanza', async () => {
@@ -412,6 +517,27 @@ describe('el id de antes por HTTP', () => {
     expect(j.buzones[derivado(t1)]).toBeUndefined();
     expect(j.alias).toEqual({ [VIEJO2]: derivado(t2) });
     expect((await pedir(null, 'POST', `${viejo}/mensajes`, '{"cuerpo":{"t":"x"}}')).status).toBe(404);
+  });
+
+  it('una firma usada por el id viejo no vale otra vez aunque el buzon se borre y se registre de nuevo', async () => {
+    const { t1, ruta } = await tres();
+    const { reloj, puerto } = await levantar(ruta);
+    const firmada = async (metodo: string, camino: string, cuerpo = '') => {
+      const firma = await t1.firmar(metodo, camino, ++reloj.t, cuerpo);
+      return async () =>
+        (await fetch(`http://127.0.0.1:${puerto}${camino}`, { method: metodo, ...(cuerpo ? { body: cuerpo } : {}), headers: { 'x-santo-firma': firma } })).status;
+    };
+    const viejo = `/api/buzon/${VIEJO1}`;
+    const { epoca } = leerArchivo(ruta).buzones[derivado(t1)]!;
+    const leer = await firmada('GET', `${viejo}/mensajes`);
+    const acusar = await firmada('POST', `${viejo}/acuse`, JSON.stringify({ epoca, hasta: 7 }));
+    const push = await firmada('PUT', `${viejo}/push`, JSON.stringify({ suscripcion: suscripcion('otra') }));
+    const borrar = await firmada('DELETE', viejo);
+    const alta = JSON.stringify({ id: VIEJO1, tipo: 'p256', publica: t1.publica });
+    expect([await acusar(), await leer(), await push(), await borrar()]).toEqual([204, 200, 204, 204]);
+    expect(await (await firmada('POST', '/api/buzon', alta))()).toBe(201);
+    expect([await acusar(), await leer(), await push(), await borrar()]).toEqual([401, 401, 401, 401]);
+    expect(leerArchivo(ruta).buzones[VIEJO1]).toBeDefined();
   });
 
   it('la firma del registro por el id viejo no sirve para recrear el buzon despues de borrarlo', async () => {

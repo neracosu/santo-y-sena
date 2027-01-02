@@ -32,7 +32,15 @@ const secretoProxy = process.env.RELEVO_PROXY ? readFileSync(process.env.RELEVO_
 // modulos aparte para las rutas bajo /api/equipos/: rutas absolutas separadas por «:»; sin la variable, ninguno
 const extensiones = await cargarExtensiones(process.env.RELEVO_EXTENSIONES, { env: process.env });
 
-const r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta, secretoProxy, enlaces, archivos, topesArchivos, extensiones });
+let r;
+try {
+  r = crearRelevo({ datos, puerto, dirPwa, push, vapidPublica, origenPuerta, secretoProxy, enlaces, archivos, topesArchivos, extensiones });
+} catch (e) {
+  if (e?.name !== 'ErrorArchivoBuzones') throw e;
+  // una linea para el dueno, sin traza; sale con error para que systemd reintente
+  console.error(`relevo: ${e.message}`);
+  process.exit(1);
+}
 await r.escuchar();
 for (const s of ['SIGTERM', 'SIGINT']) {
   process.on(s, () => r.cerrar().then(() => process.exit(0)));
