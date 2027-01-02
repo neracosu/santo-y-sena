@@ -268,6 +268,51 @@ describe('relevo', () => {
     expect((await leerConAcuse(s, 'a4', d)).mensajes.map((m) => m.n)).toEqual([2]);
   });
 
+  it('un lector de antes y uno con acuse esperando: el mensaje les llega a los dos', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a6', d);
+    // el de antes llega primero: sin orden, al despertar borraria el mensaje antes de que lo vea el otro
+    const viejo = leer(s, 'a6', d, 10);
+    await new Promise((r) => setTimeout(r, 100));
+    const nuevo = leerConAcuse(s, 'a6', d, 10);
+    await new Promise((r) => setTimeout(r, 100));
+    await dejar(s.base, 'a6', { t: 'x' });
+    expect((await nuevo).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
+    expect(((await (await viejo).json()) as Lectura).mensajes).toEqual([{ n: 1, cuerpo: { t: 'x' } }]);
+  });
+
+  it('una lectura en espera que se corta no se lleva el mensaje', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a7', d);
+    const ruta = '/api/buzon/a7/mensajes';
+    for (const query of ['?espera=25&acuse=1', '?espera=25']) {
+      const f = await d.firmar('GET', ruta, ++s.reloj.t);
+      const corte = new AbortController();
+      const p = fetch(`${s.base}${ruta}${query}`, { headers: { 'x-santo-firma': f }, signal: corte.signal });
+      await new Promise((r) => setTimeout(r, 100));
+      corte.abort();
+      await expect(p).rejects.toThrow();
+      await new Promise((r) => setTimeout(r, 100));
+      await dejar(s.base, 'a7', { t: query });
+      const { epoca, mensajes } = await leerConAcuse(s, 'a7', d);
+      expect(mensajes.map((m) => m.cuerpo)).toEqual([{ t: query }]);
+      expect((await acusar(s, 'a7', d, { epoca, hasta: mensajes[0]!.n })).status).toBe(204);
+    }
+  });
+
+  it('borrar el buzon durante una espera con acuse contesta una lista vacia sin epoca', async () => {
+    const s = await levantar();
+    const d = duenoEd();
+    await crear(s.base, 'a8', d);
+    const p = leerConAcuse(s, 'a8', d, 25);
+    await new Promise((r) => setTimeout(r, 100));
+    const f = await d.firmar('DELETE', '/api/buzon/a8', ++s.reloj.t);
+    expect((await fetch(`${s.base}/api/buzon/a8`, { method: 'DELETE', headers: { 'x-santo-firma': f } })).status).toBe(204);
+    expect(await p).toEqual({ epoca: '', mensajes: [] });
+  });
+
   it('sin acuse=1 entrega y borra como siempre, sin epoca en la respuesta', async () => {
     const s = await levantar();
     const d = duenoEd();

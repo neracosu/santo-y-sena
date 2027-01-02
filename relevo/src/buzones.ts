@@ -1,11 +1,15 @@
 // Almacen de buzones: JSON en disco (escritura atomica, modo 600), cargado en memoria al arrancar.
 // Los mensajes son opacos: el relevo nunca los interpreta.
-import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { suscripcionValida } from './push.js';
 import { dirname, basename, join } from 'node:path';
-import { azar, b64u } from '@santo-y-sena/nucleo/primitivas';
+import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
+import { azar, b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
+import { llaveValida } from './auth.js';
 
 export const VENCE_MAX_MS = 86_400_000;
+/** Lo que se sigue aceptando de los clientes de antes en los buzones migrados, como maximo. */
+export const GRACIA_MS = 14 * 86_400_000;
 
 /**
  * Topes del almacen: el relevo es publico y puede compartir servidor con otros sitios, asi que el disco que puede ocupar
@@ -51,7 +55,21 @@ export interface Buzon {
   leido: number;
   /** cambia si el buzon se crea de nuevo: un acuse de antes no borra mensajes con el mismo n */
   epoca: string;
+  /** buzon del agente que respalda este telefono */
+  agente?: string;
+  /** sesion de emparejar que respalda este buzon, mientras es provisional */
+  sesion?: string;
+  /** hora (ms) en que vence un buzon provisional */
+  vence?: number;
+  /** hasta cuando (ms) se entrega sin `acuse=1`; solo en los buzones migrados */
+  lecturaViejaHasta?: number;
+  /** hasta cuando (ms) se aceptan mensajes sin firma; solo en los buzones migrados */
+  sinFirmaHasta?: number;
+  /** su dueno ya leyo con acuse */
+  leyoConAcuse?: boolean;
 }
+
+const FORMA_EPOCA = /^[A-Za-z0-9_-]{11}$/;
 
 function epocaNueva(): string {
   return b64u(azar(8));
@@ -73,10 +91,87 @@ function buzonValido(b: unknown): b is Buzon {
   );
 }
 
+/** Sincroniza la carpeta: un archivo nuevo o un cambio de nombre tambien debe llegar al disco. */
+function sincronizarCarpeta(ruta: string): void {
+  try {
+    const dir = openSync(dirname(ruta), 'r');
+    try {
+      fsyncSync(dir);
+    } finally {
+      closeSync(dir);
+    }
+  } catch {
+    // hay sistemas de archivos que no dejan sincronizar un directorio
+  }
+}
+
+/**
+ * Copia identica del archivo v1, modo 600, junto al original: `<archivo>.v1-<AAAAMMDDTHHMMSSZ>`, con `-2`, `-3`... si
+ * ya hay una con ese nombre. Lanza si no se pudo escribir entera, y no deja una a medias.
+ */
+function copiarV1(ruta: string, datos: Buffer, ahora: number): string {
+  const base = `${ruta}.v1-${new Date(ahora).toISOString().replace(/\.\d+Z$/, 'Z').replace(/[-:]/g, '')}`;
+  for (let i = 1; ; i++) {
+    const copia = i === 1 ? base : `${base}-${i}`;
+    let fd: number;
+    try {
+      fd = openSync(copia, 'wx', 0o600);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw e;
+    }
+    try {
+      try {
+        fchmodSync(fd, 0o600);
+        writeFileSync(fd, datos);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } catch (e) {
+      quitar(copia);
+      throw e;
+    }
+    sincronizarCarpeta(ruta);
+    return copia;
+  }
+}
+
+function quitar(ruta: string): void {
+  try {
+    rmSync(ruta, { force: true });
+  } catch {
+    // sobra un archivo, no falta ninguno
+  }
+}
+
+/** Junta los buzones de una misma llave. `grupo[0]` es el que ya estaba en el id derivado, si lo habia. */
+function juntar(grupo: Buzon[]): Buzon {
+  if (grupo.length === 1) return grupo[0]!;
+  const porLectura = [...grupo].sort((a, b) => b.leido - a.leido);
+  // orden estable: con la misma hora de llegada, los de un mismo buzon no se desordenan
+  const mensajes = grupo
+    .flatMap((b) => b.mensajes)
+    .sort((a, b) => a.creado - b.creado)
+    .map((m, i) => ({ ...m, n: i + 1 }));
+  return {
+    ...porLectura[0]!,
+    push: porLectura.find((b) => b.push)?.push ?? null,
+    siguiente: mensajes.length + 1,
+    mensajes,
+    // los `n` de antes ya no valen: un acuse o una marca de la otra numeracion no debe tocar estos
+    epoca: epocaNueva(),
+  };
+}
+
 export class Buzones {
   private mapa = new Map<string, Buzon>();
+  /** id viejo de un telefono -> su id derivado */
+  private alias = new Map<string, string>();
   private total = 0;
   private readonly topes: TopesBuzones;
+  /** true si este arranque migro un archivo v1 */
+  readonly migrado: boolean = false;
 
   constructor(
     private ruta: string,
@@ -84,51 +179,119 @@ export class Buzones {
     topes: Partial<TopesBuzones> = {},
   ) {
     this.topes = { ...TOPES_BUZONES, ...topes };
-    if (existsSync(ruta)) {
-      let j: { buzones?: Record<string, unknown> };
+    if (!existsSync(ruta)) return;
+    // si no se puede leer (permisos, disco) no esta dañado: lanza y el archivo queda donde esta
+    const crudo = readFileSync(ruta);
+    let j: { version?: unknown; buzones?: Record<string, unknown>; alias?: unknown };
+    try {
+      const leido: unknown = JSON.parse(crudo.toString('utf8'));
+      if (typeof leido !== 'object' || leido === null) throw new Error('forma');
+      j = leido as typeof j;
+      if (j.buzones !== undefined && (typeof j.buzones !== 'object' || j.buzones === null)) throw new Error('forma');
+    } catch {
+      // un archivo dañado no impide arrancar (systemd reiniciaria en bucle): se aparta y se empieza vacio;
+      // los dueños vuelven a registrar su buzon con su llave
+      const malo = `${ruta}.malo-${this.reloj()}`;
+      renameSync(ruta, malo);
+      console.error(`relevo: el archivo de buzones no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
+      return;
+    }
+    // sin copia no se migra ni se arranca: esto lanza y el archivo queda intacto
+    const copia = j.version === 2 ? null : copiarV1(ruta, crudo, this.reloj());
+    const epocaCambiada = this.cargar(j.buzones ?? {}, copia !== null);
+    if (copia === null) this.cargarAlias(j.alias);
+    // nunca se reutiliza un `n`: un archivo restaurado de una copia vieja retrocede la numeracion con la misma epoca, y
+    // el lector tomaria un mensaje nuevo por uno que ya vio. La hora en ms siempre va por delante (60 mensajes/min)
+    for (const b of this.mapa.values()) b.siguiente = Math.max(b.siguiente, this.reloj());
+    this.recontar();
+    if (copia !== null) {
+      this.migrado = true;
+      // en el acto: si no, cada reinicio volveria a contar la gracia
       try {
-        const leido: unknown = JSON.parse(readFileSync(ruta, 'utf8'));
-        if (typeof leido !== 'object' || leido === null) throw new Error('forma');
-        j = leido as { buzones?: Record<string, unknown> };
-        if (j.buzones !== undefined && (typeof j.buzones !== 'object' || j.buzones === null)) throw new Error('forma');
+        this.guardar();
+      } catch (e) {
+        // el original sigue en su sitio; sin esto, cada reintento de systemd dejaria otra copia
+        quitar(copia);
+        throw e;
+      }
+      console.error(`relevo: el archivo de buzones paso a la version 2; el de antes quedo en ${basename(copia)}`);
+    }
+    this.purgar();
+    if (epocaCambiada && copia === null) {
+      try {
+        this.guardar();
       } catch {
-        // un archivo dañado no impide arrancar (systemd reiniciaria en bucle): se aparta y se empieza vacio;
-        // los dueños vuelven a registrar su buzon con su llave
-        const malo = `${ruta}.malo-${this.reloj()}`;
-        renameSync(ruta, malo);
-        console.error(`relevo: el archivo de buzones no se pudo leer; se aparto como ${basename(malo)} y se empieza vacio`);
-        return;
-      }
-      const ahora = this.reloj();
-      let descartados = 0;
-      let sinEpoca = false;
-      for (const [id, b] of Object.entries(j.buzones ?? {})) {
-        if (!buzonValido(b)) {
-          descartados++;
-          continue;
-        }
-        if (b.push && !suscripcionValida(b.push)) b.push = null;
-        // archivos de antes de los topes: sin hora de lectura cuenta desde ahora
-        if (typeof b.leido !== 'number') b.leido = ahora;
-        // archivos de antes del acuse
-        if (typeof b.epoca !== 'string') {
-          b.epoca = epocaNueva();
-          sinEpoca = true;
-        }
-        for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
-        this.mapa.set(id, b);
-      }
-      if (descartados > 0) console.error(`relevo: ${descartados} buzon(es) con forma invalida en el archivo se descartaron`);
-      this.recontar();
-      this.purgar();
-      if (sinEpoca) {
-        try {
-          this.guardar();
-        } catch {
-          // queda en memoria; se guarda con el proximo cambio (si no, al reiniciar sale otra y se repite la entrega)
-        }
+        // queda en memoria; se guarda con el proximo cambio (si no, al reiniciar sale otra y se repite la entrega)
       }
     }
+  }
+
+  /** Pasa a memoria los buzones del archivo; con `migrar`, como v1. Devuelve true si alguno recibio una epoca nueva. */
+  private cargar(buzones: Record<string, unknown>, migrar: boolean): boolean {
+    const ahora = this.reloj();
+    let descartados = 0;
+    let epocaCambiada = false;
+    // solo al migrar: los telefonos por su id derivado, con el id que tenia cada uno
+    const telefonos = new Map<string, Array<{ id: string; b: Buzon }>>();
+    for (const [id, b] of Object.entries(buzones)) {
+      if (!buzonValido(b) || (migrar && b.tipo === 'p256' && !llaveValida('p256', b.publica))) {
+        descartados++;
+        continue;
+      }
+      if (b.push && !suscripcionValida(b.push)) b.push = null;
+      // archivos de antes de los topes: sin hora de lectura cuenta desde ahora
+      if (typeof b.leido !== 'number') b.leido = ahora;
+      // archivos de antes del acuse, o una epoca que los clientes no aceptarian
+      if (typeof b.epoca !== 'string' || !FORMA_EPOCA.test(b.epoca)) {
+        b.epoca = epocaNueva();
+        epocaCambiada = true;
+      }
+      for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
+      if (!migrar || b.tipo !== 'p256') {
+        this.mapa.set(id, b);
+        continue;
+      }
+      const nuevo = idBuzonTelefono(deB64u(b.publica));
+      const grupo = telefonos.get(nuevo) ?? [];
+      telefonos.set(nuevo, grupo);
+      if (id === nuevo) grupo.unshift({ id, b });
+      else grupo.push({ id, b });
+    }
+    for (const [nuevo, grupo] of telefonos) {
+      // el id derivado es de quien tiene esa llave: si otro dueño lo ocupaba, sale
+      if (this.mapa.has(nuevo)) descartados++;
+      this.mapa.set(nuevo, juntar(grupo.map((x) => x.b)));
+      for (const { id } of grupo) if (id !== nuevo) this.alias.set(id, nuevo);
+    }
+    // un id que tiene buzon propio no es alias de otro
+    for (const id of this.mapa.keys()) this.alias.delete(id);
+    if (migrar) {
+      for (const b of this.mapa.values()) {
+        b.lecturaViejaHasta = ahora + GRACIA_MS;
+        b.sinFirmaHasta = ahora + GRACIA_MS;
+      }
+    }
+    if (descartados > 0) console.error(`relevo: ${descartados} buzon(es) con forma invalida en el archivo se descartaron`);
+    return epocaCambiada;
+  }
+
+  private cargarAlias(alias: unknown): void {
+    if (typeof alias !== 'object' || alias === null) return;
+    for (const [viejo, nuevo] of Object.entries(alias)) {
+      if (typeof nuevo === 'string' && this.mapa.has(nuevo) && !this.mapa.has(viejo)) this.alias.set(viejo, nuevo);
+    }
+  }
+
+  /** El id del buzon que responde por `id`: el derivado si `id` es el de antes de un telefono, o el mismo. */
+  resolver(id: string): string {
+    return this.mapa.has(id) ? id : (this.alias.get(id) ?? id);
+  }
+
+  /** Quita los alias que llevan a un buzon borrado y los devuelve. */
+  private quitarAlias(id: string): string[] {
+    const viejos = [...this.alias].filter(([, nuevo]) => nuevo === id).map(([viejo]) => viejo);
+    for (const v of viejos) this.alias.delete(v);
+    return viejos;
   }
 
   private recontar(): void {
@@ -287,11 +450,13 @@ export class Buzones {
     const b = this.mapa.get(id);
     if (!b) return;
     this.mapa.delete(id);
+    const viejos = this.quitarAlias(id);
     this.recontar();
     try {
       this.guardar();
     } catch (e) {
       this.mapa.set(id, b);
+      for (const v of viejos) this.alias.set(v, id);
       this.recontar();
       throw e;
     }
@@ -320,6 +485,7 @@ export class Buzones {
     for (const [id, b] of this.mapa) {
       if (ahora - b.leido > this.topes.inactivoMs) {
         this.mapa.delete(id);
+        this.quitarAlias(id);
         borrados.push(id);
       }
     }
@@ -342,7 +508,7 @@ export class Buzones {
   /** Temporal + fsync + rename, modo 600. */
   guardar(): void {
     const tmp = join(dirname(this.ruta), `.${basename(this.ruta)}.tmp`);
-    const datos = JSON.stringify({ version: 1, buzones: Object.fromEntries(this.mapa) });
+    const datos = JSON.stringify({ version: 2, buzones: Object.fromEntries(this.mapa), alias: Object.fromEntries(this.alias) });
     try {
       const fd = openSync(tmp, 'w', 0o600);
       try {
@@ -362,16 +528,6 @@ export class Buzones {
       }
       throw e;
     }
-    // el cambio de nombre tambien debe llegar al disco
-    try {
-      const dir = openSync(dirname(this.ruta), 'r');
-      try {
-        fsyncSync(dir);
-      } finally {
-        closeSync(dir);
-      }
-    } catch {
-      // hay sistemas de archivos que no dejan sincronizar un directorio
-    }
+    sincronizarCarpeta(this.ruta);
   }
 }

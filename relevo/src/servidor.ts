@@ -144,6 +144,12 @@ export function claveDeIp(ip: string): string {
   return todo.slice(0, 4).map((h) => h.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
 
+/** Una lectura en espera de mensajes. */
+interface Espera {
+  conAcuse: boolean;
+  despertar: () => void;
+}
+
 function json(res: ServerResponse, estado: number, obj?: unknown): void {
   if (res.headersSent || res.writableEnded) return;
   if (obj === undefined) {
@@ -169,7 +175,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   const ritmo = new Ritmo(MENSAJES_POR_MIN, 60_000);
   const porIp = new Ritmo(topes.depositosPorIpMin, 60_000);
   const creacionesPorIp = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
-  const esperas = new Map<string, Set<() => void>>();
+  const esperas = new Map<string, Set<Espera>>();
   const enlaces: RutasEnlaces | undefined =
     o.enlaces === undefined
       ? undefined
@@ -224,7 +230,10 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   };
 
   function despertar(id: string): void {
-    for (const f of [...(esperas.get(id) ?? [])]) f();
+    // primero quienes leen con acuse: un lector de antes borra al leer y los dejaria sin el mensaje
+    const todas = [...(esperas.get(id) ?? [])];
+    for (const e of todas) if (e.conAcuse) e.despertar();
+    for (const e of todas) if (!e.conAcuse) e.despertar();
   }
 
   const avisarPush = (id: string, sub: Suscripcion, carga: string) => {
@@ -323,7 +332,9 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (!f || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(j.tipo, j.publica, f, 'POST', ruta, cuerpo)) {
         return json(res, 401, { error: 'Firma no válida.' });
       }
-      const previo = buzones.obtener(j.id);
+      // el id de antes de un telefono lleva a su buzon; la firma ya se comprobo sobre el cuerpo enviado
+      const id = buzones.resolver(j.id);
+      const previo = buzones.obtener(id);
       const existe = previo !== undefined;
       // de otro dueño: se rechaza antes de recordar la firma (nadie llena la memoria de un buzon ajeno)
       if (previo && (previo.tipo !== j.tipo || previo.publica !== j.publica)) return json(res, 409, { error: 'El buzón ya existe con otra llave.' });
@@ -331,10 +342,12 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       // los topes van antes de recordar la firma: un alta rechazada no deja nada en memoria
       if (!existe && !creacionesPorIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.' });
       if (!existe && !buzones.hayLugar()) return json(res, 429, { error: 'Hay demasiados buzones.' });
-      if (!usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)) {
+      const usada = b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo)));
+      // tambien bajo el id enviado: si el buzon se borra, su alias se va con el y esta firma no debe servir para recrearlo
+      if (!usadas.usar(id, usada, ahora) || (id !== j.id && !usadas.usar(j.id, usada, ahora))) {
         return json(res, 401, { error: 'Firma no válida.' });
       }
-      const r = buzones.crear(j.id, j.tipo, j.publica);
+      const r = buzones.crear(id, j.tipo, j.publica);
       if (r === 'conflicto') return json(res, 409, { error: 'El buzón ya existe con otra llave.' });
       if (r === 'tope') return json(res, 429, { error: 'Hay demasiados buzones.' });
       if (!existe) creacionesPorIp.contar(ip, ahora);
@@ -343,7 +356,8 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
 
     const m = new RegExp(`^/api/buzon/(${ID_RE})(?:/(mensajes|push|acuse))?$`).exec(ruta);
     if (!m) return json(res, 404, { error: 'No encontrado.' });
-    const id = m[1]!;
+    // una sola vez: buzon, firmas usadas, ritmo y esperas van por el id resuelto; la firma, por la ruta enviada
+    const id = buzones.resolver(m[1]!);
     const ruido = { error: 'No existe ese buzón.' };
     const sub = m[2];
 
@@ -391,14 +405,14 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       const ya = entregar();
       if (ya.mensajes.length > 0 || espera <= 0) return json(res, 200, ya);
       await new Promise<void>((fin) => {
-        const set = esperas.get(id) ?? new Set<() => void>();
+        const set = esperas.get(id) ?? new Set<Espera>();
         esperas.set(id, set);
         let cerrada = false;
         const terminar = (responder: boolean) => {
           if (cerrada) return;
           cerrada = true;
           clearTimeout(timer);
-          set.delete(despertarEste);
+          set.delete(esta);
           if (set.size === 0) esperas.delete(id);
           if (responder) {
             try {
@@ -409,15 +423,18 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
           }
           fin();
         };
-        const despertarEste = () => {
-          try {
-            if (buzones.hayPendientes(id) || !buzones.obtener(id)) terminar(true);
-          } catch {
-            terminar(true);
-          }
+        const esta: Espera = {
+          conAcuse,
+          despertar: () => {
+            try {
+              if (buzones.hayPendientes(id) || !buzones.obtener(id)) terminar(true);
+            } catch {
+              terminar(true);
+            }
+          },
         };
         const timer = setTimeout(() => terminar(true), espera * 1000);
-        set.add(despertarEste);
+        set.add(esta);
         res.on('close', () => terminar(false));
       });
       return;
@@ -502,7 +519,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     cerrar: () =>
       new Promise((ok) => {
         if (purga) clearInterval(purga);
-        for (const set of esperas.values()) for (const f of [...set]) f();
+        for (const id of [...esperas.keys()]) despertar(id);
         enlaces?.cerrar();
         extensiones?.cerrar();
         servidor.close(() => ok());
