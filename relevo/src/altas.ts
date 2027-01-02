@@ -283,7 +283,8 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
       escribir('quitados.json', { version: 1, quitados: Object.fromEntries(new Map(marcas).set(id, marca)) });
     }
     io.decir('Anotado: el relevo saca a ese servidor en un minuto como mucho, o al arrancar si está detenido.');
-    io.decir('Sus teléfonos salen del relevo en 24 horas. Para volver a entrar, ese servidor necesita un código de alta nuevo.');
+    io.decir('Sus teléfonos salen del relevo en 24 horas; si ese servidor nunca habló con esta versión, salen cuando pasen 30 días sin usarse.');
+    io.decir('Para volver a entrar, ese servidor necesita un código de alta nuevo.');
     return 0;
   };
 
