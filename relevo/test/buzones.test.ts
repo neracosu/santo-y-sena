@@ -59,7 +59,7 @@ describe('buzones', () => {
   });
 
   it('topes: 64 buzones, 50 mensajes y 256 KiB por buzon, 16 MiB en total', () => {
-    expect(TOPES_BUZONES).toEqual({ buzones: 64, mensajes: 50, bytesBuzon: 262_144, bytesTotal: 16_777_216, inactivoMs: 30 * 86_400_000 });
+    expect(TOPES_BUZONES).toEqual({ buzones: 64, mensajes: 50, bytesBuzon: 262_144, bytesTotal: 16_777_216, buzonesPorAgente: 12, inactivoMs: 30 * 86_400_000 });
     const rel = { t: 1000 };
     const { b } = nuevo(rel);
     b.crear('a', 'ed25519', 'K');

@@ -3,7 +3,7 @@
 import { chmodSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Alta } from './altas.js';
-import { llaveValida } from './auth.js';
+import { llaveValida, VENTANA_MS } from './auth.js';
 import { alArrancar, GRACIA_MS } from './buzones.js';
 import { escribirAtomico } from './vetos.js';
 
@@ -15,8 +15,11 @@ export interface RegistroAgente {
   desde: number;
   /** ya demostro que tiene la X25519 de su id */
   probado: boolean;
+  /** llaves P-256 de sus telefonos: la ultima lista que mando, entera */
   telefonos: string[];
+  /** sesiones de emparejar que anuncio; una vencida sigue aqui mientras venga en la lista, para que no reviva */
   sesiones: Array<{ id: string; vence: number }>;
+  /** hora firmada de esa lista; 0 si nunca mando una */
   respaldoTs: number;
 }
 
@@ -113,6 +116,32 @@ export class Agentes {
 
   obtener(id: string): RegistroAgente | undefined {
     return this.c.agentes.get(id);
+  }
+
+  /** Los que ya mandaron su lista de telefonos. */
+  conLista(): Array<[string, RegistroAgente]> {
+    return [...this.c.agentes].filter(([, r]) => r.respaldoTs > 0);
+  }
+
+  /**
+   * Reemplaza la lista de telefonos y de sesiones de un agente. `viejo`: `ts` no es mayor que el de la ultima, asi que una
+   * lista repetida por otro no trae de vuelta un telefono quitado, tampoco tras reiniciar. Un `ts` guardado por delante del
+   * reloj mas de lo que admite una firma es de cuando el reloj estaba mal: no cuenta. Quien llama ya comprobo la forma.
+   */
+  respaldar(id: string, telefonos: string[], sesiones: Array<{ id: string; dura: number }>, ts: number): 'ok' | 'viejo' {
+    const r = this.obtener(id);
+    if (!r) throw new Error('agente sin registro');
+    const ahora = this.reloj();
+    if (ts <= r.respaldoTs && r.respaldoTs <= ahora + VENTANA_MS) return 'viejo';
+    const vence = new Map(r.sesiones.map((s) => [s.id, s.vence]));
+    const nuevo: RegistroAgente = {
+      ...r,
+      telefonos: [...telefonos],
+      sesiones: sesiones.map((s) => ({ id: s.id, vence: vence.get(s.id) ?? ahora + s.dura * 1000 })),
+      respaldoTs: ts,
+    };
+    this.guardar({ ...this.c, agentes: new Map(this.c.agentes).set(id, nuevo) });
+    return 'ok';
   }
 
   /** Si cabe un agente admitido mas. */

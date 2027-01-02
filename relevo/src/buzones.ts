@@ -5,11 +5,14 @@ import { suscripcionValida } from './push.js';
 import { dirname, basename, join } from 'node:path';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { azar, b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
+import type { RegistroAgente } from './agentes.js';
 import { llaveValida } from './auth.js';
 
 export const VENCE_MAX_MS = 86_400_000;
 /** Lo que se sigue aceptando de los clientes de antes en los buzones migrados, como maximo. */
 export const GRACIA_MS = 14 * 86_400_000;
+/** Lo que dura el buzon de un telefono desde que su agente lo saca de la lista. */
+export const QUITADO_MS = 86_400_000;
 
 /**
  * Topes del almacen: el relevo es publico y puede compartir servidor con otros sitios, asi que el disco que puede ocupar
@@ -21,6 +24,8 @@ export interface TopesBuzones {
   bytesBuzon: number;
   bytesTotal: number;
   inactivoMs: number;
+  /** buzones por agente, contando siempre el suyo */
+  buzonesPorAgente: number;
 }
 export const TOPES_BUZONES: TopesBuzones = {
   buzones: 64,
@@ -28,6 +33,7 @@ export const TOPES_BUZONES: TopesBuzones = {
   bytesBuzon: 262_144,
   bytesTotal: 16_777_216,
   inactivoMs: 30 * 86_400_000,
+  buzonesPorAgente: 12,
 };
 // la hora de lectura se guarda en disco solo si avanzo al menos esto (no se reescribe el archivo en cada sondeo)
 const LEIDO_GUARDAR_MS = 3_600_000;
@@ -59,7 +65,7 @@ export interface Buzon {
   agente?: string;
   /** sesion de emparejar que respalda este buzon, mientras es provisional */
   sesion?: string;
-  /** hora (ms) en que vence un buzon provisional */
+  /** hora (ms) en que vence un buzon provisional, o uno que su agente quito (ese no tiene `sesion`); leer no la mueve */
   vence?: number;
   /** hasta cuando (ms) se entrega sin `acuse=1`; solo en los buzones migrados */
   lecturaViejaHasta?: number;
@@ -68,6 +74,9 @@ export interface Buzon {
   /** su dueno ya leyo con acuse */
   leyoConAcuse?: boolean;
 }
+
+/** Quien responde por un buzon de telefono. */
+export type Respaldo = Pick<Buzon, 'agente' | 'sesion' | 'vence'>;
 
 /** Los ids que la app del telefono elegia al azar. Uno de otro largo es de un agente o de otra llave: no se hace alias. */
 const LARGO_ID_VIEJO = 22;
@@ -81,6 +90,19 @@ function epocaNueva(): string {
 // lo que ocupa en el archivo: el texto ya escapado (un caracter de control cuenta 6 bytes, no 1)
 function bytesDe(cuerpo: unknown): number {
   return Buffer.byteLength(JSON.stringify(cuerpo));
+}
+
+/** `b`, de la lista de `reg`, queda firme; fuera de ella y sin plazo, recibe uno. El mismo objeto si no cambia nada. */
+function segunLista(b: Buzon, reg: RegistroAgente, ahora: number): Buzon {
+  if (reg.telefonos.includes(b.publica)) {
+    if (b.sesion === undefined && b.vence === undefined) return b;
+    const firme = { ...b };
+    delete firme.sesion;
+    delete firme.vence;
+    return firme;
+  }
+  // quien nunca mando una lista no quito a nadie
+  return b.vence === undefined && reg.respaldoTs > 0 ? { ...b, vence: ahora + QUITADO_MS } : b;
 }
 
 // Un buzon leido del archivo con la forma que el resto del codigo da por cierta.
@@ -291,6 +313,9 @@ export class Buzones {
         b.epoca = epocaNueva();
         epocaCambiada = true;
       }
+      if (typeof b.agente !== 'string') delete b.agente;
+      if (typeof b.sesion !== 'string') delete b.sesion;
+      if (!Number.isSafeInteger(b.vence)) delete b.vence;
       for (const m of b.mensajes) if (typeof m.bytes !== 'number') m.bytes = bytesDe(m.cuerpo);
       if (migrar) {
         // restos de una migracion anterior (volvio el relevo viejo y guardo como v1): no valen para esta
@@ -368,7 +393,111 @@ export class Buzones {
     return this.mapa.size < this.topes.buzones;
   }
 
-  crear(id: string, tipo: Tipo, publica: string, persistir = true): 'creado' | 'conflicto' | 'tope' {
+  private vencio(b: Buzon): boolean {
+    return b.vence !== undefined && this.reloj() >= b.vence;
+  }
+
+  /** Si su plazo ya paso, aunque la purga no lo haya borrado todavia. */
+  vencido(id: string): boolean {
+    const b = this.mapa.get(id);
+    return b !== undefined && this.vencio(b);
+  }
+
+  /** Los buzones vivos de los telefonos de un agente. */
+  private deAgente(mapa: Map<string, Buzon>, idAgente: string): Array<[string, Buzon]> {
+    return [...mapa].filter(([, b]) => b.tipo === 'p256' && b.agente === idAgente && !this.vencio(b));
+  }
+
+  /** Los que su agente quito, del mas antiguo al mas nuevo. */
+  private static quitados(suyos: Array<[string, Buzon]>): Array<[string, Buzon]> {
+    return suyos.filter(([, b]) => b.vence !== undefined && b.sesion === undefined).sort((a, b) => a[1].vence! - b[1].vence!);
+  }
+
+  provisionalesVivos(idAgente: string, sesion: string): number {
+    return this.deAgente(this.mapa, idAgente).filter(([, b]) => b.sesion === sesion).length;
+  }
+
+  /** Si cabe un buzon nuevo de un telefono de ese agente, aunque sea en el lugar de uno quitado. */
+  hayLugarDe(idAgente: string): boolean {
+    const suyos = this.deAgente(this.mapa, idAgente);
+    return 1 + suyos.length < this.topes.buzonesPorAgente || Buzones.quitados(suyos).length > 0;
+  }
+
+  /** Saca de `mapa` los quitados mas antiguos hasta que, con `nuevos` mas, el agente no pase de su tope. */
+  private desalojar(mapa: Map<string, Buzon>, idAgente: string, nuevos = 0): void {
+    const suyos = this.deAgente(mapa, idAgente);
+    const sobran = 1 + suyos.length + nuevos - this.topes.buzonesPorAgente;
+    if (sobran > 0) for (const [id] of Buzones.quitados(suyos).slice(0, sobran)) mapa.delete(id);
+  }
+
+  /** Cambia el mapa entero y lo guarda; si no se puede, todo queda como estaba. */
+  private reemplazar(mapa: Map<string, Buzon>, persistir = true): void {
+    const antes = { mapa: this.mapa, alias: this.alias };
+    this.mapa = mapa;
+    this.alias = new Map([...antes.alias].filter(([, id]) => mapa.has(id)));
+    this.recontar();
+    if (!persistir) return;
+    try {
+      this.guardar();
+    } catch (e) {
+      this.mapa = antes.mapa;
+      this.alias = antes.alias;
+      this.recontar();
+      throw e;
+    }
+  }
+
+  /**
+   * Pone los buzones de acuerdo con la lista que mando un agente: los de la lista quedan firmes, y los suyos que no estan
+   * vencen en 24 h. Solo toma los que no tienen agente: nunca le quita uno a otro, y no crea ninguno.
+   */
+  aplicarRespaldo(idAgente: string, reg: RegistroAgente): void {
+    this.aplicarRespaldos([[idAgente, reg]]);
+  }
+
+  /** Lo mismo con varios agentes, en una sola escritura. Al arrancar: un corte pudo caer entre los dos archivos. */
+  aplicarRespaldos(lista: Array<[string, RegistroAgente]>): void {
+    const ahora = this.reloj();
+    const mapa = new Map(this.mapa);
+    let cambio = false;
+    for (const [idAgente, reg] of lista) {
+      for (const [id, b] of mapa) {
+        if (b.tipo !== 'p256') continue;
+        const toma = b.agente === undefined && reg.telefonos.includes(b.publica);
+        if (!toma && b.agente !== idAgente) continue;
+        const n = segunLista(toma ? { ...b, agente: idAgente } : b, reg, ahora);
+        if (n === b) continue;
+        mapa.set(id, n);
+        cambio = true;
+      }
+      const habia = mapa.size;
+      this.desalojar(mapa, idAgente);
+      if (mapa.size !== habia) cambio = true;
+    }
+    if (cambio) this.reemplazar(mapa);
+  }
+
+  /**
+   * El telefono, en un alta firmada, nombra a su agente: eso manda sobre el que tenia. Un provisional solo cambia a quien
+   * lo tenga en su lista (si no, dejaria libre su lugar en la sesion y gastaria el cupo de otro), y nadie cambia a un
+   * agente desconocido.
+   */
+  nombrarAgente(id: string, idAgente: string, reg: RegistroAgente | undefined): void {
+    const b = this.mapa.get(id);
+    if (!b || b.tipo !== 'p256') return;
+    const cambia = b.agente !== idAgente;
+    if (cambia && b.sesion !== undefined && !reg?.telefonos.includes(b.publica)) return;
+    if (cambia && b.agente !== undefined && !reg) return;
+    const con = cambia ? { ...b, agente: idAgente } : b;
+    const n = reg ? segunLista(con, reg, this.reloj()) : con;
+    if (n === b) return;
+    const mapa = new Map(this.mapa).set(id, n);
+    this.desalojar(mapa, idAgente);
+    this.reemplazar(mapa);
+  }
+
+  /** `respaldo`: de un telefono nuevo; en uno que ya existe no cambia nada (ver nombrarAgente). */
+  crear(id: string, tipo: Tipo, publica: string, persistir = true, respaldo: Respaldo = {}): 'creado' | 'conflicto' | 'tope' {
     const b = this.mapa.get(id);
     if (b) {
       if (b.tipo !== tipo || b.publica !== publica) return 'conflicto';
@@ -377,15 +506,13 @@ export class Buzones {
       return 'creado';
     }
     if (this.mapa.size >= this.topes.buzones) return 'tope';
-    this.mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [], leido: this.reloj(), epoca: epocaNueva() });
-    if (persistir) {
-      try {
-        this.guardar();
-      } catch (e) {
-        this.mapa.delete(id);
-        throw e;
-      }
+    const mapa = new Map(this.mapa);
+    if (respaldo.agente !== undefined) {
+      if (!this.hayLugarDe(respaldo.agente)) return 'tope';
+      this.desalojar(mapa, respaldo.agente, 1);
     }
+    mapa.set(id, { tipo, publica, push: null, siguiente: 1, mensajes: [], leido: this.reloj(), epoca: epocaNueva(), ...respaldo });
+    this.reemplazar(mapa, persistir);
     return 'creado';
   }
 
@@ -530,8 +657,8 @@ export class Buzones {
   }
 
   /**
-   * Quita los mensajes vencidos y los buzones que su dueno no lee hace mas de 30 dias. Devuelve los ids de
-   * los buzones borrados.
+   * Quita los mensajes vencidos, los buzones con plazo (`vence`) cuando les llega, y los demas si su dueno no los lee hace
+   * mas de 30 dias. Devuelve los ids de los buzones borrados.
    */
   purgar(): string[] {
     // si guardar falla, lo vencido queda filtrado en memoria (nunca se entrega) y se reintenta luego
@@ -539,7 +666,7 @@ export class Buzones {
     const ahora = this.reloj();
     const borrados: string[] = [];
     for (const [id, b] of this.mapa) {
-      if (ahora - b.leido > this.topes.inactivoMs) {
+      if (b.vence !== undefined ? ahora >= b.vence : ahora - b.leido > this.topes.inactivoMs) {
         this.mapa.delete(id);
         this.quitarAlias(id);
         borrados.push(id);

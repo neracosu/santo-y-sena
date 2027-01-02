@@ -3,14 +3,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { abrirRegistro } from '@santo-y-sena/nucleo/buzon';
+import { abrirRegistro, idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { b64u, deB64u, hpkeNuevo, sha256 } from '@santo-y-sena/nucleo/primitivas';
 import { Agentes, MAX_AGENTES } from './agentes.js';
 import { buscarAlta } from './altas.js';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
-import { decidirAltaAgente, SIN_EXIGIR } from './autorizar.js';
+import { decidirAltaAgente, decidirAltaTelefono, PROVISIONALES_POR_SESION, SIN_EXIGIR } from './autorizar.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
-import { alArrancar, Buzones, TOPES_BUZONES, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
+import { alArrancar, Buzones, TOPES_BUZONES, type Respaldo, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { cspDe, origenPuertaValido, servirEstatico } from './estaticos.js';
 import { TOPES_ARCHIVOS, type TopesArchivos } from './enlaces.js';
 import { crearExtensiones, esRutaDeExtension, type Extension, type Extensiones } from './extensiones.js';
@@ -28,8 +28,22 @@ export interface TopesRelevo extends TopesBuzones {
   creacionesPorIpHora: number;
   /** agentes admitidos */
   agentes: number;
+  /** telefonos en la lista de un agente */
+  telefonosPorAgente: number;
+  /** sesiones de emparejar en la lista de un agente */
+  sesionesPorAgente: number;
+  /** buzones provisionales vivos a la vez por sesion */
+  provisionalesPorSesion: number;
 }
-export const TOPES_RELEVO: TopesRelevo = { ...TOPES_BUZONES, depositosPorIpMin: 30, creacionesPorIpHora: 10, agentes: MAX_AGENTES };
+export const TOPES_RELEVO: TopesRelevo = {
+  ...TOPES_BUZONES,
+  depositosPorIpMin: 30,
+  creacionesPorIpHora: 10,
+  agentes: MAX_AGENTES,
+  telefonosPorAgente: 7,
+  sesionesPorAgente: 3,
+  provisionalesPorSesion: PROVISIONALES_POR_SESION,
+};
 
 const ESPERA_MAX_S = 25;
 const PURGA_MS = 60_000;
@@ -42,6 +56,13 @@ export const PLAZO_PETICION_MS = 150_000;
 const TOPE_CUERPO_PETICION = TOPE_MENSAJE + 1024;
 const TOPE_CUERPO_PUSH = 8192;
 const TOPE_CUERPO_ACUSE = 256;
+const TOPE_CUERPO_RESPALDO = 4096;
+/** Lo mas que puede durar una sesion de emparejar (s). */
+const DURA_MAX_S = 900;
+/** Lo que un buzon provisional sobrevive a su sesion. */
+const MARGEN_PROVISIONAL_MS = 300_000;
+const ID_AGENTE = /^[A-Za-z0-9_-]{43}$/;
+const ID_SESION = /^[A-Za-z0-9_-]{22}$/;
 const ID_RE = '[A-Za-z0-9_-]{1,64}';
 
 export interface OpcionesRelevo {
@@ -180,6 +201,23 @@ function leerPrueba(x: unknown): { enc: string; ct: string } | null {
   return typeof enc === 'string' && typeof ct === 'string' ? { enc, ct } : null;
 }
 
+/** La lista de telefonos y sesiones de un agente; null si algo no tiene su forma o pasa de su tope: nada se recorta. */
+function leerRespaldo(j: Record<string, unknown>, topes: TopesRelevo): { telefonos: string[]; sesiones: Array<{ id: string; dura: number }> } | null {
+  const { telefonos, sesiones } = j;
+  if (Object.keys(j).length !== 2 || !Array.isArray(telefonos) || !Array.isArray(sesiones)) return null;
+  if (telefonos.length > topes.telefonosPorAgente || sesiones.length > topes.sesionesPorAgente) return null;
+  if (!telefonos.every((t): t is string => typeof t === 'string' && llaveValida('p256', t))) return null;
+  const leidas: Array<{ id: string; dura: number }> = [];
+  for (const s of sesiones as unknown[]) {
+    const { id, dura } = (s ?? {}) as { id?: unknown; dura?: unknown };
+    if (typeof id !== 'string' || !ID_SESION.test(id)) return null;
+    if (typeof dura !== 'number' || !Number.isSafeInteger(dura) || dura < 1 || dura > DURA_MAX_S) return null;
+    leidas.push({ id, dura });
+  }
+  if (new Set(telefonos).size !== telefonos.length || new Set(leidas.map((s) => s.id)).size !== leidas.length) return null;
+  return { telefonos, sesiones: leidas };
+}
+
 function tamano(cuerpo: unknown): number {
   return Buffer.byteLength(typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo));
 }
@@ -193,6 +231,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   const agentes = new Agentes(o.agentes ?? join(dirname(o.datos), 'agentes.json'), reloj, topes.agentes);
   // un buzon de agente que no este en la lista es de antes de ella, o la lista se perdio
   alArrancar('guardar el archivo de agentes', agentes.ruta, () => agentes.adoptarTodos(buzones.agentes(), buzones.migrado));
+  alArrancar('guardar el archivo de buzones', o.datos, () => buzones.aplicarRespaldos(agentes.conLista()));
   const rutaAltas = o.altas ?? join(dirname(o.datos), 'altas.json');
   let avisoAltas = -Infinity;
   const avisarAltas = (texto: string) => {
@@ -277,6 +316,11 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     for (const e of todas) if (e.conAcuse) e.despertar();
     for (const e of todas) if (!e.conAcuse) e.despertar();
   }
+
+  /** Tras desalojar buzones quitados: quien esperaba en uno no se queda colgado. */
+  const soltarBorrados = () => {
+    for (const id of [...esperas.keys()]) if (!buzones.obtener(id)) despertar(id);
+  };
 
   const avisarPush = (id: string, sub: Suscripcion, carga: string) => {
     if (!o.push) return;
@@ -372,7 +416,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
 
     if (ruta === '/api/buzon' && metodo === 'POST') {
       const cuerpo = await leerCuerpo(req, 1024);
-      let j: { id?: unknown; tipo?: unknown; publica?: unknown; prueba?: unknown; alta?: unknown };
+      let j: { id?: unknown; tipo?: unknown; publica?: unknown; prueba?: unknown; alta?: unknown; agente?: unknown; sesion?: unknown };
       try {
         j = objetoJson(cuerpo);
       } catch {
@@ -383,11 +427,16 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       // la prueba y el codigo son cosa de agentes: de un telefono no se miran
       const sobre = esAgente && j.prueba !== undefined ? leerPrueba(j.prueba) : undefined;
       const codigo = esAgente ? j.alta : undefined;
+      // y el respaldo, de telefonos
+      const agente = esAgente ? undefined : j.agente;
+      const sesion = esAgente ? undefined : j.sesion;
       if (
         typeof j.id !== 'string' || !new RegExp(`^${ID_RE}$`).test(j.id) ||
         (tipo !== 'ed25519' && tipo !== 'p256') ||
         typeof publica !== 'string' || !llaveValida(tipo, publica) ||
-        sobre === null || (codigo !== undefined && typeof codigo !== 'string')
+        sobre === null || (codigo !== undefined && typeof codigo !== 'string') ||
+        (agente !== undefined && (typeof agente !== 'string' || !ID_AGENTE.test(agente))) ||
+        (sesion !== undefined && (typeof sesion !== 'string' || !ID_SESION.test(sesion)))
       ) return json(res, 400, { error: 'Datos del buzón no válidos.', codigo: 'invalido' });
       // solo quien tiene la privada registra un buzon: firma de la llave que se registra (11.8)
       const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
@@ -399,12 +448,15 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       const ahora = reloj();
       // el id de antes de un telefono lleva a su buzon; la firma ya se comprobo sobre el cuerpo enviado
       const id = buzones.resolver(j.id);
+      // con el plazo cumplido ya no es suyo, aunque falte la purga de este minuto
+      if (buzones.vencido(id)) purgar();
       const previo = buzones.obtener(id);
       const existe = previo !== undefined;
       const otraLlave = { error: 'El buzón ya existe con otra llave.', codigo: 'otra-llave' };
       const cerrada = { error: 'Este servidor necesita un código de alta que sirva.', codigo: 'alta-cerrada' };
       const sinSitio = { error: 'Hay demasiados buzones.', codigo: 'cupo' };
       const sinSitioAgentes = { error: 'Este relevo ya no recibe más servidores.', codigo: 'cupo' };
+      const sinSitioTelefonos = { error: 'Hay demasiados teléfonos conectándose a tu servidor. Espera unos minutos y vuelve a intentar.', codigo: 'cupo' };
       // de otro dueño: se rechaza antes de recordar la firma (nadie llena la memoria de un buzon ajeno)
       if (previo && (previo.tipo !== tipo || previo.publica !== publica)) return json(res, 409, otraLlave);
       const registro = esAgente ? agentes.obtener(id) : undefined;
@@ -425,6 +477,25 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         if (d === 'prueba') return json(res, 403, { error: 'No se pudo comprobar la identidad de este servidor.', codigo: 'prueba' });
         if (d === 'alta-cerrada') return json(res, 403, cerrada);
       }
+      const suAgente = agente === undefined ? undefined : agentes.obtener(agente);
+      let respaldo: Respaldo = {};
+      if (!esAgente) {
+        const viva = suAgente?.sesiones.find((s) => s.id === sesion && ahora < s.vence);
+        let d = decidirAltaTelefono({
+          existeConEsaLlave: existe,
+          idDerivado: id === idBuzonTelefono(deB64u(publica)),
+          enLista: suAgente?.telefonos.includes(publica) ?? false,
+          sesionViva: viva !== undefined,
+          provisionalesVivos: agente !== undefined && viva ? buzones.provisionalesVivos(agente, viva.id) : 0,
+        }, topes.provisionalesPorSesion);
+        // TEMPORAL: sin respaldo entra igual, con un buzon firme
+        if (SIN_EXIGIR && (d === 'sin-respaldo' || d === 'actualizar')) d = 'ok';
+        if (d === 'actualizar') return json(res, 426, { error: 'Cierra la app y vuelve a abrirla.', codigo: 'actualizar' });
+        if (d === 'sin-respaldo') return json(res, 403, { error: 'Tu servidor todavía no reconoce este teléfono.', codigo: 'sin-respaldo' });
+        if (d === 'cupo') return json(res, 429, sinSitioTelefonos);
+        if (agente !== undefined) respaldo = { agente };
+        if (d === 'provisional' && viva) respaldo = { ...respaldo, sesion: viva.id, vence: viva.vence + MARGEN_PROVISIONAL_MS };
+      }
       const admite = alta !== null && prueba === 'buena';
       const ip = claveDeIp(ipDe(req, secretoProxy));
       // los topes van antes de recordar la firma: un alta rechazada no deja nada en memoria ni gasta su codigo
@@ -432,6 +503,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         return json(res, 429, { error: 'Demasiados buzones nuevos desde tu conexión; espera una hora.', codigo: 'ritmo' });
       }
       if (!existe && !buzones.hayLugar()) return json(res, 429, sinSitio);
+      if (!existe && agente !== undefined && !buzones.hayLugarDe(agente)) return json(res, 429, sinSitioTelefonos);
       if (admite && !agentes.hayLugar()) return json(res, 429, sinSitioAgentes);
       // por el id enviado, como en `autenticar`
       if (!usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)) {
@@ -447,14 +519,16 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
         if (!registro) agentes.adoptar(id, publica);
         if (prueba === 'buena') agentes.probar(id);
       }
-      const r = buzones.crear(id, tipo, publica);
+      const r = buzones.crear(id, tipo, publica, true, respaldo);
       if (r === 'conflicto') return json(res, 409, otraLlave);
       if (r === 'tope') return json(res, 429, sinSitio);
+      if (existe && agente !== undefined) buzones.nombrarAgente(id, agente, suAgente);
+      soltarBorrados();
       if (!existe) creacionesPorIp.contar(ip, ahora);
       return json(res, 201, { ok: true, v: 2 });
     }
 
-    const m = new RegExp(`^/api/buzon/(${ID_RE})(?:/(mensajes|push|acuse))?$`).exec(ruta);
+    const m = new RegExp(`^/api/buzon/(${ID_RE})(?:/(mensajes|push|acuse|telefonos))?$`).exec(ruta);
     if (!m) return json(res, 404, { error: 'No encontrado.' });
     // una sola vez: buzon, ritmo y esperas van por el id resuelto; la firma y su memoria, por el enviado
     const enviado = m[1]!;
@@ -560,6 +634,30 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       return json(res, 204);
     }
 
+    // la lista completa de los telefonos de un agente y de sus sesiones de emparejar
+    if (sub === 'telefonos' && metodo === 'PUT') {
+      const cuerpo = await leerCuerpo(req, TOPE_CUERPO_RESPALDO);
+      if (!autenticar(req, res, id, enviado, 'PUT', ruta, cuerpo)) return;
+      // solo el agente de la lista de admitidos: ni un telefono, ni un buzon que quedo con otra llave
+      const registro = agentes.obtener(id);
+      const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
+      if (!f || !registro || registro.ed25519 !== buzones.obtener(id)?.publica) return json(res, 401, { error: 'Firma no válida.', codigo: 'firma' });
+      let lista: ReturnType<typeof leerRespaldo> = null;
+      try {
+        lista = leerRespaldo(objetoJson(cuerpo), topes);
+      } catch {
+        // no es un objeto JSON
+      }
+      if (!lista) return json(res, 400, { error: 'Lista de teléfonos no válida.', codigo: 'invalido' });
+      // primero la lista: si el corte cae antes de tocar los buzones, al arrancar se ponen de acuerdo con ella
+      if (agentes.respaldar(id, lista.telefonos, lista.sesiones, f.ts) === 'viejo') {
+        return json(res, 409, { error: 'Ya hay una lista de teléfonos más nueva.', codigo: 'viejo' });
+      }
+      buzones.aplicarRespaldo(id, agentes.obtener(id)!);
+      soltarBorrados();
+      return json(res, 204);
+    }
+
     if (sub === 'push' && metodo === 'PUT') {
       const cuerpo = await leerCuerpo(req, TOPE_CUERPO_PUSH);
       if (!autenticar(req, res, id, enviado, 'PUT', ruta, cuerpo)) return;
@@ -592,7 +690,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (e instanceof Excede) {
         if (!res.headersSent) {
           res.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
-          res.end(JSON.stringify({ error: 'El mensaje es demasiado grande.' }));
+          res.end(JSON.stringify({ error: 'El mensaje es demasiado grande.', codigo: 'grande' }));
         }
         return;
       }

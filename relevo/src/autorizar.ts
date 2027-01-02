@@ -22,3 +22,21 @@ export function decidirAltaAgente(x: {
   if (x.prueba === 'falta') return 'prueba';
   return x.registro || x.alta === 'buena' ? 'ok' : 'alta-cerrada';
 }
+
+/** Buzones provisionales vivos a la vez por sesion de emparejar. */
+export const PROVISIONALES_POR_SESION = 3;
+
+/**
+ * Si un telefono puede registrar su buzon: el suyo de siempre, uno que su agente tiene en la lista, o uno provisional
+ * mientras viva la sesion de emparejar que su agente anuncio. `actualizar`: pide un id que no sale de su llave.
+ */
+export function decidirAltaTelefono(
+  x: { existeConEsaLlave: boolean; idDerivado: boolean; enLista: boolean; sesionViva: boolean; provisionalesVivos: number },
+  tope = PROVISIONALES_POR_SESION,
+): 'ok' | 'provisional' | 'sin-respaldo' | 'cupo' | 'actualizar' {
+  if (x.existeConEsaLlave) return 'ok';
+  if (!x.idDerivado) return 'actualizar';
+  if (x.enLista) return 'ok';
+  if (!x.sesionViva) return 'sin-respaldo';
+  return x.provisionalesVivos < tope ? 'provisional' : 'cupo';
+}
