@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { azar, b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
 import { CABECERA_DE } from '../src/autorizar.js';
-import type { Buzon } from '../src/buzones.js';
+import { Buzones, type Buzon } from '../src/buzones.js';
 import type { TopesRelevo } from '../src/servidor.js';
 import {
   agenteCon, agenteDePrueba, ClienteViejo, codigoDeAlta, cuerpoDeAlta, duenoEd, duenoP256, escribirV1, identidadDeAgente, pedirFirmado, relevoEn,
@@ -30,14 +30,14 @@ type Relevo = Awaited<ReturnType<typeof relevoEn>>;
 /** Un telefono que ya estaba: el nuevo y el de antes son el mismo, con la misma llave. */
 type Migrado = TelefonoPrueba & { viejo: ClienteViejo };
 
-/** El relevo nuevo que acaba de migrar el archivo del viejo, con un agente y dos telefonos conectados. Nadie ha hablado todavia. */
-async function actualizado(topes: Partial<TopesRelevo> = {}) {
+/** El relevo nuevo que acaba de migrar el archivo del viejo, con un agente y dos telefonos conectados. Nadie ha hablado todavia. `ajenos`: buzones que un extraño creo en el viejo. */
+async function actualizado(topes: Partial<TopesRelevo> = {}, ajenos: Parte[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'gr-'));
   cierres.push(() => rmSync(dir, { recursive: true, force: true }));
   const x = await identidadDeAgente();
   const duenos = [await duenoP256(), await duenoP256()];
   const viejos = duenos.map((d) => ({ id: b64u(azar(16)), d }));
-  escribirV1(join(dir, 'buzones.json'), [x, ...viejos], T0);
+  escribirV1(join(dir, 'buzones.json'), [x, ...viejos, ...ajenos], T0);
   const reloj = { t: T0 };
   // `s` es siempre el relevo que corre: los clientes lo miran en cada peticion
   const s: Relevo = { ...(await relevoEn(dir, reloj, topes)) };
@@ -268,6 +268,63 @@ describe('los clientes de antes', () => {
 });
 
 describe('los clientes nuevos durante la gracia', () => {
+  it('con la primera lista de su agente, un telefono migrado queda unido a el sin tener que pedir nada', async () => {
+    const { s, a, t1, t2 } = await actualizado();
+    await probarse(s, a);
+    for (const t of [t1, t2]) expect(buzonesDe(s)[t.id]!.agente).toBeUndefined();
+    await listar(a, t1, t2);
+    for (const t of [t1, t2]) {
+      expect(buzonesDe(s)[t.id]!.agente).toBe(a.id);
+      expect(await dicho(a.dejar(t.id, { t: 'solicitud' }))).toBe('202');
+    }
+  });
+
+  const deUnExtrano = (length: number) => Promise.all(Array.from({ length }, async (): Promise<Parte> => ({ id: b64u(azar(16)), d: await duenoP256() })));
+
+  it('antes de la lista, un extraño con once buzones de antes no le ocupa los lugares a un agente nombrandolo', async () => {
+    const ajenos = await deUnExtrano(11);
+    const { s, a, t1 } = await actualizado({}, ajenos);
+    for (const x of ajenos) expect(await alta(s, x, { agente: a.id })).toBe('201');
+    expect(await alta(s, t1, { agente: a.id })).toBe('201');
+    await probarse(s, a);
+    await listar(a, t1, await telefonoDePrueba(s, a));
+    expect(await dicho(a.dejar(t1.id, { t: 'solicitud' }))).toBe('202');
+    for (const x of ajenos) expect(buzonesDe(s)[idBuzonTelefono(deB64u(x.d.publica))]!.agente).toBeUndefined();
+  });
+
+  it('un extraño con buzones de antes, llenos, no le gasta el cupo a un agente nombrandolo, ni con otros dos cada dia', async () => {
+    const ajenos = await deUnExtrano(6);
+    const { s, a, t1, t2 } = await actualizado({ depositosPorIpMin: 1000 }, ajenos);
+    const extrano = new ClienteViejo(s);
+    await probarse(s, a);
+    await listar(a, t1, t2);
+    for (let dia = 0; dia < 3; dia++) {
+      // dos de 256 KiB: lo que le cabe a un agente entero
+      for (const x of ajenos.slice(2 * dia, 2 * dia + 2)) {
+        for (let i = 0; i < 4; i++) expect(await dicho(extrano.dejar(x.id, 'x'.repeat(65_534)))).toBe('202');
+        expect(await alta(s, x, { agente: a.id })).toBe('201');
+      }
+      for (const t of [t1, t2]) {
+        expect(await alta(s, t, { agente: a.id })).toBe('201');
+        await t.leer();
+        expect(await dicho(a.dejar(t.id, { t: 'solicitud' }))).toBe('202');
+        expect(await dicho(t.dejar(a.id, { t: 'respuesta' }))).toBe('202');
+      }
+      s.reloj.t += DIA + 1;
+    }
+    const suyos = Object.entries(buzonesDe(s)).filter(([, b]) => b.agente === a.id).map(([id]) => id);
+    expect(suyos.sort()).toEqual([t1.id, t2.id].sort());
+  });
+
+  it('solo la primera lectura con acuse escribe a disco', async () => {
+    const { t1 } = await actualizado();
+    const guardar = vi.spyOn(Buzones.prototype, 'guardar');
+    await t1.leer();
+    expect(guardar).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 20; i++) await t1.leer();
+    expect(guardar).toHaveBeenCalledTimes(1);
+  });
+
   it('antes de la primera lista de su agente, lo que deja el telefono entra igual, sin aviso; despues de la gracia, no', async () => {
     const { s, a, t1, t2 } = await actualizado();
     // el agente sigue siendo el de antes, o no ha podido leer sus telefonos: la app nueva no puede quedar peor que la vieja

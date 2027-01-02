@@ -368,13 +368,13 @@ describe('la lista de un agente', () => {
     await altas(s, a, ...suyos);
     const antes = buzonesDe(s);
     expect(await alta(s, deM, { agente: a.id })).toBe('201');
-    expect(await alta(s, suelto, { agente: a.id })).toBe('429 cupo');
+    expect(await alta(s, suelto, { agente: a.id })).toBe('201');
     expect(await alta(s, listado, { agente: a.id })).toBe('429 cupo');
     expect(buzonesDe(s)).toEqual(antes);
     for (const t of [deM, suelto, listado]) expect(await leer(s, t)).toBe('200');
   });
 
-  it('uno sin agente que nadie lista no desaloja al quitado de otro; uno de la lista, si', async () => {
+  it('uno sin agente que nadie lista sigue sin agente y no desaloja al quitado de otro; uno de la lista, si', async () => {
     let s = await levantar({ topes: { buzonesPorAgente: 8 } });
     const a = await agenteNuevo(s);
     const [suelto, listado] = [await telefono(), await telefono()];
@@ -383,28 +383,36 @@ describe('la lista de un agente', () => {
     await respaldar(s, a, tels);
     await altas(s, a, ...tels);
     await respaldar(s, a, tels.slice(0, 6));
-    const { length } = Object.keys(buzonesDe(s));
-    expect(await alta(s, suelto, { agente: a.id })).toBe('429 cupo');
-    expect(Object.keys(buzonesDe(s))).toHaveLength(length);
+    const antes = buzonesDe(s);
+    expect(await alta(s, suelto, { agente: a.id })).toBe('201');
+    expect(buzonesDe(s)).toEqual(antes);
+    expect(antes[suelto.id]!.agente).toBeUndefined();
     await respaldar(s, a, [...tels.slice(0, 6), listado]);
     expect(await alta(s, listado, { agente: a.id })).toBe('201');
     expect(buzonesDe(s)[tels[6]!.id]).toBeUndefined();
     expect(buzonesDe(s)[listado.id]).toMatchObject({ agente: a.id });
   });
 
-  it('registrarse otra vez nombrando a un agente que nunca mando lista no le pone plazo; si la mando sin el, si', async () => {
+  it('registrarse otra vez nombrando a su agente, que nunca mando lista, no le pone plazo; si la mando sin el, si. Uno sin agente no toma a quien no lo lista', async () => {
     let s = await levantar();
     const a = await agenteNuevo(s);
-    const [t, otro] = [await telefono(), await telefono()];
-    s = await deAntes(s, [t, otro]);
-    for (let i = 0; i < 2; i++) {
-      expect(await alta(s, t, { agente: a.id })).toBe('201');
-      expect(buzonesDe(s)[t.id]!.agente).toBe(a.id);
-      expect(buzonesDe(s)[t.id]!.vence).toBeUndefined();
-    }
+    const [t, suelto] = [await telefono(), await telefono()];
+    s = await deAntes(s, [t], a.id);
+    s = await deAntes(s, [suelto]);
+    const sigueSuelto = async () => {
+      expect(await alta(s, suelto, { agente: a.id })).toBe('201');
+      expect(buzonesDe(s)[suelto.id]!.agente).toBeUndefined();
+      expect(buzonesDe(s)[suelto.id]!.vence).toBeUndefined();
+    };
+    expect(await alta(s, t, { agente: a.id })).toBe('201');
+    expect(buzonesDe(s)[t.id]).toMatchObject({ agente: a.id });
+    expect(buzonesDe(s)[t.id]!.vence).toBeUndefined();
+    await sigueSuelto();
     await respaldar(s, a, []);
-    await alta(s, otro, { agente: a.id });
-    expect(buzonesDe(s)[otro.id]!.vence).toBe(s.reloj.t + DIA);
+    const vence = s.reloj.t + DIA;
+    expect(await alta(s, t, { agente: a.id })).toBe('201');
+    expect(buzonesDe(s)[t.id]!.vence).toBe(vence);
+    await sigueSuelto();
   });
 
   it('si se pierde agentes.json, una lista firmada justo antes se rechaza y una nueva entra', async () => {

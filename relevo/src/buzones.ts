@@ -475,23 +475,23 @@ export class Buzones {
   }
 
   /**
-   * Si un alta que nombra a ese agente lo cambia de agente: uno que ya tiene el suyo solo pasa a quien lo tenga en su lista.
-   * Si no, cualquiera llenaria la cuenta de otro con sus buzones.
+   * Si un alta que nombra a ese agente une el buzon a el: solo si lo tiene en su lista, tambien uno migrado que no tiene
+   * ninguno. Si no, cualquiera llenaria la cuenta de otro con sus buzones.
    */
   private static cambiaA(b: Buzon, idAgente: string, enLista: boolean): boolean {
-    return b.agente !== idAgente && (b.agente === undefined || enLista);
+    return b.agente !== idAgente && enLista;
   }
 
   /**
-   * Si el agente tiene lugar para el buzon `id` que lo nombra, aunque sea desalojando. Uno que ya existe y no esta en la
-   * lista no desaloja a nadie. Siempre true si el buzon no cambia de agente.
+   * Si el agente tiene lugar para el buzon `id` que lo nombra, aunque sea desalojando. Siempre true si el buzon
+   * ya existe y no cambia de agente.
    */
   hayLugarDe(idAgente: string, id: string, enLista: boolean): boolean {
     const b = this.mapa.get(id);
     if (b && !Buzones.cambiaA(b, idAgente, enLista)) return true;
     const suyos = this.deAgente(this.mapa, idAgente);
     const sobran = 2 + suyos.length - this.topes.buzonesPorAgente;
-    return sobran <= (b && !enLista ? 0 : Buzones.desalojables(suyos, enLista).length);
+    return sobran <= Buzones.desalojables(suyos, enLista).length;
   }
 
   /** Saca de `mapa` los desalojables hasta que, con `nuevos` mas, el agente no pase de su tope. */
@@ -564,8 +564,8 @@ export class Buzones {
   }
 
   /**
-   * El telefono, en un alta firmada, nombra a su agente. Uno sin agente lo toma; uno que ya tiene, solo cambia a quien lo
-   * tenga en su lista (ver cambiaA). `cupo`: el agente no tiene lugar, y el buzon queda como estaba.
+   * El telefono, en un alta firmada, nombra a su agente: pasa a el solo si lo tiene en su lista (ver cambiaA). Uno migrado
+   * no necesita esto: lo toma la lista (ver aplicarRespaldo). `cupo`: el agente no tiene lugar, y el buzon queda como estaba.
    */
   nombrarAgente(id: string, idAgente: string, reg: RegistroAgente | undefined): 'ok' | 'cupo' {
     const b = this.mapa.get(id);
