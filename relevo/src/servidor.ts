@@ -8,9 +8,9 @@ import { b64u, deB64u, hpkeNuevo, sha256 } from '@santo-y-sena/nucleo/primitivas
 import { Agentes, MAX_AGENTES, type RegistroAgente } from './agentes.js';
 import { buscarAlta, type Alta } from './altas.js';
 import { bytesFirmados, firmaValida, leerCabecera, llaveValida, Usadas, VENTANA_MS } from './auth.js';
-import { decidirAltaAgente, decidirAltaTelefono, PROVISIONALES_POR_SESION, SIN_EXIGIR } from './autorizar.js';
+import { CABECERA_DE, decidirAltaAgente, decidirAltaTelefono, PROVISIONALES_POR_SESION, puedeDejar, SIN_EXIGIR } from './autorizar.js';
 import { Excede, leerCuerpo, objetoJson, Ritmo } from './comun.js';
-import { alArrancar, Buzones, TOPES_BUZONES, type Respaldo, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
+import { alArrancar, Buzones, TOPES_BUZONES, type Buzon, type Respaldo, type Suscripcion, type Tipo, type TopesBuzones } from './buzones.js';
 import { cspDe, origenPuertaValido, servirEstatico } from './estaticos.js';
 import { TOPES_ARCHIVOS, type TopesArchivos } from './enlaces.js';
 import { crearExtensiones, esRutaDeExtension, type Extension, type Extensiones } from './extensiones.js';
@@ -19,11 +19,13 @@ import { CARGA_PUSH, CARGA_PUSH_AVISO, CARGA_PUSH_GENERADA, suscripcionValida, t
 
 export const PUERTO_DEFECTO = 3050;
 export const TOPE_MENSAJE = 65536;
+/** Por buzon de destino y, en los depositos firmados, tambien por quien deja. */
 export const MENSAJES_POR_MIN = 60;
 export { VENCE_MAX_MS } from './buzones.js';
 
 /** Topes del relevo publico (ademas de los del almacen): por IP de origen. */
 export interface TopesRelevo extends TopesBuzones {
+  /** solo los depositos sin firma */
   depositosPorIpMin: number;
   creacionesPorIpHora: number;
   /** agentes admitidos */
@@ -256,7 +258,11 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
   });
   const usadas = new Usadas();
   const ritmo = new Ritmo(MENSAJES_POR_MIN, 60_000);
+  /** por la llave de quien deja, no por su id: borrar el buzon y crearlo de nuevo no da otro minuto */
+  const ritmoDe = new Ritmo(MENSAJES_POR_MIN, 60_000);
   const porIp = new Ritmo(topes.depositosPorIpMin, 60_000);
+  /** lo que dejo cada provisional, por buzon y sesion: tampoco empieza de cero si borra su buzon */
+  const dejadosProvisional = new Map<string, { veces: number; vence: number }>();
   const creacionesPorIp = new Ritmo(topes.creacionesPorIpHora, 3_600_000);
   const esperas = new Map<string, Set<Espera>>();
   const enlaces: RutasEnlaces | undefined =
@@ -290,7 +296,9 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     const ahora = reloj();
     ultimaPurga = ahora;
     ritmo.limpiar(ahora);
+    ritmoDe.limpiar(ahora);
     porIp.limpiar(ahora);
+    for (const [k, d] of dejadosProvisional) if (ahora >= d.vence) dejadosProvisional.delete(k);
     creacionesPorIp.limpiar(ahora);
     usadas.limpiar(ahora);
     try {
@@ -361,6 +369,18 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     }
     buzones.leido(id);
     return true;
+  };
+
+  /** El buzon, salvo que su plazo ya se haya cumplido aunque falte la purga de este minuto. */
+  const vigente = (id: string): Buzon | undefined => {
+    if (buzones.vencido(id)) purgar();
+    return buzones.obtener(id);
+  };
+
+  /** Los telefonos que respalda un agente; ninguno si su buzon quedo con otra llave. */
+  const listaDe = (idAgente: string): string[] => {
+    const reg = agentes.obtener(idAgente);
+    return reg && reg.ed25519 === buzones.obtener(idAgente)?.publica ? reg.telefonos : [];
   };
 
   /** Si `prueba` demuestra que quien registra `publica` tiene la X25519 de la que esta hecho `id`. */
@@ -450,7 +470,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       // solo quien tiene la privada registra un buzon: firma de la llave que se registra (11.8)
       const f = leerCabecera(req.headers['x-santo-firma'] as string | undefined);
       if (!f || Math.abs(reloj() - f.ts) > VENTANA_MS || !firmaValida(tipo, publica, f, 'POST', ruta, cuerpo)) {
-        return json(res, 401, { error: 'Firma no válida.' });
+        return json(res, 401, { error: 'Firma no válida.', codigo: 'firma' });
       }
       const idEnviado = j.id;
       const otraLlave = { error: 'El buzón ya existe con otra llave.', codigo: 'otra-llave' };
@@ -538,7 +558,7 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       if (admite && !registro && !agentes.hayLugar()) return json(res, 429, sinSitioAgentes);
       // por el id enviado, como en `autenticar`
       if (!usadas.usar(j.id, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora)) {
-        return json(res, 401, { error: 'Firma no válida.' });
+        return json(res, 401, { error: 'Firma no válida.', codigo: 'firma' });
       }
       // primero la admision: si el corte cae antes de crear el buzon, el agente ya esta admitido y repite sin codigo
       if (admite) {
@@ -564,40 +584,83 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
     // una sola vez: buzon, ritmo y esperas van por el id resuelto; la firma y su memoria, por el enviado
     const enviado = m[1]!;
     const id = buzones.resolver(enviado);
-    const ruido = { error: 'No existe ese buzón.' };
+    const ruido = { error: 'No existe ese buzón.', codigo: 'no-existe' };
     const sub = m[2];
 
     if (sub === 'mensajes' && metodo === 'POST') {
       const cuerpo = await leerCuerpo(req, TOPE_CUERPO_PETICION);
+      // con una de las dos cabeceras es un deposito firmado: si la firma no vale, no pasa por uno de los de antes
+      const cabFirma = req.headers['x-santo-firma'] as string | undefined;
+      const cabDe = req.headers[CABECERA_DE] as string | undefined;
+      const firmado = cabFirma !== undefined || cabDe !== undefined;
       // sin firma: solo a un buzon que su dueno registro
-      if (!buzones.obtener(id)) return json(res, 404, ruido);
+      if (!firmado && !buzones.obtener(id)) return json(res, 404, ruido);
       let j: { cuerpo?: unknown };
       try {
         j = objetoJson(cuerpo);
       } catch {
-        return json(res, 400, { error: 'Cuerpo no válido.' });
+        return json(res, 400, { error: 'Cuerpo no válido.', codigo: 'invalido' });
       }
       const c = j.cuerpo;
-      if (typeof c !== 'string' && (typeof c !== 'object' || c === null)) return json(res, 400, { error: 'Cuerpo no válido.' });
-      if (tamano(c) > TOPE_MENSAJE) return json(res, 413, { error: 'El mensaje es demasiado grande.' });
+      if (typeof c !== 'string' && (typeof c !== 'object' || c === null)) return json(res, 400, { error: 'Cuerpo no válido.', codigo: 'invalido' });
+      if (tamano(c) > TOPE_MENSAJE) return json(res, 413, { error: 'El mensaje es demasiado grande.', codigo: 'grande' });
+      // el `t` va en claro, por fuera de lo sellado
+      const t = typeof c === 'object' ? (c as { t?: unknown }).t : undefined;
       const ahora = reloj();
-      const ip = claveDeIp(ipDe(req, secretoProxy));
-      if (!porIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados mensajes desde tu conexión; espera un minuto.' });
-      if (!ritmo.puede(id, ahora)) return json(res, 429, { error: 'Demasiados mensajes por minuto.' });
-      const r = buzones.dejar(id, c);
-      if (r === 'lleno') return json(res, 429, { error: 'El buzón está lleno.' });
-      if (r === 'lleno-total') return json(res, 503, { error: 'El relevo está lleno; vuelve a intentar más tarde.' });
+      const demasiados = { error: 'Demasiados mensajes por minuto.', codigo: 'ritmo' };
+      const noVale = { error: 'Firma no válida.', codigo: 'firma' };
+      // los de antes, sin firma, avisan como siempre
+      let autorizado = true;
+      let marcar = () => true;
+      let contar: () => void;
+      if (firmado) {
+        const f = leerCabecera(cabFirma);
+        const idDe = cabDe !== undefined && new RegExp(`^${ID_RE}$`).test(cabDe) ? buzones.resolver(cabDe) : undefined;
+        const de = idDe === undefined ? undefined : vigente(idDe);
+        if (!f || idDe === undefined || !de || Math.abs(ahora - f.ts) > VENTANA_MS || !firmaValida(de.tipo, de.publica, f, 'POST', ruta, cuerpo)) {
+          return json(res, 401, noVale);
+        }
+        const destino = vigente(id);
+        if (!destino) return json(res, 404, ruido);
+        const provisional = de.sesion === undefined ? undefined : `${idDe} ${de.sesion}`;
+        const yaDejo = provisional === undefined ? 0 : (dejadosProvisional.get(provisional)?.veces ?? 0);
+        const permiso = puedeDejar({ de, idDe, destino, idDestino: id, listaDe, t, bytes: tamano(c), yaDejo });
+        if (permiso === 'cupo') return json(res, 429, { error: 'Demasiados intentos de conectar este teléfono. Empieza de nuevo con otro código.', codigo: 'cupo' });
+        // TEMPORAL: sin respaldo entra igual, pero no avisa
+        if (permiso === 'sin-respaldo' && !SIN_EXIGIR) return json(res, 403, { error: 'Tu servidor no reconoce este teléfono.', codigo: 'sin-respaldo' });
+        autorizado = permiso === 'ok';
+        if (!ritmoDe.puede(de.publica, ahora)) return json(res, 429, demasiados);
+        // por la llave y no por el id de la cabecera, que no va firmado: con el de antes y el derivado la misma firma valdria
+        // dos veces. El prefijo lleva un caracter que ningun id tiene: nadie gasta la memoria de otro
+        marcar = () => usadas.usar(`de:${de.publica}`, b64u(sha256(bytesFirmados('POST', ruta, f.ts, cuerpo))), ahora);
+        contar = () => {
+          ritmoDe.contar(de.publica, ahora);
+          if (autorizado && provisional !== undefined) dejadosProvisional.set(provisional, { veces: yaDejo + 1, vence: de.vence ?? ahora });
+        };
+      } else {
+        const ip = claveDeIp(ipDe(req, secretoProxy));
+        if (!porIp.puede(ip, ahora)) return json(res, 429, { error: 'Demasiados mensajes desde tu conexión; espera un minuto.', codigo: 'ritmo' });
+        contar = () => porIp.contar(ip, ahora);
+      }
+      if (!ritmo.puede(id, ahora)) return json(res, 429, demasiados);
+      // la firma se recuerda cuando ya se sabe que cabe: un deposito rechazado no la gasta
+      let r = buzones.cabe(id, c);
+      if (r === 'ok') {
+        if (!marcar()) return json(res, 401, noVale);
+        r = buzones.dejar(id, c);
+      }
+      if (r === 'lleno') return json(res, 429, { error: 'El buzón está lleno.', codigo: 'lleno' });
+      if (r === 'lleno-total') return json(res, 503, { error: 'El relevo está lleno; vuelve a intentar más tarde.', codigo: 'lleno-total' });
       if (r === 'nada') return json(res, 404, ruido);
-      porIp.contar(ip, ahora);
+      contar();
       ritmo.contar(id, ahora);
       json(res, 202, { ok: true });
       despertar(id);
       // el aviso push sale solo por lo que pide atencion: una solicitud, una clave generada o un aviso de la puerta
-      // (el `t` va en claro); un r-panel (la respuesta del panel) no avisa
-      const t = typeof c === 'object' ? (c as { t?: unknown }).t : undefined;
+      // (un r-panel, la respuesta del panel, no avisa), y de quien esta autorizado a pedirla
       const carga = t === 'solicitud' ? CARGA_PUSH : t === 'generada' ? CARGA_PUSH_GENERADA : t === 'aviso' ? CARGA_PUSH_AVISO : null;
       const sus = buzones.obtener(id)?.push;
-      if (sus && carga) avisarPush(id, sus, carga);
+      if (autorizado && sus && carga) avisarPush(id, sus, carga);
       return;
     }
 
@@ -696,9 +759,9 @@ export function crearRelevo(o: OpcionesRelevo): { escuchar(): Promise<void>; cer
       try {
         j = objetoJson(cuerpo);
       } catch {
-        return json(res, 400, { error: 'Cuerpo no válido.' });
+        return json(res, 400, { error: 'Cuerpo no válido.', codigo: 'invalido' });
       }
-      if (!suscripcionValida(j.suscripcion)) return json(res, 400, { error: 'Suscripción no válida.' });
+      if (!suscripcionValida(j.suscripcion)) return json(res, 400, { error: 'Suscripción no válida.', codigo: 'invalido' });
       const s = j.suscripcion;
       buzones.fijarPush(id, { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } });
       return json(res, 204);

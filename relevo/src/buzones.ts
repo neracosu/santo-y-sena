@@ -536,7 +536,8 @@ export class Buzones {
     return 'creado';
   }
 
-  dejar(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'lleno-total' | 'nada' {
+  /** Si ese mensaje cabe ahora en el buzon, sin dejarlo. */
+  cabe(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'lleno-total' | 'nada' {
     const b = this.mapa.get(id);
     if (!b) return 'nada';
     this.vencidos(b);
@@ -547,6 +548,14 @@ export class Buzones {
       this.purgarMensajes();
       if (this.total + bytes > this.topes.bytesTotal) return 'lleno-total';
     }
+    return 'ok';
+  }
+
+  dejar(id: string, cuerpo: unknown): 'ok' | 'lleno' | 'lleno-total' | 'nada' {
+    const cabe = this.cabe(id, cuerpo);
+    if (cabe !== 'ok') return cabe;
+    const b = this.mapa.get(id)!;
+    const bytes = bytesDe(cuerpo);
     const antes = b.mensajes;
     const sig = b.siguiente;
     b.mensajes = [...antes, { n: b.siguiente++, cuerpo, creado: this.reloj(), bytes }];

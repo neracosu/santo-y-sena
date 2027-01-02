@@ -460,7 +460,7 @@ describe('relevo', () => {
     for (let i = 0; i < 50; i++) expect((await dejar(s.base, 'n0', { t: 'x' })).status).toBe(202);
     const l = await dejar(s.base, 'n0', { t: 'x' });
     expect(l.status).toBe(429);
-    expect(await l.json()).toEqual({ error: 'El buzón está lleno.' });
+    expect(await l.json()).toEqual({ error: 'El buzón está lleno.', codigo: 'lleno' });
   });
 
   it('con secreto de proxy, X-Forwarded-For solo cuenta si llega con X-Santo-Proxy correcto (otro proceso local no elige su IP)', async () => {
@@ -510,7 +510,7 @@ describe('relevo', () => {
     for (let i = 0; i < 3; i++) expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'))).status).toBe(202);
     const r = await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.7'));
     expect(r.status).toBe(429);
-    expect(await r.json()).toEqual({ error: 'Demasiados mensajes desde tu conexión; espera un minuto.' });
+    expect(await r.json()).toEqual({ error: 'Demasiados mensajes desde tu conexión; espera un minuto.', codigo: 'ritmo' });
     // otra IP (la ultima de la cadena, la que agrego Apache) tiene su propia cuenta
     expect((await dejar(s.base, 'i1', { t: 'x' }, desde('203.0.113.8'))).status).toBe(202);
     // al minuto se libera
@@ -549,7 +549,7 @@ describe('relevo', () => {
     const r2 = await fetch(`${s.base}/api/buzon/x/mensajes`);
     expect(await r2.json()).toEqual({ error: 'Firma no válida.', codigo: 'firma' });
     const r3 = await dejar(s.base, 'nada', { t: 'x' });
-    expect(await r3.json()).toEqual({ error: 'No existe ese buzón.' });
+    expect(await r3.json()).toEqual({ error: 'No existe ese buzón.', codigo: 'no-existe' });
   });
 
   it('reiniciar con el mismo archivo conserva lo no entregado; archivo 600', async () => {
