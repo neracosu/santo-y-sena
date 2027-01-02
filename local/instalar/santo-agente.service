@@ -16,7 +16,7 @@ Group=santo
 SupplementaryGroups=santo-uso
 Environment=HOME=/var/lib/santo
 Environment=SANTO_ESTADO=/var/lib/santo SANTO_SOCKET=/run/santo/agente.sock
-# /usr/bin/node existe en este servidor (enlace a nsolid)
+# node va por su ruta absoluta; puede ser un enlace
 ExecStart=/usr/bin/node /opt/santo/local/bin/santo.mjs agente
 Restart=on-failure
 RestartSec=5

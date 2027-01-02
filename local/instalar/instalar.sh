@@ -34,6 +34,8 @@ HOGAR=/var/lib/santo
 DESTINO=/opt/santo
 NUEVO=/opt/santo.nuevo
 ANTERIOR=/opt/santo.anterior
+# existe mientras falte reiniciar lo que usa la version nueva: si la instalacion se corta, la proxima lo retoma
+PENDIENTE=/opt/santo.reiniciar-agente
 LANZADOR=/usr/local/bin/santo
 UNIDAD=santo-agente.service
 RUTA_UNIDAD=/etc/systemd/system/$UNIDAD
@@ -48,6 +50,8 @@ VAPID=$HOGAR_RELEVO/vapid.json
 # secreto que Apache manda en X-Santo-Proxy: sin el, el relevo no le cree el X-Forwarded-For a un proceso local
 PROXY_SECRETO=$HOGAR_RELEVO/proxy.secreto
 URL_RELEVO=http://127.0.0.1:3050
+# el codigo con el que el relevo admite al agente: el agente lo lee y lo borra cuando queda admitido
+ALTA=$HOGAR/alta.codigo
 
 # la puerta (solo con --puerta <dominio>): usuario propio, estado propio y Chromium dentro de /opt/santo
 USUARIO_PUERTA=santo-puerta
@@ -171,7 +175,7 @@ Group=santo
 SupplementaryGroups=santo-uso
 Environment=HOME=/var/lib/santo
 Environment=SANTO_ESTADO=/var/lib/santo SANTO_SOCKET=/run/santo/agente.sock
-# /usr/bin/node existe en este servidor (enlace a nsolid)
+# node va por su ruta absoluta; puede ser un enlace
 ExecStart=/usr/bin/node /opt/santo/local/bin/santo.mjs agente
 Restart=on-failure
 RestartSec=5
@@ -247,7 +251,7 @@ User=santo-relevo
 Group=santo-relevo
 Environment=HOME=/var/lib/santo-relevo NODE_ENV=production
 Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist RELEVO_PROXY=/var/lib/santo-relevo/proxy.secreto
-# /usr/bin/node existe en este servidor (enlace a nsolid)
+# node va por su ruta absoluta; puede ser un enlace
 ExecStart=/usr/bin/node /opt/santo/relevo/bin/relevo.mjs
 Restart=on-failure
 RestartSec=5
@@ -326,7 +330,7 @@ SupplementaryGroups=santo-puerta
 Environment=HOME=/var/lib/santo-puerta NODE_ENV=production
 Environment=PUERTA_PUERTO=3060 PUERTA_SOCKET=/run/santo/puerta.sock PUERTA_ESTADO=/var/lib/santo-puerta
 Environment=PUERTA_CHROMIUM=/opt/santo/chromium/chrome-linux64/chrome PUERTA_SANDBOX=1
-# /usr/bin/node existe en este servidor (enlace a nsolid)
+# node va por su ruta absoluta; puede ser un enlace
 ExecStart=/usr/bin/node /opt/santo/puerta/bin/puerta.mjs
 Restart=on-failure
 RestartSec=5
@@ -455,7 +459,7 @@ DUENO="$(stat -c %U -- "$STAGING")"
 [ "$DUENO" != root ] || falla "la carpeta de preparación es de root; debe armarla $USUARIO_IA con preparar.sh."
 [ "$DUENO" = "$USUARIO_IA" ] || falla "la carpeta de preparación es de $DUENO; se espera $USUARIO_IA."
 # lo lee el dueno, no root: la marca de preparar.sh y las dependencias ya instaladas
-for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:local/dist/cli.js -f:local/bin/santo.mjs -f:librerias/LEEME.md -f:librerias/php/Secreto.php -f:librerias/node/secreto.mjs -f:librerias/node/secreto.d.mts -d:relevo/node_modules -f:relevo/dist/servidor.js -f:relevo/dist/push.js -f:relevo/dist/operador.js -f:relevo/bin/relevo.mjs -f:relevo/bin/archivos.mjs -f:pwa/dist/index.html -f:pwa/dist/app.js -f:pwa/dist/sw.js -f:pwa/dist/recibir.html -f:pwa/dist/recibir.js; do
+for f in -f:.santo-staging -d:nucleo/node_modules -d:local/node_modules -f:nucleo/dist/primitivas.js -f:nucleo/dist/buzon.js -f:local/dist/cli.js -f:local/bin/santo.mjs -f:librerias/LEEME.md -f:librerias/php/Secreto.php -f:librerias/node/secreto.mjs -f:librerias/node/secreto.d.mts -d:relevo/node_modules -f:relevo/dist/servidor.js -f:relevo/dist/push.js -f:relevo/dist/operador.js -f:relevo/bin/relevo.mjs -f:relevo/bin/archivos.mjs -f:relevo/bin/altas.mjs -f:relevo/dist/altas.js -f:pwa/dist/index.html -f:pwa/dist/app.js -f:pwa/dist/sw.js -f:pwa/dist/recibir.html -f:pwa/dist/recibir.js; do
   runuser -u "$DUENO" -- test "${f%%:*}" "$STAGING/${f#*:}" ||
     falla "falta $STAGING/${f#*:}: no es una carpeta de preparación completa (corre de nuevo preparar.sh)."
 done
@@ -495,6 +499,29 @@ paso() {
       *) echo "Cancelado por la persona en el paso $N. Lo hecho hasta aquí queda; se puede volver a correr."; exit 1 ;;
     esac
   fi
+}
+
+# 0 si el relevo contesta; espera hasta 10 s. Al arrancar por primera vez pasa antes sus datos al formato nuevo
+esperar_relevo() {
+  for _ in $(seq 1 20); do
+    if curl -fsS --max-time 3 "$URL_RELEVO/api/salud" > /dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
+# 0 si el relevo ya tiene a este agente entre los admitidos. Cada archivo lo lee su dueno; por la tuberia solo pasa
+# el id del buzon, que es publico
+agente_admitido() {
+  (cd / && runuser -u "$USUARIO" -- /usr/bin/node --input-type=module -e '
+import { readFileSync } from "node:fs";
+console.log(JSON.parse(readFileSync(process.argv[1], "utf8")).buzon);
+' "$HOGAR/dispositivo.json" 2> /dev/null |
+    runuser -u "$USUARIO_RELEVO" -- /usr/bin/node --input-type=module -e '
+import { readFileSync } from "node:fs";
+const id = readFileSync(0, "utf8").trim();
+process.exit(JSON.parse(readFileSync(process.argv[1], "utf8")).agentes[id]?.probado === true ? 0 : 1);
+' "$HOGAR_RELEVO/agentes.json" 2> /dev/null)
 }
 
 # ---------- pasos ----------
@@ -558,7 +585,7 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   fi
 fi
 
-paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO (lleva nucleo, local, relevo, pwa/dist y librerias)"
+paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO; si el relevo ya corría, se reinicia en seguida con la versión nueva (lleva nucleo, local, relevo, pwa/dist y librerias)"
 rm -rf -- "$NUEVO"
 mkdir -m 700 -- "$NUEVO"
 # root nunca recorre la carpeta de micuenta: la lee micuenta y root solo desempaca el flujo
@@ -624,8 +651,8 @@ find "$NUEVO" -type d -exec chmod 755 {} +
 find "$NUEVO" -type f -exec chmod 644 {} +
 find "$NUEVO" -type f -path "$NUEVO/local/bin/santo.mjs" -exec chmod 755 {} +
 # 4) lo minimo para que arranque, como archivos regulares
-for f in local/bin/santo.mjs local/dist/cli.js local/package.json nucleo/dist/primitivas.js nucleo/package.json librerias/LEEME.md librerias/php/Secreto.php librerias/node/secreto.mjs librerias/node/secreto.d.mts \
-  relevo/bin/relevo.mjs relevo/bin/archivos.mjs relevo/dist/servidor.js relevo/dist/operador.js relevo/dist/push.js relevo/package.json pwa/dist/index.html pwa/dist/app.js pwa/dist/sw.js pwa/dist/recibir.html pwa/dist/recibir.js; do
+for f in local/bin/santo.mjs local/dist/cli.js local/package.json nucleo/dist/primitivas.js nucleo/dist/buzon.js nucleo/package.json librerias/LEEME.md librerias/php/Secreto.php librerias/node/secreto.mjs librerias/node/secreto.d.mts \
+  relevo/bin/relevo.mjs relevo/bin/archivos.mjs relevo/dist/servidor.js relevo/dist/operador.js relevo/bin/altas.mjs relevo/dist/altas.js relevo/dist/push.js relevo/package.json pwa/dist/index.html pwa/dist/app.js pwa/dist/sw.js pwa/dist/recibir.html pwa/dist/recibir.js; do
   [ -f "$NUEVO/$f" ] && [ ! -L "$NUEVO/$f" ] || falla "falta $f en la copia (corre de nuevo preparar.sh)."
 done
 [ "$(realpath -m -- "$NUEVO/local/node_modules/@santo-y-sena/nucleo")" = "$NUEVO/nucleo" ] ||
@@ -649,25 +676,44 @@ CAMBIOS=1
 if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO" "$DESTINO" > /dev/null 2>&1; then
   CAMBIOS=0
 fi
-# el agente (y con el la boveda desbloqueada) solo se reinicia si cambio nucleo/ o local/: una
-# actualizacion solo del relevo, de la PWA o de las librerias (fase 4) no lo toca
+# el agente, el relevo y la app se actualizan juntos: si cambia algo de ellos se reinician los dos servicios (y la
+# boveda queda bloqueada). Lo demas de la copia no los reinicia
 CAMBIOS_AGENTE=1
 if [ -d "$DESTINO" ] && diff -rq --no-dereference "$NUEVO/nucleo" "$DESTINO/nucleo" > /dev/null 2>&1 &&
-  diff -rq --no-dereference "$NUEVO/local" "$DESTINO/local" > /dev/null 2>&1; then
+  diff -rq --no-dereference "$NUEVO/local" "$DESTINO/local" > /dev/null 2>&1 &&
+  diff -rq --no-dereference "$NUEVO/relevo" "$DESTINO/relevo" > /dev/null 2>&1 &&
+  diff -rq --no-dereference "$NUEVO/pwa" "$DESTINO/pwa" > /dev/null 2>&1; then
   CAMBIOS_AGENTE=0
 fi
 if [ "$CAMBIOS" -eq 0 ]; then
   rm -rf -- "$NUEVO"
   echo "Sin cambios: $DESTINO ya estaba al día."
 else
+  # antes de cambiar nada: si esto se corta, la proxima corrida ya no ve diferencias y no reiniciaria
+  if [ "$CAMBIOS_AGENTE" -eq 1 ]; then : > "$PENDIENTE"; fi
   rm -rf -- "$ANTERIOR"
   if [ -e "$DESTINO" ]; then mv -T -- "$DESTINO" "$ANTERIOR"; fi
   if ! mv -T -- "$NUEVO" "$DESTINO"; then
     if [ -e "$ANTERIOR" ]; then mv -T -- "$ANTERIOR" "$DESTINO"; fi
     falla "no se pudo poner $NUEVO en $DESTINO; quedó la versión anterior."
   fi
-  rm -rf -- "$ANTERIOR"
   echo "Instalado en $DESTINO."
+  if [ -e "$ANTERIOR" ]; then echo "La versión de antes quedó en $ANTERIOR (la próxima instalación con cambios la reemplaza)."; fi
+fi
+if [ -e "$PENDIENTE" ]; then
+  # de ahora o de una corrida que quedo a medias: puede estar corriendo lo viejo
+  CAMBIOS=1
+  CAMBIOS_AGENTE=1
+fi
+# sin ninguna pregunta en el medio: el relevo de antes serviria la app nueva, que ya esta en el disco
+RELEVO_REINICIADO=0
+if [ "$CAMBIOS_AGENTE" -eq 1 ] && systemctl is-active --quiet "$UNIDAD_RELEVO"; then
+  # si falla, lo dice la comprobacion del relevo, que para antes de tocar al agente
+  systemctl restart "$UNIDAD_RELEVO" || true
+  RELEVO_REINICIADO=1
+  echo "Reiniciado $UNIDAD_RELEVO con la versión nueva (se comprueba más abajo)."
+  # que termine de convertir sus datos antes de que otro paso lo vuelva a reiniciar
+  esperar_relevo || true
 fi
 
 echo
@@ -692,44 +738,6 @@ if [ "$CAMBIO_LANZADOR" -eq 1 ]; then
   echo "Lanzador instalado."
 fi
 ls -l "$LANZADOR"
-
-echo
-CAMBIO_UNIDAD=0
-if [ -f "$RUTA_UNIDAD" ]; then
-  if unidad_fijada | cmp -s - "$RUTA_UNIDAD"; then
-    echo "La unidad instalada ya es igual a la de este instalador."
-  else
-    CAMBIO_UNIDAD=1
-    echo "Cambios de la unidad respecto de la instalada:"
-    diff -u "$RUTA_UNIDAD" <(unidad_fijada) || true
-  fi
-else
-  CAMBIO_UNIDAD=1
-  echo "Unidad que se va a instalar:"
-  unidad_fijada
-fi
-paso "Instalar $RUTA_UNIDAD (la que va fija en este instalador), systemctl daemon-reload y enable --now (si ya corría y hubo cambios, se reinicia y la bóveda queda bloqueada)"
-if [ "$CAMBIO_UNIDAD" -eq 1 ]; then
-  TMP_UNIDAD="$(mktemp)"
-  unidad_fijada > "$TMP_UNIDAD"
-  install -o root -g root -m 644 "$TMP_UNIDAD" "$RUTA_UNIDAD"
-  rm -f -- "$TMP_UNIDAD"
-  TMP_UNIDAD=""
-  echo "Unidad instalada."
-fi
-systemctl daemon-reload
-if systemctl is-active --quiet "$UNIDAD"; then
-  systemctl enable "$UNIDAD"
-  if [ "$CAMBIOS_AGENTE" -eq 1 ] || [ "$CAMBIO_UNIDAD" -eq 1 ]; then
-    systemctl restart "$UNIDAD"
-    echo "Reiniciado $UNIDAD (la bóveda quedó bloqueada: hay que desbloquearla de nuevo)."
-  else
-    echo "$UNIDAD ya estaba activo y sin cambios; no se reinicia."
-  fi
-else
-  systemctl enable --now "$UNIDAD"
-fi
-systemctl --no-pager --lines=5 status "$UNIDAD" || true
 
 # ---------- el relevo (fase 1b) ----------
 
@@ -818,11 +826,11 @@ fi
 systemctl daemon-reload
 if systemctl is-active --quiet "$UNIDAD_RELEVO"; then
   systemctl enable "$UNIDAD_RELEVO"
-  if [ "$CAMBIOS" -eq 1 ] || [ "$CAMBIO_UNIDAD_RELEVO" -eq 1 ]; then # relevo, pwa o unidad
+  if [ "$CAMBIO_UNIDAD_RELEVO" -eq 1 ] || { [ "$CAMBIOS_AGENTE" -eq 1 ] && [ "$RELEVO_REINICIADO" -eq 0 ]; }; then
     systemctl restart "$UNIDAD_RELEVO"
     echo "Reiniciado $UNIDAD_RELEVO."
   else
-    echo "$UNIDAD_RELEVO ya estaba activo y sin cambios; no se reinicia."
+    echo "$UNIDAD_RELEVO ya está activo y al día; no hace falta reiniciarlo ahora."
   fi
 else
   # un puerto 3050 ocupado por otro programa haria fallar el arranque: se avisa antes
@@ -833,26 +841,104 @@ else
 fi
 systemctl --no-pager --lines=5 status "$UNIDAD_RELEVO" || true
 
-paso "Comprobar que el relevo responde en $URL_RELEVO (/api/salud y /api/vapid)"
-RELEVO_OK=0
+paso "Comprobar que el relevo responde en $URL_RELEVO (/api/salud y /api/vapid) y que es la versión nueva (/api/relevo)"
 RELEVO_BIEN=0
-for _ in $(seq 1 20); do
-  if curl -fsS --max-time 3 "$URL_RELEVO/api/salud" > /dev/null 2>&1; then RELEVO_OK=1; break; fi
-  sleep 0.5
-done
-# si el relevo falla se sigue con la comprobacion del agente y se sale con error al final, con los dos resultados
-if [ "$RELEVO_OK" -ne 1 ]; then
+# el relevo de antes tambien contesta /api/salud: solo el nuevo dice "v":2
+if ! esperar_relevo; then
   echo "El relevo NO respondió en $URL_RELEVO/api/salud." >&2
-  echo "Diagnóstico: systemctl status $UNIDAD_RELEVO; journalctl -u $UNIDAD_RELEVO -n 50 --no-pager" >&2
-elif ! { curl -fsS --max-time 3 "$URL_RELEVO/api/salud"; echo; curl -fsS --max-time 3 -o /dev/null "$URL_RELEVO/api/vapid"; }; then
-  echo "El relevo responde, pero /api/vapid falla (¿llaves VAPID mal leídas? revisa journalctl -u $UNIDAD_RELEVO)." >&2
+elif ! curl -fsS --max-time 3 -o /dev/null "$URL_RELEVO/api/vapid"; then
+  echo "El relevo responde, pero /api/vapid falla: no pudo leer las llaves de los avisos ($VAPID)." >&2
+elif [[ "$(curl -fsS --max-time 3 "$URL_RELEVO/api/relevo" 2> /dev/null || true)" != *'"v":2,'* ]]; then
+  echo "El relevo responde, pero no es la versión nueva ($URL_RELEVO/api/relevo no dice \"v\":2): sigue corriendo el de antes." >&2
 else
   RELEVO_BIEN=1
-  echo "El relevo responde (salud y llave VAPID pública)."
+  echo "El relevo responde, tiene sus llaves de avisos y es la versión nueva."
+fi
+# con el relevo mal, el agente nuevo no podria hablar con el: el que corre se queda como esta
+if [ "$RELEVO_BIEN" -ne 1 ]; then
+  falla "el relevo no quedó bien, así que el agente no se reinició y tu bóveda sigue como estaba. Mira el motivo con: journalctl -u $UNIDAD_RELEVO -n 50 --no-pager. Corrígelo y vuelve a correr este instalador; si ya usabas Santo y Seña y necesitas los teléfonos ya, sigue «Volver a la versión anterior» de LEEME.md."
 fi
 echo "Falta, con root: el include de Apache que publica el relevo en https://app.santoysena.app (relevo/instalar/LEEME-apache.md). Este script no toca Apache."
 echo "Mientras ese include no lleve el secreto de $PROXY_SECRETO, el relevo cuenta a todos los clientes como una sola IP."
 
+# ---------- el agente ----------
+
+echo
+CAMBIO_UNIDAD=0
+if [ -f "$RUTA_UNIDAD" ]; then
+  if unidad_fijada | cmp -s - "$RUTA_UNIDAD"; then
+    echo "La unidad instalada ya es igual a la de este instalador."
+  else
+    CAMBIO_UNIDAD=1
+    echo "Cambios de la unidad respecto de la instalada:"
+    diff -u "$RUTA_UNIDAD" <(unidad_fijada) || true
+  fi
+else
+  CAMBIO_UNIDAD=1
+  echo "Unidad que se va a instalar:"
+  unidad_fijada
+fi
+# el codigo hace falta solo si el agente va a arrancar. Uno que el relevo no conoce (se perdieron los datos del relevo,
+# o el codigo vencio sin usarse) se reinicia aunque no haya cambios: por eso basta con volver a correr este script
+if ! agente_admitido; then CAMBIOS_AGENTE=1; fi
+CREAR_ALTA=0
+if [ "$CAMBIOS_AGENTE" -eq 1 ] || [ "$CAMBIO_UNIDAD" -eq 1 ] || ! systemctl is-active --quiet "$UNIDAD"; then CREAR_ALTA=1; fi
+paso "Dar de alta al agente en el relevo: crear un código de un solo uso (vale 1 hora, no se muestra) y dejarlo en $ALTA (600, dueño $USUARIO). El agente lo usa al arrancar, en el paso que sigue, y ahí se comprueba"
+if [ "$CREAR_ALTA" -eq 1 ]; then
+  # el codigo va por la tuberia: ni en una variable, ni en los argumentos, ni en pantalla. Cada lado corre con el
+  # usuario dueno de su carpeta; root no escribe en ninguna de las dos
+  (cd / && runuser -u "$USUARIO_RELEVO" -- /usr/bin/node "$DESTINO/relevo/bin/altas.mjs" crear --horas 1 --solo-codigo --nota "agente de este servidor" |
+    runuser -u "$USUARIO" -- /usr/bin/node --input-type=module -e '
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+const codigo = readFileSync(0, "utf8").trim();
+if (!/^[A-Za-z0-9_-]{22}$/.test(codigo)) process.exit(1);
+rmSync(process.argv[1], { force: true });
+writeFileSync(process.argv[1], codigo + "\n", { flag: "wx", mode: 0o600 });
+' "$ALTA") || falla "no se pudo crear el código de alta, así que el agente no se reinició y tu bóveda sigue como estaba. Arregla lo que diga el mensaje de arriba y vuelve a correr este instalador."
+  echo "Código creado."
+else
+  echo "El relevo ya conoce a este agente y no hay que reiniciarlo: no hace falta un código."
+fi
+
+paso "Instalar $RUTA_UNIDAD (la que va fija en este instalador), systemctl daemon-reload y enable --now (si ya corría y hubo cambios, se reinicia y la bóveda queda bloqueada)"
+if [ "$CAMBIO_UNIDAD" -eq 1 ]; then
+  TMP_UNIDAD="$(mktemp)"
+  unidad_fijada > "$TMP_UNIDAD"
+  install -o root -g root -m 644 "$TMP_UNIDAD" "$RUTA_UNIDAD"
+  rm -f -- "$TMP_UNIDAD"
+  TMP_UNIDAD=""
+  echo "Unidad instalada."
+fi
+systemctl daemon-reload
+if systemctl is-active --quiet "$UNIDAD"; then
+  systemctl enable "$UNIDAD"
+  if [ "$CAMBIOS_AGENTE" -eq 1 ] || [ "$CAMBIO_UNIDAD" -eq 1 ]; then
+    systemctl restart "$UNIDAD"
+    echo "Reiniciado $UNIDAD (la bóveda quedó bloqueada: hay que desbloquearla de nuevo)."
+  else
+    echo "$UNIDAD ya estaba activo y sin cambios; no se reinicia."
+  fi
+else
+  systemctl enable --now "$UNIDAD"
+fi
+# el agente y el relevo ya corren la version nueva
+rm -f -- "$PENDIENTE"
+systemctl --no-pager --lines=5 status "$UNIDAD" || true
+
+ALTA_BIEN=1
+if [ "$CREAR_ALTA" -eq 1 ]; then
+  # el agente borra el codigo cuando el relevo lo admite
+  for _ in $(seq 1 40); do
+    [ -e "$ALTA" ] || break
+    sleep 0.5
+  done
+  if [ -e "$ALTA" ]; then
+    ALTA_BIEN=0
+    echo "El agente todavía no quedó dado de alta en el relevo: los teléfonos no recibirán avisos (la bóveda se sigue abriendo con la frase)." >&2
+  else
+    echo "El relevo admitió a este agente."
+  fi
+fi
 
 # ---------- la puerta, parte 2 (solo con --puerta): Chromium, unidad, relevo y comprobaciones ----------
 
@@ -976,7 +1062,7 @@ if [ -n "$PUERTA_DOMINIO" ]; then
     echo "La puerta responde en $URL_PUERTA/__puerta/salud (Host salud.$PUERTA_DOMINIO) y Chromium arranca bajo la unidad."
   else
     systemctl disable --now "$UNIDAD_PUERTA" || true
-    falla "la puerta no dijo chromium verdadero en $URL_PUERTA/__puerta/salud (respondió: ${SALUD:-nada}): Chromium no arranca bajo la unidad o la puerta no levantó. Se detuvo y deshabilitó $UNIDAD_PUERTA. Mira journalctl -u $UNIDAD_PUERTA -n 50 --no-pager y relaja solo lo que indique, con el OK de Neri (puerta/instalar/LEEME.md, «Si algo falla»)."
+    falla "la puerta no dijo chromium verdadero en $URL_PUERTA/__puerta/salud (respondió: ${SALUD:-nada}): Chromium no arranca bajo la unidad o la puerta no levantó. Se detuvo y deshabilitó $UNIDAD_PUERTA. Mira journalctl -u $UNIDAD_PUERTA -n 50 --no-pager y relaja solo lo que indique, con el permiso de quien administra el servidor (puerta/instalar/LEEME.md, «Si algo falla»)."
   fi
   # micuenta (la IA) no debe poder conectar: el socket es santo:santo-puerta 660 y micuenta no esta en ese grupo
   # (exit 0 = conecto: mal; 3 = EACCES/EPERM: bien; 4 = otro error, no concluyente: mal por prudencia)
@@ -1006,7 +1092,7 @@ s.on("error", (e) => process.exit(e.code === "EACCES" || e.code === "EPERM" ? 3 
     systemctl disable --now "$UNIDAD_PUERTA" || true
     falla "No existe $SOCKET_PUERTA: no se pudo comprobar que $USUARIO_IA no lo abre. Se detuvo y deshabilitó $UNIDAD_PUERTA. Revisa $UNIDAD (journalctl -u $UNIDAD -n 50 --no-pager) y repite instalar.sh."
   fi
-  echo "Falta, con root y con el OK de Neri: dominio, DNS comodín, certificado comodín y el host virtual de Apache (puerta/instalar/LEEME.md). Este script no toca Apache."
+  echo "Falta, con root y con el permiso de quien administra el servidor: dominio, DNS comodín, certificado comodín y el host virtual de Apache (puerta/instalar/LEEME.md). Este script no toca Apache."
 fi
 
 paso "Comprobar como $USUARIO_IA que 'santo estado' responde (el agente sigue vivo junto al relevo)"
@@ -1016,9 +1102,9 @@ for _ in $(seq 1 20); do
 done
 ls -ld /run/santo "$SOCKET" 2> /dev/null || true
 if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
-  if [ "$RELEVO_BIEN" -ne 1 ]; then
+  if [ "$ALTA_BIEN" -ne 1 ]; then
     echo
-    echo "Resultado: el agente responde (santo estado bien) pero el RELEVO FALLÓ (ver arriba). La instalación no está lista."
+    echo "Resultado: el agente responde, pero NO quedó dado de alta en el relevo. Espera un minuto y vuelve a correr este instalador: crea otro código. Si sigue igual, el motivo está en: journalctl -u $UNIDAD -n 50 --no-pager"
     exit 1
   fi
   if [ "$PUERTA_BIEN" -ne 1 ]; then
@@ -1043,11 +1129,7 @@ if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
 fi
 
 echo
-if [ "$RELEVO_BIEN" -ne 1 ]; then
-  echo "Resultado: el RELEVO falló y el agente también (ver abajo)."
-else
-  echo "Resultado: el relevo responde, pero el agente no."
-fi
+echo "Resultado: el relevo responde, pero el agente no."
 echo "'santo estado' falló como $USUARIO_IA."
 echo "Dueño, grupo y modo de lo que debería ver $USUARIO_IA (primero esto):"
 stat -c '  %U:%G %a  %n' /run/santo "$SOCKET" 2> /dev/null || echo "  /run/santo o el socket no existen: revisa systemctl status $UNIDAD"

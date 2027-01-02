@@ -59,6 +59,7 @@ done
 echo "== 1/8 Compilar nucleo"
 (cd "$RAIZ/nucleo" && rm -rf dist && npm run --silent construir)
 [ -f "$RAIZ/nucleo/dist/primitivas.js" ] || falla "nucleo no dejó dist/primitivas.js"
+[ -f "$RAIZ/nucleo/dist/buzon.js" ] || falla "nucleo no dejó dist/buzon.js (el relevo no arranca sin él)."
 
 echo "== 2/8 Compilar local"
 (cd "$RAIZ/local" && rm -rf dist && npm run --silent construir)
@@ -67,6 +68,7 @@ echo "== 2/8 Compilar local"
 echo "== 3/8 Compilar relevo"
 (cd "$RAIZ/relevo" && rm -rf dist && npm run --silent construir)
 [ -f "$RAIZ/relevo/dist/servidor.js" ] || falla "relevo no dejó dist/servidor.js"
+[ -f "$RAIZ/relevo/dist/altas.js" ] || falla "relevo no dejó dist/altas.js (sin él no se pueden crear códigos de alta)."
 
 echo "== 4/8 Construir la PWA"
 (cd "$RAIZ/pwa" && npm run --silent construir)

@@ -19,7 +19,7 @@ SupplementaryGroups=santo-puerta
 Environment=HOME=/var/lib/santo-puerta NODE_ENV=production
 Environment=PUERTA_PUERTO=3060 PUERTA_SOCKET=/run/santo/puerta.sock PUERTA_ESTADO=/var/lib/santo-puerta
 Environment=PUERTA_CHROMIUM=/opt/santo/chromium/chrome-linux64/chrome PUERTA_SANDBOX=1
-# /usr/bin/node existe en este servidor (enlace a nsolid)
+# node va por su ruta absoluta; puede ser un enlace
 ExecStart=/usr/bin/node /opt/santo/puerta/bin/puerta.mjs
 Restart=on-failure
 RestartSec=5

@@ -150,6 +150,31 @@ describe('migracion del archivo v1', () => {
     }
   });
 
+  it('restaurar la copia y volver a migrar da lo mismo', async () => {
+    const { t1, ruta } = await tres();
+    const original = readFileSync(ruta);
+    // la epoca nace al azar en cada migracion de un archivo que no la tiene
+    const sinEpoca = () => {
+      const j = leerArchivo(ruta);
+      for (const b of Object.values(j.buzones)) delete (b as Partial<Buzon>).epoca;
+      return j;
+    };
+    new Buzones(ruta, () => T0).dejar(derivado(t1), { t: 'de despues' });
+    expect(leerArchivo(ruta).buzones[derivado(t1)]!.mensajes.length).toBe(3);
+    // lo que dice la guia: se aparta el nuevo y se copia el primero de los v1
+    writeFileSync(ruta, readFileSync(join(dirname(ruta), copias(ruta)[0]!)));
+    expect(readFileSync(ruta).equals(original)).toBe(true);
+    const b = new Buzones(ruta, () => T0);
+    expect(b.migrado).toBe(true);
+    const otra = sinEpoca();
+    expect(copias(ruta)).toEqual([COPIA, `${COPIA}-2`]);
+    writeFileSync(ruta, original);
+    new Buzones(ruta, () => T0);
+    expect(sinEpoca()).toEqual(otra);
+    expect(otra.buzones[derivado(t1)]!.mensajes.map((m) => m.n)).toEqual([7, 8]);
+    expect(b.resolver(VIEJO1)).toBe(derivado(t1));
+  });
+
   it.skipIf(process.getuid?.() === 0)('si no se puede hacer la copia, lanza y el archivo queda intacto', async () => {
     const { ruta } = await tres();
     const original = readFileSync(ruta);

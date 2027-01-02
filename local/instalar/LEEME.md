@@ -27,7 +27,7 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
 | Archivo | Quién lo corre | Qué hace |
 |---|---|---|
 | `preparar.sh` | `micuenta` (nunca root) | Compila `nucleo`, `local` y `relevo`, construye la PWA (`pwa/dist`; se detiene si el build no da el `pwa/HASH` del repositorio) y arma una carpeta de preparación (por defecto `~/.cache/santo-staging`) con `dist/`, `bin/`, solo las dependencias de producción (`npm ci --omit=dev`) y las librerías para tus programas (`librerias/`, tal cual están en el repositorio). Al final prueba `santo ayuda` y que cargue el relevo desde esa carpeta. |
-| `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo` (las librerías quedan en `/opt/santo/librerias`, de root y de solo lectura), crea el usuario y el grupo, instala el servicio y lo arranca. Se puede repetir sin daño. |
+| `instalar.sh` | root | Copia la carpeta de preparación a `/opt/santo` (las librerías quedan en `/opt/santo/librerias`, de root y de solo lectura), crea los usuarios y el grupo, instala y arranca primero el relevo y después el agente, y da de alta al agente en el relevo. Se puede repetir sin daño. |
 | `santo-agente.service` | (referencia) | La unidad de systemd del agente, endurecida. `instalar.sh` lleva una copia fija dentro y nunca lee este archivo; una prueba exige que las dos sean idénticas. |
 | `../../relevo/instalar/santo-relevo.service` | (referencia) | La unidad del relevo (teléfono aprobador), con el mismo endurecimiento y usuario propio `santo-relevo`. Igual que la otra: va fija dentro de `instalar.sh` y una prueba exige que sean idénticas. |
 | `../../relevo/instalar/apache-app-ssl.conf.plantilla` y `apache-app-std.conf` | root | Los `include` de Apache que publican el relevo y la app del teléfono en `https://app.santoysena.app`. `instalar.sh` no los toca: los pone root a mano ([`LEEME-apache.md`](../../relevo/instalar/LEEME-apache.md)). |
@@ -75,33 +75,44 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
       `/opt/santo.nuevo`, se revisa (solo archivos, carpetas y enlaces; enlaces solo dentro de
       `node_modules`, relativos y sin salir de la copia), queda de root (carpetas `755`, archivos `644`,
       `local/bin/santo.mjs` `755`) y solo entonces reemplaza `/opt/santo`. Si algo falla, `/opt/santo`
-      queda como estaba. Si no hay diferencias, no toca nada.
+      queda como estaba. Si no hay diferencias, no toca nada. La versión de antes queda en `/opt/santo.anterior`. Si el
+      relevo ya corría, lo reinicia ahí mismo, sin preguntar nada en el medio.
    4. Instala el lanzador `/usr/local/bin/santo` (de root, `755`; reemplaza el enlace de versiones
       anteriores). Es un script de una línea que limpia el entorno (`env -i`, `PATH=/usr/bin:/bin`) y
       corre `/usr/bin/node /opt/santo/local/bin/santo.mjs`: ni un `node` puesto antes en el `PATH`, ni
       `NODE_OPTIONS`, ni `SANTO_SOCKET` en el perfil de `micuenta` llegan al programa. Además, desde
       `/opt/santo` el programa ignora `SANTO_SOCKET` y `SANTO_ESTADO`.
-   5. Muestra la unidad que va fija en `instalar.sh` (o sus diferencias con la instalada) y la
-      instala; corre `systemctl daemon-reload` y `systemctl enable --now`. Si el servicio ya corría y hubo cambios, lo
-      reinicia (la bóveda queda bloqueada).
-   6. Comprueba como `micuenta` que `santo estado` responde. Si todavía no hay bóveda, termina
-      pidiéndote que la crees **ya** (ver el paso 4 de abajo).
-   7. (Fase 1b, el relevo) Crea el usuario de sistema `santo-relevo` (hogar `/var/lib/santo-relevo`,
-      `700`; no está en `santo-uso`), genera las llaves VAPID en `/var/lib/santo-relevo/vapid.json`
-      (`600`, dueño `santo-relevo`) solo si no existen, instala `santo-relevo.service`, la arranca y
-      comprueba `http://127.0.0.1:3050/api/salud` y `/api/vapid`. Esos pasos van antes de la
-      comprobación de `santo estado` del punto anterior, que es lo último que corre. Escucha solo en
-      `127.0.0.1:3050`. El agente solo se reinicia (y la bóveda se bloquea) si cambió `nucleo/`,
-      `local/` o su unidad; una actualización solo del relevo o de la PWA reinicia el relevo y no
-      toca la bóveda. Si el relevo no responde, el instalador igual comprueba el agente y termina con
-      error mostrando los dos resultados. Si ya existe `vapid.json`, root solo verifica que sea de
-      `santo-relevo` con modo `600` y se detiene si no (nunca lo corrige él). Además crea, igual, el secreto del proxy (`/var/lib/santo-relevo/proxy.secreto`). Para verlo desde internet faltan los `include` de Apache (ver abajo).
-   8. Si falla, imprime (sin ejecutarlos) los pasos de CageFS: agregar `/run/santo` a
-      `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`. Si vas a usar las librerías para tus
-      programas (fase 4) desde dentro de la jaula, también tiene que verse `/opt/santo/librerias`:
-      comprueba como `micuenta` que `ls /opt/santo/librerias` funcione y, si no, agrega la línea
-      `!/opt/santo/librerias` (el `!` la monta de solo lectura) al mismo archivo antes del
-      `--remount-all`.
+   5. (El relevo, pasos 5 a 9) Crea el usuario de sistema `santo-relevo` (hogar `/var/lib/santo-relevo`, `700`; no
+      está en `santo-uso`).
+   6. Genera las llaves VAPID (las de los avisos al teléfono) en `/var/lib/santo-relevo/vapid.json` (`600`, dueño
+      `santo-relevo`) solo si no existen. Si ya existen, root solo verifica dueño y modo, y se detiene si no son esos
+      (nunca lo corrige él).
+   7. Crea, igual, el secreto del proxy (`/var/lib/santo-relevo/proxy.secreto`).
+   8. Instala `santo-relevo.service` y arranca el relevo, que escucha solo en `127.0.0.1:3050`.
+   9. Comprueba `/api/salud`, `/api/vapid` y que `/api/relevo` diga `"v":2` (es la versión nueva). **Si algo de esto
+      falla, se detiene ahí**: el agente no se toca y la bóveda sigue como estaba.
+   10. Da de alta al agente: crea un [código de alta](#códigos-de-alta) y lo deja en `/var/lib/santo/alta.codigo`
+       (`600`, dueño `santo`), sin mostrarlo. Va después de arrancar el relevo nuevo porque un código creado antes de
+       su primer arranque no sirve.
+   11. Muestra la unidad del agente, que va fija en `instalar.sh` (o sus diferencias con la instalada), la instala y
+       arranca o reinicia el agente. Después espera hasta 20 segundos a que el relevo lo admita: el agente borra
+       entonces `alta.codigo`. Si no lo borra, el instalador lo avisa y termina con error.
+   12. Comprueba como `micuenta` que `santo estado` responde. Si todavía no hay bóveda, termina
+       pidiéndote que la crees **ya** (ver el paso 4 de abajo).
+
+   **Qué se reinicia al actualizar.** El relevo, la app y el agente van juntos: si cambió `nucleo/`, `local/`, `relevo/`
+   o la app, se reinician los dos servicios y **la bóveda queda bloqueada**. El relevo se reinicia en el paso 3, en
+   seguida de cambiar `/opt/santo`. Si cortas la instalación a la mitad, vuelve a correrla: el archivo
+   `/opt/santo.reiniciar-agente` le recuerda que faltan los reinicios. Si no hubo cambios, no se reinicia nada, salvo que
+   el relevo no conozca a este agente: en ese caso crea otro código y lo reinicia.
+
+   Para ver la app desde internet faltan los `include` de Apache (ver abajo).
+
+   **Si hay jaula (CageFS).** Si la comprobación final falla, el instalador imprime (sin ejecutarlos) los pasos:
+   agregar `/run/santo` a `/etc/cagefs/cagefs.mp` y correr `cagefsctl --remount-all`. Si vas a usar las librerías para tus
+   programas (fase 4) desde dentro de la jaula, también tiene que verse `/opt/santo/librerias`: comprueba como
+   `micuenta` que `ls /opt/santo/librerias` funcione y, si no, agrega la línea `!/opt/santo/librerias` (el `!` la monta
+   de solo lectura) al mismo archivo antes del `--remount-all`.
 
    **Una vez instalado**, el programa en `/opt/santo` y `/usr/local/bin/santo` es de root: un sitio
    comprometido ya no puede cambiarlo para robar la frase. **Al instalar y en cada actualización**, en
@@ -128,7 +139,7 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
      segundos, y comprobando después que todos volvieron. El PHP del servidor (PHP-FPM, lsphp) lo
      reinicia quien administra el servidor.
    - Con jaula (CageFS), además, `/run/santo` y `/opt/santo/librerias` tienen que verse desde dentro
-     (paso 8 de arriba).
+     (ver «Si hay jaula» en el paso 2).
 
 4. **En seguida**, desde esa sesión nueva, crea la bóveda: `/usr/local/bin/santo iniciar`. Mientras
    no exista, cualquier programa de `micuenta` (la IA o un sitio) podría crearla antes con su propia
@@ -136,10 +147,162 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
    `santo estado` muestra cuándo se creó la bóveda: si esa hora no es la tuya, bórrala como root
    (`/var/lib/santo/boveda.syb` y `boveda.syb.creada`) antes de guardar credenciales.
 
-Para actualizar: repetir 1 y 2 (copiando de nuevo los scripts a `/root/santo-instalar`). Si hubo
+Para actualizar: primero lo de [Antes de actualizar](#antes-de-actualizar); después, repetir 1 y 2 (copiando de nuevo
+los scripts a `/root/santo-instalar`) y seguir con [Después de instalar](#después-de-instalar). Si hubo
 cambios, después hay que desbloquear de nuevo. **Si la puerta ya está instalada, hay que repetir también
 `--puerta <dominio>`** (y `--propias <ips>` si se usó): sin `--puerta`, `instalar.sh` se niega y sale con error
 antes de cambiar nada (ver [La puerta](#la-puerta-opcional---puerta-dominio)).
+
+## Antes de actualizar
+
+**1. Haz una copia** (como root). Es lo que te deja [volver a la versión anterior](#volver-a-la-versión-anterior):
+`/opt/santo.anterior` también guarda el programa de antes, pero la siguiente instalación con cambios la reemplaza.
+
+```bash
+install -d -m 700 /root/santo-antes
+cp -a /opt/santo /root/santo-antes/opt-santo
+cp -a /var/lib/santo-relevo /root/santo-antes/santo-relevo
+cp -a /var/lib/santo /root/santo-antes/santo
+```
+
+Ahí queda también una copia de la bóveda: no la saques de `/root`, y bórrala cuando ya no te haga falta. Si la carpeta ya
+existe de otra vez, usa otro nombre: `cp` metería una copia dentro de la otra.
+
+**2. Mira qué servidores conoce el relevo.** Un servidor que ya tiene su buzón en el relevo entra sin código en cuanto
+demuestra que es él. Por eso conviene saber, **antes de instalar**, que no hay ninguno de más. Esta orden no cambia nada:
+
+```bash
+cd /
+runuser -u santo -- /usr/bin/node -p 'JSON.parse(require("fs").readFileSync("/var/lib/santo/dispositivo.json", "utf8")).buzon'
+runuser -u santo-relevo -- /usr/bin/node -e '
+const j = JSON.parse(require("fs").readFileSync(process.argv[1] + "/buzones.json", "utf8"));
+const todos = Object.entries(j.buzones);
+const servidores = todos.filter(([, b]) => b.tipo !== "p256").map(([id]) => id);
+console.log("Servidores: " + servidores.length);
+for (const id of servidores) console.log("  " + id);
+console.log("Teléfonos: " + (todos.length - servidores.length));
+' /var/lib/santo-relevo
+```
+
+La primera línea es el identificador de tu servidor. Debajo de «Servidores» tiene que salir ese y ninguno más, y los
+teléfonos tienen que ser los tuyos (puede haber alguno viejo que ya no usas). **Si sale algo que no esperabas, no
+instales** hasta saber de quién es y resolverlo: después de instalar, ese servidor quedaría admitido.
+
+**Quitar un servidor del relevo:** todavía no hay una orden para sacar a uno que ya entró.
+<!-- PENDIENTE: aqui va el parrafo de la orden que lista y quita servidores admitidos -->
+
+## Después de instalar
+
+1. Los dos servicios están activos y sin errores:
+
+   ```bash
+   systemctl is-active santo-relevo santo-agente
+   journalctl -u santo-relevo -u santo-agente --since -10min --no-pager
+   ```
+
+2. El relevo es la versión nueva, también desde internet. Tiene que decir `"v":2`:
+
+   ```bash
+   curl -fsS https://app.santoysena.app/api/relevo
+   ```
+
+3. Apache deja pasar las órdenes nuevas del relevo:
+
+   ```bash
+   curl -s -w ' %{http_code}\n' -X POST -d '{}' https://app.santoysena.app/api/buzon/prueba/acuse
+   curl -s -w ' %{http_code}\n' -X PUT -d '{}' https://app.santoysena.app/api/buzon/prueba/telefonos
+   ```
+
+   Las dos tienen que terminar en **401** y decir `"codigo":"firma"`: el relevo las recibió y las rechazó porque no van
+   firmadas. Con 403, 405 o una página en HTML, es Apache (u otro filtro delante) quien las frena: hay que permitir `POST`
+   y `PUT` en ese dominio. Con 404, sigue corriendo el relevo de antes.
+4. Repite la cuenta de servidores y teléfonos de arriba: los mismos servidores que antes. Los teléfonos pueden ser menos
+   si uno estaba repetido.
+5. `ls -l /var/lib/santo-relevo/` muestra `agentes.json` y, la primera vez que actualizas a esta versión, una copia
+   `buzones.json.v1-…` (las dos en `600`). `/var/lib/santo/alta.codigo` ya no está.
+6. Abre la bóveda (`santo desbloquear --frase`) y pide algo que necesite permiso: el aviso llega al teléfono y se aprueba
+   **sin emparejar de nuevo**.
+7. **En cada teléfono, cierra la app del todo y vuelve a abrirla.** No basta con volver a ella: quítala de la lista de
+   aplicaciones abiertas (o cierra su pestaña) y ábrela otra vez. Si queda abierta la de antes, en unos días deja de
+   funcionar y solo dice «Revisa tu internet». Hazlo en todos: así también se cierra antes el plazo que se explica en
+   [Riesgos que quedan](#riesgos-que-quedan), «Disponibilidad».
+
+**La copia `buzones.json.v1-…`** la hace el relevo una sola vez, al pasar sus datos al formato nuevo. Sirve para volver
+atrás y no se borra sola. Bórrala, junto con `/root/santo-antes`, cuando hayan pasado **14 días** y
+todos tus teléfonos funcionen. La copia se hace con enlaces duros, que ext4 y xfs permiten; en un disco sin ellos el
+relevo la hace de otra manera.
+
+**Lo que puede quedar en `/opt`:**
+
+- `/opt/santo.anterior` es el programa de antes. La próxima instalación con cambios la reemplaza. Puedes borrarla cuando
+  todo funcione y ya no pienses volver atrás.
+- `/opt/santo.reiniciar-agente` es un archivo vacío que existe solo mientras falta reiniciar los servicios. Si sigue ahí,
+  la instalación no terminó: no lo borres, vuelve a correr `instalar.sh`, que lo quita él mismo.
+
+`desinstalar.sh` borra los dos.
+
+## Códigos de alta
+
+El relevo solo admite a un servidor nuevo si trae un código de alta. Sirve una sola vez y vence. **Para el agente de este
+mismo servidor no tienes que hacer nada**: `instalar.sh` crea el código, se lo pasa al agente sin mostrarlo y comprueba que
+entró. Si alguna vez el relevo deja de conocerlo, vuelve a correr `instalar.sh`.
+
+Las órdenes se corren como root, con el usuario del relevo (con otro se niegan):
+
+```bash
+cd /
+runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs crear --horas 24 --nota "para qué es"
+runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs lista
+runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs anular <id>
+```
+
+- `crear` muestra el código **una sola vez**. Vale 24 horas si no dices otra cosa (de 1 a 168). Lo que sale en la pantalla
+  puede quedar guardado en el historial de la terminal, en `tmux` o en la conversación con la IA: créalo en tu propia
+  terminal y, si crees que alguien lo vio, anúlalo.
+- `lista` muestra los códigos sin vencer, con su `id` y su nota, nunca el código.
+- `anular` deja sin efecto un código. Si ya se usó, el servidor que entró con él sigue dentro.
+- Un código creado antes del primer arranque del relevo nuevo no sirve.
+
+Los archivos, todos en `600`: `/var/lib/santo-relevo/altas.json` (los códigos, solo su huella),
+`/var/lib/santo-relevo/agentes.json` (los servidores admitidos) y, mientras el agente no lo usa,
+`/var/lib/santo/alta.codigo`.
+
+## Volver a la versión anterior
+
+Como root. Hace falta la copia de [Antes de actualizar](#antes-de-actualizar). No basta con cambiar el programa: el relevo
+de antes arranca con los datos nuevos, pero no encuentra los teléfonos y al guardar pierde cómo encontrarlos. Por eso
+se restaura también su archivo, con los servicios detenidos. En lugar de `<fecha>` va la de la copia **más antigua**, la
+primera que muestra `ls`:
+
+```bash
+systemctl stop santo-agente santo-relevo
+cd /
+ls -1 /var/lib/santo-relevo/ | grep '^buzones.json.v1-'
+runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json /var/lib/santo-relevo/buzones.json.v2
+runuser -u santo-relevo -- cp /var/lib/santo-relevo/buzones.json.v1-<fecha> /var/lib/santo-relevo/buzones.json
+mv -T /opt/santo /opt/santo.v2
+cp -a /root/santo-antes/opt-santo /opt/santo
+rm -f /opt/santo.reiniciar-agente
+systemctl start santo-relevo
+sleep 2
+curl -fsS http://127.0.0.1:3050/api/salud
+systemctl start santo-agente
+```
+
+Arranca el agente solo si el relevo respondió `"ok":true`. Si tienes la puerta, detén también `santo-puerta` al principio y
+arráncala al final.
+
+- **Si `ls` no muestra ninguna copia**, el relevo no llegó a cambiar sus datos: sáltate las dos líneas de `buzones.json`.
+- **Si el relevo de antes ya corrió sin restaurar el archivo**, puede haber varias copias. La más nueva no sirve: usa la
+  primera.
+- **Qué se pierde:** los mensajes pendientes de ese rato (una solicitud sin responder, por ejemplo); vuelve a pedirla.
+- **Los teléfonos** de antes siguen conectados. Los que emparejaste después de actualizar tienen que abrir la app una
+  vez. Quien tenga la app abierta, que la cierre y la abra.
+- **La bóveda no se restaura**: su formato no cambió, y una copia vieja perdería lo que guardaste después. Queda
+  bloqueada; desbloquéala como siempre.
+
+Cuando todo funcione, borra `/opt/santo.v2`. Para actualizar otra vez, empieza de nuevo por
+[Antes de actualizar](#antes-de-actualizar), con otra carpeta para la copia.
 
 ## La puerta (opcional: `--puerta <dominio>`)
 
@@ -209,10 +372,38 @@ Como root, desde la copia de root (ver el paso 2):
 
 Detiene y deshabilita el agente y el relevo y borra `/opt/santo`, `/usr/local/bin/santo` y las dos
 unidades. Luego pregunta **aparte** si borra `/var/lib/santo` (la bóveda: se pierden las credenciales),
-si borra `/var/lib/santo-relevo` (buzones, enlaces con sus archivos adjuntos, y llaves VAPID: los teléfonos emparejados dejan de servir) y
+si borra `/var/lib/santo-relevo` (buzones, enlaces con sus archivos adjuntos, agentes admitidos y llaves VAPID) y
 si borra el usuario `santo` y el grupo `santo-uso` (el usuario solo se borra si es el que creó `instalar.sh`:
 de sistema, sin shell y con hogar `/var/lib/santo`). El usuario `santo-relevo` se pregunta aparte. Si agregaste `/run/santo` a CageFS, quítalo a mano, y
 quita, con root, los `include` de Apache de `app.santoysena.app` (`relevo/instalar/LEEME-apache.md`).
+
+**Si borras los datos del relevo**, los teléfonos quedan sin conexión. Al reinstalar, `instalar.sh` da de alta otra vez al
+agente, y cada teléfono que siga en su lista vuelve al abrir la app, sin emparejar. Los avisos no vuelven solos, porque
+cambian las llaves VAPID: en cada teléfono, quítale a la app el permiso de notificaciones y dáselo de nuevo. Si piensas
+reinstalar, responde que no.
+
+**Si borras `/var/lib/santo` pero conservas los datos del relevo**, al reinstalar el agente nace con otra identidad. Para
+el relevo es un servidor nuevo: entra con otro código (lo crea `instalar.sh`) y tienes que emparejar de nuevo los
+teléfonos. El de antes sigue ocupando uno de los 32 lugares del relevo.
+
+### Reinstalar con un respaldo de `/var/lib/santo`
+
+Los archivos del respaldo tienen que estar en su sitio **antes de que arranque el agente**. Si arranca sin `telefonos.json`,
+le dice al relevo que no tienes teléfonos, y el relevo los da de baja a las 24 horas.
+
+1. Corre `instalar.sh` sin `--si` y responde que **no** en el paso «Dar de alta al agente en el relevo». Para entonces
+   ya existe el usuario `santo`, y el agente todavía no ha arrancado.
+2. Copia el respaldo entero, con su dueño:
+
+   ```bash
+   cp -a <respaldo>/. /var/lib/santo/
+   chown -R -h santo:santo /var/lib/santo
+   ```
+
+3. Corre `instalar.sh` otra vez, hasta el final.
+
+Si el agente ya arrancó sin ese archivo, detenlo (`systemctl stop santo-agente`), copia el respaldo y arráncalo. Si no han
+pasado 24 horas, los teléfonos siguen como estaban. Si ya pasaron, abre la app en cada uno.
 
 Tampoco quita lo que hayas creado a mano para los [archivos adjuntos](#archivos-adjuntos-en-los-enlaces):
 `/etc/systemd/system/santo-relevo.service.d/archivos.conf` y `/etc/santo-relevo`. Borra los dos juntos, y corre
@@ -585,7 +776,11 @@ Con el teléfono aprobador (fase 1b):
   solo con un código de alta de un solo uso, y un teléfono, solo si su servidor lo respalda. Los mensajes van
   firmados. Cada servidor tiene su propio cupo (12 buzones y 512 KiB de mensajes; 50 mensajes por buzón y 60 por
   minuto), y el relevo entero, 32 servidores y 384 buzones. Si actualizas desde una versión anterior, hasta 14 días
-  después quien conozca el buzón de un teléfono ya conectado todavía puede dejarle mensajes sin firma. Quien controle
+  después quien conozca el buzón de **tu servidor** todavía puede dejarle mensajes sin firma y llenarlo (bastan unos
+  cuatro mensajes grandes, de 64 KiB). Mientras está lleno, las respuestas de tus teléfonos se rechazan; se vacía en cuanto
+  tu servidor lo lee, y lo lee apenas está escuchando. Ese plazo termina antes, un día después de que abras la app
+  nueva en todos tus teléfonos. El buzón de cada teléfono deja de aceptar mensajes sin firma mucho antes: en cuanto tu
+  servidor nuevo le manda al relevo su lista de teléfonos. Quien controle
   el relevo, o lo tumbe, puede dejarte sin avisos. La frase sigue funcionando siempre.
 
 Con las credenciales de programa (fase 4):
@@ -626,7 +821,7 @@ Con las credenciales de programa (fase 4):
 - `systemctl status santo-agente` y `journalctl -u santo-agente -n 50 --no-pager` (como root).
 - «No se pudo conectar con el agente»: revisa que el servicio esté activo, que `id` muestre
   `santo-uso` (si no, entra de nuevo por SSH) y que `ls -l /run/santo` funcione como `micuenta`
-  (si no, es CageFS: ver el paso 8).
+  (si no, es CageFS: ver «Si hay jaula» en el paso 2 de [Orden](#orden)).
 - Tu sitio o servicio recibe `sin-permiso` de la librería aunque en tu terminal `santo estado` funciona:
   el proceso que lo atiende arrancó antes de que tu usuario tuviera el grupo `santo-uso` (o lo lanzó uno
   que arrancó antes). Mira `grep Groups /proc/<pid>/status` y compáralo con `getent group santo-uso`. Se
@@ -635,7 +830,7 @@ Con las credenciales de programa (fase 4):
   todo lo que maneja: planifícalo (ver el paso 3).
 - La librería da `sin-agente` con el servicio activo, o PHP no encuentra
   `/opt/santo/librerias/php/Secreto.php`: el programa corre en una jaula (CageFS) que no ve `/run/santo`
-  o `/opt/santo/librerias`. Ver el paso 8.
+  o `/opt/santo/librerias`. Ver «Si hay jaula» en el paso 2 de [Orden](#orden).
 - `Secreto.php` lanza «necesita PHP 8.2 o superior»: el sitio corre con un PHP anterior; cámbiale la
   versión de PHP.
 - `santo agregar` responde «La caja de programas no está disponible; no se puede comprobar el alias»: la
@@ -643,5 +838,19 @@ Con las credenciales de programa (fase 4):
   [Claves para tus programas](#claves-para-tus-programas-fase-4)).
 - El relevo: `systemctl status santo-relevo` y `journalctl -u santo-relevo -n 50 --no-pager` (como root);
   `curl -fsS http://127.0.0.1:3050/api/salud` debe dar `"ok":true` (y `"archivos":true`, que dice que acepta archivos adjuntos).
+- `curl -fsS http://127.0.0.1:3050/api/relevo` debe decir `"v":2`. Si da 404, corre el relevo de antes: vuelve a correr
+  `instalar.sh`.
+- «Falta dar de alta este servidor», o `alta-cerrada` en `journalctl -u santo-agente`: el relevo no conoce a este agente, o
+  su código venció antes de usarse. Vuelve a correr `instalar.sh` con la misma carpeta de preparación: crea un
+  código nuevo y reinicia el agente (la bóveda queda bloqueada). Mientras tanto, todo sigue con la frase.
+- El relevo no arranca y su diario dice «No se pudo leer el archivo de buzones» o «No se pudo guardar el archivo de buzones
+  en su formato nuevo»: se detuvo para no perder tus teléfonos, y `buzones.json` quedó intacto. Revisa que
+  `/var/lib/santo-relevo` y sus archivos sean de `santo-relevo` y que quede espacio en el disco (`df -h`); después,
+  `systemctl restart santo-relevo` y vuelve a correr `instalar.sh`.
+- Aparece `buzones.json.malo-…` en `/var/lib/santo-relevo`: el archivo estaba dañado; el relevo lo apartó y empezó vacío.
+  Vuelve a correr `instalar.sh`, y después cierra y abre la app en cada teléfono. Los mensajes pendientes se perdieron.
+- Aparece `agentes.json.malo-…` en la misma carpeta: lo mismo, con la lista de servidores admitidos. Vuelve a correr
+  `instalar.sh`. Los códigos de alta que no se habían usado ya no sirven: crea otros.
+- Esos archivos `.malo-…` no se borran solos. Bórralos cuando todo funcione.
 - El relevo no arranca y su diario dice «topes de archivos»: el JSON de `RELEVO_TOPES_ARCHIVOS` tiene una clave o
   un valor que no vale, o no se puede leer (ver [Archivos adjuntos en los enlaces](#archivos-adjuntos-en-los-enlaces)).

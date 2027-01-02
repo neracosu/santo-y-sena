@@ -128,6 +128,7 @@ if [ -e "$DESTINO" ] || [ -L "$DESTINO" ]; then
   echo "Borrado $DESTINO."
 fi
 rm -rf -- "$DESTINO.nuevo" "$DESTINO.anterior"
+rm -f -- /opt/santo.reiniciar-agente
 
 echo
 if [ -L "$HOGAR" ]; then
@@ -147,8 +148,8 @@ echo
 if [ -L "$HOGAR_RELEVO" ]; then
   echo "AVISO: $HOGAR_RELEVO es un enlace; no se toca."
 elif [ -d "$HOGAR_RELEVO" ]; then
-  echo "Los datos del relevo están en $HOGAR_RELEVO (buzones y llaves VAPID)."
-  echo "Borrarlos invalida los teléfonos emparejados y los avisos ya suscritos."
+  echo "Los datos del relevo están en $HOGAR_RELEVO (buzones, enlaces, agentes admitidos y llaves de los avisos)."
+  echo "Si los borras, los teléfonos quedan sin conexión hasta que vuelvas a instalar y el agente quede dado de alta otra vez, y los avisos hay que activarlos de nuevo en cada uno. Si piensas reinstalar, consérvalos."
   if pregunta "¿Borrar $HOGAR_RELEVO?"; then
     rm -rf "$HOGAR_RELEVO"
     echo "Borrado $HOGAR_RELEVO."

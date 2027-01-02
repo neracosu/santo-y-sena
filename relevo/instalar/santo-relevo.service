@@ -13,7 +13,7 @@ User=santo-relevo
 Group=santo-relevo
 Environment=HOME=/var/lib/santo-relevo NODE_ENV=production
 Environment=RELEVO_DATOS=/var/lib/santo-relevo/buzones.json RELEVO_VAPID=/var/lib/santo-relevo/vapid.json RELEVO_PWA=/opt/santo/pwa/dist RELEVO_PROXY=/var/lib/santo-relevo/proxy.secreto
-# /usr/bin/node existe en este servidor (enlace a nsolid)
+# node va por su ruta absoluta; puede ser un enlace
 ExecStart=/usr/bin/node /opt/santo/relevo/bin/relevo.mjs
 Restart=on-failure
 RestartSec=5
