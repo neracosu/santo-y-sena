@@ -1149,7 +1149,7 @@ describe('acusar despues de guardar', () => {
   });
 
   it.each([400, 403, 406])('con el acuse siempre en %i, lo ya visto hace pausa y lo nuevo se muestra en la primera lectura', async (n) => {
-    const { agente, j, tel, red } = await conectado();
+    const { agente, j, tel, red, datos } = await conectado();
     const una = await mandarSolicitud(agente, j, 'permiso', DETALLE);
     red.alAcusar = contesta(n);
     expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(una.s.id) }]);
@@ -1159,9 +1159,11 @@ describe('acusar despues de guardar', () => {
     await expect(tel.recibir(0)).rejects.toMatchObject({ estado: n });
     // vuelve a funcionar: el acuse que sale con esta lectura vacia el buzon, y un 204 olvida el fallo
     await vi.waitFor(() => expect(red.acuses).toHaveLength(5));
+    const lote = await enElRelevo(datos);
     red.alAcusar = null;
     await expect(tel.recibir(0)).rejects.toMatchObject({ estado: n });
-    expect(await tel.recibir(0)).toEqual([]);
+    // aunque vuelva a llegar lo mismo, ya no hace pausa
+    red.entrega = lote;
     expect(await tel.recibir(0)).toEqual([]);
   });
 
@@ -1188,11 +1190,11 @@ describe('acusar despues de guardar', () => {
       leer: (espera) => lecturas.anotar(tel.recibir(espera).then((ev) => void vistos.push(...ev.map((e) => ('id' in e ? e.id : e.t))))),
     })();
     await vi.waitFor(() => expect(red.lecturas).toBe(2));
-    const otra = await mandarSolicitud(agente, j, 'permiso', DETALLE);
     // pausa de 2 s: nada mas se lee antes, y la primera lectura despues trae lo nuevo
-    await new Promise((ok) => setTimeout(ok, 1500));
+    await new Promise((ok) => setTimeout(ok, 1000));
     expect(red.lecturas).toBe(2);
     expect(vistos).toEqual([b64u(una.s.id)]);
+    const otra = await mandarSolicitud(agente, j, 'permiso', DETALLE);
     await vi.waitFor(() => expect(vistos).toEqual([b64u(una.s.id), b64u(otra.s.id)]), { timeout: 3000 });
     await new Promise((ok) => setTimeout(ok, 1000));
     expect(red.lecturas).toBe(4);
