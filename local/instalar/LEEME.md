@@ -56,7 +56,17 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
    cp /home/micuenta/santo-y-sena/local/instalar/{instalar.sh,desinstalar.sh} /root/santo-instalar/
    chown -R root:root /root/santo-instalar
    chmod 700 /root/santo-instalar/*.sh
-   less /root/santo-instalar/instalar.sh /root/santo-instalar/desinstalar.sh   # leerlos ahí (la unidad va dentro de instalar.sh)
+   ```
+
+   Léelos ahí (la unidad va dentro de `instalar.sh`). Se sale con la tecla `q`:
+
+   ```bash
+   less /root/santo-instalar/instalar.sh /root/santo-instalar/desinstalar.sh
+   ```
+
+   Y después:
+
+   ```bash
    SANTO_USUARIO_IA=micuenta /root/santo-instalar/instalar.sh ~micuenta/.cache/santo-staging
    ```
 
@@ -97,7 +107,9 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
        su primer arranque no sirve.
    11. Muestra la unidad del agente, que va fija en `instalar.sh` (o sus diferencias con la instalada), la instala y
        arranca o reinicia el agente. Después espera hasta 20 segundos a que el relevo lo admita: el agente borra
-       entonces `alta.codigo`. Si no lo borra, el instalador lo avisa y termina con error.
+       entonces `alta.codigo`. Si el agente entró sin gastar el código, porque el relevo ya lo conocía, el instalador lo
+       anula. Si tienes teléfonos, espera otros 20 segundos a que el relevo reciba la lista. Si algo de esto no llega, lo avisa
+       y termina con error.
    12. Comprueba como `micuenta` que `santo estado` responde. Si todavía no hay bóveda, termina
        pidiéndote que la crees **ya** (ver el paso 4 de abajo).
 
@@ -192,13 +204,46 @@ console.log("Teléfonos: " + (todos.length - servidores.length));
 ' /var/lib/santo-relevo
 ```
 
-La primera línea es el identificador de tu servidor. Debajo de «Servidores» tiene que salir ese y ninguno más, y los
-teléfonos tienen que ser los tuyos (puede haber alguno viejo que ya no usas). **Si sale algo que no esperabas, no
-instales** hasta saber de quién es y resolverlo: después de instalar, ese servidor quedaría admitido.
+La primera línea es el identificador de tu servidor. Para seguir, tiene que decir **«Servidores: 1»** y debajo ese mismo
+identificador. Los teléfonos tienen que ser los tuyos (puede haber alguno viejo que ya no usas).
 
-**Quitar un servidor del relevo:** todavía no hay una orden para sacar a uno que ya entró.
-**[PENDIENTE, completar antes de publicar: la orden que lista y quita servidores admitidos]**
-<!-- PENDIENTE: aqui va el parrafo de la orden que lista y quita servidores admitidos -->
+Importa por dos motivos: si falta el tuyo, una app que siga abierta desde antes no puede aprobar; y si hay muchos ajenos,
+ocupan los lugares del relevo y tu servidor puede quedar fuera 14 días.
+
+- **Dice «Servidores: 0»**: abre la bóveda una vez, todavía con la versión de hoy (`santo desbloquear --frase`), espera un
+  minuto y repite la cuenta. Sigue solo cuando salga el tuyo.
+- **Sale uno y no es el tuyo**: abre la bóveda igual, repite la cuenta y sigue con el punto de abajo.
+- **Sale más de uno**: averigua de quién es cada uno. Si todos son servidores tuyos que usan este relevo, puedes seguir. Si
+  no, no hagas la actualización completa. Actualiza primero solo el relevo, quita los que sobran y después termina:
+
+  1. Corre `instalar.sh` **sin** `--si` y responde que **no** en el paso «Dar de alta al agente en el relevo». El relevo
+     queda en la versión nueva y el agente sigue como estaba, con la bóveda abierta si lo estaba.
+  2. Quita los que sobran con las órdenes de aquí abajo, y comprueba que ya no salen.
+  3. Corre `instalar.sh` otra vez, hasta el final.
+
+### Quitar un servidor del relevo
+
+Estas órdenes vienen con la versión nueva del relevo, y la lista se llena cuando arranca. Como root, mira primero los servidores admitidos:
+
+```bash
+cd /
+runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs agentes
+```
+
+Cada línea empieza con el `id` corto de un servidor y termina con el completo, que es el que sale en la cuenta de arriba.
+Para quitar uno:
+
+```bash
+cd /
+runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs quitar-agente <id>
+```
+
+No hace falta detener nada. El relevo lo saca en un minuto como mucho: hasta entonces la lista dice «por quitar», y después
+ya no sale. Los teléfonos de ese servidor salen del relevo en 24 horas. Para volver a entrar necesita un
+[código de alta](#códigos-de-alta) nuevo.
+
+**No quites el tuyo.** Si lo hiciste por error, espera a que ya no salga en la lista y vuelve a correr `instalar.sh`: crea
+otro código y lo deja entrar. Después abre la app en cada teléfono.
 
 ## Después de instalar
 
@@ -245,7 +290,7 @@ relevo la hace de otra manera.
 
 - `/opt/santo.anterior` es el programa de antes. La próxima instalación con cambios la reemplaza. Puedes borrarla cuando
   todo funcione y ya no pienses volver atrás.
-- `/opt/santo.reiniciar-agente` es un archivo vacío que existe solo mientras falta reiniciar los servicios. Si sigue ahí,
+- `/opt/santo.reiniciar-agente` es un archivo que existe solo mientras falta reiniciar los servicios. Si sigue ahí,
   la instalación no terminó: no lo borres, vuelve a correr `instalar.sh`, que lo quita él mismo.
 
 `desinstalar.sh` borra los dos.
@@ -262,6 +307,12 @@ Las órdenes se corren como root, con el usuario del relevo (con otro se niegan)
 cd /
 runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs crear --horas 24 --nota "para qué es"
 runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs lista
+```
+
+Para anular uno, con el `id` que sale en la lista:
+
+```bash
+cd /
 runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs anular <id>
 ```
 
@@ -269,11 +320,13 @@ runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs anular 
   puede quedar guardado en el historial de la terminal, en `tmux` o en la conversación con la IA: créalo en tu propia
   terminal y, si crees que alguien lo vio, anúlalo.
 - `lista` muestra los códigos sin vencer, con su `id` y su nota, nunca el código.
-- `anular` deja sin efecto un código. Si ya se usó, el servidor que entró con él sigue dentro.
+- `anular` deja sin efecto un código. Si ya se usó, el servidor que entró con él sigue dentro; para sacarlo, mira
+  [Quitar un servidor del relevo](#quitar-un-servidor-del-relevo).
 - Un código creado antes del primer arranque del relevo nuevo no sirve.
 
 Los archivos, todos en `600`: `/var/lib/santo-relevo/altas.json` (los códigos, solo su huella),
-`/var/lib/santo-relevo/agentes.json` (los servidores admitidos) y, mientras el agente no lo usa,
+`/var/lib/santo-relevo/agentes.json` (los servidores admitidos), `/var/lib/santo-relevo/quitados.json` (los que se mandaron
+quitar; existe desde la primera vez) y, mientras el agente no lo usa,
 `/var/lib/santo/alta.codigo`.
 
 ## Volver a la versión anterior
@@ -300,10 +353,10 @@ install -o santo-relevo -g santo-relevo -m 600 /root/santo-antes/santo-relevo/bu
 
 ```bash
 [ -n "$V1" ] && [ -f "/var/lib/santo-relevo/$V1" ] && [ -d /root/santo-antes/opt-santo ] &&
-[ ! -e /opt/santo.v2 ] && [ ! -e /opt/santo.vuelta ] &&
+[ ! -e /opt/santo.v2 ] && rm -rf /opt/santo.vuelta &&
 cp -a /root/santo-antes/opt-santo /opt/santo.vuelta &&
 runuser -u santo-relevo -- cp "/var/lib/santo-relevo/$V1" /var/lib/santo-relevo/buzones.json.vuelta &&
-runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json /var/lib/santo-relevo/buzones.json.v2 &&
+{ [ ! -e /var/lib/santo-relevo/buzones.json ] || runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json /var/lib/santo-relevo/buzones.json.v2; } &&
 runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json.vuelta /var/lib/santo-relevo/buzones.json &&
 mv -T /opt/santo /opt/santo.v2 &&
 mv -T /opt/santo.vuelta /opt/santo &&
@@ -320,10 +373,14 @@ systemctl start santo-agente
 
 Si se detuvo:
 
-- **Existe `/opt/santo.v2` o `/opt/santo.vuelta` de otra vez** (`ls -d /opt/santo*`), y no de este intento: bórrala
-  (`rm -rf /opt/santo.v2 /opt/santo.vuelta`) y repite el paso 2.
-- **Falló solo el `curl`**: el relevo puede estar arrancando. Repite `curl -fsS http://127.0.0.1:3050/api/salud`; si no dice
-  `"ok":true`, el motivo está en `journalctl -u santo-relevo -n 50 --no-pager`. No repitas el paso 2: los archivos ya están en
+- **Existe `/opt/santo.v2` de otra vez** (`ls -d /opt/santo*`), y no de este intento: bórrala (`rm -rf /opt/santo.v2`) y
+  repite el paso 2.
+- **Falló una copia** (por ejemplo, por falta de espacio; míralo con `df -h`): corrige la causa y repite el paso 2 tal cual.
+- **Prefieres dejarlo para después** y no existe `/opt/santo.v2`: el programa no llegó a cambiar. Si tampoco existe
+  `/var/lib/santo-relevo/buzones.json.v2`, los datos tampoco, y puedes volver a arrancar la versión nueva con
+  `systemctl start santo-relevo santo-agente` (y `santo-puerta`, si la tienes). Si existe, repite el paso 2.
+- **Falló solo el `curl`**: el relevo puede estar arrancando. Repite `curl -fsS http://127.0.0.1:3050/api/salud`: si dice
+  `"ok":true`, sigue en el paso 3; si no, el motivo está en `journalctl -u santo-relevo -n 50 --no-pager`. No repitas el paso 2: los archivos ya están en
   su sitio.
 - **No tienes `/root/santo-antes`**: si desde entonces corriste una sola instalación con cambios, el programa de antes
   está en `/opt/santo.anterior`. Corre esto y repite el paso 2:
@@ -425,7 +482,8 @@ reinstalar, responde que no.
 
 **Si borras `/var/lib/santo` pero conservas los datos del relevo**, al reinstalar el agente nace con otra identidad. Para
 el relevo es un servidor nuevo: entra con otro código (lo crea `instalar.sh`) y tienes que emparejar de nuevo los
-teléfonos. El de antes sigue ocupando uno de los 32 lugares del relevo.
+teléfonos. El de antes sigue ocupando uno de los 32 lugares del relevo hasta
+que [lo quites](#quitar-un-servidor-del-relevo).
 
 ### Reinstalar con un respaldo de `/var/lib/santo`
 

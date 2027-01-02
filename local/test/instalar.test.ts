@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ejecutarAltas } from '../../relevo/src/altas.js';
 
 const leer = (n: string) => readFileSync(new URL(`../instalar/${n}`, import.meta.url), 'utf8');
 const leerRelevo = (n: string) => readFileSync(new URL(`../../relevo/instalar/${n}`, import.meta.url), 'utf8');
@@ -732,7 +733,12 @@ runuser() {
   echo "runuser $2" >> "$REGISTRO"
   shift 3
   case "$1 $2" in
-    *altas.mjs) echo codigo >> "$LLAMADAS"; printf '%s\n' "$CODIGO" ;;
+    *altas.mjs)
+      case "$3" in
+        crear) echo codigo >> "$LLAMADAS"; printf '%s\n' "$CODIGO" ;;
+        lista) printf '%s' "$LISTA" ;;
+        *) echo "$3 $4" >> "$LLAMADAS" ;;
+      esac ;;
     /usr/bin/node*) shift; "$NODO" "$@" ;;
     *) "$@" ;;
   esac
@@ -745,7 +751,7 @@ runuser() {
       PATH: process.env.PATH ?? '/usr/bin:/bin', NODO: process.execPath, REGISTRO: r('registro'), LLAMADAS: r('llamadas'), DESTINO: r('santo'), NUEVO: r('santo.nuevo'),
       ANTERIOR: r('santo.anterior'), PENDIENTE: r('santo.reiniciar-agente'), HOGAR: dir, HOGAR_RELEVO: dir, ALTA: r('alta.codigo'),
       USUARIO: 'santo', USUARIO_RELEVO: 'santo-relevo', UNIDAD: 'santo-agente.service', UNIDAD_RELEVO: 'santo-relevo.service',
-      URL_RELEVO: 'http://127.0.0.1:0', VAPID: 'vapid', RELEVO_ACTIVO: '1', AGENTE_ACTIVO: '1', APARTADOS_ANTES: '', SALUD_OK: '1', VERSION_RELEVO: '{"v":2,"pk":"x"}', CODIGO: 'A'.repeat(22),
+      URL_RELEVO: 'http://127.0.0.1:0', VAPID: 'vapid', RELEVO_ACTIVO: '1', AGENTE_ACTIVO: '1', APARTADOS_ANTES: '', SALUD_OK: '1', VERSION_RELEVO: '{"v":2,"pk":"x"}', CODIGO: 'A'.repeat(22), LISTA: '',
     };
     return {
       r,
@@ -821,7 +827,7 @@ runuser() {
   });
 
   it('el reinicio pendiente se recuerda si la instalacion se corta: la corrida siguiente reinicia los dos aunque no haya diferencias', () => {
-    expect(copia.indexOf(': > "$PENDIENTE"')).toBeLessThan(copia.indexOf('mv -T -- "$DESTINO" "$ANTERIOR"'));
+    expect(copia.indexOf('"$APARTADOS_ANTES" > "$PENDIENTE"')).toBeLessThan(copia.indexOf('mv -T -- "$DESTINO" "$ANTERIOR"'));
     const c = correr(copia + FIN);
     poner(c.r('santo'), {});
     poner(c.r('santo.nuevo'), {});
@@ -949,7 +955,7 @@ runuser() {
       expect(r.stderr).toBe('');
       expect(r.stdout).toContain('AGENTE=0');
     }
-    const final = trozo('if [[ "$APARTADOS" == *buzones.json.malo-* ]]; then', '  if [ "$PUERTA_BIEN" -ne 1 ]; then');
+    const final = trozo('if [[ "$APARTADOS" == *buzones.json.malo-* ]]; then\n    echo', '  if [ "$PUERTA_BIEN" -ne 1 ]; then');
     expect(final).toContain('cierres y abras la app en cada teléfono');
     expect(correr(final, { APARTADOS: 'buzones.json.malo-2' }).ya().status).toBe(1);
     expect(correr(final, { APARTADOS: 'agentes.json.malo-3' }).ya().status).toBe(0);
@@ -1007,12 +1013,83 @@ runuser() {
     expect(espera).toMatch(/seq 1 40\)[\s\S]*sleep 0\.5/);
     const fin = '\necho "BIEN=$ALTA_BIEN"';
     const falta = correr(espera + fin, { CREAR_ALTA: '1' });
+    expect(espera.indexOf('if [ "$ALTA_BIEN" -eq 1 ]')).toBeGreaterThan(0);
     writeFileSync(falta.r('alta.codigo'), 'x');
     expect(falta.ya().stdout).toContain('BIEN=0');
-    expect(correr(espera + fin, { CREAR_ALTA: '1' }).ya().stdout).toContain('BIEN=1');
-    const final = trozo('if [ "$ALTA_BIEN" -ne 1 ]; then', 'if [ "$PUERTA_BIEN" -ne 1 ]; then');
+    const final = trozo('if [ "$ALTA_BIEN" -ne 1 ]; then', 'if [ "$LISTA_BIEN" -ne 1 ]; then');
     expect(final).toContain('exit 1');
     expect(final).toContain('vuelve a correr este instalador');
+  });
+
+  const esperaAlta = trozo('ALTA_BIEN=1', '\n# ---------- la puerta, parte 2') + '\necho "ALTA=$ALTA_BIEN LISTA=$LISTA_BIEN"';
+  const conLista = (telefonos: unknown, respaldoTs: number, env: Record<string, string> = {}) => {
+    const c = correr(esperaAlta, { CREAR_ALTA: '1', ...env });
+    writeFileSync(c.r('dispositivo.json'), JSON.stringify({ buzon: 'yo', ed25519: 'PRIVADA' }));
+    if (telefonos !== undefined) writeFileSync(c.r('telefonos.json'), JSON.stringify(telefonos));
+    writeFileSync(c.r('agentes.json'), JSON.stringify({ agentes: { yo: { probado: true, respaldoTs } } }));
+    const s = c.ya();
+    expect(s.status).toBe(0);
+    expect(s.stdout + s.stderr).not.toContain('PRIVADA');
+    return { ...s, llamadas: existsSync(c.r('llamadas')) ? readFileSync(c.r('llamadas'), 'utf8') : '' };
+  };
+
+  it('con telefonos, no da el alta por buena hasta que el relevo tiene la lista; sin telefonos no la espera', () => {
+    expect(conLista([{ id: 'a' }], 5).stdout).toContain('ALTA=1 LISTA=1');
+    expect(conLista([], 0).stdout).toContain('ALTA=1 LISTA=1');
+    expect(conLista(undefined, 0).stdout).toContain('ALTA=1 LISTA=1');
+    // tambien en la corrida que no crea codigo: si no, repetir el instalador taparia el fallo
+    for (const CREAR_ALTA of ['0', '1']) {
+      const s = conLista([{ id: 'a' }], 0, { CREAR_ALTA });
+      expect(s.stdout).toContain('ALTA=1 LISTA=0');
+      expect(s.stderr).toContain('no recibió la lista de teléfonos');
+    }
+    const final = trozo('if [ "$LISTA_BIEN" -ne 1 ]; then\n    echo\n', '  if [[ "$APARTADOS" == *buzones.json.malo-* ]]; then\n    echo');
+    expect(correr(final, { LISTA_BIEN: '0' }).ya()).toMatchObject({ status: 1, stdout: expect.stringContaining('vuelve a correr este instalador') });
+    expect(correr(final, { LISTA_BIEN: '1' }).ya()).toMatchObject({ status: 0, stdout: '' });
+  }, 30_000);
+
+  it('anula el codigo que creo si el agente entro sin gastarlo, y ninguno mas', () => {
+    // la lista sale de la orden de verdad: si cambia su formato, esto falla
+    const dir = mkdtempSync(join(tmpdir(), 'altas-'));
+    const orden = (...argv: string[]) => {
+      const dicho: string[] = [];
+      expect(ejecutarAltas(argv, { dir, ahora: () => Date.now(), decir: (s) => dicho.push(s), error: (s) => dicho.push(s) })).toBe(0);
+      return dicho;
+    };
+    const nota = /^NOTA_ALTA="(.*)"$/m.exec(i)![1]!;
+    for (const n of [nota, 'otro servidor', nota]) orden('crear', '--nota', n);
+    const { codigos } = JSON.parse(readFileSync(join(dir, 'altas.json'), 'utf8')) as { codigos: Array<{ huella: string }> };
+    // el ultimo ya lo gasto el agente
+    writeFileSync(join(dir, 'agentes.json'), JSON.stringify({ version: 1, agentes: {}, gastadas: { [codigos[2]!.huella]: Date.now() + 1e6 } }));
+    const LISTA = `${orden('lista').join('\n')}\n`;
+    expect(LISTA).toContain('ya se usó');
+    expect(conLista([], 0, { LISTA }).llamadas).toBe(`anular ${codigos[0]!.huella.slice(0, 8)}\n`);
+    expect(conLista([], 0).llamadas).toBe('');
+    // sin alta nueva, o sin admitir todavia, no se toca ninguno
+    expect(conLista([], 0, { LISTA, CREAR_ALTA: '0' }).llamadas).toBe('');
+    const falta = correr(esperaAlta, { CREAR_ALTA: '1', LISTA });
+    writeFileSync(falta.r('alta.codigo'), 'x');
+    expect(falta.ya().stdout).toContain('ALTA=0 LISTA=1');
+    expect(existsSync(falta.r('llamadas'))).toBe(false);
+  });
+
+  it('lo que el relevo aparto en una corrida que se corto se avisa en la siguiente', () => {
+    const antes = trozo('APARTADOS_ANTES="$(apartados)"', '\n# ---------- pasos');
+    const revisar = trozo('APARTADOS="$(LC_ALL=C comm', 'echo "Falta, con root: el include de Apache');
+    const c = correr(`${antes}\n${copia}`);
+    poner(c.r('santo'), {});
+    poner(c.r('santo.nuevo'), { relevo: 'nuevo' });
+    writeFileSync(c.r('buzones.json.malo-1'), 'x');
+    expect(c.ya().stderr).toBe('');
+    expect(readFileSync(c.r('santo.reiniciar-agente'), 'utf8')).toBe('buzones.json.malo-1\n');
+    // se corta ahi; mientras tanto el relevo nuevo aparto otro
+    writeFileSync(c.r('buzones.json.malo-2'), 'x');
+    const otra = spawnSync('/bin/bash', ['-c', `set -euo pipefail\n${trozo('apartados() {', '\n# 0 si el relevo ya tiene a este agente')}\n${antes}\nCAMBIOS_AGENTE=0\n${revisar}`], {
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOGAR_RELEVO: c.r('.'), PENDIENTE: c.r('santo.reiniciar-agente') }, encoding: 'utf8',
+    });
+    expect(otra.stderr).toContain('buzones.json.malo-2');
+    expect(otra.stderr).not.toContain('malo-1');
+    expect(otra.stderr).toContain('cierra y abre la app en cada teléfono');
   });
 
   it('ningun texto del instalador nombra a una persona ni a un servidor concreto', () => {
@@ -1104,7 +1181,6 @@ install() { local a=(); while [ "$#" -gt 0 ]; do case "$1" in -o | -g) shift ;; 
     const casos: Array<[string, (t: ReturnType<typeof servidor>) => void]> = [
       [restaurar!, () => {}],
       [`${parar}${restaurar}`, (t) => mkdirSync(t.r('opt/santo.v2'))],
-      [`${parar}${restaurar}`, (t) => mkdirSync(t.r('opt/santo.vuelta'))],
       [`${parar}${restaurar}`, (t) => rmSync(t.r('root/santo-antes'), { recursive: true })],
       [`${parar}\nrunuser() { return 1; }\n${restaurar}`, () => {}],
     ];
@@ -1121,6 +1197,22 @@ install() { local a=(); while [ "$#" -gt 0 ]; do case "$1" in -o | -g) shift ;; 
     const s = t.pegar(`${parar}${restaurar}`, '0');
     expect(s.stdout).toContain('SE DETUVO');
     expect(s.stdout).not.toContain('RELEVO BIEN');
+  });
+
+  it('si una copia falla a medias, repetir el paso 2 termina bien; tambien si no hay buzones.json', () => {
+    const t = servidor();
+    t.escribir('var/lib/santo-relevo/buzones.json.v1-20270102T030405Z', 'datos viejos');
+    // la copia del programa se corta, como con el disco lleno
+    const corte = 'cp() { mkdir -p -- "${!#}"; echo medio > "${!#}/medio"; return 1; }\n';
+    expect(t.pegar(`${parar}${corte}${restaurar}`).stdout).toContain('SE DETUVO');
+    expect(t.estado()).toEqual(NUEVO);
+    expect(existsSync(t.r('opt/santo.vuelta/medio'))).toBe(true);
+    rmSync(t.r('var/lib/santo-relevo/buzones.json'));
+    const s = t.pegar(`${parar}${restaurar}`);
+    expect(s.stderr).toBe('');
+    expect(s.stdout).toContain('RELEVO BIEN');
+    expect(t.estado()).toEqual({ programa: 'programa viejo', datos: 'datos viejos' });
+    expect(existsSync(t.r('opt/santo/medio'))).toBe(false);
   });
 
   it('antes de actualizar: la copia aparta las v1 de otra vez y no se mete dentro de una que ya existe', () => {
@@ -1141,6 +1233,24 @@ install() { local a=(); while [ "$#" -gt 0 ]; do case "$1" in -o | -g) shift ;; 
     for (const o of ['crear', 'lista', 'anular <id>']) expect(s).toContain(`runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs ${o}`);
     expect(seccion('Si algo falla')).toContain('alta-cerrada');
     expect(seccion('Si algo falla')).toContain('"v":2');
+  });
+
+  it('los bloques se pueden pegar enteros: nada que se trague la linea siguiente ni un <id> junto a otra orden', () => {
+    for (const [, b] of l.matchAll(/```bash\n([\s\S]*?)```/g)) {
+      const lineas = b!.trim().split('\n').map((x) => x.trim());
+      const k = lineas.findIndex((x) => x.startsWith('less '));
+      if (k >= 0) expect(k, b).toBe(lineas.length - 1);
+      if (/altas\.mjs (anular|quitar-agente) <id>/.test(b!)) expect(lineas.filter((x) => x !== 'cd /'), b).toHaveLength(1);
+    }
+  });
+
+  it('exige un solo servidor antes de actualizar y dice como quitar los demas, con las ordenes de verdad', () => {
+    const s = seccion('Antes de actualizar');
+    for (const t of ['«Servidores: 1»', '«Servidores: 0»', 'Sale más de uno']) expect(s).toContain(t);
+    for (const o of ['agentes', 'quitar-agente <id>']) expect(s).toContain(`runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs ${o}\n`);
+    expect(l).not.toContain('PENDIENTE');
+    // el paso que la guia nombra existe con ese nombre
+    expect(leer('instalar.sh')).toContain('paso "Dar de alta al agente en el relevo');
   });
 
   it('la orden para contar servidores cuenta bien y no cambia nada', () => {

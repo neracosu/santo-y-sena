@@ -540,7 +540,38 @@ process.exit(JSON.parse(readFileSync(process.argv[1], "utf8")).agentes[id]?.prob
 ' "$HOGAR_RELEVO/agentes.json" 2> /dev/null)
 }
 
+# 0 si el relevo ya tiene la lista de telefonos de este agente, o si no hay telefonos que avisar. Por la tuberia pasan
+# el id del buzon y cuantos telefonos hay, nada mas
+lista_recibida() {
+  (cd / && runuser -u "$USUARIO" -- /usr/bin/node --input-type=module -e '
+import { existsSync, readFileSync } from "node:fs";
+const leer = (ruta) => JSON.parse(readFileSync(ruta, "utf8"));
+const hay = existsSync(process.argv[2]) ? leer(process.argv[2]).length : 0;
+console.log(leer(process.argv[1]).buzon + " " + hay);
+' "$HOGAR/dispositivo.json" "$HOGAR/telefonos.json" 2> /dev/null |
+    runuser -u "$USUARIO_RELEVO" -- /usr/bin/node --input-type=module -e '
+import { readFileSync } from "node:fs";
+const [id, hay] = readFileSync(0, "utf8").trim().split(" ");
+if (hay === "0") process.exit(0);
+process.exit(JSON.parse(readFileSync(process.argv[1], "utf8")).agentes[id]?.respaldoTs > 0 ? 0 : 1);
+' "$HOGAR_RELEVO/agentes.json" 2> /dev/null)
+}
+
+# anula los codigos que este instalador creo y nadie uso: un agente que ya tenia su buzon entra sin gastarlo
+anular_sin_usar() {
+  local id
+  (cd / && runuser -u "$USUARIO_RELEVO" -- /usr/bin/node "$DESTINO/relevo/bin/altas.mjs" lista) |
+    { grep -a -- "  sin usar  «$NOTA_ALTA»\$" || true; } | cut -d' ' -f1 |
+    while read -r id; do
+      (cd / && runuser -u "$USUARIO_RELEVO" -- /usr/bin/node "$DESTINO/relevo/bin/altas.mjs" anular "$id") > /dev/null < /dev/null || exit 1
+    done
+}
+NOTA_ALTA="agente de este servidor"
+
+# lo que ya estaba apartado antes de empezar. Si una corrida anterior quedo a medias vale su lista: lo que el relevo
+# aparto entonces todavia no se resolvio
 APARTADOS_ANTES="$(apartados)"
+[ ! -e "$PENDIENTE" ] || APARTADOS_ANTES="$(cat -- "$PENDIENTE")"
 
 # ---------- pasos ----------
 
@@ -708,7 +739,7 @@ if [ "$CAMBIOS" -eq 0 ]; then
   echo "Sin cambios: $DESTINO ya estaba al día."
 else
   # antes de cambiar nada: si esto se corta, la proxima corrida ya no ve diferencias y no reiniciaria
-  if [ "$CAMBIOS_AGENTE" -eq 1 ]; then : > "$PENDIENTE"; fi
+  if [ "$CAMBIOS_AGENTE" -eq 1 ] && [ ! -e "$PENDIENTE" ]; then printf '%s\n' "$APARTADOS_ANTES" > "$PENDIENTE"; fi
   rm -rf -- "$ANTERIOR"
   if [ -e "$DESTINO" ]; then mv -T -- "$DESTINO" "$ANTERIOR"; fi
   if ! mv -T -- "$NUEVO" "$DESTINO"; then
@@ -882,6 +913,7 @@ if [ -n "$APARTADOS" ]; then
   # el agente tiene que volver a registrarse y mandar su lista de telefonos
   CAMBIOS_AGENTE=1
   echo "AVISO: el relevo encontró datos dañados, los apartó en $HOGAR_RELEVO y siguió sin ellos:" $APARTADOS >&2
+  case "$APARTADOS" in *buzones.json.malo-*) echo "Cuando termine esta instalación, cierra y abre la app en cada teléfono: así vuelven a recibir avisos. No hay que emparejarlos de nuevo." >&2 ;; esac
   case "$APARTADOS" in *agentes.json.malo-*) echo "Los códigos de alta que no se habían usado ya no sirven: si tenías alguno para otro servidor, crea otro." >&2 ;; esac
 fi
 echo "Falta, con root: el include de Apache que publica el relevo en https://app.santoysena.app (relevo/instalar/LEEME-apache.md). Este script no toca Apache."
@@ -913,7 +945,7 @@ paso "Dar de alta al agente en el relevo: crear un código de un solo uso (vale 
 if [ "$CREAR_ALTA" -eq 1 ]; then
   # el codigo va por la tuberia: ni en una variable, ni en los argumentos, ni en pantalla. Cada lado corre con el
   # usuario dueno de su carpeta; root no escribe en ninguna de las dos
-  (cd / && runuser -u "$USUARIO_RELEVO" -- /usr/bin/node "$DESTINO/relevo/bin/altas.mjs" crear --horas 1 --solo-codigo --nota "agente de este servidor" |
+  (cd / && runuser -u "$USUARIO_RELEVO" -- /usr/bin/node "$DESTINO/relevo/bin/altas.mjs" crear --horas 1 --solo-codigo --nota "$NOTA_ALTA" |
     runuser -u "$USUARIO" -- /usr/bin/node --input-type=module -e '
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 const codigo = readFileSync(0, "utf8").trim();
@@ -963,6 +995,20 @@ if [ "$CREAR_ALTA" -eq 1 ]; then
     echo "El agente todavía no quedó dado de alta en el relevo: los teléfonos no recibirán avisos (la bóveda se sigue abriendo con la frase)." >&2
   else
     echo "El relevo admitió a este agente."
+    # si no se puede, vence solo en una hora: no es motivo para terminar con error
+    anular_sin_usar || echo "No se pudo revisar si quedó un código de alta sin usar. Si quedó, vence solo en una hora."
+  fi
+fi
+# sin la lista, el relevo no deja que el agente les avise a los telefonos. El agente la manda al arrancar
+LISTA_BIEN=1
+if [ "$ALTA_BIEN" -eq 1 ]; then
+  LISTA_BIEN=0
+  for _ in $(seq 1 20); do
+    if lista_recibida; then LISTA_BIEN=1; break; fi
+    sleep 1
+  done
+  if [ "$LISTA_BIEN" -ne 1 ]; then
+    echo "El relevo todavía no recibió la lista de teléfonos de este agente: los teléfonos no recibirán avisos (la bóveda se sigue abriendo con la frase)." >&2
   fi
 fi
 
@@ -1131,6 +1177,11 @@ if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
   if [ "$ALTA_BIEN" -ne 1 ]; then
     echo
     echo "Resultado: el agente responde, pero NO quedó dado de alta en el relevo. Espera un minuto y vuelve a correr este instalador: crea otro código. Si sigue igual, el motivo está en: journalctl -u $UNIDAD -n 50 --no-pager"
+    exit 1
+  fi
+  if [ "$LISTA_BIEN" -ne 1 ]; then
+    echo
+    echo "Resultado: el agente responde, pero el relevo NO tiene su lista de teléfonos. El agente la vuelve a mandar solo: espera un minuto y vuelve a correr este instalador. Si sigue igual, el motivo está en: journalctl -u $UNIDAD -n 50 --no-pager"
     exit 1
   fi
   if [[ "$APARTADOS" == *buzones.json.malo-* ]]; then
