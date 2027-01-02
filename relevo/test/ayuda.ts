@@ -79,7 +79,7 @@ type Lectura = { epoca: string; mensajes: Array<{ n: number; cuerpo: unknown }> 
 interface Extra { query?: string; cabeceras?: Record<string, string> }
 
 /** Una peticion firmada por `d`; `cuerpo` va tal cual si es texto. */
-export async function pedirFirmado(s: RelevoDePrueba, d: Dueno, metodo: string, ruta: string, cuerpo: unknown = '', o: Extra = {}): Promise<Response> {
+export async function pedirFirmado(s: Pick<RelevoDePrueba, 'base' | 'ts'>, d: Dueno, metodo: string, ruta: string, cuerpo: unknown = '', o: Extra = {}): Promise<Response> {
   const texto = typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo);
   const headers = { ...(texto ? { 'content-type': 'application/json' } : {}), 'x-santo-firma': await d.firmar(metodo, ruta, s.ts(), texto), ...o.cabeceras };
   return fetch(s.base + ruta + (o.query ?? ''), { method: metodo, headers, ...(texto ? { body: texto } : {}) });
@@ -178,7 +178,7 @@ export class ClienteViejo {
   }
 
   private async pedir(metodo: string, ruta: string, cuerpo = '', query = ''): Promise<Response> {
-    return pedirFirmado({ dir: '', base: this.o.base, ts: () => this.o.ts() }, await this.dueno, metodo, ruta, cuerpo, { query });
+    return pedirFirmado(this.o, await this.dueno, metodo, ruta, cuerpo, { query });
   }
 
   async registrar(): Promise<Response> {

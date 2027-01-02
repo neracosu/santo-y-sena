@@ -18,7 +18,7 @@ import { leerRegistro } from '../src/registro.js';
 import { bytesPanel, CORTADAS_ILEGIBLE, TOPE_TEXTO_PANEL } from '../src/puerta/panel.js';
 import { ESPERA_REGISTRO_MS, PERIODO_SALUD_MS } from '../src/puerta/socket.js';
 import { ClienteRelevo } from '../src/relevo-cliente.js';
-import { comoDeAntes, relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
+import { comoDeAntes, darDeAlta, relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 import { panelDe } from './fijos/panel.js';
 import { escuchar, type EventoRecibido } from './fijos/escucha.js';
 import { miembroNuevo, type Miembro } from './fijos/miembro.js';
@@ -43,10 +43,12 @@ const WEB: Entrada = {
 // ---------- relevo real ----------
 
 let base = '';
+let dirRelevo = '';
 let cerrarRelevo: () => Promise<void>;
 beforeAll(async () => {
   const x = await relevoDePrueba();
   base = x.base;
+  dirRelevo = x.dir;
   cerrarRelevo = x.cerrar;
 });
 afterAll(async () => {
@@ -168,6 +170,7 @@ beforeEach(async () => {
     cortadas: join(dir, 'cortadas.json'),
   };
   ahora = Date.now();
+  darDeAlta(dir, dirRelevo);
   await crearAgente();
   // los `panel` deben ser posteriores al arranque del agente
   ahora += 1000;

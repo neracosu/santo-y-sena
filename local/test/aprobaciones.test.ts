@@ -25,7 +25,7 @@ import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/proto
 import { leerRegistro, type FilaRegistro } from '../src/registro.js';
 import { crearServidorMcp } from '../src/mcp.js';
 import { principal, type Io } from '../src/cli.js';
-import { comoDeAntes, relevoDePrueba, telefonoNuevo, type MensajeAlAgente } from './fijos/telefono.js';
+import { comoDeAntes, darDeAlta, relevoDePrueba, telefonoNuevo, type MensajeAlAgente } from './fijos/telefono.js';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -53,10 +53,12 @@ const ENTRADAS: Entrada[] = [
 // ---------- relevo real ----------
 
 let base = '';
+let dirRelevo = '';
 let cerrarRelevo: () => Promise<void>;
 beforeAll(async () => {
   const x = await relevoDePrueba();
   base = x.base;
+  dirRelevo = x.dir;
   cerrarRelevo = x.cerrar;
 });
 afterAll(async () => {
@@ -112,6 +114,7 @@ beforeEach(async () => {
     relevo: base,
   };
   ahora = Date.now();
+  darDeAlta(dir, dirRelevo);
   await crearAgente();
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
   for (const entrada of ENTRADAS) expect((await op({ op: 'agregar', frase: FRASE, entrada })).ok).toBe(true);
@@ -343,7 +346,7 @@ describe('desbloquear y permisos con el telefono', () => {
     const respuestaA = t.alAgente.filter((m) => m.cuerpo.t === 'respuesta').at(-1)!;
 
     // el relevo repite el mismo mensaje: se descarta y el telefono recibe resuelta
-    await dejar(respuestaA);
+    await dejar(t, respuestaA);
     await esperarEvento(t.tel, (e) => e.t === 'resuelta' && e.id === pa.id);
     expect(registro().filter((x) => x.resultado === 'aprobada')).toHaveLength(1);
 
@@ -351,7 +354,7 @@ describe('desbloquear y permisos con el telefono', () => {
     const u2 = await usar('bd');
     const pb = await solicitudNueva(t.tel);
     const a = await abrirRespuesta(respuestaA);
-    await sellarParaAgente('respuesta', { t: 'respuesta', id: pb.id, decision: 'aprobar', asercion: a.asercion });
+    await sellarParaAgente(t, 'respuesta', { t: 'respuesta', id: pb.id, decision: 'aprobar', asercion: a.asercion });
     await hasta(() => registro().some((x) => x.uso === 'respuesta-invalida:reto'));
     expect((await estado()).permisos.map((x) => x.alias)).toEqual(['api']);
     expect(await t.tel.aprobar(pb.id)).toBe('ok');
@@ -705,9 +708,9 @@ describe('bloqueo a mitad de una aprobacion ya resuelta', () => {
 
 // ---------- control desde el telefono ----------
 
-async function dejar(m: MensajeAlAgente): Promise<void> {
-  const res = await fetch(base + m.ruta, { method: 'POST', body: JSON.stringify({ cuerpo: m.cuerpo }) });
-  expect(res.status).toBe(202);
+/** Como si lo mandara la app de ese telefono: firmado ante el relevo con su llave. */
+async function dejar(t: Pick<ReturnType<typeof telefonoNuevo>, 'dejar'>, m: MensajeAlAgente): Promise<void> {
+  expect(await t.dejar(m)).toBe(202);
 }
 
 async function parAgente(): Promise<{ par: CryptoKeyPair; pk: Bytes; buzon: string }> {
@@ -722,10 +725,10 @@ async function abrirRespuesta(m: MensajeAlAgente): Promise<Record<string, unknow
   return JSON.parse(new TextDecoder().decode(pt)) as Record<string, unknown>;
 }
 
-async function sellarParaAgente(t: string, j: object): Promise<void> {
+async function sellarParaAgente(tel: Parameters<typeof dejar>[0], t: string, j: object): Promise<void> {
   const { pk, buzon } = await parAgente();
   const s = await hpkeSellar(pk, infoRelevo(t), vacio, utf8(JSON.stringify(j)));
-  await dejar({ ruta: `/api/buzon/${buzon}/mensajes`, cuerpo: { t, enc: b64u(s.enc), ct: b64u(s.ct) } });
+  await dejar(tel, { ruta: `/api/buzon/${buzon}/mensajes`, cuerpo: { t, enc: b64u(s.enc), ct: b64u(s.ct) } });
 }
 
 describe('el buzon no espera envios atascados en el relevo (Ruling 55)', () => {
@@ -767,9 +770,9 @@ describe('bloquear y revocar desde el telefono, y el estado', () => {
     const otra = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const ts = Date.now();
     const firma = sign('sha256', bytesControl('revocar', 'api', ts), { key: otra.privateKey, dsaEncoding: 'ieee-p1363' });
-    await sellarParaAgente('revocar', { t: 'revocar', alias: 'api', ts, firmaLectura: b64u(firma) });
+    await sellarParaAgente(t, 'revocar', { t: 'revocar', alias: 'api', ts, firmaLectura: b64u(firma) });
     const firmaB = sign('sha256', bytesControl('bloquear', '', ts), { key: otra.privateKey, dsaEncoding: 'ieee-p1363' });
-    await sellarParaAgente('bloquear', { t: 'bloquear', ts, firmaLectura: b64u(firmaB) });
+    await sellarParaAgente(t, 'bloquear', { t: 'bloquear', ts, firmaLectura: b64u(firmaB) });
     await hasta(() => registro().filter((x) => /^(revocar|bloquear)-invalido$/.test(x.uso)).length === 2);
     expect((await estado()).permisos.map((x) => x.alias)).toEqual(['api']);
     expect((await estado()).desbloqueada).toBe(true);
@@ -780,7 +783,7 @@ describe('bloquear y revocar desde el telefono, y el estado', () => {
     expect(registro().filter((x) => x.uso === 'revocar' && x.resultado === 'ok')).toMatchObject([{ alias: 'api', origen: 'tel' }]);
     // repetir el mismo mensaje (mismo ts) no vale
     const revocarMsg = t.alAgente.filter((m) => m.cuerpo.t === 'revocar').at(-1)!;
-    await dejar(revocarMsg);
+    await dejar(t, revocarMsg);
     await hasta(() => registro().filter((x) => x.uso === 'revocar-invalido').length === 2);
 
     // el telefono bloquea

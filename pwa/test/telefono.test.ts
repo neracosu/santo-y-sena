@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { p256 } from '@noble/curves/nist.js';
 import {
-  azar, b64u, concatenar, deB64u, firmaNueva, firmar, hmacSha256, hpkeAbrir, hpkeNuevo, hpkeSellarAuth, type Bytes,
+  azar, b64u, concatenar, deB64u, hmacSha256, hpkeAbrir, hpkeNuevo, hpkeSellarAuth, type Bytes,
 } from '@santo-y-sena/nucleo/primitivas';
 import {
   codificarSolicitud, codigoEmparejar, macEmparejar, ORIGEN, retoDe, RP_ID, transcripcionEmparejar, verificarAsercion,
@@ -14,7 +14,7 @@ import {
 } from '@santo-y-sena/nucleo/aprobacion-local';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
-import { crearRelevo, type TopesRelevo } from '../../relevo/src/servidor.js';
+import { crearRelevo } from '../../relevo/src/servidor.js';
 import { bytesFirmados } from '../../relevo/src/auth.js';
 import { AlmacenMemoria, ErrorAlmacen } from '../src/almacen.js';
 import { firmarP256 } from '../src/cripto.js';
@@ -24,6 +24,7 @@ import { crearSondeo, Lecturas } from '../src/lecturas.js';
 import { ENTRADA_PRF, type Credenciales } from '../src/passkey.js';
 import { ClienteRelevo, ErrorRelevo } from '../src/relevo.js';
 import { CLAVES_TELEFONO, Telefono, type DatosTel } from '../src/telefono.js';
+import { agenteNuevo as agenteEn, TOPES_PRUEBA, type Agente } from './ayuda-tel.js';
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const vacio = new Uint8Array(0);
@@ -80,9 +81,6 @@ function credencialesFalsas(o: OpcionesFalsas = {}) {
 
 // ---------- relevo real ----------
 
-// las pruebas crean muchos buzones desde 127.0.0.1: sin los topes del relevo publico
-const TOPES_PRUEBA: Partial<TopesRelevo> = { buzones: 100_000, creacionesPorIpHora: 1e9, depositosPorIpMin: 1e9 };
-
 let base = '';
 let cerrar: () => Promise<void>;
 let dir = '';
@@ -113,47 +111,15 @@ afterAll(async () => {
 
 // ---------- agente simulado ----------
 
-async function agenteNuevo() {
-  const hpke = await hpkeNuevo();
-  const ident = firmaNueva();
-  const buzon = buzonDelAgente(hpke.publica);
-  let ts = Date.now();
-  const alta = utf8(JSON.stringify({ id: buzon, tipo: 'ed25519', publica: b64u(ident.publica) }));
-  const fAlta = firmar(ident.privada, bytesFirmados('POST', '/api/buzon', ts, alta));
-  const r = await fetch(`${base}/api/buzon`, { method: 'POST', body: ab(alta), headers: { 'x-santo-firma': `${ts}.${b64u(fAlta)}` } });
-  expect(r.status).toBe(201);
-  return {
-    pk: hpke.publica,
-    par: hpke.par,
-    async leer(): Promise<Array<{ t: string; enc: string; ct: string }>> {
-      const ruta = `/api/buzon/${buzon}/mensajes`;
-      ts = Math.max(Date.now(), ts + 1);
-      const f = firmar(ident.privada, bytesFirmados('GET', ruta, ts, vacio));
-      const res = await fetch(base + ruta, { headers: { 'x-santo-firma': `${ts}.${b64u(f)}` } });
-      expect(res.status).toBe(200);
-      return ((await res.json()) as { mensajes: Array<{ cuerpo: { t: string; enc: string; ct: string } }> }).mensajes.map((m) => m.cuerpo);
-    },
-    async abrir(m: { t: string; enc: string; ct: string }): Promise<Record<string, unknown>> {
-      const pt = await hpkeAbrir(hpke.par, deB64u(m.enc), infoRelevo(m.t), vacio, deB64u(m.ct));
-      const j = JSON.parse(new TextDecoder().decode(pt)) as Record<string, unknown>;
-      expect(j.t).toBe(m.t);
-      return j;
-    },
-    async dejar(buzonTel: string, cuerpo: object) {
-      const res = await fetch(`${base}/api/buzon/${buzonTel}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo }) });
-      expect(res.status).toBe(202);
-    },
-  };
-}
-
-type Agente = Awaited<ReturnType<typeof agenteNuevo>>;
+/** Habla siempre con el relevo de `base`, aunque una prueba lo cambie. */
+const agenteNuevo = () => agenteEn({ get base() { return base; }, get dir() { return dir; } });
 
 /** Empareja de punta a punta y devuelve lo que el agente guardaria. */
 async function emparejados(o: OpcionesFalsas = {}) {
   const agente = await agenteNuevo();
   const idSesion = azar(16);
   const secreto = azar(32);
-  const enlace = `https://app.santoysena.app/app/#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(secreto)}`;
+  const enlace = `https://app.santoysena.app/app/${await agente.enlace(idSesion, secreto)}`;
   const cred = credencialesFalsas(o);
   const almacen = new AlmacenMemoria();
   const tel = new Telefono({ almacen, credenciales: cred.c, base });
@@ -184,6 +150,7 @@ async function emparejados(o: OpcionesFalsas = {}) {
   const s = await hpkeSellarAuth(
     deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('ktel', concatenar(idSesion, utf8(idTel))), vacio, ktel,
   );
+  await agente.aceptar(j);
   await agente.dejar(j.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel: o.idTelEnMensaje ?? idTel, enc: b64u(s.enc), ct: b64u(s.ct) });
   return { agente, tel, cred, almacen, j, ktel, idTel, idSesion, codigo };
 }
@@ -227,7 +194,7 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
   it('sin PRF se detiene con el mensaje claro', async () => {
     const agente = await agenteNuevo();
     const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas({ prfAlCrear: 'nada' }).c, base });
-    const e = leerEnlace(`#p=${b64u(azar(16))}.${b64u(agente.pk)}.${b64u(azar(32))}`);
+    const e = leerEnlace(await agente.enlace());
     await expect(tel.emparejar(e, 'x')).rejects.toThrow(AVISO_SIN_PRF);
     expect(await agente.leer()).toEqual([]);
   });
@@ -516,31 +483,31 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
   });
 
   it('volver a emparejar no borra el emparejamiento anterior hasta que llega la K_tel nueva', async () => {
-    const { tel, almacen, j } = await emparejados();
+    const { tel, almacen, j, agente } = await emparejados();
     await tel.recibir(0);
     expect(await tel.fase()).toBe('listo');
     const viejo = j.buzonTel as string;
     // un segundo emparejamiento con otro agente
     const otroAgente = await agenteNuevo();
     const idSesion = azar(16);
-    const enlace = `#p=${b64u(idSesion)}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`;
+    const enlace = await otroAgente.enlace(idSesion);
     await tel.emparejar(leerEnlace(enlace), 'x');
     expect(await tel.fase()).toBe('esperando-ktel');
     // el anterior sigue: su buzon existe y sus datos estan apartados
-    const dejarEn = (b: string) => fetch(`${base}/api/buzon/${b}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo: { t: 'x' } }) });
-    expect((await dejarEn(viejo)).status).toBe(202);
+    expect(await agente.probar(viejo)).toBe(202);
     expect(await almacen.leer('telAnterior')).toBeDefined();
     // llega la K_tel nueva: ahora si se borra el anterior (y su buzon)
     const [m] = await otroAgente.leer();
     const jn = await otroAgente.abrir(m!);
     const ktel = azar(32);
     const sobre = await hpkeSellarAuth(deB64u(jn.pkEntregaX25519 as string), otroAgente.par, infoRelevo('ktel', concatenar(idSesion, utf8('nuevoIdTel1'))), vacio, ktel);
+    await otroAgente.aceptar(jn);
     await otroAgente.dejar(jn.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel: 'nuevoIdTel1', enc: b64u(sobre.enc), ct: b64u(sobre.ct) });
     expect(await tel.recibir(0)).toEqual([{ t: 'emparejado' }]);
     expect(await tel.fase()).toBe('listo');
     expect((await tel.datosPublicos())?.idTel).toBe('nuevoIdTel1');
     expect(await almacen.leer('telAnterior')).toBeUndefined();
-    await vi.waitFor(async () => expect((await dejarEn(viejo)).status).toBe(404));
+    await vi.waitFor(async () => expect(await agente.probar(viejo)).toBe(404));
   });
 
   it('al emparejar de nuevo sin desconectar se olvida la puerta del emparejamiento anterior', async () => {
@@ -551,12 +518,13 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     expect(await tel.puertaVista()).toBe(true);
     const otroAgente = await agenteNuevo();
     const idSesion = azar(16);
-    await tel.emparejar(leerEnlace(`#p=${b64u(idSesion)}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`), 'x');
+    await tel.emparejar(leerEnlace(await otroAgente.enlace(idSesion)), 'x');
     // todavia no se confirmo: si falla, vuelve el anterior con su puerta
     expect(await tel.puertaVista()).toBe(true);
     const [m] = await otroAgente.leer();
     const jn = await otroAgente.abrir(m!);
     const sobre = await hpkeSellarAuth(deB64u(jn.pkEntregaX25519 as string), otroAgente.par, infoRelevo('ktel', concatenar(idSesion, utf8('nuevoIdTel1'))), vacio, azar(32));
+    await otroAgente.aceptar(jn);
     await otroAgente.dejar(jn.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel: 'nuevoIdTel1', enc: b64u(sobre.enc), ct: b64u(sobre.ct) });
     expect(await tel.recibir(0)).toEqual([{ t: 'emparejado' }]);
     expect(await tel.puertaVista()).toBe(false);
@@ -567,7 +535,7 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     await tel.recibir(0);
     expect(await tel.fase()).toBe('listo');
     const otroAgente = await agenteNuevo();
-    const enlace = `#p=${b64u(azar(16))}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`;
+    const enlace = await otroAgente.enlace();
     const real = globalThis.fetch;
     const espia = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) => {
       if (init?.method === 'POST' && String(u).endsWith('/api/buzon')) return new Response('{"error":"x"}', { status: 429 });
@@ -589,7 +557,7 @@ describe('telefono de punta a punta (relevo real, agente simulado)', () => {
     const reloj = { t: Date.now() };
     const tel = new Telefono({ almacen, credenciales: cred.c, base, reloj: () => reloj.t });
     const otroAgente = await agenteNuevo();
-    await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(otroAgente.pk)}.${b64u(azar(32))}`), 'x');
+    await tel.emparejar(leerEnlace(await otroAgente.enlace()), 'x');
     expect(await tel.fase()).toBe('esperando-ktel');
     // el codigo no coincidio: el agente nunca manda K_tel
     reloj.t += 10 * 60_000 + 1;
@@ -639,9 +607,6 @@ describe('la puerta vista', () => {
 // ---------- cancelar una conexion a medias ----------
 
 describe('cancelar una conexion a medias', () => {
-  const dejarEn = async (buzon: string) =>
-    (await fetch(`${base}/api/buzon/${buzon}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo: { t: 'x' } }) })).status;
-
   /** El servidor acepta el codigo del intento: deja la K_tel en su buzon. */
   async function contestar(agente: Agente, idSesion: Bytes, idTel: string): Promise<void> {
     const [m] = await agente.leer();
@@ -649,13 +614,14 @@ describe('cancelar una conexion a medias', () => {
     const s = await hpkeSellarAuth(
       deB64u(j.pkEntregaX25519 as string), agente.par, infoRelevo('ktel', concatenar(idSesion, utf8(idTel))), vacio, azar(32),
     );
+    await agente.aceptar(j);
     await agente.dejar(j.buzonTel as string, { t: 'ktel', sesion: b64u(idSesion), idTel, enc: b64u(s.enc), ct: b64u(s.ct) });
   }
 
   async function intentar(tel: Telefono) {
     const agente = await agenteNuevo();
     const idSesion = azar(16);
-    await tel.emparejar(leerEnlace(`#p=${b64u(idSesion)}.${b64u(agente.pk)}.${b64u(azar(32))}`), 'x');
+    await tel.emparejar(leerEnlace(await agente.enlace(idSesion)), 'x');
     return { agente, idSesion, buzon: (await tel.datosPublicos())!.buzonTel };
   }
 
@@ -680,13 +646,13 @@ describe('cancelar una conexion a medias', () => {
   };
 
   it('en un telefono nuevo queda sin conectar y el buzon del intento se borra', async () => {
-    const { tel, almacen, buzon } = await nuevoAMedias();
+    const { tel, almacen, agente, buzon } = await nuevoAMedias();
     await tel.cancelarConexion();
     expect(await tel.fase()).toBe('nuevo');
     expect(await tel.hayConexion()).toBe(false);
     expect(await almacen.leer('tel')).toBeUndefined();
     await nadaDelIntento(almacen);
-    await vi.waitFor(async () => expect(await dejarEn(buzon)).toBe(404));
+    await vi.waitFor(async () => expect(await agente.probar(buzon)).toBe(404));
   });
 
   it('en un telefono que ya estaba conectado, la conexion anterior vuelve a servir enseguida', async () => {
@@ -697,7 +663,7 @@ describe('cancelar una conexion a medias', () => {
     expect(await tel.fase()).toBe('listo');
     expect((await tel.datosPublicos())?.idTel).toBe(idTel);
     await nadaDelIntento(almacen);
-    await vi.waitFor(async () => expect(await dejarEn(intento.buzon)).toBe(404));
+    await vi.waitFor(async () => expect(await intento.agente.probar(intento.buzon)).toBe(404));
     const { s } = await mandarSolicitud(agente, j, 'uso', { alias: 'x', tipo: 'mysql', destino: 'd' });
     expect(await tel.recibir(0)).toEqual([{ t: 'solicitud', id: b64u(s.id) }]);
   });
@@ -708,13 +674,13 @@ describe('cancelar una conexion a medias', () => {
     await nuevo.cancelarConexion();
     expect(await nuevo.fase()).toBe('nuevo');
 
-    const { tel, almacen, j } = await emparejados();
+    const { tel, almacen, j, agente } = await emparejados();
     await tel.recibir(0);
     const antes = await almacen.leer('tel');
     await tel.cancelarConexion();
     expect(await almacen.leer('tel')).toEqual(antes);
     expect(await tel.fase()).toBe('listo');
-    expect(await dejarEn(j.buzonTel as string)).toBe(202);
+    expect(await agente.probar(j.buzonTel as string)).toBe(202);
   });
 
   it('con la respuesta ya recibida y sin guardar la llave, tambien se deshace', async () => {
@@ -832,7 +798,7 @@ describe('cancelar una conexion a medias', () => {
       if (otroAntes) await intentar(tel);
       const agente = await agenteNuevo();
       muere.quedan = n;
-      completo = await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(agente.pk)}.${b64u(azar(32))}`), 'x').then(() => true, () => false);
+      completo = await tel.emparejar(leerEnlace(await agente.enlace()), 'x').then(() => true, () => false);
       muere.quedan = Infinity;
       // la app se vuelve a abrir
       const otra = new Telefono({ almacen: muere, credenciales: cred.c, base });
@@ -1086,7 +1052,7 @@ describe('acusar despues de guardar', () => {
 
     // un intento nuevo lleva la suya sin tocar la de la conexion apartada
     const otro = await agenteNuevo();
-    await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(otro.pk)}.${b64u(azar(32))}`), 'x');
+    await tel.emparejar(leerEnlace(await otro.enlace()), 'x');
     const intento = (await tel.datosPublicos())!.buzonTel;
     red.entrega = { epoca: 'BBBBBBBBBBB', mensajes: basura(1) };
     await tel.recibir(0);
@@ -1145,7 +1111,7 @@ describe('acusar despues de guardar', () => {
     const otro = await agenteNuevo();
     red.antesDeEntregar = async () => {
       red.antesDeEntregar = null;
-      await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(otro.pk)}.${b64u(azar(32))}`), 'x');
+      await tel.emparejar(leerEnlace(await otro.enlace()), 'x');
     };
     expect(await tel.recibir(0)).toEqual([]);
     expect((await marcas())[buzon]).toEqual(marca);
@@ -1882,7 +1848,7 @@ describe('el buzon del telefono y el relevo', () => {
     const red = redEspia();
     const agente = await agenteNuevo();
     const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas().c, base, fetch: red.f });
-    await tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(agente.pk)}.${b64u(azar(32))}`), 'x');
+    await tel.emparejar(leerEnlace(await agente.enlace()), 'x');
     const j = await agente.abrir((await agente.leer())[0]!);
     const id = idBuzonTelefono(deB64u(j.pkLecturaP256 as string));
     expect(id).toHaveLength(43);
@@ -1919,6 +1885,7 @@ describe('el buzon del telefono y el relevo', () => {
     try {
       const red = redEspia();
       const tel = new Telefono({ almacen: e.almacen, credenciales: e.cred.c, base, fetch: red.f });
+      await e.agente.respaldar();
       // la que esperaba en el buzon viejo, y otra que el agente deja en el id que conoce
       const dos = await mandarSolicitud(e.agente, { ...e.j, buzonTel: viejo }, 'permiso', DETALLE);
       expect(await tel.recibir(0)).toEqual([una, dos].map(({ s }) => ({ t: 'solicitud', id: b64u(s.id) })));
@@ -1980,7 +1947,7 @@ describe('el buzon del telefono y el relevo', () => {
     const otro = await agenteNuevo();
     const sesion = azar(16);
     const nuevo = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas().c, base, fetch: red.f });
-    await nuevo.emparejar(leerEnlace(`#p=${b64u(sesion)}.${b64u(otro.pk)}.${b64u(azar(32))}`), 'x');
+    await nuevo.emparejar(leerEnlace(await otro.enlace(sesion)), 'x');
     expect(red.altas()[0]!.cuerpo).toMatchObject({ agente: buzonDelAgente(otro.pk), sesion: b64u(sesion) });
   });
 
@@ -1988,7 +1955,7 @@ describe('el buzon del telefono y el relevo', () => {
     const red = redEspia();
     const agente = await agenteNuevo();
     const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: credencialesFalsas().c, base, fetch: red.f });
-    const emparejar = () => tel.emparejar(leerEnlace(`#p=${b64u(azar(16))}.${b64u(agente.pk)}.${b64u(azar(32))}`), 'x');
+    const emparejar = async () => tel.emparejar(leerEnlace(await agente.enlace()), 'x');
     for (const r of [() => json(201, { ok: true }), () => json(201, { ok: true, v: 1 }), () => json(201, { v: '2' }), () => new Response('hola', { status: 201 })]) {
       red.alta = r;
       await expect(emparejar()).rejects.toMatchObject({ name: 'ErrorRelevo', estado: 0, message: 'No se pudo conectar. Revisa tu internet y vuelve a intentar.' });

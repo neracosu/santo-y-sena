@@ -14,9 +14,11 @@ import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { codificarSolicitud, macEmparejar, transcripcionEmparejar, type Solicitud } from '@santo-y-sena/nucleo/aprobacion-local';
 import { autenticadorNuevo } from '../../nucleo/test/fijos/autenticador.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
-import { TOPES_PRUEBA } from './fijos/telefono.js';
+import { CABECERA_DE } from '../../relevo/src/autorizar.js';
+import { duenoP256, horaQueCrece, pedirFirmado } from '../../relevo/test/ayuda.js';
+import { darDeAlta, TOPES_PRUEBA } from './fijos/telefono.js';
 import { AlmacenMemoria } from '../../pwa/src/almacen.js';
-import { buzonDelAgente, infoRelevo, leerEnlace } from '../../pwa/src/logica.js';
+import { buzonDelAgente, infoRelevo, leerEnlace, type Enlace } from '../../pwa/src/logica.js';
 import type { Credenciales } from '../../pwa/src/passkey.js';
 import { Telefono } from '../../pwa/src/telefono.js';
 import { Agente, VIDA_EMPAREJAR_MS, type Ejecutores } from '../src/agente.js';
@@ -24,6 +26,7 @@ import { abrirConTelefono, opcionesArgon, ranuras } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
 import { leerMensajeEmparejar } from '../src/emparejamiento.js';
 import { leerRegistro } from '../src/registro.js';
+import { cargarDispositivo, ClienteRelevo } from '../src/relevo-cliente.js';
 import { principal, type Io } from '../src/cli.js';
 
 // cada emparejamiento son varias escrituras con fsync: con el servidor cargado, dos pasan de los 5 s de siempre
@@ -164,6 +167,8 @@ beforeEach(async () => {
   ahora = Date.now();
   agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores });
   await agente.escuchar();
+  // despues de arrancar: con el codigo ya puesto se registraria solo, y aqui se mira que pide cada emparejamiento
+  darDeAlta(dir, dirRelevo);
   expect((await pedir(r.socket, { op: 'iniciar', frase: FRASE })).ok).toBe(true);
 });
 
@@ -245,6 +250,18 @@ async function emparejarUno(nombre = 'Teléfono de prueba') {
   return { ...t, id, enlace: m1.enlace as string, codigo };
 }
 
+/** Otro telefono que vio el enlace: entra como provisional de esa sesion y le deja al agente un `emparejar` armado a mano. */
+async function dejarEmparejar(e: Enlace, json: string): Promise<void> {
+  const c = await hpkeSellar(e.pkAgente, infoRelevo('emparejar'), vacio, utf8(json));
+  const s = { base, ts: horaQueCrece() };
+  const d = await duenoP256();
+  const id = idBuzonTelefono(deB64u(d.publica));
+  const agente = buzonDelAgente(e.pkAgente);
+  expect((await pedirFirmado(s, d, 'POST', '/api/buzon', { id, tipo: 'p256', publica: d.publica, agente, sesion: b64u(e.idSesion) })).status).toBe(201);
+  const cuerpo = { t: 'emparejar', enc: b64u(c.enc), ct: b64u(c.ct) };
+  expect((await pedirFirmado(s, d, 'POST', `/api/buzon/${agente}/mensajes`, { cuerpo }, { cabeceras: { [CABECERA_DE]: id } })).status).toBe(202);
+}
+
 describe('emparejar', () => {
   it('con la frase y el codigo correctos: ranura tel:<id>, telefonos.json y K_tel entregada', async () => {
     const t = telefonoNuevo();
@@ -298,11 +315,7 @@ describe('emparejar', () => {
       id: azar(16), tipo: 'desbloquear', detalle: '{}', quien: 'cli@prueba', pkEfimera: efimera.publica, creada, vence: creada + 300_000,
     };
     const c = await hpkeSellarAuth(deB64u(tels[0]!.pkLecturaX25519 as string), parAgente, infoRelevo('solicitud'), vacio, codificarSolicitud(s));
-    const rr = await fetch(`${base}/api/buzon/${tels[0]!.buzonTel}/mensajes`, {
-      method: 'POST',
-      body: JSON.stringify({ cuerpo: { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) } }),
-    });
-    expect(rr.status).toBe(202);
+    await new ClienteRelevo(base, await cargarDispositivo(r.dispositivo)).mandar(tels[0]!.buzonTel as string, { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) });
     await t.tel.recibir(0);
     expect(await t.tel.aprobar(b64u(s.id))).toBe('ok');
     const resp = t.alAgente.find((m) => m.cuerpo.t === 'respuesta')!;
@@ -367,11 +380,7 @@ describe('emparejar', () => {
       pkLecturaX25519: b64u(partes.pkLecturaX25519), pkLecturaP256: b64u(partes.pkLecturaP256),
       pkEntregaX25519: b64u(partes.pkEntregaX25519), buzonTel: idBuzonTelefono(partes.pkLecturaP256), mac: b64u(mac),
     });
-    const c = await hpkeSellar(e.pkAgente, infoRelevo('emparejar'), vacio, utf8(json));
-    const rr = await fetch(`${base}/api/buzon/${buzonDelAgente(e.pkAgente)}/mensajes`, {
-      method: 'POST', body: JSON.stringify({ cuerpo: { t: 'emparejar', enc: b64u(c.enc), ct: b64u(c.ct) } }),
-    });
-    expect(rr.status).toBe(202);
+    await dejarEmparejar(e, json);
     const aviso = await d.siguiente();
     expect(aviso.t).toBe('aviso');
     expect(aviso.d).toMatch(/descart/);
@@ -539,11 +548,7 @@ describe('la sesion de emparejar ante el relevo', () => {
     expect(leerMensajeEmparejar(mensaje(bueno))?.buzonTel).toBe(bueno);
     expect(leerMensajeEmparejar(mensaje(b64u(azar(32))))).toBeNull();
 
-    const c = await hpkeSellar(e.pkAgente, infoRelevo('emparejar'), vacio, utf8(JSON.stringify(mensaje(b64u(azar(32))))));
-    const rr = await fetch(`${base}/api/buzon/${buzonDelAgente(e.pkAgente)}/mensajes`, {
-      method: 'POST', body: JSON.stringify({ cuerpo: { t: 'emparejar', enc: b64u(c.enc), ct: b64u(c.ct) } }),
-    });
-    expect(rr.status).toBe(202);
+    await dejarEmparejar(e, JSON.stringify(mensaje(b64u(azar(32)))));
     await hasta(() => leerRegistro(r.registro, 10).some((f) => f.uso === 'emparejar-descartado'));
     // la sesion sigue: el telefono bueno es lo primero que se anuncia
     await telefonoNuevo().tel.emparejar(e, 'x');

@@ -20,7 +20,7 @@ import { leerRegistro, type FilaRegistro } from '../src/registro.js';
 import { crearServidorMcp } from '../src/mcp.js';
 import { principal, type Io } from '../src/cli.js';
 import { claveAlAzar, generarMysql, prepararNombres } from '../src/generar.js';
-import { comoDeAntes, relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
+import { comoDeAntes, darDeAlta, relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -70,10 +70,12 @@ const uapiFallo = (e: string) => ({ status: 0, errors: [e], data: null });
 // ---------- relevo real ----------
 
 let base = '';
+let dirRelevo = '';
 let cerrarRelevo: () => Promise<void>;
 beforeAll(async () => {
   const x = await relevoDePrueba();
   base = x.base;
+  dirRelevo = x.dir;
   cerrarRelevo = x.cerrar;
 });
 afterAll(async () => {
@@ -130,6 +132,7 @@ beforeEach(async () => {
     relevo: base,
   };
   ahora = Date.now();
+  darDeAlta(dir, dirRelevo);
   await crearAgente();
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
   for (const entrada of ENTRADAS) expect((await op({ op: 'agregar', frase: FRASE, entrada })).ok).toBe(true);
@@ -496,6 +499,7 @@ describe('generar con la aprobacion del telefono', () => {
     const baseVieja = base;
     try {
       base = x.base;
+      darDeAlta(dir, x.dir);
       await reiniciar({ relevo: x.base });
       const t = await emparejar();
       cpanel.guion = { create: async () => (await x.cerrar(), { status: 1, errors: null, data: null }) };
@@ -523,6 +527,7 @@ describe('generar: deshacer con verdad, alias libre y espera', () => {
     const baseVieja = base;
     try {
       base = x.base;
+      darDeAlta(dir, x.dir);
       await reiniciar({ relevo: x.base });
       const t = await emparejar();
       cpanel.guion = { create: async () => (await x.cerrar(), { status: 1, errors: null, data: null }), borrar: uapiFallo('No se pudo') };

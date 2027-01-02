@@ -19,13 +19,12 @@ import { ErrorPasskey } from '../src/passkey.js';
 import { AlmacenEspia, emparejados, levantarRelevo, panelDelAgente, vacio } from './ayuda-tel.js';
 import { botonCon, buscar, conClase, documentoFalso, Elemento, todos } from './dom-falso.js';
 
-let base = '';
-let cerrar: () => Promise<void>;
+let relevo: Awaited<ReturnType<typeof levantarRelevo>>;
 beforeAll(async () => {
-  ({ base, cerrar } = await levantarRelevo());
+  relevo = await levantarRelevo();
 });
 afterAll(async () => {
-  await cerrar();
+  await relevo.cerrar();
 });
 
 const RESUMEN = {
@@ -52,7 +51,7 @@ async function dejarSolicitud(agente: Awaited<ReturnType<typeof emparejados>>['a
 
 describe('pedirPanel contra el relevo real y un agente simulado', () => {
   it('firma con la llave de lectura, sella para el agente y devuelve los datos del r-panel con su ts', async () => {
-    const { agente, tel, j, cred } = await emparejados(base);
+    const { agente, tel, j, cred } = await emparejados(relevo);
     const ag = panelDelAgente(agente, j);
     const p = tel.pedirPanel('resumen');
     const m = await ag.esperar();
@@ -69,7 +68,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   });
 
   it('ignora un r-panel con otro ts o sellado por otra clave, y sigue esperando el bueno', async () => {
-    const { agente, tel, j } = await emparejados(base);
+    const { agente, tel, j } = await emparejados(relevo);
     const ag = panelDelAgente(agente, j);
     const p = tel.pedirPanel('registro', { limite: 50 });
     const m = await ag.esperar();
@@ -82,7 +81,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   });
 
   it('si el agente dice que no, lanza ErrorTelefono con su mensaje (neutralizado)', async () => {
-    const { agente, tel, j } = await emparejados(base);
+    const { agente, tel, j } = await emparejados(relevo);
     const ag = panelDelAgente(agente, j);
     const p = tel.pedirPanel('probar', { idSistema: 'panel' });
     const m = await ag.esperar();
@@ -95,14 +94,14 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   it('sin respuesta, «El servidor no respondió»; el tiempo normal es de 20 s', async () => {
     expect(ESPERA_PANEL_MS).toBe(20_000);
     expect(MENSAJE_SIN_RESPUESTA).toBe('El servidor no respondió');
-    const { tel } = await emparejados(base, { esperaPanelMs: 300 });
+    const { tel } = await emparejados(relevo, { esperaPanelMs: 300 });
     const t0 = Date.now();
     await expect(tel.pedirPanel('resumen')).rejects.toThrow('El servidor no respondió');
     expect(Date.now() - t0).toBeLessThan(6000);
   });
 
   it('dos pedidos a la vez salen con ts crecientes y cada uno recibe lo suyo', async () => {
-    const { agente, tel, j } = await emparejados(base);
+    const { agente, tel, j } = await emparejados(relevo);
     const ag = panelDelAgente(agente, j);
     const a = tel.pedirPanel('resumen');
     const b = tel.pedirPanel('registro', { limite: 5 });
@@ -115,7 +114,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   });
 
   it('lo que llega al buzon mientras se espera el r-panel (solicitud, aviso) se entrega a la app, y el pedido sigue', async () => {
-    const { agente, tel, j } = await emparejados(base);
+    const { agente, tel, j } = await emparejados(relevo);
     const ag = panelDelAgente(agente, j);
     const eventos: Array<{ t: string }> = [];
     tel.alRecibirEventos((ev) => void eventos.push(...ev));
@@ -140,7 +139,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
       if (activo && (init?.method ?? 'GET') === 'GET' && String(url).includes('/mensajes') && ++lecturas <= 2) return Promise.reject(new TypeError('red caida'));
       return fetch(url, init);
     };
-    const { agente, tel, j } = await emparejados(base, { fetch: fallando });
+    const { agente, tel, j } = await emparejados(relevo, { fetch: fallando });
     const ag = panelDelAgente(agente, j);
     activo = true;
     const p = tel.pedirPanel('resumen');
@@ -157,7 +156,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
       if (marcar && String(url).includes('/mensajes?')) await marcar();
       return r;
     };
-    const { agente, tel, almacen, j } = await emparejados(base, { fetch: espia });
+    const { agente, tel, almacen, j } = await emparejados(relevo, { fetch: espia });
     const ag = panelDelAgente(agente, j);
     // otra ventana lo leyo y subio la marca mientras esta lo recibia
     marcar = async () => {
@@ -180,7 +179,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
       abiertas++;
       return fetch(url, init).finally(() => void vivas--);
     };
-    const { agente, tel, j } = await emparejados(base, { fetch: espia, esperaPanelMs: 1500 });
+    const { agente, tel, j } = await emparejados(relevo, { fetch: espia, esperaPanelMs: 1500 });
     const ag = panelDelAgente(agente, j);
     const p = tel.pedirPanel('resumen');
     const m = await ag.esperar();
@@ -209,7 +208,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   it('con una lectura de la app en marcha se une a ella: no abre otra ni la corta, y lo demas que trae se guarda', async () => {
     const { l, f } = espiaLecturas();
     const lecturas = new Lecturas();
-    const { agente, tel, j } = await emparejados(base, { fetch: f, lecturas });
+    const { agente, tel, j } = await emparejados(relevo, { fetch: f, lecturas });
     const ag = panelDelAgente(agente, j);
     l.abiertas = 0;
     const dela = tel.recibir(25);
@@ -226,7 +225,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   it('la lectura que abre por su cuenta queda anotada y sin nada que la corte', async () => {
     const { l, f } = espiaLecturas();
     const lecturas = new Lecturas();
-    const { agente, tel, j } = await emparejados(base, { fetch: f, lecturas });
+    const { agente, tel, j } = await emparejados(relevo, { fetch: f, lecturas });
     const ag = panelDelAgente(agente, j);
     const p = tel.pedirPanel('resumen');
     const m = await ag.esperar();
@@ -239,7 +238,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   it('lo que llega con la app ya oculta, por la lectura que estaba en marcha, se guarda igual', async () => {
     const { l, f } = espiaLecturas();
     let vista = true;
-    const { agente, tel, j } = await emparejados(base, { fetch: f, aLaVista: () => vista });
+    const { agente, tel, j } = await emparejados(relevo, { fetch: f, aLaVista: () => vista });
     l.abiertas = 0;
     const enMarcha = tel.recibir(25);
     await vi.waitFor(() => expect(l.abiertas).toBe(1));
@@ -252,7 +251,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   it('con la app oculta no empieza lecturas; al volver lee aunque el plazo haya pasado', async () => {
     const { l, f } = espiaLecturas();
     let vista = true;
-    const { agente, tel, j } = await emparejados(base, { fetch: f, esperaPanelMs: 300, aLaVista: () => vista });
+    const { agente, tel, j } = await emparejados(relevo, { fetch: f, esperaPanelMs: 300, aLaVista: () => vista });
     const ag = panelDelAgente(agente, j);
     l.abiertas = 0;
     vista = false;
@@ -267,7 +266,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   });
 
   it('un r-panel sin datos o de forma inesperada es un error legible, no una espera hasta el plazo', async () => {
-    const { agente, tel, j } = await emparejados(base);
+    const { agente, tel, j } = await emparejados(relevo);
     const ag = panelDelAgente(agente, j);
     for (const raro of [{ t: 'r-panel', ok: true }, { t: 'r-panel', ok: true, datos: 1, extra: 1 }, { t: 'r-panel', ok: false }]) {
       const p = tel.pedirPanel('resumen');
@@ -280,7 +279,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
   });
 
   it('un cuerpo con «op» propio o demasiado grande se rechaza antes de sellar', async () => {
-    const { tel, agente } = await emparejados(base);
+    const { tel, agente } = await emparejados(relevo);
     await expect(tel.pedirPanel('resumen', { op: 'cortar' })).rejects.toThrow('Pedido inválido');
     await expect(tel.pedirPanel('invitar', { nombre: 'x'.repeat(50_000) })).rejects.toThrow('demasiado grande');
     expect(await agente.leer()).toEqual([]);
@@ -294,7 +293,7 @@ describe('pedirPanel contra el relevo real y un agente simulado', () => {
       return fetch(url, init);
     };
     const almacen = new AlmacenEspia();
-    const { agente, tel, j } = await emparejados(base, { fetch: espia, almacen });
+    const { agente, tel, j } = await emparejados(relevo, { fetch: espia, almacen });
     const ag = panelDelAgente(agente, j);
     const p = tel.pedirPanel('agregar-web', { alias: 'web-x', inicio: 'https://x.ejemplo.test/', usuario: 'ana', clave });
     const m = await ag.esperar();
@@ -317,7 +316,7 @@ describe('avisos de la puerta', () => {
   });
 
   it('un aviso del agente se guarda y se muestra; uno sellado por otra clave o mal formado se descarta', async () => {
-    const { agente, tel, j } = await emparejados(base);
+    const { agente, tel, j } = await emparejados(relevo);
     const ag = panelDelAgente(agente, j);
     const otro = await hpkeNuevo();
     const hora = new Date().toISOString();
@@ -434,7 +433,7 @@ describe('textos de las solicitudes de la puerta', () => {
   });
 
   it('el telefono no aprueba lo que no entiende (ni pide la huella); lo que si entiende, lo aprueba', async () => {
-    const { agente, tel, j, cred } = await emparejados(base);
+    const { agente, tel, j, cred } = await emparejados(relevo);
     const mandar = async (s: Solicitud) => {
       const c = await hpkeSellarAuth(deB64u(j.pkLecturaX25519 as string), agente.par, infoRelevo('solicitud'), vacio, codificarSolicitud(s));
       await agente.dejar(j.buzonTel as string, { t: 'solicitud', enc: b64u(c.enc), ct: b64u(c.ct) });

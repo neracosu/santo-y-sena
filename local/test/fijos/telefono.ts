@@ -3,15 +3,20 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
 import { azar, b64u, hmacSha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { autenticadorNuevo } from '../../../nucleo/test/fijos/autenticador.js';
+import { CABECERA_DE } from '../../../relevo/src/autorizar.js';
 import { crearRelevo, type TopesRelevo } from '../../../relevo/src/servidor.js';
+import { codigoDeAlta, duenoP256, horaQueCrece, pedirFirmado } from '../../../relevo/test/ayuda.js';
 import { AlmacenMemoria } from '../../../pwa/src/almacen.js';
 import type { Credenciales } from '../../../pwa/src/passkey.js';
-import { Telefono } from '../../../pwa/src/telefono.js';
+import { Telefono, type DatosTel } from '../../../pwa/src/telefono.js';
 
 /** Las pruebas crean muchos buzones y mensajes desde 127.0.0.1: sin los topes del relevo publico. */
-export const TOPES_PRUEBA: Partial<TopesRelevo> = { buzones: 100_000, mensajes: 1000, creacionesPorIpHora: 1e9, depositosPorIpMin: 1e9 };
+export const TOPES_PRUEBA: Partial<TopesRelevo> = {
+  buzones: 100_000, agentes: 100_000, buzonesPorAgente: 1000, mensajes: 1000, creacionesPorIpHora: 1e9, depositosPorIpMin: 1e9,
+};
 
 const ab = (b: Bytes) => b.slice().buffer as ArrayBuffer;
 const bytes = (x: BufferSource): Bytes =>
@@ -76,8 +81,16 @@ export function telefonoNuevo(base: string, o: { contador?: () => number } = {})
     }
     return r;
   };
-  const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: cred.c, base, fetch: f });
-  return { tel, cred, alAgente, desviados };
+  const almacen = new AlmacenMemoria();
+  const tel = new Telefono({ almacen, credenciales: cred.c, base, fetch: f });
+  const ts = horaQueCrece();
+  /** Deja algo en el buzon del agente por fuera de la app, firmado con la llave de este telefono; da el estado. */
+  const dejar = async (m: MensajeAlAgente): Promise<number> => {
+    const d = (await almacen.leer<DatosTel>('tel'))!;
+    const cabeceras = { [CABECERA_DE]: idBuzonTelefono(d.pkLecturaP256) };
+    return (await pedirFirmado({ base, ts }, await duenoP256(d.lecturaP256), 'POST', m.ruta, { cuerpo: m.cuerpo }, { cabeceras })).status;
+  };
+  return { tel, cred, alAgente, desviados, dejar };
 }
 
 /**
@@ -90,8 +103,13 @@ export function comoDeAntes(rutaTelefonos: string): void {
   writeFileSync(rutaTelefonos, JSON.stringify(filas));
 }
 
-/** Relevo real en un puerto al azar. */
-export async function relevoDePrueba(): Promise<{ base: string; cerrar: () => Promise<void> }> {
+/** Deja en `estado` (la carpeta del agente) un codigo de alta de ese relevo, como instalar.sh. */
+export function darDeAlta(estado: string, dirRelevo: string): void {
+  writeFileSync(join(estado, 'alta.codigo'), codigoDeAlta(dirRelevo), { mode: 0o600 });
+}
+
+/** Relevo real en un puerto al azar. `dir`: su carpeta de datos. */
+export async function relevoDePrueba(): Promise<{ base: string; dir: string; cerrar: () => Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), 'santo-relevo-'));
   for (let intento = 0; ; intento++) {
     const puerto = 20000 + Math.floor(Math.random() * 20000);
@@ -100,6 +118,7 @@ export async function relevoDePrueba(): Promise<{ base: string; cerrar: () => Pr
       await r.escuchar();
       return {
         base: `http://127.0.0.1:${puerto}`,
+        dir,
         cerrar: async () => {
           await r.cerrar();
           rmSync(dir, { recursive: true, force: true });

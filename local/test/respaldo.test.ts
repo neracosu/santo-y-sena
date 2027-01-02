@@ -7,14 +7,14 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
-import { azar, b64u, deB64u, hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
-import { ejecutarAltas } from '../../relevo/src/altas.js';
+import { azar, b64u, deB64u, firmar, hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
+import { CABECERA_DE } from '../../relevo/src/autorizar.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
-import { duenoP256, type Dueno } from '../../relevo/test/ayuda.js';
+import { agenteDePrueba, codigoDeAlta, cuerpoDeAlta, duenoP256, pedirFirmado, telefonoDePrueba, type Dueno } from '../../relevo/test/ayuda.js';
 import { Agente, type Ejecutores } from '../src/agente.js';
 import { opcionesArgon } from '../src/boveda.js';
 import { pedir, type Pedido } from '../src/protocolo.js';
-import { cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRelevo, type Dispositivo, type ListaRespaldo } from '../src/relevo-cliente.js';
+import { bytesFirmaRelevo, cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRelevo, type Dispositivo, type ListaRespaldo } from '../src/relevo-cliente.js';
 import { buzonDe, leerTelefonos, type TelefonoGuardado } from '../src/telefonos.js';
 import { TOPES_PRUEBA } from './fijos/telefono.js';
 
@@ -140,30 +140,46 @@ class Espia {
   }
 
   codigo(): string {
-    const dicho: string[] = [];
-    expect(ejecutarAltas(['crear', '--solo-codigo'], { dir: this.dir, ahora: () => Date.now() + this.desfase, decir: (s) => dicho.push(s), error: (s) => dicho.push(s) })).toBe(0);
-    return dicho[0]!;
+    return codigoDeAlta(this.dir, Date.now() + this.desfase);
+  }
+
+  private ultimo = 0;
+  /** El relevo sin pasar por el espia: lo que se le pide asi no se anota. */
+  directo() {
+    return { base: this.destino, dir: this.dir, ts: () => (this.ultimo = Math.max(Date.now() + this.desfase, this.ultimo + 1)) };
+  }
+
+  /** Un agente que ya habia entrado, con esos telefonos en su lista. No queda anotado. */
+  async conocido(d: Dispositivo, telefonos: string[]): Promise<void> {
+    const s = this.directo();
+    const dueno: Dueno = {
+      tipo: 'ed25519', publica: b64u(d.firma.publica),
+      firmar: async (m, ruta, ts, c = '') => `${ts}.${b64u(firmar(d.firma.privada, bytesFirmaRelevo(m, ruta, ts, new TextEncoder().encode(c))))}`,
+    };
+    const cuerpo = await cuerpoDeAlta(s, { id: d.buzon, par: d.parAgente, d: dueno }, this.codigo());
+    expect((await pedirFirmado(s, dueno, 'POST', '/api/buzon', cuerpo)).status).toBe(201);
+    expect((await pedirFirmado(s, dueno, 'PUT', `/api/buzon/${d.buzon}/telefonos`, { telefonos, sesiones: [] })).status).toBe(204);
+    // la proxima lista tiene que llevar una hora mayor
+    await dormir(5);
   }
 }
 
 // ---------- telefonos ----------
 
-/** Un telefono que solo sabe registrar su buzon derivado y leerlo. */
-async function telefono(agente: string): Promise<{ dueno: Dueno; id: string; registrar(): Promise<number>; leer(): Promise<Array<{ t?: string }>> }> {
+/** Un telefono que solo sabe registrar su buzon derivado, leerlo y dejarle algo a su agente. */
+async function telefono(agente: string) {
   const dueno = await duenoP256();
   const id = idBuzonTelefono(deB64u(dueno.publica));
   let ts = 0;
-  const marca = () => (ts = Math.max(Date.now(), ts + 1)) + espia.desfase;
+  const s = () => ({ base: espia.base, ts: () => (ts = Math.max(Date.now(), ts + 1)) + espia.desfase });
   return {
     dueno,
     id,
-    async registrar() {
-      const cuerpo = JSON.stringify({ id, tipo: 'p256', publica: dueno.publica, agente });
-      return (await fetch(`${espia.base}/api/buzon`, { method: 'POST', headers: { 'x-santo-firma': await dueno.firmar('POST', '/api/buzon', marca(), cuerpo) }, body: cuerpo })).status;
-    },
-    async leer() {
-      const ruta = `/api/buzon/${id}/mensajes`;
-      const r = await fetch(`${espia.base}${ruta}?acuse=1`, { headers: { 'x-santo-firma': await dueno.firmar('GET', ruta, marca()) } });
+    registrar: async (): Promise<number> => (await pedirFirmado(s(), dueno, 'POST', '/api/buzon', { id, tipo: 'p256', publica: dueno.publica, agente })).status,
+    dejar: async (cuerpo: unknown): Promise<number> =>
+      (await pedirFirmado(s(), dueno, 'POST', `/api/buzon/${agente}/mensajes`, { cuerpo }, { cabeceras: { [CABECERA_DE]: id } })).status,
+    async leer(): Promise<Array<{ t?: string }>> {
+      const r = await pedirFirmado(s(), dueno, 'GET', `/api/buzon/${id}/mensajes`, '', { query: '?acuse=1' });
       expect(r.status).toBe(200);
       return ((await r.json()) as { mensajes: Array<{ cuerpo: { t?: string } }> }).mensajes.map((m) => m.cuerpo);
     },
@@ -201,12 +217,14 @@ describe('cliente del relevo: registro, respaldo y firma', () => {
   beforeEach(async () => {
     disp = await cargarDispositivo(join(dir, 'dispositivo.json'));
     lista = { telefonos: [], sesiones: [] };
+    writeFileSync(rutaAlta(), espia.codigo(), { mode: 0o600 });
   });
 
-  /** Un telefono en la lista y con su buzon en el relevo. */
+  /** Un telefono en la lista y con su buzon en el relevo, que ya conocia al agente de antes. */
   const conectado = async () => {
     const t = await telefono(disp.buzon);
     lista!.telefonos.push(t.dueno.publica);
+    await espia.conocido(disp, lista!.telefonos);
     expect(await t.registrar()).toBe(201);
     return t;
   };
@@ -214,11 +232,13 @@ describe('cliente del relevo: registro, respaldo y firma', () => {
   it('se registra con prueba y codigo, borra el archivo tras el 201 y manda telefonos y sesiones', async () => {
     const codigo = espia.codigo();
     writeFileSync(rutaAlta(), `${codigo}\n`, { mode: 0o600 });
-    const t = await conectado();
+    const t = await telefono(disp.buzon);
+    lista!.telefonos.push(t.dueno.publica);
     lista!.sesiones.push({ id: b64u(azar(16)), dura: 600 });
     const c = cliente();
     expect(c.pendiente).toBe(false);
     await c.preparar();
+    expect(await t.registrar()).toBe(201);
     expect(espia.registros()).toMatchObject([{ id: disp.buzon, alta: codigo, prueba: { enc: expect.any(String), ct: expect.any(String) } }]);
     expect(existsSync(rutaAlta())).toBe(false);
     expect(espia.agente(disp.buzon)).toMatchObject({ probado: true, telefonos: [t.dueno.publica], sesiones: [{ id: lista!.sesiones[0]!.id }] });
@@ -326,8 +346,7 @@ describe('cliente del relevo: registro, respaldo y firma', () => {
   });
 
   it('sin `lista` no se registra, y un 401 falla sin reintento', async () => {
-    const t = await telefono(disp.buzon);
-    expect(await t.registrar()).toBe(201);
+    const t = await telefonoDePrueba(espia.directo(), await agenteDePrueba(espia.directo()));
     const e = await falla(new ClienteRelevo(espia.base, disp).mandar(t.id, { t: 'estado' }));
     expect(e.estado).toBe(401);
     expect(espia.registros()).toHaveLength(0);
@@ -590,7 +609,9 @@ describe('el agente ante el relevo', () => {
     vi.useRealTimers();
   });
 
-  const arrancar = async () => {
+  /** Con un codigo de alta si el relevo todavia no lo admitio; `sinCodigo`, tal como este la carpeta. */
+  const arrancar = async (o: { sinCodigo?: boolean } = {}) => {
+    if (!o.sinCodigo && !espia.agente(await buzon())) writeFileSync(join(dir, 'alta.codigo'), espia.codigo(), { mode: 0o600 });
     agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores });
     await agente.escuchar();
   };
@@ -635,7 +656,7 @@ describe('el agente ante el relevo', () => {
   it('con un codigo de alta y sin telefonos tambien se registra, y borra el archivo tras el 201', async () => {
     const codigo = espia.codigo();
     writeFileSync(join(dir, 'alta.codigo'), codigo, { mode: 0o600 });
-    await arrancar();
+    await arrancar({ sinCodigo: true });
     await alDia([], 1);
     expect(espia.registros()).toMatchObject([{ alta: codigo }]);
     expect(existsSync(join(dir, 'alta.codigo'))).toBe(false);
@@ -643,7 +664,7 @@ describe('el agente ante el relevo', () => {
 
   it('si el alta falla el archivo queda, se repite en la revision y el registro del servicio lo dice una vez', async () => {
     writeFileSync(join(dir, 'alta.codigo'), b64u(azar(16)), { mode: 0o600 });
-    await arrancar();
+    await arrancar({ sinCodigo: true });
     await hasta(() => fallosRelevo().length === 1);
     expect(fallosRelevo()[0]![1]).toBe('Tu teléfono no puede recibir avisos de este servidor: falta darlo de alta. Vuelve a correr instalar.sh como administrador de este servidor.');
     await dormir(200);
@@ -659,7 +680,7 @@ describe('el agente ante el relevo', () => {
   });
 
   it('sin telefonos ni codigo no habla con el relevo al arrancar', async () => {
-    await arrancar();
+    await arrancar({ sinCodigo: true });
     revision();
     await dormir(150);
     expect(espia.pedidos).toHaveLength(0);
@@ -802,6 +823,7 @@ describe('el agente ante el relevo', () => {
   it('con la lista rechazada sigue leyendo su buzon, y el registro del servicio lo dice una vez', async () => {
     const t = await guardado('uno');
     escribir(t.fila);
+    await espia.conocido(await cargarDispositivo(r.dispositivo), [t.dueno.publica]);
     expect(await t.registrar()).toBe(201);
     espia.enLugar = ({ metodo }) => (metodo === 'PUT' ? { estado: 409, cuerpo: { codigo: 'viejo' } } : undefined);
     await arrancar();
@@ -813,7 +835,7 @@ describe('el agente ante el relevo', () => {
     for (let i = 2; i <= 4; i++) {
       // entre revision y revision hay una lectura buena: un mensaje cualquiera la termina
       const lecturas = espia.de('GET', `/api/buzon/${id}/mensajes`).length;
-      expect((await fetch(`${espia.base}/api/buzon/${id}/mensajes`, { method: 'POST', body: JSON.stringify({ cuerpo: 'x' }) })).status).toBe(202);
+      expect(await t.dejar('x')).toBe(202);
       await hasta(() => espia.de('GET', `/api/buzon/${id}/mensajes`).length > lecturas);
       const puts = espia.puts(id).length;
       revision();
@@ -838,6 +860,7 @@ describe('el agente ante el relevo', () => {
   it('un telefono muerto no frena al que funciona, y a uno de antes se le escribe al buzon de su llave', async () => {
     const muerto = await guardado('muerto');
     const vivo = await guardado('vivo');
+    await espia.conocido(await cargarDispositivo(r.dispositivo), [muerto.dueno.publica, vivo.dueno.publica]);
     expect(await vivo.registrar()).toBe(201);
     escribir(muerto.fila, vivo.fila);
     const antes = readFileSync(r.telefonos, 'utf8');

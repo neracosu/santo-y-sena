@@ -11,7 +11,7 @@ import { Agente, MENSAJE_BLOQUEADA, type Ejecutores } from '../src/agente.js';
 import { ENTRE_ALIAS_MS } from '../src/aprobaciones.js';
 import { abrirConFrase, opcionesArgon, type Entrada } from '../src/boveda.js';
 import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/protocolo.js';
-import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
+import { darDeAlta, relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -62,10 +62,12 @@ let httpEj: Ejecutores['http'] = noUsado;
 const ejecutores: Ejecutores = { ssh: noUsado, 'ssh-envoltura': noUsado, mysql: noUsado, mysqldump: noUsado, http: (e, a, f) => httpEj(e, a, f) };
 
 let base = '';
+let dirRelevo = '';
 let cerrarRelevo: () => Promise<void>;
 beforeAll(async () => {
   const x = await relevoDePrueba();
   base = x.base;
+  dirRelevo = x.dir;
   cerrarRelevo = x.cerrar;
 });
 afterAll(async () => {
@@ -92,6 +94,7 @@ beforeEach(async () => {
     relevo: base,
   };
   ahora = Date.now();
+  darDeAlta(dir, dirRelevo);
   httpEj = noUsado;
   copia.pausa = null;
   copia.llego = null;

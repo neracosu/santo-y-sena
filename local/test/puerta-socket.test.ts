@@ -15,7 +15,7 @@ import { opcionesArgon, type Entrada, type Persona, type SistemaGuardado } from 
 import { lineas, enviar, pedir, pedirPuerta, type Pedido, type PedidoPuerta, type Respuesta } from '../src/protocolo.js';
 import { leerRegistro } from '../src/registro.js';
 import { ajustarGrupoSocket } from '../src/cli/agente.js';
-import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
+import { darDeAlta, relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 import { asercionTexto, miembroNuevo, type Miembro } from './fijos/miembro.js';
 import { escuchar } from './fijos/escucha.js';
 
@@ -40,10 +40,12 @@ const WEB: Entrada = {
 // ---------- relevo real ----------
 
 let base = '';
+let dirRelevo = '';
 let cerrarRelevo: () => Promise<void>;
 beforeAll(async () => {
   const x = await relevoDePrueba();
   base = x.base;
+  dirRelevo = x.dir;
   cerrarRelevo = x.cerrar;
 });
 afterAll(async () => {
@@ -92,6 +94,7 @@ beforeEach(async () => {
     cortadas: join(dir, 'cortadas.json'),
   };
   ahora = Date.now();
+  darDeAlta(dir, dirRelevo);
   await crearAgente();
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
   expect((await op({ op: 'agregar', frase: FRASE, entrada: WEB })).ok).toBe(true);

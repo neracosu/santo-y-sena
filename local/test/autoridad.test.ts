@@ -26,7 +26,7 @@ import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/proto
 import { leerRegistro, type FilaRegistro } from '../src/registro.js';
 import { crearServidorMcp } from '../src/mcp.js';
 import { principal, type Io } from '../src/cli.js';
-import { relevoDePrueba, telefonoNuevo, type MensajeAlAgente } from './fijos/telefono.js';
+import { darDeAlta, relevoDePrueba, telefonoNuevo, type MensajeAlAgente } from './fijos/telefono.js';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -53,10 +53,12 @@ const ENTRADAS: Entrada[] = [http('api'), WEB, { ...WEB, alias: 'panel2' }];
 // ---------- relevo real ----------
 
 let base = '';
+let dirRelevo = '';
 let cerrarRelevo: () => Promise<void>;
 beforeAll(async () => {
   const x = await relevoDePrueba();
   base = x.base;
+  dirRelevo = x.dir;
   cerrarRelevo = x.cerrar;
 });
 afterAll(async () => {
@@ -112,6 +114,7 @@ beforeEach(async () => {
     relevo: base,
   };
   ahora = Date.now();
+  darDeAlta(dir, dirRelevo);
   await crearAgente();
   expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
   for (const entrada of ENTRADAS) expect((await op({ op: 'agregar', frase: FRASE, entrada })).ok).toBe(true);
