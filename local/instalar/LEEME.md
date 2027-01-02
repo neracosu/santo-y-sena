@@ -211,7 +211,8 @@ Importa por dos motivos: si falta el tuyo, una app que siga abierta desde antes 
 ocupan los lugares del relevo y tu servidor puede quedar fuera 14 días.
 
 - **Dice «Servidores: 0»**: abre la bóveda una vez, todavía con la versión de hoy (`santo desbloquear --frase`), espera un
-  minuto y repite la cuenta. Sigue solo cuando salga el tuyo.
+  minuto y repite la cuenta. Sigue solo cuando salga el tuyo. Si todavía no conectaste ningún teléfono, es normal que
+  diga 0: sigue.
 - **Sale uno y no es el tuyo**: abre la bóveda igual, repite la cuenta y sigue con el punto de abajo.
 - **Sale más de uno**: averigua de quién es cada uno. Si todos son servidores tuyos que usan este relevo, puedes seguir. Si
   no, no hagas la actualización completa. Actualiza primero solo el relevo, quita los que sobran y después termina:
@@ -239,7 +240,8 @@ runuser -u santo-relevo -- /usr/bin/node /opt/santo/relevo/bin/altas.mjs quitar-
 ```
 
 No hace falta detener nada. El relevo lo saca en un minuto como mucho: hasta entonces la lista dice «por quitar», y después
-ya no sale. Los teléfonos de ese servidor salen del relevo en 24 horas. Para volver a entrar necesita un
+ya no sale. Los teléfonos de ese servidor salen del relevo en 24 horas; si ese servidor nunca llegó a hablar con la
+versión nueva, salen cuando pasen 30 días sin usarse. Para volver a entrar necesita un
 [código de alta](#códigos-de-alta) nuevo.
 
 **No quites el tuyo.** Si lo hiciste por error, espera a que ya no salga en la lista y vuelve a correr `instalar.sh`: crea
@@ -399,7 +401,7 @@ Ten en cuenta:
 - **La bóveda no se restaura**: su formato no cambió, y una copia vieja perdería lo que guardaste después. Queda
   bloqueada; desbloquéala como siempre.
 
-Cuando todo funcione, borra `/opt/santo.v2`. Para actualizar otra vez, empieza de nuevo por
+Cuando todo funcione, borra `/opt/santo.v2` y `/var/lib/santo-relevo/buzones.json.v2`. Para actualizar otra vez, empieza de nuevo por
 [Antes de actualizar](#antes-de-actualizar).
 
 ## La puerta (opcional: `--puerta <dominio>`)
