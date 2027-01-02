@@ -379,12 +379,14 @@ Etiquetas nuevas (cadenas ASCII exactas, sin byte nulo final, distintas de las d
 | `SyS v1 prf` | entrada de la PRF: `eval.first = SHA-256("SyS v1 prf")` |
 | `SyS v1 ktel` | `info` del HKDF de `llavePrf` |
 | `SyS v1 ranura` | prefijo del `aad` de cada ranura de la bóveda v2 |
-| `SyS v1 relevo` | prefijo del `info` de HPKE de los mensajes entre buzones (seguido del tipo `t` en ASCII, §11.8); prefijo de lo que se firma ante el relevo y de los mensajes de control |
+| `SyS v1 relevo` | prefijo del `info` de HPKE de los mensajes entre buzones (seguido del tipo `t` en ASCII, §11.8) y de la prueba de alta del agente (seguido de `registro`, §11.8); prefijo de lo que se firma ante el relevo y de los mensajes de control |
+| `SyS v1 buzon` | prefijo del SHA-256 que da el id del buzón del teléfono: `base64url(SHA-256("SyS v1 buzon" ‖ pkLecturaP256))` (§11.4) |
+| `SyS v1 alta` | prefijo de la huella de un código de alta: `base64url(SHA-256("SyS v1 alta" ‖ ASCII(código)))` (§11.8) |
 
 `SyS v1 relevo` tiene más de un uso, siempre en primitivas distintas: HPKE (que antepone sus propias etiquetas
 `HPKE-v1` en cada extracción y expansión) frente a una firma. Ninguna entrada de un uso puede tomarse por la de otro.
-Entre los mensajes HPKE, el tipo `t` que sigue a la etiqueta separa los dominios: un cifrado de un tipo no abre como
-de otro. Dentro de las firmas con la etiqueta `SyS v1 relevo`, lo
+Entre los usos de HPKE, lo que sigue a la etiqueta (el tipo `t` de un mensaje, o `registro` en la prueba de alta) separa
+los dominios: un cifrado de un tipo no abre como de otro. Dentro de las firmas con la etiqueta `SyS v1 relevo`, lo
 que la sigue distingue el uso (§11.8).
 
 ### 11.3 Claves del teléfono y PRF
@@ -424,10 +426,25 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
    «enlace inválido». El fragmento no se envía al relevo.
 
    **Buzón del agente.** Su id en el relevo es `base64url(pkAgente)` (43 caracteres) y su dueño es la clave
-   Ed25519 del agente (§11.8). El enlace no lo trae aparte: el teléfono lo calcula de `pkAgente`. El agente lo
-   crea (o confirma que existe con su clave) antes de mostrar el enlace.
+   Ed25519 del agente (§11.8). El enlace no lo trae aparte: el teléfono lo calcula de `pkAgente`.
+
+   **Respaldo de la sesión.** Antes de mostrar el enlace, el agente registra su buzón si hace falta y manda al relevo su
+   lista con `idSesion` entre las sesiones abiertas (§11.8). Si el relevo no la acepta, no hay enlace y la sesión se
+   cierra. El relevo solo crea el buzón de un teléfono que aún no está en la lista mientras viva una sesión que su agente
+   anunció. Al terminar la sesión, por lo que sea, el agente manda la lista sin ella.
 2. **Teléfono.** Crea la passkey (huella), obtiene `prf` y `llavePrf`, crea la llave de lectura y la de entrega,
-   crea su buzón en el relevo (dueño: `pkLecturaP256`) y arma:
+   crea su buzón en el relevo y arma la transcripción (abajo).
+
+   **Buzón del teléfono.** Su dueño es `pkLecturaP256` y su id sale de esa llave (43 caracteres):
+
+   ```
+   buzonTel = base64url(SHA-256("SyS v1 buzon" ‖ pkLecturaP256))
+   ```
+
+   Al registrarlo, el teléfono nombra a su agente (`agente = base64url(pkAgente)`) y la sesión
+   (`sesion = base64url(idSesion)`). El buzón es **provisional** hasta que el agente incluya la llave en su lista (§11.8).
+
+   **Transcripción:**
 
    ```
    transcripcion = idSesion ‖ pkAgente ‖ spkiPasskey ‖ credId ‖ pkLecturaX25519 ‖ pkLecturaP256 ‖ pkEntregaX25519
@@ -452,8 +469,9 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
 
    en decimal con **6 dígitos** y ceros a la izquierda (`004217`). El sesgo del `mod` (menor a 0,03 %) se acepta.
    El agente, al recibir el mensaje: comprueba que la sesión está viva y que `sesion` es su `idSesion`, los largos,
-   que `spki` es P-256 (prefijo SPKI fijo) y `mac` en tiempo constante. Si `mac` no coincide, descarta el mensaje y
-   lo avisa en la terminal **sin mostrar ni pedir código**; la sesión sigue esperando hasta vencer. El primer
+   que `spki` es P-256 (prefijo SPKI fijo), que `buzonTel` es exactamente
+   `base64url(SHA-256("SyS v1 buzon" ‖ pkLecturaP256))` (si no, descarta el mensaje) y `mac` en tiempo constante. Si
+   `mac` no coincide, descarta el mensaje y lo avisa en la terminal **sin mostrar ni pedir código**; la sesión sigue esperando hasta vencer. El primer
    mensaje válido fija la transcripción; los siguientes se descartan. Entonces la CLI pide «Escribe el código de
    6 dígitos que ves en el teléfono»: **la persona lo escribe** (no basta un «sí»).
    El agente DEBE aceptar el código **solo por la misma conexión al socket** que presentó la frase para esa sesión
@@ -464,7 +482,8 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
    coincide, la sesión se cierra y no se crea nada («El código no coincide; no se emparejó nada»).
 4. **Entrega de `K_tel`.** Si coincide, el agente genera `K_tel` (32 bytes al azar) e `idTel` (8 bytes al azar en
    base64url, 11 caracteres), escribe la ranura `tel:<idTel>` (§11.9), guarda el teléfono
-   (`idTel`, nombre, `credId`, `spki`, contador 0, las tres claves públicas, `buzonTel`, fecha) y deja en `buzonTel`:
+   (`idTel`, nombre, `credId`, `spki`, contador 0, las tres claves públicas, `buzonTel`, fecha) y manda al relevo la lista
+   que ya incluye `pkLecturaP256`. Solo cuando el relevo la acepta deja en el buzón del teléfono:
 
    ```
    enc, ct = HPKE.SealAuth(pkR = pkEntregaX25519, skS = skAgente,
@@ -475,11 +494,18 @@ IndexedDB del teléfono que se emparejó. Una passkey restaurada en otro aparato
    y borra `K_tel` de su memoria. El teléfono abre con `OpenAuth(pkS = pkAgente del enlace)` y el `info` armado
    con su `idSesion` y el `idTel` del mensaje: solo el agente del enlace pudo mandarlo, y un relevo que cambie
    `idTel` hace que no abra (`idSesion` mide 16 bytes fijos, así que el `info` es inequívoco). Guarda `pkAgente`,
-   `idTel` y `K_tel` (esta última cifrada con `llavePrf`).
+   `idTel` y `K_tel` (esta última cifrada con `llavePrf`). Si la lista o el envío fallan, el agente deshace la ranura y el
+   teléfono guardado: no queda nada emparejado.
+
+   Para escribirle a un teléfono, el agente calcula siempre el id del buzón de su `pkLecturaP256`. El `buzonTel` guardado
+   no se usa para eso ni se reescribe: en los teléfonos emparejados antes de que el id saliera de la llave es otro, al azar.
+
+**Olvidar.** `santo olvidar` quita el teléfono y manda la lista sin él. Al recibirla, el relevo deja de aceptar sus
+mensajes y los que van para él (salvo lo que admite la gracia, §11.8), y borra su buzón a las 24 h.
 
 El `mac` impide que un relevo **sin** el enlace reemplace el mensaje del teléfono; el código lo impide **aunque**
-el enlace se haya filtrado (el modelo lo supone filtrado). `buzonTel` queda fuera de la transcripción: cambiarlo
-solo desvía mensajes que van cifrados para el teléfono (negación de servicio).
+el enlace se haya filtrado (el modelo lo supone filtrado). `buzonTel` no está en la transcripción, pero lo cubre
+`pkLecturaP256`, que sí está: el agente solo acepta el id que sale de esa llave.
 
 ### 11.5 Solicitud
 
@@ -517,7 +543,7 @@ UTF-8 válido. El `challenge` se calcula sobre los bytes recibidos, sin volver a
   credencial), `tope` (otra tanda de usos al pasar el tope) y `uso` (una huella para un solo uso). Su `detalle` y lo
   que hace el agente al aceptarlos están en §18.8.
 
-**Envío.** Para cada teléfono emparejado, el agente deja en su `buzonTel`:
+**Envío.** Para cada teléfono emparejado, el agente deja en su buzón (§11.4):
 
 ```
 enc, ct = HPKE.SealAuth(pkR = pkLecturaX25519, skS = skAgente, info = "SyS v1 relevo" ‖ "solicitud", aad = vacío, pt = solicitudCanonica)
@@ -615,8 +641,9 @@ Todos son JSON UTF-8, con los bytes en base64url sin relleno. **Las formas de lo
 §11.4–§11.7 mandan sobre las del plan de construcción**: si difieren, se sigue este texto.
 
 **Separación de dominios.** Todo HPKE entre buzones usa `info = "SyS v1 relevo" ‖ ASCII(t)`, con `t` el tipo del
-mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`, `ktel`, `generada`), seguido de
-`idSesion ‖ ASCII(idTel)` en `ktel` y de `id` en `generada`. Ningún `t` es prefijo de otro. El receptor DEBE abrir con el `info` del
+mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`, `ktel`, `generada`, y los de §13), seguido de
+`idSesion ‖ ASCII(idTel)` en `ktel` y de `id` en `generada`. `registro` también es un tipo: el de la prueba de alta (abajo),
+que va al relevo y no a un buzón. Ningún tipo es prefijo de otro. El receptor DEBE abrir con el `info` del
 `t` que espera y rechazar si el `t` del JSON interior (cuando lo hay) no es el mismo.
 
 - **Al buzón del agente** (id `base64url(pkAgente)`, §11.4; `emparejar`, `respuesta`, `bloquear`, `revocar`): el
@@ -648,19 +675,178 @@ mensaje (`emparejar`, `respuesta`, `bloquear`, `revocar`, `solicitud`, `estado`,
   vacía si no hay cuerpo. Va en la cabecera `x-santo-firma: <ts en decimal, ms>.<firma en base64url>`. Algoritmo según
   el dueño del buzón: el del agente, **Ed25519** (firma de 64 bytes); el del teléfono, **ECDSA P-256 con SHA-256**
   sobre esos bytes, firma IEEE P1363 (`r ‖ s`, 64 bytes, la que da WebCrypto). El relevo acepta `ts` a ±120 s de su
-  reloj y cada firma **una sola vez** por buzón. El método
+  reloj y cada firma **una sola vez**: recuerda el SHA-256 de los bytes firmados, no la firma, así que otra firma ECDSA de
+  los mismos bytes tampoco sirve. En las rutas del dueño lo recuerda por el id de buzón enviado; en los depósitos, por
+  la llave pública de quien deja. Guarda como máximo 2048 por cada uno; con ese tope lleno no acepta más hasta que
+  caduquen. El método
   empieza por una letra ASCII y `uint64_be(ts)` de un tiempo actual empieza por `0x00`: las dos firmas de la llave de
   lectura que llevan esta etiqueta no se confunden, y la de un rechazo (32 bytes sin etiqueta) tampoco.
-- **Registro del buzón.** Un buzón existe solo si su dueño lo registró: `POST /api/buzon` con el cuerpo
-  `{"id", "tipo": "ed25519" | "p256", "publica"}` y la cabecera `x-santo-firma` de **esa misma llave** sobre
-  `"SyS v1 relevo" ‖ "POST" ‖ "/api/buzon" ‖ uint64_be(ts) ‖ SHA-256(cuerpo)` (las mismas reglas de `ts` y de un
-  solo uso). Registrar otra vez con la misma llave responde `201`; con otra, `409`. Dejar un mensaje (sin firma)
-  en un buzón que no existe responde `404`. El agente registra el suyo antes de mostrar el enlace y cada vez que
-  empieza a escuchar; el teléfono, al emparejar y en la primera lectura de cada apertura de la app.
-- **Topes del relevo** (es público y puede compartir el servidor con otros sitios): 64 buzones; por buzón, 50 mensajes, 256 KiB y 60 mensajes
-  por minuto; 16 MiB entre todos; por IP de origen, 30 mensajes por minuto y 10 buzones nuevos por hora (detrás
-  de Apache la IP es la última de `X-Forwarded-For`, que solo se cree si el par del socket es `127.0.0.1`). Un buzón
-  que su dueño no lee (ni registra) en **30 días** se borra.
+- **Rutas del relevo.** Las firma el dueño del buzón, salvo el depósito, que lo firma quien deja el mensaje:
+
+  | Ruta | Cuerpo | Respuesta buena |
+  |---|---|---|
+  | `GET /api/relevo` (sin firma) | — | `200` `{"v": 2, "pk"}`: versión y llave X25519 del relevo (32 bytes) |
+  | `POST /api/buzon` | agente: `{"id", "tipo": "ed25519", "publica", "prueba"?: {"enc", "ct"}, "alta"?}`; teléfono: `{"id", "tipo": "p256", "publica", "agente"?, "sesion"?}` | `201` `{"ok": true, "v": 2}` |
+  | `PUT /api/buzon/<id>/telefonos` (solo un agente) | `{"telefonos": [pkLecturaP256], "sesiones": [{"id", "dura"}]}` | `204` |
+  | `POST /api/buzon/<id>/mensajes` | `{"cuerpo"}`, con `x-santo-de` | `202` `{"ok": true}` |
+  | `GET /api/buzon/<id>/mensajes?espera=<s>&acuse=1` | — | `200` `{"epoca", "mensajes": [{"n", "cuerpo"}]}` |
+  | `POST /api/buzon/<id>/acuse` | `{"epoca", "hasta"}` | `204` |
+  | `PUT /api/buzon/<id>/push` | `{"suscripcion"}` | `204` |
+  | `DELETE /api/buzon/<id>` | — | `204` |
+
+  `<id>` cumple `[A-Za-z0-9_-]{1,64}`. Un cliente que recibe otra cosa que un `v` de 2 o más trata al relevo como no
+  disponible.
+- **Errores.** El cuerpo es `{"error": "<texto>", "codigo": "<clave>"}`:
+
+  | `codigo` | Estado | Cuándo |
+  |---|---|---|
+  | `invalido` | 400 | el cuerpo, la suscripción, el acuse o la lista no tienen su forma |
+  | `firma` | 401 | la firma falta, no vale, está fuera de la ventana o ya se usó; también si no existe el buzón de quien firma, o si manda una lista quien no es un agente admitido |
+  | `prueba` | 403 | la prueba de alta no vale, o falta y el buzón del agente no existe |
+  | `alta-cerrada` | 403 | el agente necesita un código de alta y no trae uno que sirva |
+  | `sin-respaldo` | 403 | el agente no tiene ese teléfono en su lista, o no hay una sesión viva que lo respalde |
+  | `no-existe` | 404 | se deja un mensaje en un buzón que no existe |
+  | `otra-llave` | 409 | el buzón, o el agente admitido, existe con otra llave |
+  | `viejo` | 409 | ya hay una lista de teléfonos igual de reciente o más nueva |
+  | `epoca` | 409 | el acuse es de otra época del buzón |
+  | `grande` | 413 | el cuerpo pasa de su tope |
+  | `actualizar` | 426 | así hablaba un cliente anterior, y ya no se acepta (ver «Migración y gracia») |
+  | `ritmo` | 429 | demasiados mensajes por minuto o buzones nuevos por hora |
+  | `lleno` | 429 | el buzón de destino no tiene lugar |
+  | `cupo` | 429 | se llegó al tope de buzones, de agentes o de teléfonos, de mensajes de un buzón provisional, o de bytes de un agente |
+  | `lleno-total` | 503 | no cabe nada más en el relevo |
+
+  En las rutas del dueño un buzón que no existe da `401`, igual que una firma mala: el dueño lo registra otra vez. El
+  `404` es solo del buzón de destino de un depósito. Una ruta desconocida (404), un método no permitido (405) y un error
+  interno (500) no llevan `codigo`.
+- **Registro del buzón.** Un buzón existe solo si su dueño lo registró con `POST /api/buzon`, firmado con **la misma
+  llave que registra** (`publica`) sobre los bytes de arriba, con `método = "POST"` y `ruta = "/api/buzon"`. Registrar otra
+  vez con la misma llave responde `201` y cuenta como lectura; con otra, `409` `otra-llave`. El agente registra el suyo al
+  arrancar si tiene teléfonos o un código de alta sin usar, una vez al día, antes de mostrar un enlace y cuando el relevo
+  deja de reconocerlo; el teléfono, al emparejar, en la primera lectura de cada apertura de la app y cuando el relevo no lo reconoce.
+- **Alta de un agente.** Para **crear** su buzón, el agente demuestra que tiene la privada X25519 de la que sale su id:
+
+  ```
+  enc, ct = HPKE.SealAuth(pkR = pk del relevo, skS = skAgente, info = "SyS v1 relevo" ‖ "registro", aad = vacío,
+                          pt = publica)                      (la Ed25519 del agente, 32 bytes)
+  prueba  = {"enc", "ct"}
+  ```
+
+  El relevo abre con `OpenAuth(pkS = el id decodificado)` y exige que el texto sea la `publica` del cuerpo. Su llave es
+  nueva en cada arranque y no se guarda: ante `prueba`, el agente la pide otra vez y repite una sola vez.
+
+  Además hace falta un **código de alta** (`alta`): 16 bytes al azar (22 caracteres), de un solo uso. Lo crea quien
+  administra el relevo; vale 24 horas si no se indica otra cosa (de 1 a 168), y puede haber hasta 32 sin usar y sin
+  vencer. El agente lo lee de un archivo de su carpeta de estado y lo borra cuando el relevo lo admite.
+
+  | Situación del agente | Prueba | Código |
+  |---|---|---|
+  | Crea su buzón y no consta como probado | obligatoria | obligatorio |
+  | Crea su buzón y ya consta como probado | obligatoria | no hace falta |
+  | Reconfirma un buzón que existe con su misma llave | no hace falta; si la trae, tiene que valer | no se mira |
+
+  Si falta la prueba de quien crea, el error es `prueba`. Si la trae pero el código falta o no sirve, el relevo responde
+  `alta-cerrada` **sin abrir la prueba**. El código se gasta junto con la admisión, en una sola escritura; un alta
+  rechazada no lo gasta.
+- **Archivos de la admisión** (modo `600`, junto al de buzones). Cada uno tiene un solo escritor:
+
+  | Archivo | Lo escribe | Contiene |
+  |---|---|---|
+  | `altas.json` | la orden de quien administra (`altas.mjs`) | de cada código, su huella, cuándo se creó, cuándo vence y una nota; nunca el código |
+  | `agentes.json` | el relevo | los agentes admitidos con su llave y su última lista, y las huellas de los códigos gastados hasta que vencen |
+
+  Si `agentes.json` falta al arrancar, o está dañado (se aparta una copia), el relevo lo crea con una **marca** de la hora: los
+  códigos creados hasta ella, incluida, ya no sirven, porque no se sabe cuáles se gastaron. Los agentes que tienen buzón
+  se **adoptan**: quedan en la lista sin constar como probados. Uno adoptado queda probado cuando registra su buzón con
+  la prueba; si no lo hace en 14 días, sale de la lista y se borra su buzón.
+- **Respaldo: cada agente responde por sus teléfonos.** Con `PUT …/telefonos` el agente manda su lista **completa**: las
+  llaves `pkLecturaP256` de sus teléfonos y las sesiones de emparejar abiertas (`id` es `idSesion` en base64url; `dura`, los
+  segundos que le quedan, de 1 a 900). Cada una reemplaza a la anterior. Una sesión que se repite conserva su primer
+  vencimiento. La lista solo vale si su `ts` firmado es mayor que el de la última, o que la marca de `agentes.json` si no
+  hubo ninguna; si no, `409` `viejo`. Un `ts` guardado que va más de 120 s por delante del reloj del relevo no cuenta.
+
+  El agente manda la lista después de cada registro y cada vez que cambia. Si no puede leer su archivo de teléfonos **no
+  manda ninguna**, porque una vacía los daría de baja a todos; solo un archivo que no existe equivale a no tener teléfonos.
+
+  Al recibir una lista, el relevo:
+  - deja **firmes** los buzones de las llaves listadas que son de ese agente o no tienen ninguno (estos pasan a ser suyos);
+    nunca le quita un buzón a otro agente ni crea uno;
+  - da 24 h a los buzones de ese agente cuya llave no está: son los **quitados**. Leer no alarga ese plazo. Los
+    provisionales conservan el suyo.
+- **Registro de un teléfono.** El relevo decide así:
+
+  | Situación | Resultado |
+  |---|---|
+  | El buzón ya existe con esa llave | `201`. Si nombra a un agente que **lo tiene en su lista**, pasa a ser de ese agente; si no lo tiene, el buzón sigue como estaba |
+  | Nuevo, con un id que no sale de la llave | `426` `actualizar` |
+  | Nuevo, y el agente que nombra lo tiene en su lista | `201`, firme, sin sesión |
+  | Nuevo, y nombra una sesión viva de ese agente | `201`, **provisional** |
+  | Nuevo, sin nada de eso | `403` `sin-respaldo` |
+
+  Así nadie carga sus buzones a la cuenta de un agente ajeno con solo nombrarlo. Un buzón provisional dura lo que la
+  sesión más 5 minutos; hay hasta 3 vivos por sesión. Solo puede dejarle a su agente mensajes `emparejar`: 3 por buzón y
+  sesión, de hasta 8192 bytes cada uno. Si el agente llegó a su tope de buzones, el relevo desaloja primero los quitados y,
+  para un teléfono de la lista, también los provisionales. Si aun así no hay lugar, o ya hay 3 provisionales en la
+  sesión, responde `429` `cupo`.
+- **Depósito.** Quien deja un mensaje pone el id de su propio buzón en `x-santo-de` y firma con la llave de ese buzón. El
+  relevo solo acepta mensajes entre un agente y un teléfono que es suyo y está en su lista, en los dos sentidos, más
+  los de un provisional; si no, `sin-respaldo`. La firma se comprueba antes de decir si el destino existe.
+
+  `x-santo-de` **no va en lo firmado**, y no hace falta: solo dice con qué llave comprobar. Si alguien la cambia por el id
+  de otro buzón, la firma se comprueba contra otra llave y falla. Si la cambia por otro id del mismo dueño, no gana un
+  segundo uso, porque las firmas se recuerdan por la llave pública y no por el id.
+
+  Un depósito rechazado (por ritmo o por espacio, entre otros) no gasta su firma. No hay contador de firmas fallidas: uno
+  por IP o por buzón dejaría que un extraño bloqueara al dueño verdadero.
+- **Lectura y acuse.** El `GET` con `acuse=1` entrega los mensajes en orden y **no los borra**; si no hay, espera hasta
+  `espera` segundos (25 como máximo). `n` siempre crece dentro de una misma `epoca` (8 bytes al azar, 11 caracteres), que
+  cambia si el buzón se crea de nuevo; `n` puede saltar números. El acuse borra hasta `hasta`, incluido; repetirlo no hace nada.
+  Con otra `epoca` da `409` `epoca`, y con un `hasta` que el relevo todavía no dio, `400`.
+
+  Una lectura cortada se repite. Por eso quien lee recuerda hasta qué `n` llegó en cada `epoca`, no procesa dos veces lo ya
+  visto y acusa también lo que descarta. El teléfono acusa un mensaje solo cuando ya lo guardó o lo descartó. Un mensaje que nadie acusa se borra a
+  las **24 horas**.
+- **Topes del relevo** (es público y puede compartir el servidor con otros sitios):
+
+  | Qué | Tope |
+  |---|---|
+  | Agentes admitidos con código | 32 |
+  | Buzones en total | 384 |
+  | Buzones por agente, contando el suyo | 12 |
+  | Teléfonos en la lista de un agente | 7 |
+  | Sesiones de emparejar en la lista | 3 |
+  | Mensajes por buzón | 50 |
+  | Bytes de mensajes por buzón | 262 144 (256 KiB) |
+  | Bytes de mensajes por agente, entre su buzón y los de sus teléfonos | 524 288 (512 KiB) |
+  | Bytes de mensajes en total | 16 777 216 (16 MiB) |
+  | Tamaño de un mensaje (`cuerpo`) | 65 536 bytes |
+  | Cuerpo de las demás peticiones | registro 1024, acuse 256, lista 4096, suscripción 8192 bytes; el de un depósito, entero, 66 560 |
+  | Depósitos firmados | 60 por minuto por llave de quien deja, y 60 por minuto por buzón de destino |
+  | Depósitos que solo entran por la gracia (abajo) | 60 por minuto por buzón de destino, en una cuenta aparte, y 30 por minuto por IP |
+  | Buzones nuevos | 10 por hora por IP |
+
+  Los agentes adoptados no se rechazan por el tope de 32, pero ocupan lugar en él. Los teléfonos migrados que aún no
+  tienen agente comparten entre todos una sola cuenta de 512 KiB. Una IPv6 cuenta por su red /64. Detrás de Apache la IP
+  es la última de `X-Forwarded-For`, que solo se cree si el par del socket es `127.0.0.1` y, cuando el relevo tiene
+  configurado el secreto del proxy, si la petición lo trae en `X-Santo-Proxy`. Un buzón que su dueño no lee (ni registra)
+  en **30 días** se borra.
+- **Migración y gracia.** Antes, el id del buzón del teléfono era al azar (22 caracteres), se leía sin acuse y se dejaba
+  sin firmar. Al arrancar con un archivo de ese formato, el relevo guarda una copia, pasa cada buzón de teléfono a su id
+  derivado y conserva el id viejo como **alias**: las rutas y `x-santo-de` lo aceptan, y la firma se comprueba sobre la ruta
+  tal como se envió. Ningún teléfono se empareja de nuevo.
+
+  Cada buzón migrado, y solo ellos, tiene una **gracia** de 14 días como máximo:
+
+  | Qué se sigue aceptando | Termina antes si |
+  |---|---|
+  | Leer sin `acuse=1` (entrega y borra) | buzón de un teléfono: 24 h después de su primera lectura con acuse; el de un agente: en cuanto registra con una prueba buena |
+  | Dejar sin firma en el buzón de un teléfono (avisa por push como siempre) | el relevo **recibe** una lista de su agente que lo incluye |
+  | Dejar sin firma en el buzón de un agente | el relevo ya tiene su lista: 24 h después de que hayan leído con acuse todos los teléfonos de ella que tienen buzón migrado |
+  | Dejar, en el buzón de un agente, con una firma que vale pero de quien el agente todavía no respalda (sin push) | lo mismo que la fila anterior |
+
+  Una lista ya guardada no termina la gracia al arrancar; tiene que llegar. Después de la gracia, un cliente anterior recibe
+  `426` `actualizar` al leer y al dejar. Un depósito con `x-santo-firma` o `x-santo-de` nunca se trata como uno sin firma: si
+  la firma no vale, es `401`.
 - **Aviso push.** El relevo manda el aviso solo cuando llega una `solicitud` (carga `{"t":"hay-algo"}`, «Hay algo
   que aprobar») o una `generada` (carga `{"t":"generada"}`, «Llegó una clave nueva»); lo distingue por el `t`
   en claro. `estado`, `resuelta` y `ktel` no avisan.
@@ -694,8 +880,11 @@ llave_tel        = K_tel                                       (32 bytes, direct
 ### 11.10 Lo que ve el relevo y lo que no cubre
 
 El relevo ve los ids de los buzones, tamaños y horas de los mensajes, `pkLecturaP256`, la clave Ed25519 del agente,
-las suscripciones de Web Push, los `id` de `resuelta`, el tipo `t` de cada mensaje, la IP de quien deja o lee y
-cuándo lee cada dueño. No ve el detalle de las solicitudes, `K_tel`, `DK`, las credenciales, la clave generada ni
+las suscripciones de Web Push, los `id` de `resuelta` y de `generada`, `sesion` e `idTel` de `ktel`, el tipo `t` de cada
+mensaje, la IP de quien deja o lee y cuándo lee cada dueño. Por las listas y los depósitos firmados ve además **qué
+teléfono es de qué agente**, cuántos tiene cada agente, cuándo se empareja o se quita uno, de qué buzón sale cada mensaje,
+e `idSesion` **antes** de emparejar. Conocer `idSesion` no permite emparejar: el `mac` necesita `secreto`, que no pasa por el
+relevo. No ve el detalle de las solicitudes, `K_tel`, `DK`, las credenciales, la clave generada ni
 el código de emparejamiento. El aviso push solo dice «Hay algo que aprobar» (o «Llegó una clave nueva»).
 
 No cubre:
@@ -707,7 +896,14 @@ No cubre:
 - **Teléfono robado y desbloqueado** con la huella o el PIN de su dueño, o la cuenta de Google tomada junto con un
   teléfono emparejado.
 - **Adivinar el código**: con el enlace filtrado, 1 en 10⁶ por sesión (un intento por sesión).
-- **Disponibilidad**: el relevo puede retrasar, borrar o fabricar `resuelta`.
+- **Disponibilidad**: un relevo hostil puede retrasar o borrar cualquier mensaje y fabricar `resuelta`. También puede
+  contestar al instante para que el agente lea sin parar: tras 60 lecturas instantáneas en un minuto, el agente espera 1 s
+  antes de cada una, así que queda en una por segundo, más o menos.
+- **Mensajes sin firma durante la gracia** (§11.8): hasta que termine, quien conozca el id de un buzón migrado puede dejar
+  ahí mensajes sin firma, llenarlo y provocar avisos push. No puede fabricar una solicitud ni una respuesta: los sellos y
+  las firmas de §11.5 a §11.7 no dependen del relevo. Lo que va en claro (`resuelta`) ya se trata solo como un aviso.
+- **Saber si un buzón existe**: un depósito responde distinto si el destino existe (`202`, `403` o `426`) o no (`404`). Para
+  preguntarlo hay que conocer el id, que tiene 256 bits (128 en los alias de teléfonos migrados): no se encuentra probando.
 - **Olvidar no rota `DK`**: `santo olvidar` quita la ranura `tel:<idTel>` (también del `.bak`, que queda igual a la
   versión nueva), pero `DK` sigue siendo la misma. La `K_tel` de un teléfono olvidado todavía abre las copias
   anteriores de la bóveda que tengan su ranura (respaldos). Rotar `DK` exigiría volver a cifrar las ranuras de los
@@ -736,11 +932,24 @@ frase, sin el código, sin un solo uso y sin autenticar la solicitud. Quitar `id
 caer ninguna consulta: con una `pk_efimera` nueva por solicitud, `id` en el `info` es defensa en profundidad. Detalle
 en `protocolo/proverif/LEEME.md`.
 
+**La prueba de alta es un oráculo.** El agente sella en modo auth, con la misma `skAgente` que autentica las solicitudes,
+hacia la llave que le dé el relevo, que es el atacante. El modelo se lo concede sin límite, y además le deja elegir el texto
+sellado. Lo que separa esa prueba de una solicitud es su `info` (`registro`). El mutante `local-registro-sin-separar` le
+pone el `info` de una solicitud y caen los secretos de `K_tel` y `DK`: el relevo pide una prueba hacia `pkLecturaX25519` con
+un `desbloquear` suyo como texto, y el teléfono lo toma por auténtico.
+
+El código de alta, el respaldo, el acuse y los depósitos firmados no se modelan: protegen la disponibilidad y evitan el
+abuso del relevo, no el secreto ni la autenticidad. En el modelo el relevo ya es el canal del atacante.
+
 Los vectores de prueba de la solicitud, el `challenge`, el código de emparejamiento y la bóveda v2 se publican en
 `protocolo/vectores-v1.json` (bajo `aprobacion_local`; la bóveda en `aprobacion_local.boveda_v2`). Los genera
 `npm run vectores` en `nucleo/` (`nucleo/test/fijos/vectores.ts`, deterministas a partir de la semilla); las pruebas
 de `nucleo/` comprueban que el archivo coincide con lo generado y `local/test/boveda.test.ts` abre la bóveda del
 vector con la frase y con `K_tel`.
+
+Los de §11.8 están en `protocolo/vectores-relevo.json`: el id derivado del buzón, la huella de un código de alta, los bytes
+que se firman ante el relevo y una prueba de alta que se puede abrir. En `firmados`, cada `cuerpo` es solo una cadena para
+fijar esos bytes, no un ejemplo de la forma de un cuerpo: la forma es la de la tabla de rutas.
 
 ## 12. La puerta, entrega 1
 
@@ -937,6 +1146,10 @@ y mayor que el último `ts` aceptado de ese teléfono. El contador es el mismo d
 firmados tienen la forma de los de `bloquear` y `revocar`, con `t = "panel"`, así que no se confunden con ellos.
 El agente DEBE descartar, sin responder, un `panel` de un teléfono no emparejado, con la firma mala o con un `ts`
 fuera de regla.
+
+**Ante el relevo**, `panel`, `r-panel` y `aviso` van firmados como todo depósito (§11.8): `x-santo-firma` y `x-santo-de`, con
+la llave P-256 del teléfono en `panel` y la Ed25519 del agente en los otros dos. Esa firma solo decide si el relevo acepta el
+mensaje; no reemplaza a `firmaLectura`, que es la que comprueba el agente.
 
 **Operaciones** (`op`):
 

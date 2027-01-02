@@ -280,8 +280,9 @@ santo olvidar <id>             # frase; ese teléfono ya no abre la bóveda
 - **Mira quién dice ser.** Cada solicitud muestra «Dice ser tu servidor (…)» o «Dice ser la IA
   (…)»: lo declara quien pide y la IA puede decir que es tu servidor. Si no esperabas esa
   solicitud, recházala.
-- Abre la app del teléfono al menos una vez al mes: el relevo borra los buzones que nadie lee en 30 días
-  (al abrirla, el teléfono lo registra de nuevo). Si el teléfono no recibe nada, ábrela.
+- Abre la app del teléfono al menos una vez al mes: el relevo borra los buzones que nadie lee en 30 días, y
+  mientras falte el buzón no llegan avisos. Al abrirla se recupera sola: el agente le dice al relevo cuáles son
+  tus teléfonos, y el relevo le vuelve a dar su buzón sin emparejar otra vez. Si el teléfono no recibe nada, ábrela.
 - Sin relevo o sin teléfono, todo sigue con la frase: `santo desbloquear --frase` y `santo permitir`.
 
 ### Conectar la IA (Claude Code)
@@ -577,11 +578,15 @@ Con el teléfono aprobador (fase 1b):
   Rechaza lo que no esperabas.
 - **El relevo ve metadatos.** No ve qué se pide, las claves ni el código de emparejar, pero sí cuándo llega
   cada mensaje y a qué buzón, de qué tipo es (solicitud, respuesta, estado...), desde qué IP, cuándo lee
-  cada dueño y las suscripciones de avisos. Los avisos que leen Google o Apple solo dicen «Hay algo que
+  cada dueño y las suscripciones de avisos. También ve qué teléfonos son de qué servidor, cuántos hay, y cuándo
+  emparejas o quitas uno. Los avisos que leen Google o Apple solo dicen «Hay algo que
   aprobar» o «Llegó una clave nueva».
-- **Disponibilidad.** El relevo es público y tiene topes (64 buzones, 50 mensajes por buzón, 30 mensajes
-  por minuto por IP): alguien que los llene puede dejar sin avisos al teléfono un rato. La frase sigue
-  funcionando siempre.
+- **Disponibilidad.** El relevo es público, pero un desconocido no puede ocupar buzones: un servidor nuevo entra
+  solo con un código de alta de un solo uso, y un teléfono, solo si su servidor lo respalda. Los mensajes van
+  firmados. Cada servidor tiene su propio cupo (12 buzones y 512 KiB de mensajes; 50 mensajes por buzón y 60 por
+  minuto), y el relevo entero, 32 servidores y 384 buzones. Si actualizas desde una versión anterior, hasta 14 días
+  después quien conozca el buzón de un teléfono ya conectado todavía puede dejarle mensajes sin firma. Quien controle
+  el relevo, o lo tumbe, puede dejarte sin avisos. La frase sigue funcionando siempre.
 
 Con las credenciales de programa (fase 4):
 
