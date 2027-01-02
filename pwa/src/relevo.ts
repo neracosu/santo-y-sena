@@ -5,7 +5,8 @@ import { bytesFirmaRelevo, cabeceraFirma } from './logica.js';
 const TEXTO_SIN_CONEXION = 'No se pudo conectar. Revisa tu internet y vuelve a intentar.';
 const TEXTO_ACTUALIZAR = 'Cierra la app y vuelve a abrirla.';
 const TEXTO_SIN_RESPALDO = 'No se pudo hablar con tu servidor. Espera un momento y vuelve a intentar.';
-const TEXTO_YA_NO = 'Tu servidor ya no reconoce este teléfono. Conéctalo de nuevo.';
+const TEXTO_SIGUE_SIN_RESPALDO =
+  'Tu servidor todavía no reconoce este teléfono. Si lo acabas de actualizar, espera unos minutos. Si sigue igual, entra en «Más» y conéctalo otra vez.';
 
 function textoDe(estado: number, codigo: string | undefined): string {
   if (estado === 426) return TEXTO_ACTUALIZAR;
@@ -52,7 +53,7 @@ const EPOCA = /^[A-Za-z0-9_-]{11}$/;
 const PLAZO_ACUSE_MS = 15_000;
 /** La version del relevo que esta app necesita. */
 const VERSION_RELEVO = 2;
-/** Cuanto puede seguir el relevo sin reconocer el telefono antes de decirle a la persona que lo conecte de nuevo. */
+/** Cuanto puede seguir el relevo sin reconocer el telefono antes de decirle a la persona que quiza haya que conectarlo otra vez. */
 const PLAZO_SIN_RESPALDO_MS = 2 * 60_000;
 
 const enc = new TextEncoder();
@@ -104,7 +105,7 @@ export class ClienteRelevo {
     if (r.status !== 403 || codigo !== 'sin-respaldo') return new ErrorRelevo(r.status, codigo);
     const ahora = this.reloj();
     this.sinRespaldo ??= ahora;
-    return new ErrorRelevo(r.status, codigo, ahora - this.sinRespaldo >= PLAZO_SIN_RESPALDO_MS ? TEXTO_YA_NO : undefined);
+    return new ErrorRelevo(r.status, codigo, ahora - this.sinRespaldo >= PLAZO_SIN_RESPALDO_MS ? TEXTO_SIGUE_SIN_RESPALDO : undefined);
   }
 
   /**

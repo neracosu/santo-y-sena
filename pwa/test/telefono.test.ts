@@ -2076,9 +2076,10 @@ describe('el buzon del telefono y el relevo', () => {
     expect(new ErrorRelevo(403, 'sin-respaldo').message).toBe('No se pudo hablar con tu servidor. Espera un momento y vuelve a intentar.');
   });
 
-  it('a los 2 minutos sin que su servidor lo reconozca, dice que lo conecte de nuevo; leer no cuenta, dejar si', async () => {
+  it('a los 2 minutos sin que su servidor lo reconozca, dice que espere y, si sigue igual, como conectarlo; leer no cuenta, dejar si', async () => {
     const ESPERA = 'No se pudo hablar con tu servidor. Espera un momento y vuelve a intentar.';
-    const YA_NO = 'Tu servidor ya no reconoce este teléfono. Conéctalo de nuevo.';
+    const SIGUE =
+      'Tu servidor todavía no reconoce este teléfono. Si lo acabas de actualizar, espera unos minutos. Si sigue igual, entra en «Más» y conéctalo otra vez.';
     let salto = 0;
     const real = Date.now.bind(Date);
     const espia = vi.spyOn(Date, 'now').mockImplementation(() => real() + salto);
@@ -2091,7 +2092,7 @@ describe('el buzon del telefono y el relevo', () => {
       await expect(tel.bloquear()).rejects.toThrow(ESPERA);
       await tel.recibir(0);
       salto += 10_000;
-      await expect(tel.bloquear()).rejects.toThrow(YA_NO);
+      await expect(tel.bloquear()).rejects.toThrow(SIGUE);
       // uno que entra vuelve a empezar la cuenta
       red.deposito = () => null;
       await tel.bloquear();
