@@ -46,8 +46,8 @@ import {
   mensajeTopeSinTelefono,
   respaldoTope,
 } from './politicas.js';
-import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo, type Lectura } from './relevo-cliente.js';
-import { guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
+import { cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRelevo, type Dispositivo, type Lectura, type ListaRespaldo } from './relevo-cliente.js';
+import { buzonDe, guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
   abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, infoRelevo, normalizarCodigo, sobreKtel,
   type MensajeEmparejar,
@@ -121,6 +121,15 @@ const TOPE_DESTINO_TELEFONO = 256;
 const MAX_RESPUESTAS_EN_FILA = 32;
 const PAUSA_BUZON_MIN_MS = 1000;
 const PAUSA_BUZON_MAX_MS = 30_000;
+// una lectura sin nada que vuelve antes de esto no espero: el relevo la debia retener hasta ESPERA_BUZON_S
+const LECTURA_INSTANTANEA_MS = 1000;
+const PAUSA_VACIA_MIN_MS = 250;
+// cada cuanto se repiten el registro y el respaldo aunque nada haya cambiado: el relevo pudo perder sus archivos
+const RENOVAR_REGISTRO_MS = 24 * 60 * MIN;
+// de un fallo de `preparar`, deja pasar solo el de la lista: con el registro basta para leer el buzon
+const salvoLista = (e: unknown): void => {
+  if (!(e instanceof ErrorLista)) throw e;
+};
 /** lo que el agente espera a que un cliente reciba la respuesta de una operacion de un solo pedido antes de cortarle la conexion */
 export const PLAZO_RESPUESTA_MS = 5000;
 // rechazos de `entregar` que se anotan por minuto: quien insiste no llena el registro
@@ -507,8 +516,11 @@ export class Agente {
   private escucha: AbortController | undefined;
   // hasta donde se proceso el buzon, en su epoca: lo que el relevo vuelve a entregar no se procesa dos veces
   private leido: { epoca: string; hasta: number } | null = null;
-  // el ultimo acuse que el relevo rechazo (epoca y numero): si vuelve a rechazarlo, se espera antes de leer otra vez
-  private acuseRechazado: string | null = null;
+  // el relevo rechazo el ultimo acuse: si rechaza tambien el siguiente, sea cual sea, se espera antes de leer otra vez
+  private acuseRechazado = false;
+  // cuando toco el ultimo registro diario, y el ultimo fallo del relevo que se escribio (no se repite el mismo)
+  private renovado: number | undefined;
+  private falloRelevo = '';
   // aprobaciones del telefono (11.5 a 11.8)
   private readonly aprob: Aprobaciones;
   private readonly esperaMs: number;
@@ -675,10 +687,13 @@ export class Agente {
     this.telefonos();
     this.temporizador = setInterval(() => {
       this.revisar();
+      void this.alDiaConRelevo();
       // la prueba diaria de la entrada de cada sistema (13.3)
       void this.revisarSaludPuerta().catch(() => undefined);
     }, REVISION_MS);
     this.temporizador.unref();
+    // tambien con la boveda cerrada; no se espera: sin relevo el agente arranca igual
+    void this.alDiaConRelevo();
   }
 
   async cerrar(): Promise<void> {
@@ -1529,7 +1544,8 @@ export class Agente {
     if (!this.relevoListo) {
       const p = (async () => {
         const disp = await cargarDispositivo(this.r.dispositivo);
-        return { disp, cliente: new ClienteRelevo(this.r.relevo, disp) };
+        const o = { lista: () => this.listaRespaldo(), rutaAlta: this.rutaAlta() };
+        return { disp, cliente: new ClienteRelevo(this.r.relevo, disp, undefined, undefined, o) };
       })();
       this.relevoListo = p;
       p.catch(() => {
@@ -1537,6 +1553,83 @@ export class Agente {
       });
     }
     return this.relevoListo;
+  }
+
+  private rutaAlta(): string {
+    return this.r.alta ?? join(this.r.estado, 'alta.codigo');
+  }
+
+  // Lo que el relevo tiene que saber: las llaves de los telefonos y las sesiones de emparejar abiertas. null si
+  // telefonos.json no se puede leer: una lista vacia los daria de baja a todos. De ahi que no use `telefonos()`.
+  private listaRespaldo(): ListaRespaldo | null {
+    if (this.cerrando) return null;
+    const telefonos = new Set<string>();
+    try {
+      for (const t of leerTelefonos(this.r.telefonos)) {
+        try {
+          buzonDe(t);
+          telefonos.add(t.pkLecturaP256);
+        } catch {
+          // sin una llave valida no tiene buzon, y el relevo rechazaria la lista entera
+        }
+      }
+    } catch {
+      return null;
+    }
+    const sesiones = [...this.sesiones.values()].map((s) => ({
+      id: s.clave,
+      dura: Math.min(900, Math.max(1, Math.ceil((s.vence - this.ahora()) / 1000))),
+    }));
+    return { telefonos: [...telefonos], sesiones };
+  }
+
+  /** ¿Hay algun telefono por el que hablar con el relevo? Con el archivo ilegible, si: los hubo. */
+  private hayTelefonos(): boolean {
+    try {
+      return leerTelefonos(this.r.telefonos).length > 0;
+    } catch {
+      return true;
+    }
+  }
+
+  private avisarFalloRelevo(e: unknown): void {
+    const texto = e instanceof Error ? e.message : 'error';
+    if (this.cerrando || texto === this.falloRelevo) return;
+    this.falloRelevo = texto;
+    console.error('agente: relevo:', texto);
+  }
+
+  // Al arrancar y en cada revision: registra y respalda si hay telefonos (al arrancar y una vez al dia), si hay un codigo
+  // de alta sin usar o si quedo algo pendiente. Nunca lanza: lo que falle se repite en la revision siguiente.
+  private async alDiaConRelevo(): Promise<void> {
+    if (this.cerrando) return;
+    try {
+      const ahora = this.ahora();
+      const toca = this.hayTelefonos() && (this.renovado === undefined || Math.abs(ahora - this.renovado) >= RENOVAR_REGISTRO_MS);
+      const conCodigo = existsSync(this.rutaAlta());
+      if (!toca && !conCodigo && !this.relevoListo) return;
+      const { cliente } = await this.relevo();
+      if (!toca && !cliente.pendiente && (!conCodigo || cliente.registrado)) return;
+      if (toca) {
+        this.renovado = ahora;
+        if (cliente.registrado) cliente.olvidarRegistro();
+      }
+      cliente.pedirRespaldo();
+      await cliente.preparar();
+      this.falloRelevo = '';
+    } catch (e) {
+      this.avisarFalloRelevo(e);
+    }
+  }
+
+  // La lista de telefonos cambio: se manda sin esperar a nadie. Si falla, queda para la revision.
+  private respaldar(): void {
+    void this.relevo()
+      .then(({ cliente }) => {
+        cliente.pedirRespaldo();
+        return cliente.preparar();
+      })
+      .catch((e: unknown) => this.avisarFalloRelevo(e));
   }
 
   // El buzon se escucha mientras haga falta: hay una sesion de emparejar, una solicitud pendiente, la boveda
@@ -1566,30 +1659,36 @@ export class Agente {
     }
   }
 
-  // Sondeo largo del buzon del agente. Al empezar lo registra (el relevo borra los buzones que su dueno no lee
-  // en 30 dias). Si el relevo falla, espera (1 s, 2 s... hasta 30 s), vuelve a registrarlo (el relevo pudo
-  // perder sus datos) y sigue.
+  // Sondeo largo del buzon del agente. Antes de cada lectura se registra y respalda si hace falta (el relevo borra los
+  // buzones que su dueno no lee en 30 dias). Si el relevo falla, espera (1 s, 2 s... hasta 30 s), vuelve a registrarse
+  // (el relevo pudo perder sus datos) y sigue. Si contesta vacio sin esperar, tambien se hace una pausa, que crece.
   private async bucleBuzon(senal: AbortSignal): Promise<void> {
     let pausa = PAUSA_BUZON_MIN_MS;
-    let recrear = true;
+    let pausaVacia = PAUSA_VACIA_MIN_MS;
+    let cliente: ClienteRelevo | undefined;
     while (!senal.aborted) {
       try {
-        const { cliente } = await this.relevo();
-        if (recrear) {
-          cliente.olvidarRegistro();
-          await cliente.preparar();
-        }
-        recrear = false;
+        cliente ??= (await this.relevo()).cliente;
+        await cliente.preparar().catch(salvoLista);
+        const inicio = performance.now();
         const { epoca, mensajes } = await cliente.recibir(ESPERA_BUZON_S, senal);
+        const vacia = mensajes.length === 0 && performance.now() - inicio < LECTURA_INSTANTANEA_MS;
         // se procesa y se acusa aunque la escucha se haya soltado
         const insiste = await this.atenderLectura(cliente, epoca, mensajes);
         // despues del acuse: si falla una y otra vez, la pausa crece
         pausa = PAUSA_BUZON_MIN_MS;
+        this.falloRelevo = '';
         if (insiste) await dormir(PAUSA_BUZON_MIN_MS, senal);
+        if (vacia) {
+          await dormir(pausaVacia, senal);
+          pausaVacia = Math.min(pausaVacia * 2, PAUSA_BUZON_MAX_MS);
+        } else {
+          pausaVacia = PAUSA_VACIA_MIN_MS;
+        }
       } catch (e) {
         if (senal.aborted) return;
-        recrear = true;
-        console.error('agente: relevo:', e instanceof Error ? e.message : 'error');
+        cliente?.olvidarRegistro();
+        this.avisarFalloRelevo(e);
         await dormir(pausa, senal);
         pausa = Math.min(pausa * 2, PAUSA_BUZON_MAX_MS);
       }
@@ -1599,8 +1698,8 @@ export class Agente {
   // Despacha lo nuevo de una lectura y acusa el numero mas alto del lote recibido, tambien lo que se descarta. No
   // espera a que se termine de procesar: tras un reinicio nada de lo que hay en el buzon sirve. Si ese numero queda por
   // debajo de la marca, la numeracion del relevo volvio atras (un archivo restaurado): la marca no vale. Sin epoca
-  // (relevo anterior, que ya borro al entregar) no hay repetidos ni acuse. Devuelve true si el relevo rechazo otra vez
-  // el mismo acuse.
+  // (relevo anterior, que ya borro al entregar) no hay repetidos ni acuse. Devuelve true si el relevo rechazo dos
+  // acuses seguidos, aunque sean distintos.
   private async atenderLectura(cliente: ClienteRelevo, epoca: string, mensajes: Lectura['mensajes']): Promise<boolean> {
     const maximo = mensajes.reduce((m, x) => Math.max(m, x.n), 0);
     let previo = epoca !== '' && this.leido?.epoca === epoca ? this.leido.hasta : 0;
@@ -1611,14 +1710,9 @@ export class Agente {
     }
     if (epoca === '' || mensajes.length === 0) return false;
     this.leido = { epoca, hasta: maximo };
-    const acuse = `${epoca} ${maximo}`;
-    if (await cliente.acusar(epoca, maximo)) {
-      this.acuseRechazado = null;
-      return false;
-    }
-    const insiste = this.acuseRechazado === acuse;
-    this.acuseRechazado = acuse;
-    return insiste;
+    const insiste = this.acuseRechazado;
+    this.acuseRechazado = !(await cliente.acusar(epoca, maximo));
+    return insiste && this.acuseRechazado;
   }
 
   // Fuera del bucle del buzon, pero en orden de llegada y de a uno: abrir y verificar cada mensaje es solo
@@ -1720,7 +1814,8 @@ export class Agente {
       try {
         const x = await this.relevo();
         disp = x.disp;
-        x.cliente.olvidarRegistro();
+        // pedirlo aunque nada haya cambiado comprueba que el relevo responde y conserva el buzon
+        x.cliente.pedirRespaldo();
         await x.cliente.preparar();
       } catch (e) {
         error = e instanceof ErrorRelevo ? SIN_RELEVO : 'No se pudo preparar la identidad del agente.';
@@ -1827,10 +1922,13 @@ export class Agente {
           creado: new Date(this.ahora()).toISOString(),
         };
         await guardarTelefonos(this.r.telefonos, [...lista, tel]);
+        // `mandar` lo respalda antes de entregarle su llave
+        cliente.pedirRespaldo();
         try {
           await cliente.mandar(m.buzonTel, await sobreKtel(m.pkEntregaX25519, disp.parAgente, idSesion, idTel, ktel));
         } catch (e) {
           await guardarTelefonos(this.r.telefonos, lista);
+          this.respaldar();
           throw e;
         }
       } catch (e) {
@@ -1872,7 +1970,10 @@ export class Agente {
       const conRanura = (await ranuras(this.r.boveda)).some((x) => x.tipo === 'tel' && x.id === id);
       if (!tel && !conRanura) return falla(telNoExiste(id));
       if (conRanura) await quitarRanuraTel(this.r.boveda, a.dk, id);
-      if (tel) await guardarTelefonos(this.r.telefonos, lista.filter((t) => t.id !== id));
+      if (tel) {
+        await guardarTelefonos(this.r.telefonos, lista.filter((t) => t.id !== id));
+        this.respaldar();
+      }
       this.telefonos();
       this.soltarEscucha();
       this.anotarEmparejar('olvidar', 'ok', `tel:${id}`);
@@ -2200,7 +2301,7 @@ export class Agente {
       await Promise.allSettled(
         tels.map(async (t) => {
           const x = await hpkeSellarAuth(deB64u(t.pkLecturaX25519), disp.parAgente, infoRelevo('estado'), new Uint8Array(0), texto);
-          await cliente.mandar(t.buzonTel, { t: 'estado', enc: b64u(x.enc), ct: b64u(x.ct) });
+          await cliente.mandar(buzonDe(t), { t: 'estado', enc: b64u(x.enc), ct: b64u(x.ct) });
         }),
       );
     } catch {
@@ -2369,7 +2470,7 @@ export class Agente {
       try {
         const { disp, cliente } = await this.relevo();
         const x = await hpkeSellarAuth(deB64u(tel.pkEntregaX25519), disp.parAgente, infoRelevo('generada', v.id), new Uint8Array(0), clave);
-        await cliente.mandar(tel.buzonTel, { t: 'generada', id: b64u(v.id), enc: b64u(x.enc), ct: b64u(x.ct) });
+        await cliente.mandar(buzonDe(tel), { t: 'generada', id: b64u(v.id), enc: b64u(x.enc), ct: b64u(x.ct) });
       } catch {
         return deshacer('No se pudo entregar la clave al teléfono.');
       }

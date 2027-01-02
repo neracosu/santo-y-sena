@@ -11,7 +11,7 @@ import {
 } from '@santo-y-sena/nucleo/aprobacion-local';
 import { bytesPanel } from '@santo-y-sena/nucleo/puerta';
 import { ErrorRelevo, type ClienteRelevo, type Dispositivo } from './relevo-cliente.js';
-import type { TelefonoGuardado } from './telefonos.js';
+import { buzonDe, type TelefonoGuardado } from './telefonos.js';
 import { infoRelevo } from './emparejamiento.js';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
@@ -279,7 +279,7 @@ export class Aprobaciones {
       const envios = await Promise.allSettled(
         tels.map(async (t) => {
           const x = await hpkeSellarAuth(deB64u(t.pkLecturaX25519), disp.parAgente, infoRelevo('solicitud'), vacio, canonica);
-          await cliente.mandar(t.buzonTel, { t: 'solicitud', enc: b64u(x.enc), ct: b64u(x.ct) });
+          await cliente.mandar(buzonDe(t), { t: 'solicitud', enc: b64u(x.enc), ct: b64u(x.ct) });
         }),
       );
       enviadas = envios.filter((e) => e.status === 'fulfilled').length;
@@ -424,7 +424,7 @@ export class Aprobaciones {
     try {
       const { cliente } = await this.o.relevo();
       const tels = a ? [a] : this.o.telefonos().filter((t) => t.id !== salvo);
-      await Promise.allSettled(tels.map((t) => cliente.mandar(t.buzonTel, { t: 'resuelta', id: clave })));
+      await Promise.allSettled(tels.map(async (t) => cliente.mandar(buzonDe(t), { t: 'resuelta', id: clave })));
     } catch {
       // sin relevo no hay a quien avisar
     }

@@ -18,7 +18,7 @@ import { leerRegistro } from '../src/registro.js';
 import { bytesPanel, CORTADAS_ILEGIBLE, TOPE_TEXTO_PANEL } from '../src/puerta/panel.js';
 import { ESPERA_REGISTRO_MS, PERIODO_SALUD_MS } from '../src/puerta/socket.js';
 import { ClienteRelevo } from '../src/relevo-cliente.js';
-import { relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
+import { comoDeAntes, relevoDePrueba, telefonoNuevo } from './fijos/telefono.js';
 import { panelDe } from './fijos/panel.js';
 import { escuchar, type EventoRecibido } from './fijos/escucha.js';
 import { miembroNuevo, type Miembro } from './fijos/miembro.js';
@@ -143,6 +143,7 @@ async function emparejar() {
   enviar(d.s, { t: 'codigo', codigo });
   expect(((await d.fin).at(-1) as unknown as Respuesta).ok).toBe(true);
   await esperarEvento(t.tel, (e) => e.t === 'emparejado');
+  comoDeAntes(r.telefonos);
   return t;
 }
 

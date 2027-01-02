@@ -7,10 +7,13 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
-import { azar, b64u, deB64u } from '@santo-y-sena/nucleo/primitivas';
+import { azar, b64u, deB64u, hpkeNuevo } from '@santo-y-sena/nucleo/primitivas';
 import { ejecutarAltas } from '../../relevo/src/altas.js';
 import { crearRelevo } from '../../relevo/src/servidor.js';
 import { duenoP256, type Dueno } from '../../relevo/test/ayuda.js';
+import { Agente, type Ejecutores } from '../src/agente.js';
+import { opcionesArgon } from '../src/boveda.js';
+import { pedir, type Pedido } from '../src/protocolo.js';
 import { cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRelevo, type Dispositivo, type ListaRespaldo } from '../src/relevo-cliente.js';
 import { buzonDe, type TelefonoGuardado } from '../src/telefonos.js';
 import { TOPES_PRUEBA } from './fijos/telefono.js';
@@ -443,5 +446,236 @@ describe('buzonDe', () => {
     const t = { pkLecturaP256: publica, buzonTel: 'deAntes' } as TelefonoGuardado;
     expect(buzonDe(t)).toBe(idBuzonTelefono(deB64u(publica)));
     expect(() => buzonDe({ ...t, pkLecturaP256: 'AA' })).toThrow();
+  });
+});
+
+// ---------- agente ----------
+
+const FRASE = 'frase de prueba larga';
+const DIA = 86_400_000;
+
+describe('el agente ante el relevo', () => {
+  let r: ConstructorParameters<typeof Agente>[0]['rutas'];
+  let agente: Agente | undefined;
+  let ahora: number;
+  let errores: ReturnType<typeof vi.spyOn>;
+  const noUsado = async () => 99;
+  const ejecutores: Ejecutores = { ssh: noUsado, 'ssh-envoltura': noUsado, mysql: noUsado, mysqldump: noUsado, http: noUsado };
+
+  beforeEach(() => {
+    opcionesArgon.m = 1024;
+    ahora = Date.now();
+    errores = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // la revision de cada 30 s se adelanta a mano
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    r = {
+      estado: dir,
+      boveda: join(dir, 'boveda.syb'),
+      registro: join(dir, 'registro.jsonl'),
+      socket: join(dir, 'agente.sock'),
+      dispositivo: join(dir, 'dispositivo.json'),
+      telefonos: join(dir, 'telefonos.json'),
+      relevo: espia.base,
+    };
+  });
+
+  afterEach(async () => {
+    await agente?.cerrar();
+    agente = undefined;
+    vi.useRealTimers();
+  });
+
+  const arrancar = async () => {
+    agente = new Agente({ rutas: r, reloj: () => ahora, ejecutores });
+    await agente.escuchar();
+  };
+  const revision = () => vi.advanceTimersByTime(30_000);
+  const op = (p: Record<string, unknown>) => pedir(r.socket, p as Pedido);
+  const buzon = async () => (await cargarDispositivo(r.dispositivo)).buzon;
+  const fallosRelevo = () => errores.mock.calls.filter((c: unknown[]) => c[0] === 'agente: relevo:');
+
+  /** Un telefono ya emparejado, de los de antes: su `buzonTel` guardado es un id al azar que el relevo no conoce. */
+  async function guardado(id: string) {
+    const t = await telefono(await buzon());
+    const lectura = await hpkeNuevo();
+    const fila: TelefonoGuardado = {
+      id, nombre: id, credId: 'AA', spki: 'AA', contador: 0, pkLecturaX25519: b64u(lectura.publica), pkLecturaP256: t.dueno.publica,
+      pkEntregaX25519: b64u(lectura.publica), buzonTel: b64u(azar(16)), creado: '2026-12-20T12:00:00.000Z',
+    };
+    return { ...t, fila };
+  }
+  const escribir = (...filas: TelefonoGuardado[]) => writeFileSync(r.telefonos, JSON.stringify(filas), { mode: 0o600 });
+  const respaldados = async () => espia.agente(await buzon())?.telefonos;
+  const alDia = async (telefonos: string[], puts: number) => {
+    await hasta(async () => espia.puts(await buzon()).filter((p) => p.estado === 204).length === puts);
+    expect(await respaldados()).toEqual(telefonos);
+  };
+
+  it('al arrancar con telefonos y la boveda cerrada, registra y respalda', async () => {
+    const t = await guardado('uno');
+    escribir(t.fila);
+    await arrancar();
+    await alDia([t.dueno.publica], 1);
+    expect(espia.registros()).toHaveLength(1);
+    expect(espia.registros()[0]!.prueba).toBeDefined();
+    // la boveda sigue cerrada: no escucha su buzon
+    expect(espia.de('GET', `/api/buzon/${await buzon()}/mensajes`)).toHaveLength(0);
+    // y una revision sin nada pendiente no habla
+    const van = espia.pedidos.length;
+    revision();
+    await dormir(100);
+    expect(espia.pedidos).toHaveLength(van);
+  });
+
+  it('con un codigo de alta y sin telefonos tambien se registra, y borra el archivo tras el 201', async () => {
+    const codigo = espia.codigo();
+    writeFileSync(join(dir, 'alta.codigo'), codigo, { mode: 0o600 });
+    await arrancar();
+    await alDia([], 1);
+    expect(espia.registros()).toMatchObject([{ alta: codigo }]);
+    expect(existsSync(join(dir, 'alta.codigo'))).toBe(false);
+  });
+
+  it('si el alta falla el archivo queda, se repite en la revision y el registro del servicio lo dice una vez', async () => {
+    writeFileSync(join(dir, 'alta.codigo'), b64u(azar(16)), { mode: 0o600 });
+    await arrancar();
+    await hasta(() => fallosRelevo().length === 1);
+    expect(fallosRelevo()[0]![1]).toBe('El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh.');
+    await dormir(200);
+    expect(espia.registros()).toHaveLength(1);
+    revision();
+    await hasta(() => espia.registros().length === 2);
+    await dormir(50);
+    expect(fallosRelevo()).toHaveLength(1);
+    expect(existsSync(join(dir, 'alta.codigo'))).toBe(true);
+    writeFileSync(join(dir, 'alta.codigo'), espia.codigo(), { mode: 0o600 });
+    revision();
+    await alDia([], 1);
+  });
+
+  it('sin telefonos ni codigo no habla con el relevo al arrancar', async () => {
+    await arrancar();
+    revision();
+    await dormir(150);
+    expect(espia.pedidos).toHaveLength(0);
+    expect(existsSync(r.dispositivo)).toBe(false);
+  });
+
+  it('una vez al dia se registra con prueba y respalda; tras santo olvidar, respalda', async () => {
+    const t = await guardado('uno');
+    const u = await guardado('dos');
+    escribir(t.fila, u.fila);
+    await arrancar();
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    await alDia([t.dueno.publica, u.dueno.publica], 1);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    ahora += DIA - 60_000;
+    revision();
+    await dormir(100);
+    expect(espia.registros()).toHaveLength(1);
+    ahora += 60_000;
+    revision();
+    await alDia([t.dueno.publica, u.dueno.publica], 2);
+    expect(espia.registros()).toHaveLength(2);
+    expect(espia.registros()[1]!.prueba).toBeDefined();
+
+    expect((await op({ op: 'olvidar', frase: FRASE, id: 'uno' })).ok).toBe(true);
+    await alDia([u.dueno.publica], 3);
+    expect(espia.registros()).toHaveLength(2);
+    // tambien el ultimo, y aunque falle la primera vez
+    espia.enLugar = ({ metodo }) => (metodo === 'PUT' ? { estado: 503 } : undefined);
+    expect((await op({ op: 'olvidar', frase: FRASE, id: 'dos' })).ok).toBe(true);
+    await hasta(async () => espia.puts(await buzon()).length === 4);
+    espia.enLugar = undefined;
+    await dormir(50);
+    revision();
+    await alDia([], 4);
+  });
+
+  it('si el relevo pierde agentes.json, el registro diario lo deja probado otra vez', async () => {
+    const t = await guardado('uno');
+    escribir(t.fila);
+    await arrancar();
+    await alDia([t.dueno.publica], 1);
+    await espia.reiniciar('agentes.json');
+    expect(espia.agente(await buzon())).toMatchObject({ probado: false, telefonos: [] });
+    await dormir(5);
+    ahora += DIA;
+    revision();
+    await alDia([t.dueno.publica], 2);
+    expect(espia.agente(await buzon())!.probado).toBe(true);
+  });
+
+  it('con telefonos.json ilegible se registra pero no manda lista: el relevo conserva la que tenia', async () => {
+    const t = await guardado('uno');
+    escribir(t.fila);
+    await arrancar();
+    await alDia([t.dueno.publica], 1);
+    await agente!.cerrar();
+    writeFileSync(r.telefonos, '[{', { mode: 0o600 });
+    await arrancar();
+    await hasta(() => espia.registros().length === 2);
+    revision();
+    await dormir(150);
+    expect(espia.puts(await buzon())).toHaveLength(1);
+    expect(await respaldados()).toEqual([t.dueno.publica]);
+    // al repararlo, la revision la manda
+    escribir(t.fila);
+    revision();
+    await alDia([t.dueno.publica], 2);
+  });
+
+  it('409 viejo queda para la revision, que manda la lista con otro ts', async () => {
+    const t = await guardado('uno');
+    escribir(t.fila);
+    espia.enLugar = ({ metodo, n }) => (metodo === 'PUT' && n === 1 ? { estado: 409, cuerpo: { codigo: 'viejo' } } : undefined);
+    await arrancar();
+    await hasta(async () => espia.puts(await buzon()).length === 1);
+    await dormir(200);
+    expect(espia.puts(await buzon())).toHaveLength(1);
+    revision();
+    await alDia([t.dueno.publica], 1);
+  });
+
+  it('un telefono muerto no frena al que funciona, y a uno de antes se le escribe al buzon de su llave', async () => {
+    const muerto = await guardado('muerto');
+    const vivo = await guardado('vivo');
+    expect(await vivo.registrar()).toBe(201);
+    escribir(muerto.fila, vivo.fila);
+    const antes = readFileSync(r.telefonos, 'utf8');
+    await arrancar();
+    const tipos = async () => (await vivo.leer()).map((m) => m.t);
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    await hasta(async () => (await tipos()).includes('estado'));
+    const s = pedir(r.socket, { op: 'desbloquear' } as Pedido);
+    await hasta(async () => (await tipos()).includes('solicitud'));
+    // bloquear cancela lo pendiente
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    await hasta(async () => (await tipos()).includes('resuelta'));
+    expect((await s).ok).toBe(false);
+    expect(espia.depositos(muerto.id).length).toBeGreaterThanOrEqual(3);
+    expect(espia.depositos(muerto.id).every((p) => p.estado === 404)).toBe(true);
+    for (const f of [muerto.fila, vivo.fila]) expect(espia.depositos(f.buzonTel)).toHaveLength(0);
+    expect(espia.registros()).toHaveLength(1);
+    expect(readFileSync(r.telefonos, 'utf8')).toBe(antes);
+  });
+
+  it('si el relevo pierde buzones.json, el agente se rehace solo', async () => {
+    const t = await guardado('uno');
+    escribir(t.fila);
+    await arrancar();
+    expect((await op({ op: 'iniciar', frase: FRASE })).ok).toBe(true);
+    expect((await op({ op: 'desbloquear', frase: FRASE })).ok).toBe(true);
+    await alDia([t.dueno.publica], 1);
+    await espia.reiniciar('buzones.json');
+    await hasta(async () => espia.puts(await buzon()).filter((p) => p.estado === 204).length === 2);
+    const mios = espia.de('POST', '/api/buzon');
+    expect(mios.at(-1)!.estado).toBe(201);
+    // vuelve a leer su buzon y a escribirle al telefono
+    expect(await t.registrar()).toBe(201);
+    expect((await op({ op: 'bloquear' })).ok).toBe(true);
+    await hasta(async () => (await t.leer()).some((m) => m.t === 'estado'));
   });
 });

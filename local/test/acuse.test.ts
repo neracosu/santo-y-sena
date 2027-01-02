@@ -31,6 +31,9 @@ class RelevoDeMentira {
   guion: Lote[] | undefined;
   /** repite el ultimo lote del guion sin esperar */
   repetir = false;
+  /** si esta puesto, arma el lote de cada lectura del agente */
+  lote: ((lectura: number) => object) | undefined;
+  private readonly pk = b64u(azar(32));
   estadoAcuse = 204;
   /** si esta puesta, el acuse del agente no se contesta hasta que se cumpla */
   retenerAcuse: Promise<void> | undefined;
@@ -102,7 +105,7 @@ class RelevoDeMentira {
     const sub = m?.[2] ?? '';
     this.pedidos.push({ metodo, id, sub, query, cuerpo });
 
-    if (ruta === '/api/relevo') return json(200, { v: 2, pk: b64u(azar(32)) });
+    if (ruta === '/api/relevo') return json(200, { v: 2, pk: this.pk });
     if (ruta === '/api/buzon' && metodo === 'POST') return json(201, { ok: true, v: 2 });
     if (!m) return json(404, { error: 'No encontrado.' });
     if (sub === 'telefonos' || sub === 'push' || sub === '') return json(204);
@@ -124,6 +127,7 @@ class RelevoDeMentira {
     }
 
     const conAcuse = /(^|&)acuse=1(&|$)/.test(query);
+    if (conAcuse && this.lote && this.delAgente(id)) return json(200, this.lote(this.lecturas().length));
     if (conAcuse && this.guion) {
       const lote = this.repetir && this.guion.length === 1 ? this.guion[0] : this.guion.shift();
       if (lote) return json(200, lote);
@@ -404,6 +408,38 @@ describe('el agente acusa lo recibido', () => {
     relevo.guion = [{ epoca: '', mensajes: [] }];
     await escuchar();
     await hasta(() => relevo.lecturas().length === 2, 500);
+    expect(relevo.acuses()).toEqual([]);
+  });
+
+  it.each([409, 400])('dos acuses rechazados seguidos hacen pausa aunque el numero cambie (%i)', async (estado) => {
+    relevo.lote = (i) => ({ epoca: 'AAAAAAAAAAA', mensajes: [{ n: 1 + (i % 2), cuerpo: 'x' }] });
+    relevo.estadoAcuse = estado;
+    await escuchar();
+    await hasta(() => relevo.acuses().length >= 1);
+    await dormir(900);
+    expect(relevo.lecturas().length).toBeLessThanOrEqual(2);
+  });
+
+  it('tambien si lo que cambia es la epoca', async () => {
+    relevo.lote = (i) => ({ epoca: i % 2 ? 'AAAAAAAAAAA' : 'BBBBBBBBBBB', mensajes: [{ n: 1, cuerpo: 'x' }] });
+    relevo.estadoAcuse = 409;
+    await escuchar();
+    await hasta(() => relevo.acuses().length >= 1);
+    await dormir(900);
+    expect(relevo.lecturas().length).toBeLessThanOrEqual(2);
+  });
+
+  it.each([
+    ['la lista vacia', { epoca: 'AAAAAAAAAAA', mensajes: [] }],
+    ['entradas sin n entero', { epoca: 'AAAAAAAAAAA', mensajes: [{ n: 1.5, cuerpo: 'x' }, { cuerpo: 'x' }, null] }],
+  ])('un relevo que contesta al instante con %s no hace girar la lectura', async (_n, lote) => {
+    relevo.lote = () => lote;
+    await escuchar();
+    await hasta(() => relevo.lecturas().length >= 1);
+    // con pausas de 0,25 s, 0,5 s y 1 s van 3 lecturas
+    await dormir(1200);
+    expect(relevo.lecturas().length).toBeGreaterThanOrEqual(2);
+    expect(relevo.lecturas().length).toBeLessThanOrEqual(3);
     expect(relevo.acuses()).toEqual([]);
   });
 });

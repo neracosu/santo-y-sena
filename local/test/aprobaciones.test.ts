@@ -25,10 +25,12 @@ import { lineas, enviar, pedir, type Pedido, type Respuesta } from '../src/proto
 import { leerRegistro, type FilaRegistro } from '../src/registro.js';
 import { crearServidorMcp } from '../src/mcp.js';
 import { principal, type Io } from '../src/cli.js';
-import { relevoDePrueba, telefonoNuevo, type MensajeAlAgente } from './fijos/telefono.js';
+import { comoDeAntes, relevoDePrueba, telefonoNuevo, type MensajeAlAgente } from './fijos/telefono.js';
 
 vi.setConfig({ testTimeout: 30_000 });
 
+// de 65 bytes y con su primer byte: basta para calcular el buzon
+const P256_FALSA = b64u(new Uint8Array(65).fill(4));
 const FRASE = 'frase de prueba larga';
 const SECRETO_API = 'tok-secreto-api-inventado-111';
 const vacio = new Uint8Array(0);
@@ -198,6 +200,7 @@ async function emparejar(o: { contador?: () => number } = {}) {
   const fin = (await d.fin).at(-1) as unknown as Respuesta;
   expect(fin.ok).toBe(true);
   await esperarEvento(t.tel, (e) => e.t === 'emparejado');
+  comoDeAntes(r.telefonos);
   expect(await t.tel.fase()).toBe('listo');
   return { ...t, id: (fin as { datos: { id: string } }).datos.id };
 }
@@ -494,7 +497,7 @@ describe('pedidos simultaneos (reserva atomica)', () => {
     const lect = await hpkeNuevo();
     const ag = await hpkeNuevo();
     const enviados: string[] = [];
-    const tel = { id: 't1', pkLecturaX25519: b64u(lect.publica), buzonTel: 'buzon1' } as TelefonoGuardado;
+    const tel = { id: 't1', pkLecturaX25519: b64u(lect.publica), pkLecturaP256: P256_FALSA, buzonTel: 'buzon1' } as TelefonoGuardado;
     const a = new Aprobaciones({
       reloj: () => Date.now(),
       relevo: async () => ({
@@ -555,7 +558,7 @@ describe('pedidos simultaneos (reserva atomica)', () => {
         if (relevoFalla) throw new Error('sin identidad');
         return { disp: { parAgente: ag.par } as never, cliente: { mandar } as never };
       },
-      telefonos: () => [{ id: 't1', pkLecturaX25519: b64u(lect.publica), buzonTel: 'b' } as TelefonoGuardado],
+      telefonos: () => [{ id: 't1', pkLecturaX25519: b64u(lect.publica), pkLecturaP256: P256_FALSA, buzonTel: 'b' } as TelefonoGuardado],
       guardarContador: async () => {},
       actuar: async () => true,
       anotar: () => {},

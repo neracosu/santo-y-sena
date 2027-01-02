@@ -1,9 +1,9 @@
 // Arnes de pruebas: relevo real (relevo/src/servidor.ts) en un puerto al azar y el telefono de la PWA
 // (pwa/src/telefono.ts) con el autenticador de software de nucleo y PRF.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { azar, hmacSha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
+import { azar, b64u, hmacSha256, type Bytes } from '@santo-y-sena/nucleo/primitivas';
 import { autenticadorNuevo } from '../../../nucleo/test/fijos/autenticador.js';
 import { crearRelevo, type TopesRelevo } from '../../../relevo/src/servidor.js';
 import { AlmacenMemoria } from '../../../pwa/src/almacen.js';
@@ -78,6 +78,16 @@ export function telefonoNuevo(base: string, o: { contador?: () => number } = {})
   };
   const tel = new Telefono({ almacen: new AlmacenMemoria(), credenciales: cred.c, base, fetch: f });
   return { tel, cred, alAgente, desviados };
+}
+
+/**
+ * Deja los telefonos como los de antes: el `buzonTel` guardado es un id al azar que el relevo no conoce. Todo lo que el
+ * agente les mande tiene que ir al buzon que sale de su llave.
+ */
+export function comoDeAntes(rutaTelefonos: string): void {
+  const filas = JSON.parse(readFileSync(rutaTelefonos, 'utf8')) as Array<{ buzonTel: string }>;
+  for (const f of filas) f.buzonTel = b64u(azar(16));
+  writeFileSync(rutaTelefonos, JSON.stringify(filas));
 }
 
 /** Relevo real en un puerto al azar. */

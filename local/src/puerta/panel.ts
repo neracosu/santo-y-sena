@@ -12,7 +12,7 @@ import type { FilaAprobacion } from '../aprobaciones.js';
 import { infoRelevo } from '../emparejamiento.js';
 import type { Respuesta } from '../protocolo.js';
 import type { ClienteRelevo, Dispositivo } from '../relevo-cliente.js';
-import type { TelefonoGuardado } from '../telefonos.js';
+import { buzonDe, type TelefonoGuardado } from '../telefonos.js';
 import type { Autoridad } from './autoridad.js';
 import type { ClaseAviso, ResultadoEvento, ServicioPuerta } from './socket.js';
 
@@ -316,7 +316,7 @@ export class Panel {
     try {
       const { disp, cliente } = await this.o.relevo();
       const x = await hpkeSellarAuth(deB64u(tel.pkLecturaX25519), disp.parAgente, infoRelevo('r-panel'), vacio, enc.encode(texto));
-      await cliente.mandar(tel.buzonTel, { t: 'r-panel', enc: b64u(x.enc), ct: b64u(x.ct) });
+      await cliente.mandar(buzonDe(tel), { t: 'r-panel', enc: b64u(x.enc), ct: b64u(x.ct) });
     } catch (e) {
       // sin relevo el telefono no recibe la respuesta; el pedido ya se ejecuto
       console.error('agente: panel: no se pudo responder:', (e as Error)?.name ?? 'error');
@@ -366,7 +366,7 @@ export class Panel {
     await Promise.allSettled(
       tels.map(async (tel) => {
         const x = await hpkeSellarAuth(deB64u(tel.pkLecturaX25519), disp.parAgente, infoRelevo('aviso'), vacio, texto);
-        await cliente.mandar(tel.buzonTel, { t: 'aviso', enc: b64u(x.enc), ct: b64u(x.ct) });
+        await cliente.mandar(buzonDe(tel), { t: 'aviso', enc: b64u(x.enc), ct: b64u(x.ct) });
       }),
     );
   }

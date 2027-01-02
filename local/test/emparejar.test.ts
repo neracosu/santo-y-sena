@@ -126,6 +126,12 @@ afterEach(async () => {
 
 const op = (p: Pedido | Record<string, unknown>): Promise<Respuesta> => pedir(r.socket, p as Pedido);
 
+/** Las llaves de los telefonos que el relevo tiene anotadas para este agente. */
+const respaldados = (): string[] => {
+  const j = leerJson(join(dirRelevo, 'agentes.json')) as { agentes: Record<string, { telefonos: string[] }> };
+  return j.agentes[(leerJson(r.dispositivo) as { buzon: string }).buzon]!.telefonos;
+};
+
 // Dialogo de emparejar por una conexion al socket.
 type MsgAgente = { t: string; [k: string]: unknown };
 
@@ -222,6 +228,7 @@ describe('emparejar', () => {
     );
     expect(tels[0]).toMatchObject({ id, nombre: 'Teléfono de Neri', credId: b64u(t.cred.aut.credId), spki: b64u(t.cred.aut.spki), contador: 0 });
     expect((await t.tel.datosPublicos())?.buzonTel).toBe(tels[0]!.buzonTel);
+    expect(respaldados()).toEqual([tels[0]!.pkLecturaP256]);
 
     // el telefono recibe K_tel y queda listo con ese idTel
     // (tras emparejar, el agente tambien le manda su estado: Task 8)
@@ -232,8 +239,9 @@ describe('emparejar', () => {
     // la K_tel del telefono abre la ranura: un desbloquear aprobado la devuelve sellada para pk_efimera
     const parAgente = (await hpkeNuevoDesde(deB64u(disp.x25519!))).par;
     const efimera = await hpkeNuevo();
+    const creada = Date.now();
     const s: Solicitud = {
-      id: azar(16), tipo: 'desbloquear', detalle: '{}', quien: 'cli@prueba', pkEfimera: efimera.publica, creada: Date.now(), vence: Date.now() + 300_000,
+      id: azar(16), tipo: 'desbloquear', detalle: '{}', quien: 'cli@prueba', pkEfimera: efimera.publica, creada, vence: creada + 300_000,
     };
     const c = await hpkeSellarAuth(deB64u(tels[0]!.pkLecturaX25519 as string), parAgente, infoRelevo('solicitud'), vacio, codificarSolicitud(s));
     const rr = await fetch(`${base}/api/buzon/${tels[0]!.buzonTel}/mensajes`, {
