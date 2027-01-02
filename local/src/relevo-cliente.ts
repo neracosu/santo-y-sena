@@ -1,9 +1,10 @@
 // Identidad del agente (dispositivo.json) y cliente del relevo (relevo/src/servidor.ts).
 // El agente es dueno de su buzon con su llave Ed25519; el id del buzon es b64u(pkAgente) (11.4, 11.8).
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import {
   azar, b64u, concatenar, deB64u, firmaNueva, firmar, hpkeNuevoDesde, sha256, verificar, type Bytes,
 } from '@santo-y-sena/nucleo/primitivas';
+import { sellarRegistro } from '@santo-y-sena/nucleo/buzon';
 import { escribirAtomico600 } from './telefonos.js';
 
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s);
@@ -91,18 +92,34 @@ export async function cargarDispositivo(ruta: string): Promise<Dispositivo> {
 
 // ---------- cliente ----------
 
+const SIN_ALTA = 'El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh.';
+
 export class ErrorRelevo extends Error {
   /**
    * @param estado codigo HTTP de la respuesta, o 0 si no hubo respuesta
    * @param quizaLlego sin respuesta, si el pedido pudo haber llegado al relevo (se despacho y se corto o
    *   vencio el limite); false si la conexion ni se abrio
+   * @param codigo el `codigo` del cuerpo del error, si lo trajo
    */
   constructor(
     readonly estado: number,
     readonly quizaLlego = false,
+    readonly codigo?: string,
   ) {
-    super(estado === 0 ? 'No se pudo hablar con el relevo.' : `El relevo respondió ${estado}.`);
+    super(
+      codigo === 'alta-cerrada' ? SIN_ALTA
+      : estado === 0 ? 'No se pudo hablar con el relevo.'
+      : `El relevo respondió ${estado}${codigo === undefined ? '' : ` (${codigo})`}.`,
+    );
     this.name = 'ErrorRelevo';
+  }
+}
+
+/** El agente quedo registrado, pero el relevo no tomo su lista de telefonos (409 `viejo`, por ejemplo). */
+export class ErrorLista extends ErrorRelevo {
+  constructor(estado: number, codigo?: string) {
+    super(estado, false, codigo);
+    this.name = 'ErrorLista';
   }
 }
 
@@ -127,12 +144,23 @@ export function bytesFirmaRelevo(metodo: string, ruta: string, ts: number, cuerp
   return concatenar(utf8('SyS v1 relevo'), utf8(metodo), utf8(ruta), t, sha256(cuerpo));
 }
 
+/** El `codigo` de una respuesta de error; undefined si no trae uno con su forma. Consume el cuerpo. */
+async function codigoDe(r: Response): Promise<string | undefined> {
+  try {
+    const { codigo } = (await r.json()) as { codigo?: unknown };
+    // va a parar al registro del servicio: nada que no sea una palabra
+    return typeof codigo === 'string' && /^[a-z-]{1,32}$/.test(codigo) ? codigo : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const FORMA_EPOCA = /^[A-Za-z0-9_-]{11}$/;
 const MARGEN_SONDEO_MS = 15_000;
 const LIMITE_PEDIDO_MS = 15_000;
 /**
- * Esperas entre reintentos cuando el relevo rechaza un deposito por tope (429): el agente comparte el tope de 30
- * depositos por minuto y por IP del relevo. Cuatro reintentos, 65 s en total: pasa una ventana de un minuto.
+ * Esperas entre reintentos cuando el relevo rechaza un deposito por ritmo (429): admite 60 por minuto de quien deja y
+ * 60 por buzon de destino. Cuatro reintentos, 65 s en total: pasa una ventana de un minuto.
  */
 export const REINTENTOS_TOPE_MS: readonly number[] = [5_000, 10_000, 20_000, 30_000];
 
@@ -153,15 +181,39 @@ const dormir = (ms: number, senal?: AbortSignal): Promise<void> =>
 /** Lo que entrega una lectura del buzon. `epoca` es '' si el relevo no la dio (anterior, o buzon que desaparecio). */
 export type Lectura = { epoca: string; mensajes: Array<{ n: number; cuerpo: unknown }> };
 
+/** Lo que el agente respalda: las llaves P-256 de sus telefonos y las sesiones de emparejar abiertas (`dura`, en s). */
+export type ListaRespaldo = { telefonos: string[]; sesiones: Array<{ id: string; dura: number }> };
+
+export type OpcionesCliente = {
+  /** la lista de este momento, entera; null si no se pudo leer: no se manda ninguna (una vacia los daria de baja) */
+  lista?: () => ListaRespaldo | null;
+  /** archivo con el codigo de alta, si lo hay; se borra cuando el relevo admite al agente */
+  rutaAlta?: string;
+};
+
+const FORMA_ALTA = /^[A-Za-z0-9_-]{22}$/;
+
 export class ClienteRelevo {
   private ultimoTs = 0;
   private readonly url: string;
+  // registro y respaldo: lo que hace falta lo pone al dia un solo vuelo, que comparten todos los que esperan
+  private vuelo: Promise<void> | undefined;
+  private empezado = false;
+  private alta = false;
+  /** sube con cada registro logrado u olvidado: un rechazo de antes no tira un registro nuevo */
+  private vuelta = 0;
+  /** la lista que hay que mandar y la ultima que el relevo acepto: iguales, no hay nada pendiente */
+  private listaPedida = 1;
+  private listaMandada = 0;
+  /** por que el relevo no tomo la lista: no se insiste hasta que la pidan de nuevo */
+  private rechazo: ErrorLista | undefined;
 
   constructor(
     url: string,
     private readonly ident: Dispositivo,
     private readonly reloj: () => number = Date.now,
     private readonly reintentosTope: readonly number[] = REINTENTOS_TOPE_MS,
+    private readonly o: OpcionesCliente = {},
   ) {
     this.url = url.replace(/\/+$/, '');
   }
@@ -189,49 +241,221 @@ export class ClienteRelevo {
     }
   }
 
-  /**
-   * Registra el buzon del agente, firmado con su llave (idempotente: con la misma llave el relevo responde
-   * 201 y cuenta como lectura del dueno).
-   */
-  async asegurarBuzon(): Promise<void> {
-    const cuerpo = utf8(JSON.stringify({ id: this.ident.buzon, tipo: 'ed25519', publica: b64u(this.ident.firma.publica) }));
-    const r = await this.pedido(
-      '/api/buzon',
+  private pedidoFirmado(metodo: 'POST' | 'PUT', ruta: string, cuerpo: Bytes, cabeceras: Record<string, string> = {}, senal?: AbortSignal): Promise<Response> {
+    return this.pedido(
+      ruta,
       {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-santo-firma': this.firmado('POST', '/api/buzon', cuerpo) },
+        method: metodo,
+        headers: { 'content-type': 'application/json', 'x-santo-firma': this.firmado(metodo, ruta, cuerpo), ...cabeceras },
         body: Buffer.from(cuerpo),
       },
       LIMITE_PEDIDO_MS,
+      senal,
     );
-    await r.body?.cancel();
-    if (r.status !== 201) throw new ErrorRelevo(r.status);
+  }
+
+  // ---- registro y respaldo ----
+
+  get registrado(): boolean {
+    return this.alta;
+  }
+
+  private get faltaLista(): boolean {
+    return this.o.lista !== undefined && this.listaMandada !== this.listaPedida;
+  }
+
+  /** Se empezo a registrar o a respaldar, y todavia falta algo. */
+  get pendiente(): boolean {
+    return this.empezado && (!this.alta || this.faltaLista);
+  }
+
+  /** La lista cambio, o toca insistir con una rechazada: el proximo `preparar` la manda. */
+  pedirRespaldo(): void {
+    this.empezado = true;
+    this.listaPedida++;
+    this.rechazo = undefined;
+  }
+
+  /** Vuelve a «sin registrar». Tras un alta nueva siempre sale tambien la lista. */
+  olvidarRegistro(): void {
+    this.alta = false;
+    this.vuelta++;
+    this.pedirRespaldo();
   }
 
   /**
-   * Deja un mensaje en el buzon de otro (no lleva firma). Si el relevo lo rechaza por tope (429), reintenta con espera
-   * creciente (`REINTENTOS_TOPE_MS`) en vez de perderlo; si al final no pudo, deja una linea fija en el registro del
-   * servicio (nunca el buzon ni el mensaje) y lanza como siempre.
+   * Registra al agente y manda su lista, si hace falta; sin nada pendiente no habla con el relevo. Quien llega con un
+   * vuelo en marcha lo espera. Si la lista no se pudo leer, el registro basta y sigue pendiente. Lanza `ErrorLista` si
+   * solo fallo la lista; hasta `pedirRespaldo` lo repite sin volver a mandarla.
+   */
+  preparar(): Promise<void> {
+    this.empezado = true;
+    if (!this.vuelo) {
+      if (this.alta && !this.faltaLista) return Promise.resolve();
+      this.vuelo = this.volar();
+    }
+    return this.vuelo;
+  }
+
+  private async volar(): Promise<void> {
+    await null; // que el vuelo quede anotado antes de poder terminar
+    let repetida = false;
+    try {
+      // lo que cambie durante el vuelo se atiende en otra vuelta, antes de terminar
+      for (;;) {
+        if (!this.alta) {
+          await this.registrar();
+          continue;
+        }
+        if (!this.faltaLista) return;
+        if (this.rechazo) throw this.rechazo;
+        const version = this.listaPedida;
+        const lista = this.o.lista?.();
+        if (!lista) return;
+        const r = await this.pedidoFirmado('PUT', `/api/buzon/${this.ident.buzon}/telefonos`, utf8(JSON.stringify(lista)));
+        if (r.status === 204) {
+          await r.body?.cancel();
+          this.listaMandada = version;
+          continue;
+        }
+        const codigo = await codigoDe(r);
+        if (version !== this.listaPedida) continue;
+        if (r.status === 401 || r.status === 403) {
+          // el relevo perdio el buzon: se repite todo, una vez
+          if (repetida) throw new ErrorRelevo(r.status, false, codigo);
+          repetida = true;
+          this.olvidarRegistro();
+          continue;
+        }
+        if (r.status >= 500) throw new ErrorRelevo(r.status, false, codigo);
+        this.rechazo = new ErrorLista(r.status, codigo);
+      }
+    } finally {
+      this.vuelo = undefined;
+    }
+  }
+
+  // Un relevo sin v 2 (el anterior, o algo que no es el relevo) cuenta como que no esta.
+  private async llaveRelevo(): Promise<Bytes> {
+    const r = await this.pedido('/api/relevo', { method: 'GET' }, LIMITE_PEDIDO_MS);
+    if (r.status !== 200) {
+      await r.body?.cancel();
+      throw new ErrorRelevo(r.status === 404 ? 0 : r.status);
+    }
+    try {
+      const { v, pk } = (await r.json()) as { v?: unknown; pk?: unknown };
+      const llave = typeof v === 'number' && v >= 2 && typeof pk === 'string' ? deB64u(pk) : null;
+      if (llave?.length === 32) return llave;
+    } catch {
+      // no es la respuesta del relevo
+    }
+    throw new ErrorRelevo(0);
+  }
+
+  private codigoDeAlta(): string | undefined {
+    if (this.o.rutaAlta === undefined) return undefined;
+    try {
+      const codigo = readFileSync(this.o.rutaAlta, 'utf8').trim();
+      return FORMA_ALTA.test(codigo) ? codigo : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // El alta va siempre con la prueba de que el agente tiene la X25519 de su id. La llave del relevo se pide cada vez, y
+  // una segunda si la prueba no le sirvio (se reinicio en el medio y ya tiene otra).
+  private async registrar(): Promise<void> {
+    const publica = this.ident.firma.publica;
+    for (let intento = 0; ; intento++) {
+      const vuelta = this.vuelta;
+      const pk = await this.llaveRelevo();
+      let prueba: { enc: Bytes; ct: Bytes };
+      try {
+        prueba = await sellarRegistro(pk, this.ident.parAgente, publica);
+      } catch {
+        throw new ErrorRelevo(0); // una llave con la que no se puede sellar no es de un relevo
+      }
+      const alta = this.codigoDeAlta();
+      const cuerpo = {
+        id: this.ident.buzon,
+        tipo: 'ed25519',
+        publica: b64u(publica),
+        prueba: { enc: b64u(prueba.enc), ct: b64u(prueba.ct) },
+        ...(alta === undefined ? {} : { alta }),
+      };
+      const r = await this.pedidoFirmado('POST', '/api/buzon', utf8(JSON.stringify(cuerpo)));
+      if (r.status !== 201) {
+        const codigo = await codigoDe(r);
+        if (r.status === 403 && codigo === 'prueba' && intento === 0) continue;
+        throw new ErrorRelevo(r.status, false, codigo);
+      }
+      const v = await r.json().then((j: { v?: unknown } | null) => j?.v, () => undefined);
+      if (typeof v !== 'number' || v < 2) throw new ErrorRelevo(0);
+      if (alta !== undefined) {
+        try {
+          rmSync(this.o.rutaAlta!, { force: true });
+        } catch {
+          // ya se uso o no hacia falta: un codigo que quede no abre nada
+        }
+      }
+      // si lo olvidaron en el medio, pudo ser por algo posterior a este registro: se repite
+      if (vuelta !== this.vuelta) return;
+      this.alta = true;
+      this.vuelta++;
+      return;
+    }
+  }
+
+  /**
+   * Deja un mensaje en el buzon de otro, firmado. Con `lista`, antes se registra y respalda si hace falta, y ante un 401 o
+   * 403 lo repite todo una vez; un 404 es del buzon de destino y falla solo este envio. Si el relevo lo rechaza por ritmo
+   * (429), reintenta con espera creciente (`REINTENTOS_TOPE_MS`) y otra firma en vez de perderlo; si no tiene lugar, falla
+   * enseguida. Lo que se pierde asi deja una linea fija en el registro del servicio (nunca el buzon ni el mensaje).
    */
   async mandar(buzon: string, cuerpo: object, senal?: AbortSignal): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(buzon)) throw new ErrorRelevo(400);
-    const texto = JSON.stringify({ cuerpo });
-    for (let intento = 0; ; intento++) {
-      const r = await this.pedido(
-        `/api/buzon/${buzon}/mensajes`,
-        { method: 'POST', headers: { 'content-type': 'application/json' }, body: texto },
-        LIMITE_PEDIDO_MS,
-        senal,
-      );
-      await r.body?.cancel();
-      if (r.status === 202) return;
-      if (r.status !== 429) throw new ErrorRelevo(r.status);
-      const espera = this.reintentosTope[intento];
+    const bytes = utf8(JSON.stringify({ cuerpo }));
+    let repetido = false;
+    for (let intento = 0; ; ) {
+      if (this.o.lista) {
+        await this.prepararEnvio();
+        senal?.throwIfAborted();
+      }
+      const vuelta = this.vuelta;
+      const r = await this.pedidoFirmado('POST', `/api/buzon/${buzon}/mensajes`, bytes, { 'x-santo-de': this.ident.buzon }, senal);
+      if (r.status === 202) {
+        await r.body?.cancel();
+        return;
+      }
+      const codigo = await codigoDe(r);
+      if ((r.status === 401 || r.status === 403) && this.o.lista && !repetido) {
+        repetido = true;
+        // si otro envio ya lo puso al dia, basta con repetir
+        if (vuelta === this.vuelta) this.olvidarRegistro();
+        continue;
+      }
+      if (r.status !== 429) throw new ErrorRelevo(r.status, false, codigo);
+      if (codigo === 'lleno' || codigo === 'cupo') {
+        console.error('agente: el relevo no tenía lugar para un mensaje y no se entregó');
+        throw new ErrorRelevo(r.status, false, codigo);
+      }
+      const espera = this.reintentosTope[intento++];
       if (espera === undefined) {
         console.error('agente: el relevo rechazó un mensaje por tope y no se pudo entregar tras reintentar');
-        throw new ErrorRelevo(r.status);
+        throw new ErrorRelevo(r.status, false, codigo);
       }
       await dormir(espera, senal);
+    }
+  }
+
+  // Con la lista rechazada se intenta igual: puede bastar la que el relevo ya tiene. Si falla otra cosa, el mensaje no
+  // salio: `quizaLlego` era de otro pedido.
+  private async prepararEnvio(): Promise<void> {
+    try {
+      await this.preparar();
+    } catch (e) {
+      if (e instanceof ErrorLista) return;
+      throw e instanceof ErrorRelevo ? new ErrorRelevo(e.estado, false, e.codigo) : e;
     }
   }
 
@@ -275,15 +499,7 @@ export class ClienteRelevo {
   async acusar(epoca: string, hasta: number): Promise<boolean> {
     const ruta = `/api/buzon/${this.ident.buzon}/acuse`;
     const cuerpo = utf8(JSON.stringify({ epoca, hasta }));
-    const r = await this.pedido(
-      ruta,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-santo-firma': this.firmado('POST', ruta, cuerpo) },
-        body: Buffer.from(cuerpo),
-      },
-      LIMITE_PEDIDO_MS,
-    );
+    const r = await this.pedidoFirmado('POST', ruta, cuerpo);
     await r.body?.cancel();
     if (r.status === 204) return true;
     if (r.status === 409 || r.status === 400) return false;

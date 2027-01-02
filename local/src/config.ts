@@ -49,6 +49,8 @@ export type Rutas = {
   llaveProgramas?: string;
   /** copia de los horarios por credencial (600, sin secretos); por defecto junto a la boveda */
   horarios?: string;
+  /** codigo de alta ante el relevo (600), que deja instalar.sh; por defecto en `estado` */
+  alta?: string;
 };
 
 /**
@@ -78,5 +80,6 @@ export function rutas(): Rutas {
     programas: join(estado, 'programas.syp'),
     llaveProgramas: join(estado, 'programas.llave'),
     horarios: join(estado, 'horarios.json'),
+    alta: join(estado, 'alta.codigo'),
   };
 }

@@ -4,6 +4,8 @@ import { open, rename, unlink, chmod, link } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { idBuzonTelefono } from '@santo-y-sena/nucleo/buzon';
+import { deB64u } from '@santo-y-sena/nucleo/primitivas';
 
 export type TelefonoGuardado = {
   /** idTel: 8 bytes al azar en base64url (11 caracteres); la ranura es tel:<id> */
@@ -17,6 +19,7 @@ export type TelefonoGuardado = {
   pkLecturaX25519: string;
   pkLecturaP256: string;
   pkEntregaX25519: string;
+  /** el que dio al emparejar; uno viejo ya no es el suyo en el relevo: para escribirle se usa `buzonDe` */
   buzonTel: string;
   /** fecha ISO-8601 UTC del emparejamiento */
   creado: string;
@@ -44,6 +47,11 @@ function valido(x: unknown): x is TelefonoGuardado {
     typeof t.buzonTel === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(t.buzonTel) &&
     typeof t.creado === 'string'
   );
+}
+
+/** El buzon de un telefono en el relevo: sale siempre de su llave de lectura. Lanza si no es una P-256. */
+export function buzonDe(t: TelefonoGuardado): string {
+  return idBuzonTelefono(deB64u(t.pkLecturaP256));
 }
 
 /** Lista de telefonos emparejados; vacia si el archivo no existe. */

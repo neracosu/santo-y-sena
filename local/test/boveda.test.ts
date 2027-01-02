@@ -320,6 +320,7 @@ describe('config', () => {
       programas: '/var/lib/santo/programas.syp',
       llaveProgramas: '/var/lib/santo/programas.llave',
       horarios: '/var/lib/santo/horarios.json',
+      alta: '/var/lib/santo/alta.codigo',
     });
     process.env.SANTO_ESTADO = '/x';
     process.env.SANTO_SOCKET = '/y/s.sock';

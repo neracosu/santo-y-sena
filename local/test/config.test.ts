@@ -31,6 +31,7 @@ describe('rutas', () => {
       programas: '/tmp/x/programas.syp',
       llaveProgramas: '/tmp/x/programas.llave',
       horarios: '/tmp/x/horarios.json',
+      alta: '/tmp/x/alta.codigo',
     });
   });
 
@@ -71,6 +72,7 @@ describe('rutas', () => {
       programas: '/var/lib/santo/programas.syp',
       llaveProgramas: '/var/lib/santo/programas.llave',
       horarios: '/var/lib/santo/horarios.json',
+      alta: '/var/lib/santo/alta.codigo',
     });
   });
 

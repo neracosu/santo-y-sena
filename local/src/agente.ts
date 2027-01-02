@@ -1575,7 +1575,10 @@ export class Agente {
     while (!senal.aborted) {
       try {
         const { cliente } = await this.relevo();
-        if (recrear) await cliente.asegurarBuzon();
+        if (recrear) {
+          cliente.olvidarRegistro();
+          await cliente.preparar();
+        }
         recrear = false;
         const { epoca, mensajes } = await cliente.recibir(ESPERA_BUZON_S, senal);
         // se procesa y se acusa aunque la escucha se haya soltado
@@ -1717,7 +1720,8 @@ export class Agente {
       try {
         const x = await this.relevo();
         disp = x.disp;
-        await x.cliente.asegurarBuzon();
+        x.cliente.olvidarRegistro();
+        await x.cliente.preparar();
       } catch (e) {
         error = e instanceof ErrorRelevo ? SIN_RELEVO : 'No se pudo preparar la identidad del agente.';
         if (!(e instanceof ErrorRelevo)) console.error('agente: dispositivo:', (e as Error).message);
