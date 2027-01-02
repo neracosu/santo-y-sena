@@ -324,4 +324,86 @@ describe('el agente acusa lo recibido', () => {
     await dormir(200);
     expect(relevo.lecturas().length).toBe(lecturas);
   });
+
+  it('si la numeracion del relevo retrocede, procesa el lote y acusa lo recibido, sin dar vueltas', async () => {
+    relevo.guion = [
+      { epoca: 'AAAAAAAAAAA', mensajes: [{ n: 40, cuerpo: basura('bloquear') }] },
+      // el archivo del relevo volvio atras: misma epoca, numeros menores
+      { epoca: 'AAAAAAAAAAA', mensajes: [{ n: 5, cuerpo: basura('revocar') }] },
+    ];
+    await escuchar();
+    await hasta(() => filas('revocar-descartado') === 1, 3000);
+    await dormir(500);
+    expect(relevo.acuses().map((a) => a.hasta)).toEqual([40, 5]);
+    expect(relevo.lecturas()).toHaveLength(3);
+    expect(filas('revocar-descartado')).toBe(1);
+  });
+
+  it('la marca es del agente: sigue valiendo cuando la escucha se abre de nuevo', async () => {
+    const uno = { n: 1, cuerpo: basura('bloquear') };
+    relevo.guion = [{ epoca: 'AAAAAAAAAAA', mensajes: [uno] }];
+    relevo.estadoAcuse = 500;
+    const d = await dialogo({ op: 'emparejar', frase: FRASE, nombre: 'Teléfono de prueba' });
+    expect((await d.siguiente()).t).toBe('enlace');
+    await hasta(() => filas('bloquear-descartado') === 1 && relevo.acuses().length === 1);
+    d.s.destroy(); // sin sesion no queda razon para escuchar
+    await dormir(200);
+    const lecturas = relevo.lecturas().length;
+
+    relevo.estadoAcuse = 204;
+    relevo.guion = [{ epoca: 'AAAAAAAAAAA', mensajes: [uno, { n: 2, cuerpo: basura('revocar') }] }];
+    await escuchar();
+    await hasta(() => filas('revocar-descartado') === 1);
+    expect(relevo.lecturas().length).toBeGreaterThan(lecturas);
+    expect(filas('bloquear-descartado')).toBe(1);
+  });
+
+  it.each([409, 400])('un acuse con %i se da por cerrado: se vuelve a leer sin pausa', async (estado) => {
+    relevo.guion = [{ epoca: 'AAAAAAAAAAA', mensajes: [{ n: 1, cuerpo: basura('bloquear') }] }];
+    relevo.estadoAcuse = estado;
+    await escuchar();
+    await hasta(() => relevo.acuses().length === 1);
+    await hasta(() => relevo.lecturas().length === 2, 500);
+  });
+
+  it.each([409, 400, 403])('si el relevo rechaza una y otra vez el mismo acuse (%i) no hay vueltas sin pausa', async (estado) => {
+    relevo.guion = [{ epoca: 'AAAAAAAAAAA', mensajes: [{ n: 1, cuerpo: basura('bloquear') }] }];
+    relevo.repetir = true;
+    relevo.estadoAcuse = estado;
+    await escuchar();
+    // sin pausa tras el primer rechazo, el segundo acuse puede llegar antes de mirar
+    await hasta(() => relevo.acuses().length >= 1);
+    await dormir(900);
+    expect(relevo.lecturas().length).toBeLessThanOrEqual(2);
+  });
+
+  it('la pausa crece mientras el acuse siga fallando', async () => {
+    relevo.guion = [{ epoca: 'AAAAAAAAAAA', mensajes: [{ n: 1, cuerpo: basura('bloquear') }] }];
+    relevo.repetir = true;
+    relevo.estadoAcuse = 500;
+    await escuchar();
+    await hasta(() => relevo.acuses().length === 1);
+    // con pausas de 1 s y 2 s van 3 lecturas; sin crecer serian 4
+    await dormir(3500);
+    expect(relevo.lecturas().length).toBeLessThanOrEqual(3);
+  }, 15_000);
+
+  it.each(['corta', '', 'AAAAAAAAAA+', 'A'.repeat(5000)])('una epoca mal formada (%#) es una lectura fallida: ni se procesa ni se acusa', async (epoca) => {
+    relevo.guion = [
+      { epoca, mensajes: [{ n: 1, cuerpo: basura('bloquear') }] },
+      { epoca: 'AAAAAAAAAAA', mensajes: [{ n: 1, cuerpo: basura('revocar') }] },
+    ];
+    await escuchar();
+    await hasta(() => filas('revocar-descartado') === 1);
+    expect(filas('bloquear-descartado')).toBe(0);
+    await hasta(() => relevo.acuses().length === 1);
+    expect(relevo.acuses()).toEqual([{ epoca: 'AAAAAAAAAAA', hasta: 1 }]);
+  });
+
+  it('una lista vacia sin epoca es una lectura buena', async () => {
+    relevo.guion = [{ epoca: '', mensajes: [] }];
+    await escuchar();
+    await hasta(() => relevo.lecturas().length === 2, 500);
+    expect(relevo.acuses()).toEqual([]);
+  });
 });

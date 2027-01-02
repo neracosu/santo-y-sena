@@ -127,6 +127,7 @@ export function bytesFirmaRelevo(metodo: string, ruta: string, ts: number, cuerp
   return concatenar(utf8('SyS v1 relevo'), utf8(metodo), utf8(ruta), t, sha256(cuerpo));
 }
 
+const FORMA_EPOCA = /^[A-Za-z0-9_-]{11}$/;
 const MARGEN_SONDEO_MS = 15_000;
 const LIMITE_PEDIDO_MS = 15_000;
 /**
@@ -258,16 +259,20 @@ export class ClienteRelevo {
       throw new ErrorRelevo(r.status);
     }
     const epoca = typeof j.epoca === 'string' ? j.epoca : '';
-    if (!Array.isArray(j.mensajes)) return { epoca, mensajes: [] };
+    if (!Array.isArray(j.mensajes) || j.mensajes.length === 0) return { epoca, mensajes: [] };
+    // el relevo no es de fiar: con mensajes, una epoca que no tiene su forma hace fallar la lectura. Sin epoca del todo
+    // es un relevo anterior.
+    if (j.epoca !== undefined && !FORMA_EPOCA.test(epoca)) throw new ErrorRelevo(r.status);
     const mensajes = j.mensajes.flatMap((m) => (m && Number.isSafeInteger(m.n) ? [{ n: m.n as number, cuerpo: m.cuerpo }] : []));
     return { epoca, mensajes };
   }
 
   /**
    * Borra del buzon propio lo recibido hasta `hasta` (incluido). No lleva senal: el acuse sale aunque la escucha se
-   * suelte. 409 (el buzon se creo de nuevo) y 400 no se arreglan repitiendo: se dan por cerrados.
+   * suelte. 409 (el buzon se creo de nuevo) y 400 no se arreglan repitiendo: se dan por cerrados y devuelve false.
+   * Cualquier otra respuesta que no sea 204 lanza.
    */
-  async acusar(epoca: string, hasta: number): Promise<void> {
+  async acusar(epoca: string, hasta: number): Promise<boolean> {
     const ruta = `/api/buzon/${this.ident.buzon}/acuse`;
     const cuerpo = utf8(JSON.stringify({ epoca, hasta }));
     const r = await this.pedido(
@@ -280,6 +285,8 @@ export class ClienteRelevo {
       LIMITE_PEDIDO_MS,
     );
     await r.body?.cancel();
-    if (r.status !== 204 && r.status !== 409 && r.status !== 400) throw new ErrorRelevo(r.status);
+    if (r.status === 204) return true;
+    if (r.status === 409 || r.status === 400) return false;
+    throw new ErrorRelevo(r.status);
   }
 }

@@ -119,6 +119,7 @@ const TOPE_DESTINO = 512;
 const TOPE_DESTINO_TELEFONO = 256;
 /** Respuestas del telefono ya abiertas que esperan su turno de ejecutarse. */
 const MAX_RESPUESTAS_EN_FILA = 32;
+const PAUSA_BUZON_MIN_MS = 1000;
 const PAUSA_BUZON_MAX_MS = 30_000;
 /** lo que el agente espera a que un cliente reciba la respuesta de una operacion de un solo pedido antes de cortarle la conexion */
 export const PLAZO_RESPUESTA_MS = 5000;
@@ -506,6 +507,8 @@ export class Agente {
   private escucha: AbortController | undefined;
   // hasta donde se proceso el buzon, en su epoca: lo que el relevo vuelve a entregar no se procesa dos veces
   private leido: { epoca: string; hasta: number } | null = null;
+  // el ultimo acuse que el relevo rechazo (epoca y numero): si vuelve a rechazarlo, se espera antes de leer otra vez
+  private acuseRechazado: string | null = null;
   // aprobaciones del telefono (11.5 a 11.8)
   private readonly aprob: Aprobaciones;
   private readonly esperaMs: number;
@@ -1567,7 +1570,7 @@ export class Agente {
   // en 30 dias). Si el relevo falla, espera (1 s, 2 s... hasta 30 s), vuelve a registrarlo (el relevo pudo
   // perder sus datos) y sigue.
   private async bucleBuzon(senal: AbortSignal): Promise<void> {
-    let pausa = 1000;
+    let pausa = PAUSA_BUZON_MIN_MS;
     let recrear = true;
     while (!senal.aborted) {
       try {
@@ -1576,9 +1579,10 @@ export class Agente {
         recrear = false;
         const { epoca, mensajes } = await cliente.recibir(ESPERA_BUZON_S, senal);
         // se procesa y se acusa aunque la escucha se haya soltado
-        await this.atenderLectura(cliente, epoca, mensajes);
+        const insiste = await this.atenderLectura(cliente, epoca, mensajes);
         // despues del acuse: si falla una y otra vez, la pausa crece
-        pausa = 1000;
+        pausa = PAUSA_BUZON_MIN_MS;
+        if (insiste) await dormir(PAUSA_BUZON_MIN_MS, senal);
       } catch (e) {
         if (senal.aborted) return;
         recrear = true;
@@ -1589,22 +1593,29 @@ export class Agente {
     }
   }
 
-  // Despacha lo nuevo de una lectura y acusa todo el lote, tambien lo que se descarta. No espera a que se termine de
-  // procesar: tras un reinicio nada de lo que hay en el buzon sirve. Sin epoca (relevo anterior, que ya borro al
-  // entregar) no hay repetidos ni acuse.
-  private async atenderLectura(cliente: ClienteRelevo, epoca: string, mensajes: Lectura['mensajes']): Promise<void> {
-    const previo = epoca !== '' && this.leido?.epoca === epoca ? this.leido.hasta : 0;
-    let hasta = previo;
+  // Despacha lo nuevo de una lectura y acusa el numero mas alto del lote recibido, tambien lo que se descarta. No
+  // espera a que se termine de procesar: tras un reinicio nada de lo que hay en el buzon sirve. Si ese numero queda por
+  // debajo de la marca, la numeracion del relevo volvio atras (un archivo restaurado): la marca no vale. Sin epoca
+  // (relevo anterior, que ya borro al entregar) no hay repetidos ni acuse. Devuelve true si el relevo rechazo otra vez
+  // el mismo acuse.
+  private async atenderLectura(cliente: ClienteRelevo, epoca: string, mensajes: Lectura['mensajes']): Promise<boolean> {
+    const maximo = mensajes.reduce((m, x) => Math.max(m, x.n), 0);
+    let previo = epoca !== '' && this.leido?.epoca === epoca ? this.leido.hasta : 0;
+    if (maximo < previo) previo = 0;
     for (const { n, cuerpo } of mensajes) {
-      if (epoca !== '') {
-        if (n <= previo) continue;
-        hasta = Math.max(hasta, n);
-      }
+      if (epoca !== '' && n <= previo) continue;
       if (typeof cuerpo === 'object' && cuerpo !== null) this.despacharBuzon(cuerpo);
     }
-    if (epoca === '' || mensajes.length === 0) return;
-    this.leido = { epoca, hasta };
-    await cliente.acusar(epoca, hasta);
+    if (epoca === '' || mensajes.length === 0) return false;
+    this.leido = { epoca, hasta: maximo };
+    const acuse = `${epoca} ${maximo}`;
+    if (await cliente.acusar(epoca, maximo)) {
+      this.acuseRechazado = null;
+      return false;
+    }
+    const insiste = this.acuseRechazado === acuse;
+    this.acuseRechazado = acuse;
+    return insiste;
   }
 
   // Fuera del bucle del buzon, pero en orden de llegada y de a uno: abrir y verificar cada mensaje es solo
