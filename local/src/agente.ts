@@ -46,7 +46,7 @@ import {
   mensajeTopeSinTelefono,
   respaldoTope,
 } from './politicas.js';
-import { cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRelevo, type Dispositivo, type Lectura, type ListaRespaldo } from './relevo-cliente.js';
+import { cargarDispositivo, ClienteRelevo, conMayuscula, ErrorLista, ErrorRelevo, motivoRelevo, type Dispositivo, type Lectura, type ListaRespaldo } from './relevo-cliente.js';
 import { buzonDe, ErrorTelefonos, guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, llaveLecturaValida, type TelefonoGuardado } from './telefonos.js';
 import {
   abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, infoRelevo, normalizarCodigo, sobreKtel,
@@ -170,16 +170,19 @@ export const EMPAREJAR_VENCIDA = 'La sesión de emparejar venció; no se emparej
 export const CODIGO_NO_COINCIDE = 'El código no coincide; no se emparejó nada.';
 export const AVISO_MAC_MALA =
   'Llegó un mensaje de emparejar que no corresponde a este enlace y se descartó. Si no lo mandó tu teléfono, alguien más tiene el enlace: escribe solo el código que veas en tu teléfono.';
-const SIN_RELEVO =
-  'No se pudo hablar con el relevo de app.santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
-// lo que dice el relevo cuando contesta que no, en llano; lo que no esta aqui lleva el mensaje de siempre
+// al emparejar; lo que no esta aqui lo dice `motivoRelevo`
 const RELEVO_DICE_NO: ReadonlyMap<string | undefined, string> = new Map([
-  ['alta-cerrada', 'El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh; no se emparejó nada.'],
   ['cupo', 'El relevo no tiene lugar para otra conexión en este momento; no se emparejó nada. Espera unos minutos y vuelve a intentar. Si sigue igual, avísale a quien administra el relevo.'],
   ['sin-respaldo', 'El relevo no reconoció a este teléfono; no se emparejó nada. Vuelve a correr: santo emparejar'],
   ['no-existe', 'El teléfono ya no estaba esperando; no se emparejó nada. Vuelve a correr: santo emparejar'],
 ]);
-const mensajeRelevo = (e: ErrorRelevo): string => RELEVO_DICE_NO.get(e.codigo) ?? SIN_RELEVO;
+function mensajeRelevo(e: ErrorRelevo, relevo: string): string {
+  if (e.estado === 0) return `No se pudo hablar con el relevo (${relevo}); no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.`;
+  const { paso, hacer } = motivoRelevo(e);
+  return RELEVO_DICE_NO.get(e.codigo) ?? `${conMayuscula(paso)}; no se emparejó nada. ${hacer}`;
+}
+// pausas antes de repetir la entrega de la llave a un telefono nuevo, cuando no se sabe si la primera llego
+const PAUSAS_ENTREGA_MS = [300, 1000] as const;
 const TELEFONOS_ILEGIBLE =
   'No se pudo leer la lista de teléfonos conectados; no se emparejó nada. Quien administra este servidor tiene que revisar el archivo telefonos.json.';
 const DEMASIADAS_SESIONES = 'Hay demasiadas sesiones de emparejar abiertas; termina o cancela las otras primero.';
@@ -188,9 +191,6 @@ export { ESPERANDO_TELEFONO };
 const BLOQUEADA_A_MITAD = 'La bóveda se bloqueó mientras se abría; vuelve a intentar.';
 export const PEDI_APROBACION = 'Pedí aprobación en tu teléfono; vuelve a intentar.';
 export const mensajeRechazada = (alias: string) => `Rechazaste el uso de «${alias}» en el teléfono.`;
-const SIN_RELEVO_APROBAR = 'No se pudo avisar a tu teléfono: el relevo no responde.';
-const SIN_ALTA_APROBAR =
-  'No se pudo avisar a tu teléfono: falta dar de alta este servidor. Para arreglarlo, vuelve a correr instalar.sh como administrador de este servidor.';
 const PAUSA_TEXTO = 'Se rechazaron 3 solicitudes seguidas en el teléfono; no se piden más por 10 minutos.';
 const FRENO_PENDIENTES = 'Ya hay 3 solicitudes esperando respuesta en tu teléfono; respóndelas primero.';
 const frenoAlias = (alias: string) =>
@@ -543,7 +543,7 @@ export class Agente {
   private falloRelevo = '';
   // lo mismo para la lista de telefonos, aparte: que se pueda leer el buzon no dice que el relevo la tomo
   private falloLista = '';
-  private fueraDeLista = 0;
+  private fueraDeLista = '';
   private readonly sondeo: NonNullable<OpcionesAgente['sondeo']>;
   // aprobaciones del telefono (11.5 a 11.8)
   private readonly aprob: Aprobaciones;
@@ -1596,11 +1596,14 @@ export class Agente {
     }
     // una llave mala o uno de mas, y el relevo rechazaria la lista entera. De los que sobran salen los mas viejos: el que
     // se esta conectando es el ultimo
-    const validos = new Set(guardados.filter(llaveLecturaValida).map((t) => t.pkLecturaP256));
-    const telefonos = [...validos].slice(-MAX_TELEFONOS);
-    const fuera = guardados.length - telefonos.length;
-    if (fuera > 0 && fuera !== this.fueraDeLista) {
-      console.error(`agente: ${fuera} de los teléfonos guardados no recibirán avisos: su llave no es válida, está repetida o hay más de ${MAX_TELEFONOS}. Revísalos con: santo dispositivos`);
+    const validos = guardados.filter(llaveLecturaValida);
+    const llaves = validos.map((t) => t.pkLecturaP256);
+    // de una llave repetida vale la ultima fila
+    const quedan = validos.filter((t, i) => llaves.lastIndexOf(t.pkLecturaP256) === i).slice(-MAX_TELEFONOS);
+    const telefonos = quedan.map((t) => t.pkLecturaP256);
+    const fuera = guardados.filter((t) => !quedan.includes(t)).map((t) => t.id).join(', ');
+    if (fuera !== '' && fuera !== this.fueraDeLista) {
+      console.error(`agente: estos teléfonos guardados no recibirán avisos: ${fuera}. Su llave no es válida, está repetida o hay más de ${MAX_TELEFONOS}. Míralos con: santo dispositivos`);
     }
     this.fueraDeLista = fuera;
     const sesiones = [...this.sesiones.values()].map((s) => ({
@@ -1878,7 +1881,7 @@ export class Agente {
     if (!error && this.sesiones.size >= MAX_SESIONES_EMPAREJAR) error = DEMASIADAS_SESIONES;
     if (error || !x || s.destroyed) {
       dk.fill(0);
-      await responder(s, falla(error ?? SIN_RELEVO));
+      await responder(s, falla(error ?? mensajeRelevo(new ErrorRelevo(0), this.r.relevo)));
       return undefined;
     }
     const idSesion = azar(16);
@@ -1902,7 +1905,7 @@ export class Agente {
     try {
       await this.respaldarYa(x.cliente);
     } catch (e) {
-      error = e instanceof ErrorRelevo ? mensajeRelevo(e) : TELEFONOS_ILEGIBLE;
+      error = e instanceof ErrorRelevo ? mensajeRelevo(e, this.r.relevo) : TELEFONOS_ILEGIBLE;
     }
     // pudo cerrarse durante la espera: la conexion, o el agente
     if ((ses.estado as SesionEmparejar['estado']) === 'cerrada') return undefined;
@@ -1995,7 +1998,7 @@ export class Agente {
         try {
           // primero el relevo lo tiene en la lista; despues se le entrega su llave
           await this.respaldarYa(cliente);
-          await cliente.mandar(buzonDe(tel), await sobreKtel(m.pkEntregaX25519, disp.parAgente, idSesion, idTel, ktel));
+          await this.entregarKtel(cliente, buzonDe(tel), await sobreKtel(m.pkEntregaX25519, disp.parAgente, idSesion, idTel, ktel));
         } catch (e) {
           await guardarTelefonos(this.r.telefonos, lista);
           this.respaldar();
@@ -2010,13 +2013,30 @@ export class Agente {
       return ok({ id: idTel, nombre });
     } catch (e) {
       this.anotarEmparejar('emparejar', 'rechazado');
-      if (e instanceof ErrorRelevo) return falla(mensajeRelevo(e));
+      if (e instanceof ErrorRelevo) return falla(mensajeRelevo(e, this.r.relevo));
       if (e instanceof ErrorTelefonos) return falla(TELEFONOS_ILEGIBLE);
       console.error('agente: emparejar:', (e as Error).message);
       return falla('No se pudo guardar el teléfono; no se emparejó nada.');
     } finally {
       ktel.fill(0);
       dk.fill(0);
+    }
+  }
+
+  // Si se pierde la respuesta, el telefono pudo recibir su llave y darse por conectado: antes de deshacer se repite el mismo
+  // sobre. El telefono ignora uno repetido.
+  private async entregarKtel(cliente: ClienteRelevo, buzon: string, sobre: object): Promise<void> {
+    let dudoso = false;
+    for (let i = 0; ; i++) {
+      try {
+        return await cliente.mandar(buzon, sobre);
+      } catch (e) {
+        if (!(e instanceof ErrorRelevo)) throw e;
+        dudoso ||= e.quizaLlego || e.estado >= 500;
+        const pausa = PAUSAS_ENTREGA_MS[i];
+        if (!dudoso || pausa === undefined || (e.estado > 0 && e.estado < 500)) throw e;
+        await new Promise((res) => setTimeout(res, pausa));
+      }
     }
   }
 
@@ -2563,7 +2583,7 @@ export class Agente {
       case 'vencida':
         return PEDI_APROBACION;
       case 'relevo':
-        return `${r.detalle === 'alta-cerrada' ? SIN_ALTA_APROBAR : SIN_RELEVO_APROBAR} ${respaldo}`;
+        return `No se pudo avisar a tu teléfono: ${r.detalle ?? 'el relevo no responde.'} ${respaldo}`;
       case 'pausa':
         return `${PAUSA_TEXTO} ${respaldo}`;
       case 'freno':

@@ -74,6 +74,8 @@ let cortar: (v: RespuestaVista) => boolean = () => false;
 
 /** Mientras no sea null, la lista de telefonos que manda el agente espera aqui antes de salir. */
 let retenida: Promise<void> | null = null;
+/** rutas que pidio el agente */
+let delAgente: string[] = [];
 let listasRetenidas = 0;
 const fetchReal = globalThis.fetch;
 
@@ -263,6 +265,7 @@ beforeAll(async () => {
   }
   // el agente corre en este proceso: su lista de telefonos se puede demorar, no cambiar
   globalThis.fetch = async (u, init) => {
+    delAgente.push(String(u));
     if (init?.method === 'PUT' && String(u).endsWith('/telefonos') && retenida) {
       listasRetenidas++;
       await retenida;
@@ -422,7 +425,9 @@ describe('el relevo se corta, se reinicia y se actualiza', () => {
     await pagina
       .getByText('Tu servidor todavía no reconoce este teléfono. Si lo acabas de actualizar, espera unos minutos. Si sigue igual, entra en «Más» y conéctalo otra vez.', { exact: true })
       .waitFor({ timeout: ESPERA });
-    expect(vistas.filter((v) => v.metodo === 'POST' && v.estado === 403).every((v) => v.cuerpo.includes('"codigo":"sin-respaldo"'))).toBe(true);
+    const negadas = vistas.filter((v) => v.metodo === 'POST' && v.estado === 403);
+    expect(negadas.length).toBeGreaterThan(0);
+    expect(negadas.every((v) => v.cuerpo.includes('"codigo":"sin-respaldo"'))).toBe(true);
     expect(await bovedaAbierta()).toBe(true);
     await pagina.reload();
     desfaseRelevo = 0;
@@ -458,6 +463,7 @@ describe('el relevo se corta, se reinicia y se actualiza', () => {
     retenida = new Promise<void>((ok) => (soltar = ok));
     listasRetenidas = 0;
     vistas.length = 0;
+    delAgente = [];
     await reiniciarRelevo(() => {
       aV1(dirRelevo, idViejo);
       expect(Object.keys(archivoBuzones().buzones).sort()).toEqual([idAgente(), idViejo].sort());
@@ -491,6 +497,9 @@ describe('el relevo se corta, se reinicia y se actualiza', () => {
     expect(await conexionGuardada()).toEqual({ buzonTel: idViejo, conKtel: true });
     // el telefono habla por el id de su llave, y el relevo no le rechazo nada
     expect(vistas.some((v) => v.ruta.includes(idViejo))).toBe(false);
+    // y el agente tambien: por el de antes entraria igual, pero solo mientras dure su alias
+    expect(delAgente.some((u) => u.endsWith(`/api/buzon/${derivado}/mensajes`))).toBe(true);
+    expect(delAgente.filter((u) => u.includes(idViejo))).toEqual([]);
     expect(vistas.filter((v) => v.estado >= 400)).toEqual([]);
   });
 

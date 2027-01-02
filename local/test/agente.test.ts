@@ -294,11 +294,11 @@ describe('iniciar y desbloquear', () => {
   it('la demora llega como maximo a 300 s', async () => {
     await arrancar();
     await preparar();
-    for (let i = 0; i < 12; i++) {
-      expect(await op({ op: 'desbloquear', frase: 'mala' })).toMatchObject({ mensaje: 'La frase no abre la bóveda.' });
-      avanzar(300_000);
-    }
-    expect((await op({ op: 'desbloquear', frase: 'mala' })).ok).toBe(false);
+    // como tras 12 fallos seguidos: sin el maximo, el que sigue pediria mas de una hora
+    await agente!.cerrar();
+    writeFileSync(join(dirname(r.boveda), 'intentos-frase.json'), JSON.stringify({ fallos: 12, hasta: ahora - 1 }), { mode: 0o600 });
+    await arrancar();
+    expect(await op({ op: 'desbloquear', frase: 'mala' })).toMatchObject({ mensaje: 'La frase no abre la bóveda.' });
     expect(await op({ op: 'desbloquear', frase: FRASE })).toMatchObject({
       mensaje: 'Demasiados intentos con la frase. Espera 300 s y vuelve a intentarlo.',
     });

@@ -92,8 +92,32 @@ export async function cargarDispositivo(ruta: string): Promise<Dispositivo> {
 
 // ---------- cliente ----------
 
-const SIN_ALTA =
-  'Tu teléfono no puede recibir avisos de este servidor: falta darlo de alta. Vuelve a correr instalar.sh como administrador de este servidor.';
+type Motivo = { paso: string; hacer: string };
+const AVISAR = 'Si sigue igual, avísale a quien administra el relevo.';
+const HORA = 'Revisa que la hora de este servidor esté bien y vuelve a intentar.';
+const SIN_ALTA: Motivo = { paso: 'falta dar de alta este servidor', hacer: 'Para arreglarlo, vuelve a correr instalar.sh como administrador de este servidor.' };
+const MOTIVOS: ReadonlyMap<string | undefined, Motivo> = new Map([
+  ['alta-cerrada', SIN_ALTA],
+  ['ritmo', { paso: 'el relevo recibió demasiados pedidos seguidos', hacer: 'Espera un rato, que puede ser de hasta una hora, y vuelve a intentar.' }],
+  ['lleno-total', { paso: 'el relevo está lleno', hacer: `Vuelve a intentar más tarde. ${AVISAR}` }],
+  ['lleno', { paso: 'tu teléfono tiene demasiados mensajes sin leer', hacer: 'Abre la app en tu teléfono y vuelve a intentar.' }],
+  ['cupo', { paso: 'el relevo no tiene lugar en este momento', hacer: `Abre la app en tu teléfono, espera unos minutos y vuelve a intentar. ${AVISAR}` }],
+  ['no-existe', { paso: 'tu teléfono no está conectado al relevo', hacer: 'Abre la app en tu teléfono y vuelve a intentar.' }],
+  ['sin-respaldo', { paso: 'el relevo no reconoció a tu teléfono', hacer: 'Abre la app en tu teléfono y vuelve a intentar.' }],
+  ['viejo', { paso: 'el relevo ya tiene una lista de teléfonos más nueva', hacer: HORA }],
+  ['otra-llave', { paso: 'el relevo tiene anotado a este servidor con otra llave', hacer: 'Avísale a quien administra el relevo.' }],
+]);
+
+/** Que paso y que hacer, en llano, cuando el relevo contesto que no. `paso` va en minuscula y sin punto. */
+export function motivoRelevo(e: ErrorRelevo): Motivo {
+  const m = MOTIVOS.get(e.codigo);
+  if (m) return m;
+  if (e.estado === 401) return { paso: 'el relevo no aceptó la firma de este servidor', hacer: HORA };
+  if (e.estado >= 500) return { paso: 'el relevo tuvo un error', hacer: `Espera unos minutos y vuelve a intentar. ${AVISAR}` };
+  return { paso: `el relevo no aceptó el pedido (respondió ${e.estado})`, hacer: `Vuelve a intentar. ${AVISAR}` };
+}
+
+export const conMayuscula = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 export class ErrorRelevo extends Error {
   /**
@@ -108,7 +132,7 @@ export class ErrorRelevo extends Error {
     readonly codigo?: string,
   ) {
     super(
-      codigo === 'alta-cerrada' ? SIN_ALTA
+      codigo === 'alta-cerrada' ? `${conMayuscula(SIN_ALTA.paso)}. ${SIN_ALTA.hacer}`
       : estado === 0 ? 'No se pudo hablar con el relevo.'
       : `El relevo respondió ${estado}${codigo === undefined ? '' : ` (${codigo})`}.`,
     );

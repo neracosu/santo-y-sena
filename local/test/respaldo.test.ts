@@ -18,6 +18,10 @@ import { bytesFirmaRelevo, cargarDispositivo, ClienteRelevo, ErrorLista, ErrorRe
 import { buzonDe, leerTelefonos, type TelefonoGuardado } from '../src/telefonos.js';
 import { TOPES_PRUEBA } from './fijos/telefono.js';
 
+// cada espera por condicion (`hasta`) falla sola a los 8 s, diciendo que no se cumplio; con el servidor cargado, las escrituras
+// con fsync de una prueba pasan de los 5 s de siempre
+vi.setConfig({ testTimeout: 20_000 });
+
 const dormir = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
 async function hasta(f: () => boolean | Promise<boolean>, ms = 8000): Promise<void> {
@@ -255,7 +259,7 @@ describe('cliente del relevo: registro, respaldo y firma', () => {
     const c = cliente();
     const e = await falla(c.preparar());
     expect([e.estado, e.codigo]).toEqual([403, 'alta-cerrada']);
-    expect(e.message).toBe('Tu teléfono no puede recibir avisos de este servidor: falta darlo de alta. Vuelve a correr instalar.sh como administrador de este servidor.');
+    expect(e.message).toBe('Falta dar de alta este servidor. Para arreglarlo, vuelve a correr instalar.sh como administrador de este servidor.');
     expect(readFileSync(rutaAlta(), 'utf8')).toBe(malo);
     expect(c.pendiente).toBe(true);
     expect(espia.registros()).toHaveLength(1);
@@ -666,7 +670,7 @@ describe('el agente ante el relevo', () => {
     writeFileSync(join(dir, 'alta.codigo'), b64u(azar(16)), { mode: 0o600 });
     await arrancar({ sinCodigo: true });
     await hasta(() => fallosRelevo().length === 1);
-    expect(fallosRelevo()[0]![1]).toBe('Tu teléfono no puede recibir avisos de este servidor: falta darlo de alta. Vuelve a correr instalar.sh como administrador de este servidor.');
+    expect(fallosRelevo()[0]![1]).toBe('Falta dar de alta este servidor. Para arreglarlo, vuelve a correr instalar.sh como administrador de este servidor.');
     await dormir(200);
     expect(espia.registros()).toHaveLength(1);
     revision();
@@ -785,6 +789,7 @@ describe('el agente ante el relevo', () => {
     await alDia(llaves(6), 1);
     const avisos = () => errores.mock.calls.filter((c: unknown[]) => String(c[0]).includes('no recibirán avisos'));
     expect(avisos()).toHaveLength(1);
+    expect(String(avisos()[0]![0])).toContain('avisos: malo.');
     ahora += DIA;
     revision();
     await alDia(llaves(6), 2);
@@ -794,6 +799,14 @@ describe('el agente ante el relevo', () => {
     ahora += DIA;
     revision();
     await alDia(llaves(2), 3);
+    expect(avisos()).toHaveLength(2);
+    expect(String(avisos()[1]![0])).toContain('avisos: t0, t1.');
+    // de una llave repetida vale la ultima fila: el que se acaba de conectar no sale por repetir la de una vieja
+    escribir(...buenos.slice(0, 8).map((t) => t.fila), { ...buenos[0]!.fila, id: 'nuevo' });
+    ahora += DIA;
+    revision();
+    await alDia([...llaves(2).slice(0, 6), buenos[0]!.dueno.publica], 4);
+    // los de fuera son los mismos de antes: no se repite
     expect(avisos()).toHaveLength(2);
   });
 
@@ -832,7 +845,7 @@ describe('el agente ante el relevo', () => {
     const id = await buzon();
     await hasta(() => espia.de('GET', `/api/buzon/${id}/mensajes`).length === 1);
     const fallos = () => errores.mock.calls.filter((c: unknown[]) => String(c[0]).startsWith('agente: relevo:'));
-    for (let i = 2; i <= 4; i++) {
+    for (let i = 2; i <= 3; i++) {
       // entre revision y revision hay una lectura buena: un mensaje cualquiera la termina
       const lecturas = espia.de('GET', `/api/buzon/${id}/mensajes`).length;
       expect(await t.dejar('x')).toBe(202);

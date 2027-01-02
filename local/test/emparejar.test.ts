@@ -121,6 +121,8 @@ const abiertas: Socket[] = [];
 type Pedida = { metodo: string; ruta: string; cuerpo: string; estado: number };
 let pedidas: Pedida[] = [];
 let desvio: ((p: Pedida) => Response | undefined | Promise<Response | undefined>) | undefined;
+/** corre con la respuesta ya dada por el relevo: si lanza, se perdio por el camino */
+let alVolver: ((p: Pedida) => void) | undefined;
 
 const error = (estado: number, codigo?: string) => new Response(JSON.stringify({ error: 'x', ...(codigo ? { codigo } : {}) }), { status: estado });
 const esLista = (p: Pedida) => p.metodo === 'PUT' && p.ruta.endsWith('/telefonos');
@@ -152,6 +154,7 @@ beforeEach(async () => {
     pedidas.push(p);
     const res = (await desvio?.(p)) ?? (await real(u, init));
     p.estado = res.status;
+    alVolver?.(p);
     return res;
   });
   dir = mkdtempSync(join(tmpdir(), 'santo-emparejar-'));
@@ -177,6 +180,7 @@ afterEach(async () => {
   await agente?.cerrar();
   agente = undefined;
   desvio = undefined;
+  alVolver = undefined;
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -455,8 +459,8 @@ describe('emparejar', () => {
 });
 
 describe('la sesion de emparejar ante el relevo', () => {
-  const MENSAJE_DE_SIEMPRE =
-    'No se pudo hablar con el relevo de app.santoysena.app; no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.';
+  const ERROR_DEL_RELEVO =
+    'El relevo tuvo un error; no se emparejó nada. Espera unos minutos y vuelve a intentar. Si sigue igual, avísale a quien administra el relevo.';
   const abrir = () => dialogo({ op: 'emparejar', frase: FRASE, nombre: 'x' });
   const nadaEmparejado = async () => {
     expect(existsSync(r.telefonos) ? leerJson(r.telefonos) : []).toEqual([]);
@@ -490,11 +494,11 @@ describe('la sesion de emparejar ante el relevo', () => {
     expect(anotado().sesiones.map((s) => s.id)).toEqual([sesion!.id]);
   });
 
-  it('si el respaldo falla: el mensaje de siempre, sin enlace y sin sesion abierta', async () => {
+  it('si el respaldo falla: un mensaje, sin enlace y sin sesion abierta', async () => {
     desvio = (p) => (esLista(p) ? error(503) : undefined);
     for (let i = 0; i < 4; i++) {
       const d = await abrir();
-      expect(await d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: MENSAJE_DE_SIEMPRE });
+      expect(await d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: ERROR_DEL_RELEVO });
       await d.cerrado;
     }
     desvio = undefined;
@@ -576,13 +580,53 @@ describe('la sesion de emparejar ante el relevo', () => {
     expect(listas().some((p) => p.estado === 204 && leerLista(p).telefonos.length === 1)).toBe(true);
   });
 
+  it('si se pierde la respuesta a la entrega de la llave, se repite y los dos lados quedan conectados', async () => {
+    const t = await conCodigoPedido();
+    const esEntrega = (p: Pedida) => p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes`;
+    const sinRed = (code: string) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+    const entregas = () => pedidas.filter(esEntrega);
+    // el relevo acepta la primera, pero el agente no se entera; la segunda ni siquiera conecta
+    alVolver = (p) => {
+      if (esEntrega(p) && entregas().length === 1) throw sinRed('ECONNRESET');
+    };
+    desvio = (p) => {
+      if (esEntrega(p) && entregas().length === 2) throw sinRed('ECONNREFUSED');
+      return undefined;
+    };
+    t.d.codigo(t.codigo);
+    const fin = (await t.d.siguiente()) as unknown as Respuesta;
+    expect(fin.ok).toBe(true);
+    expect(entregas().slice(0, 3).map((p) => p.estado)).toEqual([202, 0, 202]);
+    const { id } = (fin as { datos: { id: string } }).datos;
+    expect((leerJson(r.telefonos) as Array<{ id: string }>).map((x) => x.id)).toEqual([id]);
+    // le llego dos veces: la segunda no cambia nada
+    expect((await t.tel.recibir(0)).filter((e) => e.t !== 'estado')).toEqual([{ t: 'emparejado' }]);
+    expect([await t.tel.fase(), (await t.tel.datosPublicos())?.idTel]).toEqual(['listo', id]);
+  });
+
+  it('sin relevo, el mensaje nombra la dirección configurada', async () => {
+    await cerrarRelevo();
+    try {
+      expect(await (await abrir()).siguiente()).toEqual({
+        t: 'respuesta', ok: false,
+        mensaje: `No se pudo hablar con el relevo (${base}); no se emparejó nada. Revisa que el servicio del relevo esté corriendo y vuelve a intentar.`,
+      });
+    } finally {
+      const nuevo = relevoEn(puertoRelevo);
+      await nuevo.escuchar();
+      cerrarRelevo = nuevo.cerrar;
+    }
+  });
+
   it('si falla la entrega de ktel se respalda la lista anterior', async () => {
     const a = await emparejarUno('Teléfono A');
     const antes = leerJson(r.telefonos) as Array<{ pkLecturaP256: string }>;
     const t = await conCodigoPedido();
     desvio = (p) => (p.metodo === 'POST' && p.ruta === `/api/buzon/${t.buzon}/mensajes` ? error(500) : undefined);
     t.d.codigo(t.codigo);
-    expect(await t.d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: MENSAJE_DE_SIEMPRE });
+    expect(await t.d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: ERROR_DEL_RELEVO });
+    // se insistio antes de deshacer
+    expect(pedidas.filter((p) => p.ruta === `/api/buzon/${t.buzon}/mensajes`)).toHaveLength(3);
     await sinSesiones();
     expect(leerJson(r.telefonos)).toEqual(antes);
     expect(await ranuras(r.boveda)).toEqual([{ tipo: 'frase' }, { tipo: 'tel', id: a.id }]);
@@ -613,7 +657,10 @@ describe('la sesion de emparejar ante el relevo', () => {
     const t = await conCodigoPedido();
     desvio = (p) => (esLista(p) && leerLista(p).telefonos.length === 1 ? error(409, 'viejo') : undefined);
     t.d.codigo(t.codigo);
-    expect(await t.d.siguiente()).toEqual({ t: 'respuesta', ok: false, mensaje: MENSAJE_DE_SIEMPRE });
+    expect(await t.d.siguiente()).toEqual({
+      t: 'respuesta', ok: false,
+      mensaje: 'El relevo ya tiene una lista de teléfonos más nueva; no se emparejó nada. Revisa que la hora de este servidor esté bien y vuelve a intentar.',
+    });
     await sinSesiones();
     await nadaEmparejado();
     expect(respaldados()).toEqual([]);
@@ -660,10 +707,14 @@ describe('la sesion de emparejar ante el relevo', () => {
 
   describe('con un relevo que no lo admite', () => {
     const casos: Array<[string, number, string]> = [
-      ['alta-cerrada', 403, 'El relevo todavía no admite a este servidor. Quien lo administra tiene que volver a correr instalar.sh; no se emparejó nada.'],
+      ['alta-cerrada', 403, 'Falta dar de alta este servidor; no se emparejó nada. Para arreglarlo, vuelve a correr instalar.sh como administrador de este servidor.'],
       ['cupo', 429, 'El relevo no tiene lugar para otra conexión en este momento; no se emparejó nada. Espera unos minutos y vuelve a intentar. Si sigue igual, avísale a quien administra el relevo.'],
       // un codigo que el agente no conoce, aunque sea el nombre de algo que todo objeto tiene
-      ['constructor', 403, MENSAJE_DE_SIEMPRE],
+      ['constructor', 403, 'El relevo no aceptó el pedido (respondió 403); no se emparejó nada. Vuelve a intentar. Si sigue igual, avísale a quien administra el relevo.'],
+      ['ritmo', 429, 'El relevo recibió demasiados pedidos seguidos; no se emparejó nada. Espera un rato, que puede ser de hasta una hora, y vuelve a intentar.'],
+      ['lleno-total', 503, 'El relevo está lleno; no se emparejó nada. Vuelve a intentar más tarde. Si sigue igual, avísale a quien administra el relevo.'],
+      ['firma', 401, 'El relevo no aceptó la firma de este servidor; no se emparejó nada. Revisa que la hora de este servidor esté bien y vuelve a intentar.'],
+      ['otra-llave', 409, 'El relevo tiene anotado a este servidor con otra llave; no se emparejó nada. Avísale a quien administra el relevo.'],
     ];
     it.each(casos)('%s: el mensaje dice que hacer, y no se queda insistiendo', async (codigo, estado, mensaje) => {
       const pk = b64u((await hpkeNuevo()).publica);

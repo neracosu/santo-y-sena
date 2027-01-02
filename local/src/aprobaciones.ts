@@ -10,7 +10,7 @@ import {
   verificarAsercion, type TipoSolicitud,
 } from '@santo-y-sena/nucleo/aprobacion-local';
 import { bytesPanel } from '@santo-y-sena/nucleo/puerta';
-import { ErrorRelevo, type ClienteRelevo, type Dispositivo } from './relevo-cliente.js';
+import { ErrorRelevo, motivoRelevo, type ClienteRelevo, type Dispositivo } from './relevo-cliente.js';
 import { buzonDe, type TelefonoGuardado } from './telefonos.js';
 import { infoRelevo } from './emparejamiento.js';
 
@@ -271,7 +271,7 @@ export class Aprobaciones {
   private async enviar(v: Viva, texto: string, ultimaPrevia: number | undefined, tels: TelefonoGuardado[]): Promise<void> {
     let enviadas = 0;
     let quizaLlego = false;
-    let codigo: string | undefined;
+    let detalle: string | undefined;
     try {
       const pkEfimera = v.ikmEfimera ? (await hpkeNuevoDesde(v.ikmEfimera)).publica : vacio;
       const canonica = codificarSolicitud({ id: v.id, tipo: v.tipo, detalle: texto, quien: v.quien, pkEfimera, creada: v.creada, vence: v.vence });
@@ -287,7 +287,11 @@ export class Aprobaciones {
       enviadas = envios.filter((e) => e.status === 'fulfilled').length;
       const fallos = envios.flatMap((e) => (e.status === 'rejected' && e.reason instanceof ErrorRelevo ? [e.reason] : []));
       quizaLlego = fallos.some((e) => e.quizaLlego);
-      codigo = fallos.find((e) => e.codigo !== undefined)?.codigo;
+      const contesto = fallos.find((e) => e.estado !== 0);
+      if (contesto) {
+        const { paso, hacer } = motivoRelevo(contesto);
+        detalle = `${paso}. ${hacer}`;
+      }
     } catch {
       enviadas = 0;
     }
@@ -306,7 +310,7 @@ export class Aprobaciones {
       v.datos = undefined;
       void this.mandarResuelta(v.clave, null);
     } else this.descartar(v);
-    this.avisar(v, { ok: false, motivo: 'relevo', ...(codigo === undefined ? {} : { detalle: codigo }) });
+    this.avisar(v, { ok: false, motivo: 'relevo', ...(detalle === undefined ? {} : { detalle }) });
   }
 
   private esperar(v: Viva, esperaMs: number, senal: AbortSignal, cancelarAlIrse: boolean): Promise<ResultadoPedir> {

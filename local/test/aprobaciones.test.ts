@@ -792,6 +792,31 @@ describe('bloquear y revocar desde el telefono, y el estado', () => {
     expect(registro().some((x) => x.uso === 'bloquear' && x.resultado === 'ok')).toBe(true);
   });
 
+  it('a un telefono quitado no le hace caso, aunque el relevo todavia acepte lo que deja', async () => {
+    const t = await emparejar();
+    // otro que sigue: sin ninguno, el agente ni siquiera lee su buzon
+    await emparejar();
+    const u = await usar('api');
+    expect(await t.tel.aprobar((await solicitudNueva(t.tel)).id)).toBe('ok');
+    await u.fin;
+    // el relevo no se entera de que lo quitaron: sigue con la lista de antes
+    const real = globalThis.fetch;
+    const espia = vi.spyOn(globalThis, 'fetch').mockImplementation(async (x, init) =>
+      init?.method === 'PUT' && String(x).endsWith('/telefonos') ? new Response('{"codigo":"viejo"}', { status: 409 }) : real(x, init));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect((await op({ op: 'olvidar', frase: FRASE, id: t.id })).ok).toBe(true);
+      // las dos entran: la app lanza si el relevo no contesta 202
+      await t.tel.revocar('api');
+      await t.tel.bloquear();
+      await hasta(() => registro().filter((x) => /^(revocar|bloquear)-invalido$/.test(x.uso)).length === 2);
+      expect((await estado()).permisos.map((x) => x.alias)).toEqual(['api']);
+      expect((await estado()).desbloqueada).toBe(true);
+    } finally {
+      espia.mockRestore();
+    }
+  });
+
   it('tras cada cambio el agente manda el estado a los telefonos', async () => {
     const t = await emparejar();
     const estadoTel = async () => {
@@ -1097,6 +1122,23 @@ describe('CLI y MCP mientras se espera al telefono', () => {
     } finally {
       falso.closeAllConnections();
       await new Promise<void>((res) => falso.close(() => res()));
+    }
+  });
+
+  it('santo desbloquear: si el relevo contesta que no, dice que paso y no que no responde', async () => {
+    await emparejar();
+    await op({ op: 'bloquear' });
+    const real = globalThis.fetch;
+    const espia = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) =>
+      init?.method === 'POST' && String(u).endsWith('/mensajes') ? new Response(JSON.stringify({ codigo: 'lleno' }), { status: 429 }) : real(u, init));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const x = io({ leerOculto: async () => FRASE });
+      expect(await conSocket(() => principal(['desbloquear'], x))).toBe(0);
+      expect(x.error.texto()).toContain('No se pudo avisar a tu teléfono: tu teléfono tiene demasiados mensajes sin leer. Abre la app en tu teléfono y vuelve a intentar.');
+      expect(x.error.texto()).not.toContain('no responde');
+    } finally {
+      espia.mockRestore();
     }
   });
 

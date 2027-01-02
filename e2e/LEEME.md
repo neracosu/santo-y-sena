@@ -111,7 +111,8 @@ cd ../e2e && npx vitest run test/relevo-base.test.ts
    como los habría dejado el de antes y el teléfono queda con el id de buzón viejo en los dos lados. Arranca el relevo
    nuevo, sin código de alta. La solicitud se aprueba **antes** de que el agente mande su primera lista (la prueba la
    retiene, no la cambia) y otra llega y se aprueba **después**. La passkey es la misma, `buzonTel` no cambia y el
-   relevo no rechaza ningún pedido del teléfono.
+   relevo no rechaza ningún pedido del teléfono. El agente es ya el nuevo y no se reinicia en este paso: las combinaciones
+   con el agente de antes no están en estas pruebas.
 6. **El relevo pierde el buzón del teléfono:** la app lo vuelve a crear y el agente le entrega. Nunca le dicen que se
    actualice (426); a una app de antes que se conecta de cero, sí.
 7. Ninguna página tuvo errores de consola, de página ni de CSP. Se admiten solo los del buzón que cada paso provoca
