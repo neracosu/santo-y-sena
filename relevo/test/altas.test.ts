@@ -1,10 +1,30 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { huellaAlta } from '@santo-y-sena/nucleo/buzon';
 import { azar, b64u } from '@santo-y-sena/nucleo/primitivas';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buscarAlta, ejecutarAltas, type Alta } from '../src/altas.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buscarAlta, ejecutarAltas, rechazoDueno, type Alta } from '../src/altas.js';
+
+// para meterse en mitad de una orden (al leer un archivo) y para ver que se sincroniza a disco
+const gancho = vi.hoisted(() => ({
+  alLeer: undefined as ((ruta: string) => void) | undefined,
+  alSincronizar: undefined as ((fd: number) => void) | undefined,
+}));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    readFileSync: (...a: Parameters<typeof fs.readFileSync>) => {
+      gancho.alLeer?.(String(a[0]));
+      return fs.readFileSync(...a);
+    },
+    fsyncSync: (fd: number) => {
+      gancho.alSincronizar?.(fd);
+      fs.fsyncSync(fd);
+    },
+  };
+});
 
 const HORA = 3_600_000;
 const T0 = Date.UTC(2027, 0, 1, 12, 0, 0);
@@ -18,7 +38,11 @@ beforeEach(() => {
   ruta = join(dir, 'altas.json');
   ahora = T0;
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  gancho.alLeer = undefined;
+  gancho.alSincronizar = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
 
 function orden(...argv: string[]) {
   const dicho: string[] = [];
@@ -82,6 +106,9 @@ describe('crear', () => {
     [['crear', '--nota']],
     [['crear', '--nota', '--solo-codigo']],
     [['crear', '--nota', '']],
+    [['crear', '--nota', 'dos\nlineas']],
+    [['crear', '--nota', 'color \u001b[31m']],
+    [['crear', '--nota', 'x'.repeat(81)]],
     [['crear', '--horas', '2', '--horas', '3']],
     [['crear', '--otra']],
     [['crear', 'suelto']],
@@ -233,5 +260,131 @@ describe('lista y anular', () => {
     const codigo = crear('--horas', '1');
     ahora += HORA;
     expect(orden('anular', idDe(codigo)).salida).toBe(1);
+  });
+});
+
+describe('nota', () => {
+  it('80 caracteres valen, y el uso lo dice', () => {
+    crear('--nota', 'ñ'.repeat(80));
+    expect(orden('otra').errores[0]).toContain('80');
+  });
+});
+
+describe('una orden a la vez', () => {
+  const cerrojo = (): string => join(dir, '.altas.lock');
+
+  it('anular en mitad de un crear no se pierde: o se niega, o el codigo queda anulado', () => {
+    const codigo = crear();
+    let enMedio: ReturnType<typeof orden> | undefined;
+    gancho.alLeer = (leida) => {
+      if (!leida.endsWith('agentes.json')) return;
+      gancho.alLeer = undefined;
+      enMedio = orden('anular', idDe(codigo));
+    };
+    crear();
+    expect(enMedio!.salida).toBe(1);
+    expect(enMedio!.dicho).toEqual([]);
+    expect(enMedio!.errores[0]).toContain('en curso');
+    // repetida despues, anula y el codigo no vuelve
+    expect(orden('anular', idDe(codigo)).salida).toBe(0);
+    expect(buscarAlta(ruta, codigo, T0)).toBeNull();
+    expect(existsSync(cerrojo())).toBe(false);
+  });
+
+  it('con el cerrojo puesto, crear y anular fallan sin tocar nada; lista sigue', () => {
+    const codigo = crear();
+    const antes = readFileSync(ruta, 'utf8');
+    writeFileSync(cerrojo(), '');
+    for (const argv of [['crear'], ['crear', '--solo-codigo'], ['anular', idDe(codigo)]]) {
+      const r = orden(...argv);
+      expect(r.salida).toBe(1);
+      expect(r.dicho).toEqual([]);
+      expect(r.errores[0]).toContain(cerrojo());
+    }
+    expect(readFileSync(ruta, 'utf8')).toBe(antes);
+    // no se roba
+    expect(existsSync(cerrojo())).toBe(true);
+    expect(orden('lista').salida).toBe(0);
+  });
+
+  it('el cerrojo no queda cuando la orden falla', () => {
+    const codigo = crear();
+    const tmp = join(dir, '.altas.json.tmp');
+    mkdirSync(tmp);
+    for (const argv of [['crear'], ['anular', idDe(codigo)]]) {
+      const r = orden(...argv);
+      expect(r.salida).toBe(1);
+      expect(r.errores[0]).toContain('No se pudo escribir altas.json');
+      expect(existsSync(cerrojo())).toBe(false);
+    }
+    rmSync(tmp, { recursive: true });
+    expect(orden('anular', 'AAAAAAAA').salida).toBe(1);
+    writeFileSync(ruta, '{roto');
+    expect(orden('crear').salida).toBe(1);
+    expect(existsSync(cerrojo())).toBe(false);
+  });
+
+  it('la carpeta se sincroniza despues de escribir', () => {
+    let carpetas = 0;
+    gancho.alSincronizar = (fd) => {
+      if (fstatSync(fd).isDirectory()) carpetas++;
+    };
+    crear();
+    expect(carpetas).toBe(1);
+  });
+});
+
+describe('anular un codigo ya usado', () => {
+  it('lo anula y dice que el servidor que entro sigue admitido', () => {
+    const codigo = crear();
+    gastar(codigo);
+    const r = orden('anular', idDe(codigo));
+    expect(r.salida).toBe(0);
+    expect(r.dicho.join('\n')).toContain('el servidor que entró con él sigue admitido');
+    expect(guardados()).toEqual([]);
+  });
+
+  it('uno sin usar no dice nada de eso', () => {
+    const r = orden('anular', idDe(crear()));
+    expect(r.dicho).toEqual(['Anulado: ese código ya no sirve.']);
+  });
+
+  it('con agentes.json dañado anula igual y dice que no pudo comprobar', () => {
+    const codigo = crear();
+    writeFileSync(join(dir, 'agentes.json'), '{roto');
+    const r = orden('anular', idDe(codigo));
+    expect(r.salida).toBe(0);
+    expect(r.dicho.join('\n')).toContain('No se pudo comprobar');
+    expect(guardados()).toEqual([]);
+  });
+});
+
+describe('avisos', () => {
+  it('buscarAlta avisa si altas.json esta dañado, sin el codigo, y calla en lo demas', () => {
+    const codigo = crear();
+    const avisos: string[] = [];
+    const avisar = (t: string): number => avisos.push(t);
+    expect(buscarAlta(ruta, codigo, T0, avisar)).not.toBeNull();
+    expect(buscarAlta(ruta, 'mal formado', T0, avisar)).toBeNull();
+    expect(buscarAlta(join(dir, 'no-esta.json'), codigo, T0, avisar)).toBeNull();
+    expect(avisos).toEqual([]);
+    for (const malo of [`{"codigo":"${codigo}`, '{"version":2}']) {
+      writeFileSync(ruta, malo);
+      expect(buscarAlta(ruta, codigo, T0, avisar)).toBeNull();
+    }
+    expect(avisos).toHaveLength(2);
+    for (const a of avisos) {
+      expect(a).toContain('altas.json');
+      expect(a).not.toContain(codigo);
+    }
+  });
+
+  it('a root se le dice la linea exacta para correrlo como el usuario del servicio', () => {
+    const guion = '/opt/santo/relevo/bin/altas.mjs';
+    const comoRoot = rechazoDueno('/var/lib/santo-relevo', 0, guion);
+    expect(comoRoot).toContain(`cd / && runuser -u santo-relevo -- /usr/bin/node ${guion} crear`);
+    const otro = rechazoDueno('/var/lib/santo-relevo', 1000, guion);
+    expect(otro).toContain('/var/lib/santo-relevo');
+    expect(otro).not.toContain('runuser');
   });
 });

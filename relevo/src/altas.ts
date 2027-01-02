@@ -1,7 +1,7 @@
 // Los codigos de alta: de un solo uso, con vencimiento y guardados solo como huella. `altas.json` lo escribe unicamente
 // la orden del operador (bin/altas.mjs), corrida con el usuario del servicio; el relevo lo lee en cada alta. Lo gastado
 // lo anota el relevo en agentes.json, en `gastadas`: aqui solo se lee. Un archivo, un escritor, como vetos.json.
-import { readFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { huellaAlta } from '@santo-y-sena/nucleo/buzon';
 import { azar, b64u } from '@santo-y-sena/nucleo/primitivas';
@@ -13,6 +13,9 @@ const MAX_HORAS = 168;
 /** Codigos sin vencer y sin usar a la vez. Los usados no cuentan. */
 const MAX_VIGENTES = 32;
 const LARGO_ID = 8;
+const MAX_NOTA = 80;
+/** El usuario con el que corre el servicio del relevo. */
+const USUARIO_SERVICIO = 'santo-relevo';
 
 export interface Alta { huella: string; creado: number; vence: number; nota: string }
 
@@ -59,20 +62,37 @@ function leerGastadas(ruta: string): Set<string> {
 /**
  * El alta de ese codigo si esta guardada y no vencio; null si no, si el codigo esta mal formado o si el archivo no se
  * lee. No dice si ya se gasto: eso lo sabe quien lleva agentes.json. Se comparan huellas, nunca el codigo.
+ * Con el archivo dañado o ilegible llama a `avisar`, sin el codigo; frenar la repeticion es de quien llama.
  */
-export function buscarAlta(ruta: string, codigo: string, ahora: number): Alta | null {
+export function buscarAlta(ruta: string, codigo: string, ahora: number, avisar?: (texto: string) => void): Alta | null {
+  let huella: string;
   try {
-    const huella = huellaAlta(codigo);
-    return leerAltas(ruta).find((a) => a.huella === huella && ahora < a.vence) ?? null;
+    huella = huellaAlta(codigo);
   } catch {
     return null;
   }
+  try {
+    return leerAltas(ruta).find((a) => a.huella === huella && ahora < a.vence) ?? null;
+  } catch (e) {
+    // del error solo su codigo: el mensaje de JSON.parse repite trozos del archivo
+    avisar?.(`relevo: altas.json no se pudo leer (${codigoDe(e) ?? 'dañado'}); no vale ningun codigo de alta`);
+    return null;
+  }
+}
+
+/** Lo que se le dice a quien corre la orden sin ser el dueño de la carpeta de datos; a root, con la linea a escribir. */
+export function rechazoDueno(dir: string, uid: number, guion: string): string {
+  const texto = `Córrelo con el usuario del servicio, que es el dueño de ${dir}.`;
+  if (uid !== 0) return texto;
+  return `${texto}\nEscribe esta línea (con «lista» o «anular <id>» en vez de «crear», según lo que quieras):\n`
+    + `  cd / && runuser -u ${USUARIO_SERVICIO} -- /usr/bin/node ${guion} crear`;
 }
 
 const USO = `Uso:
   altas.mjs crear [--horas N] [--nota texto] [--solo-codigo]  crea un código de un solo uso; N de 1 a 168 horas (24)
   altas.mjs lista                                             lista los códigos sin vencer
-  altas.mjs anular <id>                                       anula el código con ese id (sale en la lista)`;
+  altas.mjs anular <id>                                       anula el código con ese id (sale en la lista)
+La nota es de una sola línea y hasta ${MAX_NOTA} caracteres.`;
 
 export interface EntornoAltas {
   /** La carpeta de datos del relevo: ahi estan altas.json y agentes.json. */
@@ -102,7 +122,10 @@ function opciones(argv: string[]): { horas: number; nota: string; soloCodigo: bo
   const texto = vistas.get('--horas') ?? String(HORAS_POR_OMISION);
   const horas = /^[0-9]+$/.test(texto) ? Number(texto) : 0;
   if (horas < 1 || horas > MAX_HORAS) return null;
-  return { horas, nota: vistas.get('--nota') ?? '', soloCodigo: vistas.has('--solo-codigo') };
+  const nota = vistas.get('--nota') ?? '';
+  // sale tal cual en la lista: un salto de linea fingiria una fila y un escape llegaria a la terminal
+  if ([...nota].length > MAX_NOTA || /\p{Cc}/u.test(nota)) return null;
+  return { horas, nota, soloCodigo: vistas.has('--solo-codigo') };
 }
 
 /**
@@ -132,30 +155,78 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
     }
   };
 
+  // Una sola orden que escribe a la vez, de la lectura a la escritura: si no, un `crear` a la vez que un `anular`
+  // devolvia la validez al codigo anulado. Un cerrojo olvidado no se roba: seria volver a lo mismo.
+  const conCerrojo = (f: () => number): number => {
+    const cerrojo = join(io.dir, '.altas.lock');
+    let fd: number;
+    try {
+      fd = openSync(cerrojo, 'wx', 0o600);
+    } catch (e) {
+      throw new Error(
+        codigoDe(e) === 'EEXIST'
+          ? `Hay otra orden de altas en curso; no se cambió nada. Espera un momento y repite. Si no hay ninguna (una se cortó a medias), borra ${cerrojo} y repite.`
+          : `No se pudo escribir altas.json (${codigoDe(e) ?? 'error'}); no se cambió nada.`,
+      );
+    }
+    try {
+      return f();
+    } finally {
+      try {
+        closeSync(fd);
+        rmSync(cerrojo, { force: true });
+      } catch {
+        // la proxima orden dice como borrarlo
+      }
+    }
+  };
+
+  const crear = (o: NonNullable<ReturnType<typeof opciones>>): number => {
+    const ahora = io.ahora();
+    const codigos = vigentes(ahora);
+    const gastadas = abrir('agentes.json', leerGastadas);
+    if (codigos.filter((a) => !gastadas.has(a.huella)).length >= MAX_VIGENTES) {
+      return mal(`Ya hay ${MAX_VIGENTES} códigos sin usar. Anula alguno o espera a que venza.`);
+    }
+    const codigo = b64u(azar(16));
+    const alta: Alta = { huella: huellaAlta(codigo), creado: ahora, vence: ahora + o.horas * HORA_MS, nota: o.nota };
+    // primero se guarda: nunca se entrega un codigo que el relevo no va a reconocer
+    guardar([...codigos, alta]);
+    if (o.soloCodigo) {
+      io.decir(codigo);
+      return 0;
+    }
+    io.decir(`Código de alta: ${codigo}`);
+    io.decir(`Sirve una sola vez, hasta ${fecha(alta.vence)} (id ${alta.huella.slice(0, LARGO_ID)}).`);
+    io.decir('Anótalo ahora: no se vuelve a mostrar.');
+    return 0;
+  };
+
+  const anular = (id: string): number => {
+    const codigos = vigentes(io.ahora());
+    const anulados = codigos.filter((a) => a.huella.slice(0, LARGO_ID) === id);
+    if (anulados.length === 0) return mal('No hay ningún código con ese id. Míralos con «altas.mjs lista».');
+    guardar(codigos.filter((a) => !anulados.includes(a)));
+    io.decir('Anulado: ese código ya no sirve.');
+    // agentes.json dañado no impide anular
+    try {
+      const gastadas = abrir('agentes.json', leerGastadas);
+      if (anulados.some((a) => gastadas.has(a.huella))) {
+        io.decir('Ojo: ya se había usado; el servidor que entró con él sigue admitido. Anular el código no lo saca.');
+      }
+    } catch {
+      io.decir('No se pudo comprobar en agentes.json si ya se había usado; si se usó, ese servidor sigue admitido.');
+    }
+    return 0;
+  };
+
   const correr = (): number => {
     const [orden, ...resto] = argv;
 
     if (orden === 'crear') {
       const o = opciones(resto);
       if (!o) return mal(USO);
-      const ahora = io.ahora();
-      const codigos = vigentes(ahora);
-      const gastadas = abrir('agentes.json', leerGastadas);
-      if (codigos.filter((a) => !gastadas.has(a.huella)).length >= MAX_VIGENTES) {
-        return mal(`Ya hay ${MAX_VIGENTES} códigos sin usar. Anula alguno o espera a que venza.`);
-      }
-      const codigo = b64u(azar(16));
-      const alta: Alta = { huella: huellaAlta(codigo), creado: ahora, vence: ahora + o.horas * HORA_MS, nota: o.nota };
-      // primero se guarda: nunca se entrega un codigo que el relevo no va a reconocer
-      guardar([...codigos, alta]);
-      if (o.soloCodigo) {
-        io.decir(codigo);
-        return 0;
-      }
-      io.decir(`Código de alta: ${codigo}`);
-      io.decir(`Sirve una sola vez, hasta ${fecha(alta.vence)} (id ${alta.huella.slice(0, LARGO_ID)}).`);
-      io.decir('Anótalo ahora: no se vuelve a mostrar.');
-      return 0;
+      return conCerrojo(() => crear(o));
     }
 
     if (orden === 'lista' && resto.length === 0) {
@@ -170,15 +241,7 @@ export function ejecutarAltas(argv: string[], io: EntornoAltas): number {
       return 0;
     }
 
-    if (orden === 'anular' && resto.length === 1) {
-      const id = resto[0]!;
-      const codigos = vigentes(io.ahora());
-      const quedan = codigos.filter((a) => a.huella.slice(0, LARGO_ID) !== id);
-      if (quedan.length === codigos.length) return mal('No hay ningún código con ese id. Míralos con «altas.mjs lista».');
-      guardar(quedan);
-      io.decir('Anulado: ese código ya no sirve.');
-      return 0;
-    }
+    if (orden === 'anular' && resto.length === 1) return conCerrojo(() => anular(resto[0]!));
 
     return mal(USO);
   };

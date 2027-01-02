@@ -24,7 +24,7 @@ export interface ArchivoVetos {
 const codigoDe = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code;
 const objeto = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
-/** Temporal + fsync + rename, modo 600. Si falla, el archivo de antes sigue igual. */
+/** Temporal + fsync + rename + fsync de la carpeta, modo 600. Si falla, el archivo de antes sigue igual. */
 export function escribirAtomico(ruta: string, contenido: unknown): void {
   const tmp = join(dirname(ruta), `.${basename(ruta)}.tmp`);
   try {
@@ -44,6 +44,17 @@ export function escribirAtomico(ruta: string, contenido: unknown): void {
       // la proxima escritura lo reemplaza
     }
     throw e;
+  }
+  // sin esto un corte de luz puede devolver el archivo de antes. El cambio ya esta hecho: si falla, no se lanza
+  try {
+    const carpeta = openSync(dirname(ruta), 'r');
+    try {
+      fsyncSync(carpeta);
+    } finally {
+      closeSync(carpeta);
+    }
+  } catch {
+    // hay sistemas de archivos que no dejan sincronizar una carpeta
   }
 }
 

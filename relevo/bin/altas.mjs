@@ -3,14 +3,15 @@
 // servicio, porque el relevo tiene que poder leer el altas.json que queda.
 import { statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { ejecutarAltas } from '../dist/altas.js';
+import { fileURLToPath } from 'node:url';
+import { ejecutarAltas, rechazoDueno } from '../dist/altas.js';
 
 const dir = dirname(process.env.RELEVO_DATOS || '/var/lib/santo-relevo/buzones.json');
 
 // escrito por root quedaria con modo 600 de root: el relevo no lo leeria y ningun codigo serviria
 const dueno = statSync(dir, { throwIfNoEntry: false })?.uid;
 if (dueno !== undefined && dueno !== process.getuid()) {
-  console.error(`Córrelo con el usuario del servicio, que es el dueño de ${dir}.`);
+  console.error(rechazoDueno(dir, process.getuid(), fileURLToPath(import.meta.url)));
   process.exit(1);
 }
 
