@@ -244,6 +244,8 @@ body.con-barra{padding-bottom:0}
 /* lo enfocado o llevado a la vista queda por encima de la barra */
 html:has(body.con-barra){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom))}
 .con-barra .toast{bottom:calc(72px + env(safe-area-inset-bottom))}
+.toast.fijo{top:calc(16px + env(safe-area-inset-top));bottom:auto}
+.toast.fijo p{margin:0 0 12px}
 /* el detalle de una solicitud y su resultado */
 .corta{overflow-wrap:anywhere}
 /* lo delicado, lejos del boton principal */

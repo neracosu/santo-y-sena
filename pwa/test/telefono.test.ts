@@ -1418,20 +1418,83 @@ describe('acusar despues de guardar', () => {
     expect(red.lecturas).toBe(antes.lecturas + 1);
   });
 
-  it('al tercer intento se salta, se acusa y se avisa', async () => {
-    const { tel, red, ids, ns, epoca, agente, j, marcas, buzon, datos } = await segundaQueNoCabe();
-    for (let i = 0; i < 2; i++) {
-      expect(await tel.recibir(0)).not.toContainEqual({ t: 'no-guardado' });
-      await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+  /** Lee hasta que haya otro intento de guardar: la lectura que solo hace la pausa no cuenta. */
+  const reintentar = async (tel: Telefono) => {
+    await expect(tel.recibir(0)).rejects.toBeInstanceOf(ErrorAlmacen);
+    return tel.recibir(0);
+  };
+  /** Un reloj que anda y se puede adelantar, para todos a la vez: el relevo de prueba compara la hora de las firmas. */
+  function relojAdelantable() {
+    const real = Date.now.bind(Date);
+    let salto = 0;
+    const espia = vi.spyOn(Date, 'now').mockImplementation(() => real() + salto);
+    return { adelantar: (ms: number) => void (salto += ms), soltar: () => espia.mockRestore() };
+  }
+
+  it('tras tres intentos y un minuto se salta, se acusa y se avisa; antes no, y lo demas se sigue mostrando', async () => {
+    const { adelantar, soltar } = relojAdelantable();
+    try {
+      const { tel, red, ids, ns, epoca, agente, j, marcas, buzon, datos } = await segundaQueNoCabe();
+      await tel.recibir(0);
+      for (let i = 0; i < 2; i++) expect(await reintentar(tel)).toEqual([]);
+      const una = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+      adelantar(50_000);
+      expect(await reintentar(tel)).toEqual([{ t: 'solicitud', id: b64u(una.s.id) }]);
+      expect((await marcas())[buzon]).toEqual({ epoca, hasta: ns[0] });
+      await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes.map((m) => m.n)).toEqual([...ns.slice(1), ns[2]! + 1]));
+      expect(red.acuses.every((a) => a.hasta === ns[0])).toBe(true);
+
+      adelantar(10_000);
+      const otra = await mandarSolicitud(agente, j, 'permiso', DETALLE);
+      expect(await reintentar(tel)).toEqual([{ t: 'no-guardado' }, { t: 'solicitud', id: b64u(otra.s.id) }]);
+      expect((await marcas())[buzon]).toEqual({ epoca, hasta: ns[2]! + 2 });
+      await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+      // sin pausa ni avisos de mas
+      expect(await tel.recibir(0)).toEqual([]);
+      expect((await tel.solicitudes()).map((p) => p.id)).not.toContain(ids[1]);
+    } finally {
+      soltar();
     }
-    const { s } = await mandarSolicitud(agente, j, 'permiso', DETALLE);
-    expect(await tel.recibir(0)).toEqual([{ t: 'no-guardado' }, { t: 'solicitud', id: b64u(s.id) }]);
-    expect((await marcas())[buzon]).toEqual({ epoca, hasta: ns[2]! + 1 });
-    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
-    expect(red.acuses.at(-1)).toEqual({ epoca, hasta: ns[2]! + 1 });
-    // sin pausa ni avisos de mas
+  });
+
+  it('un minuto sin tres intentos tampoco alcanza para saltarlo', async () => {
+    const { adelantar, soltar } = relojAdelantable();
+    try {
+      const { tel } = await segundaQueNoCabe();
+      await tel.recibir(0);
+      adelantar(61_000);
+      expect(await reintentar(tel)).toEqual([]);
+      expect(await reintentar(tel)).toEqual([{ t: 'no-guardado' }]);
+    } finally {
+      soltar();
+    }
+  });
+
+  it('una generada que se logra guardar al cuarto intento se muestra y no se pierde', async () => {
+    const { agente, j, tel, red, almacen, datos } = await conectado();
+    const id = await mandarGenerada(agente, j);
+    almacen.falla = (clave) => clave === 'generadas';
     expect(await tel.recibir(0)).toEqual([]);
-    expect((await tel.solicitudes()).map((p) => p.id)).not.toContain(ids[1]);
+    for (let i = 0; i < 2; i++) expect(await reintentar(tel)).toEqual([]);
+    expect(red.acuses).toEqual([]);
+    expect((await enElRelevo(datos)).mensajes).toHaveLength(1);
+    almacen.falla = null;
+    expect(await reintentar(tel)).toEqual([{ t: 'generada', id }]);
+    expect((await tel.generadas()).map((g) => g.id)).toEqual([id]);
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
+  });
+
+  it('un estado viejo que se guarda al reintentarlo no queda encima del nuevo', async () => {
+    const { agente, j, tel, almacen, datos } = await conectado();
+    await mandarEstado(agente, j, false);
+    await mandarEstado(agente, j, true);
+    let fallos = 1;
+    almacen.falla = (clave) => clave === 'estado' && fallos-- > 0;
+    expect(await tel.recibir(0)).toEqual([{ t: 'estado' }]);
+    expect(await tel.estado()).toMatchObject({ desbloqueada: true });
+    await reintentar(tel);
+    expect(await tel.estado()).toMatchObject({ desbloqueada: true });
+    await vi.waitFor(async () => expect((await enElRelevo(datos)).mensajes).toEqual([]));
   });
 
   it('si la marca no se puede guardar nunca, al tercer intento se acusa: nada se pierde ni se repite', async () => {

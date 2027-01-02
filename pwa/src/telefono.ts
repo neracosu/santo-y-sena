@@ -123,8 +123,12 @@ const TOPE_CUERPO_PANEL = 40_000;
 /** cuanto espera un r-panel (13.3) */
 export const ESPERA_PANEL_MS = 20_000;
 export const MENSAJE_SIN_RESPUESTA = 'El servidor no respondió';
-/** veces que se intenta guardar un mensaje antes de saltarlo, para que no frene a los demas */
+/**
+ * Un mensaje que no se puede guardar se salta (y se pierde) solo tras estos intentos y este tiempo desde el primer fallo:
+ * un tropiezo corto del almacen no debe borrar la unica copia de una clave. Mientras tanto, los demas se guardan igual.
+ */
 const INTENTOS_GUARDAR = 3;
+const ESPERA_GUARDAR_MS = 60_000;
 const GRACIA_VENCIDA_MS = 10 * 60_000;
 const VIDA_EMPAREJO_MS = 10 * 60_000;
 
@@ -171,8 +175,8 @@ export class Telefono {
   private readonly acuses = new Map<string, Acuse>();
   /** el ultimo acuse de cada buzon que se cerro sin lograrlo, hasta que uno funcione (ver `recibir`) */
   private readonly rechazados = new Map<string, Marca & { fallo: unknown }>();
-  /** cuantas veces fallo el almacen con cada mensaje (`claveDe`) */
-  private readonly intentos = new Map<string, number>();
+  /** cuantas veces fallo el almacen con cada mensaje (`claveDe`), y cuando fue la primera */
+  private readonly intentos = new Map<string, { veces: number; desde: number }>();
   /** mensajes ya tratados en esta ventana cuya marca no subio: no se tratan ni se avisan otra vez */
   private readonly sinMarcar = new Set<string>();
   /** la ultima lectura de ese buzon dejo algo sin guardar: la siguiente falla una vez, para que quien lee haga su pausa */
@@ -623,7 +627,10 @@ export class Telefono {
     const clave = claveDe(origen);
     const tratado = this.sinMarcar.has(clave);
     let ev: Evento | null = null;
-    let guardado = tratado;
+    const m = leerMensajeEntrante(cuerpo);
+    // un estado se vuelve a guardar siempre: uno anterior del lote, reintentado, pudo quedar encima
+    const hecho = tratado && m?.t !== 'estado';
+    let guardado = hecho;
     const pasar = (cambio: Cambio): Promise<boolean> =>
       this.enLista(async () => {
         if ((await this.datos())?.buzonTel !== origen.buzon) return false;
@@ -642,11 +649,10 @@ export class Telefono {
         return true;
       });
     try {
-      const m = leerMensajeEntrante(cuerpo);
       const visto = yaPaso(await this.marcaDe(origen.buzon), origen);
       // un r-panel pasa siempre: la marca pudo subirla otra ventana, y quien lo espera puede estar en esta
       if (visto && m?.t !== 'r-panel') return { ev, nuevo: false };
-      const cambio = m && !tratado ? await this.siSirve(() => this.procesar(m, t, origen)) : null;
+      const cambio = m && !hecho ? await this.siSirve(() => this.procesar(m, t, origen)) : null;
       if (typeof cambio !== 'function') {
         ev = cambio;
         // K_tel ya quedo guardada, o no habia nada que guardar: lo que falle desde aqui es solo la marca
@@ -656,12 +662,15 @@ export class Telefono {
       return { ev, nuevo: !visto && !tratado, otraConexion: !sigue };
     } catch (e) {
       if (!(e instanceof ErrorAlmacen)) throw e;
-      const van = (this.intentos.get(clave) ?? 0) + 1;
-      this.intentos.set(clave, van);
+      const previos = this.intentos.get(clave);
+      const veces = (previos?.veces ?? 0) + 1;
+      const desde = previos?.desde ?? this.reloj();
+      this.intentos.set(clave, { veces, desde });
       if (guardado) this.sinMarcar.add(clave);
-      if (van < INTENTOS_GUARDAR) return { ev, nuevo: !tratado, fallo: e };
-      // ya se intento bastante: se pasa de largo, o frenaria para siempre todo lo que viene detras. Si al menos quedo
-      // guardado no se pierde nada, y un acuse sin marca solo puede repetirlo
+      // ya guardado y sin poder marcarlo no se pierde nada: un acuse sin marca solo puede repetirlo, y no hace falta el minuto
+      const bastante = veces >= INTENTOS_GUARDAR && (guardado || this.reloj() - desde >= ESPERA_GUARDAR_MS);
+      if (!bastante) return { ev, nuevo: !tratado, fallo: e };
+      // se pasa de largo, o llenaria el buzon para siempre
       if (!guardado) ev = { t: 'no-guardado' };
       this.sinMarcar.add(clave);
       await pasar(null).catch(() => undefined);

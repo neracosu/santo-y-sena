@@ -2,7 +2,7 @@
 // La logica vive en telefono.ts; aqui solo hay pegamento con el navegador.
 import { planDeTrozos } from '@santo-y-sena/nucleo/enlaces';
 import { deB64u } from '@santo-y-sena/nucleo/primitivas';
-import { AlmacenIndexado } from './almacen.js';
+import { AlmacenIndexado, ErrorAlmacen } from './almacen.js';
 import { destinoDeAviso, hayTarea, resultadoAprobar, resultadoRechazar, type Resultado } from './aprobar.js';
 import { AVISO_ENLACE, AVISO_PUERTA, etiquetaDeHash, etiquetaDeMensaje, FRAGMENTO_AVISO } from './aviso.js';
 import { cancelarHojas, hojaAbierta, olvidarHojas, trasLaHoja, vigilarHojas } from './dom.js';
@@ -114,7 +114,7 @@ const GENERICO = 'Algo salió mal. Vuelve a intentar.';
 
 /** Solo mensajes propios llegan a la pantalla; lo demas (errores del navegador en ingles) se resume. */
 function propio(e: unknown): Error {
-  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro || e instanceof ErrorPanel || e instanceof ErrorEnvio || e instanceof ErrorEquipos) return e;
+  if (e instanceof ErrorPasskey || e instanceof ErrorRelevo || e instanceof ErrorTelefono || e instanceof ErrorMiembro || e instanceof ErrorPanel || e instanceof ErrorEnvio || e instanceof ErrorEquipos || e instanceof ErrorAlmacen) return e;
   return new Error(GENERICO);
 }
 
@@ -1642,14 +1642,11 @@ async function pintar(alEsperar: () => void = repintarSiLibre): Promise<void> {
 // las pantallas que ya van despues de conectar: el aviso de que quedo conectado no las repite
 const TRAS_CONECTAR = ['dejar-avisar', 'instalar-android', 'emparejado'];
 
-const AVISO_NO_GUARDADO = 'Llegó algo que este teléfono no pudo guardar. Libera espacio y pídelo de nuevo.';
-
 async function alEventos(ev: Evento[]): Promise<void> {
-  // solo cabe un aviso a la vez: gana el de lo que se perdio, que no queda en ninguna lista
-  const perdido = ev.some((e) => e.t === 'no-guardado');
-  if (perdido) P.avisar(AVISO_NO_GUARDADO);
+  // antes que nada: lo que sigue puede cambiar de pantalla y salir
+  if (ev.some((e) => e.t === 'no-guardado')) P.avisarFijo(P.TEXTO_NO_GUARDADO);
   for (const e of ev) {
-    if (e.t === 'aviso' && !perdido) P.avisar(AVISO_PUERTA);
+    if (e.t === 'aviso') P.avisar(AVISO_PUERTA);
     // puede que ya este ahi (la respuesta llego mientras se cancelaba)
     if (e.t === 'emparejado') return TRAS_CONECTAR.includes(vista.v) ? undefined : irSolo(trasConectar());
     if (e.t === 'falta-huella') return irSolo({ v: 'falta-huella' });

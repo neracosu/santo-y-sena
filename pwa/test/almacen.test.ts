@@ -11,7 +11,9 @@ type Fin = 'completa' | 'aborta' | 'aborta-sin-causa' | 'falla-el-pedido';
 function indexadoFalso(o: { fin: Fin; terminar?: Promise<void> }) {
   const datos = new Map<string, unknown>();
   const registro: string[] = [];
-  const transaction = () => {
+  const modos: unknown[][] = [];
+  const transaction = (_tabla: string, ...modo: unknown[]) => {
+    modos.push(modo);
     const tx = { error: null as unknown, oncomplete: null, onabort: null, onerror: null } as Record<string, unknown>;
     const pedir = (cambio: () => unknown) => {
       const r = { result: undefined as unknown, error: null as unknown } as Record<string, unknown>;
@@ -56,7 +58,7 @@ function indexadoFalso(o: { fin: Fin; terminar?: Promise<void> }) {
       return r;
     },
   };
-  return { indexedDB, datos, registro };
+  return { indexedDB, datos, registro, modos };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -80,6 +82,8 @@ describe('AlmacenIndexado', () => {
     terminar();
     await p;
     expect(f.registro).toEqual(['onsuccess', 'oncomplete']);
+    // y eso, cuando ya esta en el disco: un corte de energia no se lleva algo que el relevo ya borro
+    expect(f.modos).toEqual([['readwrite', { durability: 'strict' }]]);
   });
 
   it.each(OPERACIONES)('%s falla si la transaccion aborta despues de onsuccess', async (_n, hacer) => {

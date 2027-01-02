@@ -73,12 +73,13 @@ export class AlmacenIndexado implements Almacen {
 
   /**
    * Termina cuando termina la transaccion, no el pedido: con `onsuccess` todavia puede abortar por falta de espacio, y
-   * quien llama ya habria dado por guardado (y acusado al relevo) algo que no quedo.
+   * quien llama ya habria dado por guardado (y acusado al relevo) algo que no quedo. `strict`: termina cuando esta en el
+   * disco, para que un corte de energia tampoco se lo lleve.
    */
   private async escribir(f: (tabla: IDBObjectStore) => IDBRequest): Promise<void> {
     const db = await this.db;
     await new Promise<void>((ok, mal) => {
-      const tx = db.transaction(TABLA, 'readwrite');
+      const tx = db.transaction(TABLA, 'readwrite', { durability: 'strict' });
       tx.oncomplete = () => ok();
       tx.onerror = (e) => mal(tx.error ?? (e.target as IDBRequest).error);
       tx.onabort = () => mal(tx.error ?? new Error('La transaccion se corto'));

@@ -395,3 +395,32 @@ describe('resultado', () => {
     expect(botones(resultado(resultadoRechazar(confirmar), []))).toEqual([['Listo', 'btn']]);
   });
 });
+
+describe('avisos', () => {
+  const aLaVista = () => documentoFalso.body.children.map((n) => n.textContent);
+  beforeEach(() => {
+    documentoFalso.body.hijos = [];
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('el breve se va solo, y uno nuevo reemplaza al anterior', () => {
+    P.avisar('uno');
+    P.avisar('dos');
+    expect(aLaVista()).toEqual(['dos']);
+    vi.advanceTimersByTime(4000);
+    expect(aLaVista()).toEqual([]);
+  });
+
+  it('el fijo queda hasta que la persona lo cierra, aunque salgan otros', async () => {
+    P.avisarFijo(P.TEXTO_NO_GUARDADO);
+    P.avisar('breve');
+    vi.advanceTimersByTime(3_600_000);
+    expect(aLaVista()).toEqual([`${P.TEXTO_NO_GUARDADO}Entendido`]);
+    // otro igual no se amontona
+    P.avisarFijo(P.TEXTO_NO_GUARDADO);
+    expect(aLaVista()).toHaveLength(1);
+    await botonCon(documentoFalso.body, 'Entendido')!.click();
+    expect(aLaVista()).toEqual([]);
+  });
+});

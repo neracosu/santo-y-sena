@@ -30,7 +30,10 @@ export class Elemento {
     return this.hijos.filter((h): h is Elemento => h instanceof Elemento);
   }
   append(...n: Array<Elemento | NodoTexto | string>): void {
-    for (const x of n) this.hijos.push(typeof x === 'string' ? new NodoTexto(x) : x);
+    for (const x of n) {
+      if (x instanceof Elemento) x.padre = this;
+      this.hijos.push(typeof x === 'string' ? new NodoTexto(x) : x);
+    }
   }
   prepend(...n: Array<Elemento | NodoTexto | string>): void {
     this.hijos.unshift(...n.map((x) => (typeof x === 'string' ? new NodoTexto(x) : x)));
@@ -46,7 +49,12 @@ export class Elemento {
   addEventListener(t: string, f: () => unknown): void {
     (this.oyentes[t] ??= []).push(f);
   }
-  remove(): void {}
+  private padre: Elemento | null = null;
+  remove(): void {
+    const { padre } = this;
+    if (padre) padre.hijos = padre.hijos.filter((h) => h !== this);
+    this.padre = null;
+  }
   /** despacha un evento a los oyentes de su tipo (sin burbujeo) */
   dispatchEvent(e: { type: string }): boolean {
     for (const f of this.oyentes[e.type] ?? []) f();

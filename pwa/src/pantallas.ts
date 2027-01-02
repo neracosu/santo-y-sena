@@ -238,11 +238,26 @@ export function pantallaGenerada(o: {
 // ---------- avisos breves ----------
 
 let temporizador: ReturnType<typeof setTimeout> | undefined;
+let breve: HTMLElement | undefined;
+let fijo: HTMLElement | undefined;
 
 export function avisar(texto: string): void {
-  document.querySelector('.toast')?.remove();
+  breve?.remove();
   const t = el('div', { class: 'toast', role: 'status' }, texto);
+  breve = t;
   document.body.append(t);
   clearTimeout(temporizador);
   temporizador = setTimeout(() => t.remove(), 4000);
+}
+
+/** La causa casi siempre es la falta de espacio, pero el navegador no siempre lo dice. */
+export const TEXTO_NO_GUARDADO =
+  'Este teléfono no pudo guardar un mensaje de tu servidor y se perdió. Casi siempre es por falta de espacio: borra fotos o apps que no uses. Si esperabas una solicitud o una clave, pídela otra vez.';
+
+/** Uno que la persona tiene que ver: queda arriba, en cualquier pantalla, hasta que lo cierra. Los breves no lo tapan. */
+export function avisarFijo(texto: string): void {
+  fijo?.remove();
+  const t: HTMLElement = el('div', { class: 'toast fijo', role: 'alert' }, el('p', {}, texto), boton('Entendido', 'btn btn-b btn-chico', () => t.remove()));
+  fijo = t;
+  document.body.append(t);
 }
