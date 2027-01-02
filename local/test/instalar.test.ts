@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -713,9 +713,15 @@ paso() { echo "PASO $1"; }
 sleep() { :; }
 systemctl() {
   echo "systemctl $*"
-  case "$1" in is-active) [ "\${!#}" = santo-relevo.service ] && [ "$RELEVO_ACTIVO" -eq 1 ] ;; esac
+  case "$1 \${!#}" in
+    "is-active santo-relevo.service") [ "$RELEVO_ACTIVO" -eq 1 ] ;;
+    "is-active santo-agente.service") [ "$AGENTE_ACTIVO" -eq 1 ] ;;
+    restart* | enable*--now* | "enable "*) case "$*" in restart* | *--now*) echo "$1 \${!#}" >> "$LLAMADAS" ;; esac ;;
+  esac
 }
+ss() { :; }
 curl() {
+  echo "curl \${!###*/}" >> "$LLAMADAS"
   case "\${!#}" in
     */api/salud) [ "$SALUD_OK" -eq 1 ] ;;
     */api/relevo) printf '%s' "$VERSION_RELEVO" ;;
@@ -726,7 +732,7 @@ runuser() {
   echo "runuser $2" >> "$REGISTRO"
   shift 3
   case "$1 $2" in
-    *altas.mjs) printf '%s\n' "$CODIGO" ;;
+    *altas.mjs) echo codigo >> "$LLAMADAS"; printf '%s\n' "$CODIGO" ;;
     /usr/bin/node*) shift; "$NODO" "$@" ;;
     *) "$@" ;;
   esac
@@ -736,14 +742,14 @@ runuser() {
     const dir = mkdtempSync(join(tmpdir(), 'ins-'));
     const r = (n: string) => join(dir, n);
     const base = {
-      PATH: process.env.PATH ?? '/usr/bin:/bin', NODO: process.execPath, REGISTRO: r('registro'), DESTINO: r('santo'), NUEVO: r('santo.nuevo'),
+      PATH: process.env.PATH ?? '/usr/bin:/bin', NODO: process.execPath, REGISTRO: r('registro'), LLAMADAS: r('llamadas'), DESTINO: r('santo'), NUEVO: r('santo.nuevo'),
       ANTERIOR: r('santo.anterior'), PENDIENTE: r('santo.reiniciar-agente'), HOGAR: dir, HOGAR_RELEVO: dir, ALTA: r('alta.codigo'),
       USUARIO: 'santo', USUARIO_RELEVO: 'santo-relevo', UNIDAD: 'santo-agente.service', UNIDAD_RELEVO: 'santo-relevo.service',
-      URL_RELEVO: 'http://127.0.0.1:0', VAPID: 'vapid', RELEVO_ACTIVO: '1', SALUD_OK: '1', VERSION_RELEVO: '{"v":2,"pk":"x"}', CODIGO: 'A'.repeat(22),
+      URL_RELEVO: 'http://127.0.0.1:0', VAPID: 'vapid', RELEVO_ACTIVO: '1', AGENTE_ACTIVO: '1', APARTADOS_ANTES: '', SALUD_OK: '1', VERSION_RELEVO: '{"v":2,"pk":"x"}', CODIGO: 'A'.repeat(22),
     };
     return {
       r,
-      ya: () => spawnSync('/bin/bash', ['-c', `set -euo pipefail\n${DOBLES}\n${trozo('esperar_relevo() {', '# ---------- pasos')}\n${cuerpo}`], {
+      ya: () => spawnSync('/bin/bash', ['-c', `set -euo pipefail\n${DOBLES}\n${trozo('esperar_relevo() {', 'APARTADOS_ANTES="$(apartados)"')}\n${cuerpo}`], {
         env: { ...base, ...env }, encoding: 'utf8',
       }),
     };
@@ -873,6 +879,112 @@ runuser() {
     expect(existsSync(c.r('alta.codigo'))).toBe(false);
   });
 
+  // los pasos 3, 8, 9, 10 y 11, de corrido; solo cuenta lo que los dobles anotaron
+  const paso8 = trozo('if systemctl is-active --quiet "$UNIDAD_RELEVO"; then\n  systemctl enable', 'systemctl --no-pager --lines=5 status "$UNIDAD_RELEVO"');
+  const paso9 = trozo('paso "Comprobar que el relevo responde', 'echo "Falta, con root: el include de Apache');
+  const alta = trozo('if ! agente_admitido; then', '\npaso "Instalar $RUTA_UNIDAD (');
+  const paso11 = trozo('if systemctl is-active --quiet "$UNIDAD"; then\n', 'systemctl --no-pager --lines=5 status "$UNIDAD" ');
+  const seguidos = (o: { v?: Record<string, string>; env?: Record<string, string>; unidadRelevo?: number; unidad?: number; probado?: boolean } = {}) => {
+    const c = correr([copia, `CAMBIO_UNIDAD_RELEVO=${o.unidadRelevo ?? 0}`, paso8, paso9, `CAMBIO_UNIDAD=${o.unidad ?? 0}`, alta, paso11].join('\n'), o.env);
+    poner(c.r('santo'), {});
+    poner(c.r('santo.nuevo'), o.v ?? {});
+    writeFileSync(c.r('dispositivo.json'), JSON.stringify({ buzon: 'yo' }));
+    writeFileSync(c.r('agentes.json'), JSON.stringify({ agentes: { yo: { probado: o.probado ?? true } } }));
+    const s = c.ya();
+    expect(s.stderr).toBe('');
+    expect(s.status).toBe(0);
+    const llamadas = readFileSync(c.r('llamadas'), 'utf8').trim().split('\n');
+    return { llamadas, pendiente: existsSync(c.r('santo.reiniciar-agente')), codigo: existsSync(c.r('alta.codigo')) };
+  };
+  const PRUEBA = ['curl salud', 'curl vapid', 'curl relevo'];
+  const RELEVO = 'restart santo-relevo.service';
+  const AGENTE = 'restart santo-agente.service';
+
+  it('al actualizar: relevo, esperar la migracion, comprobar, codigo y agente, en ese orden', () => {
+    // el agente ya constaba como probado: se reinicia porque cambio el programa
+    for (const p of ['nucleo', 'local', 'relevo', 'pwa']) {
+      expect(seguidos({ v: { [p]: 'nuevo' } })).toEqual({ llamadas: [RELEVO, 'curl salud', ...PRUEBA, 'codigo', AGENTE], pendiente: false, codigo: true });
+    }
+  });
+
+  it('entre el reinicio del paso 3 y el del paso 8 se espera a que el relevo conteste', () => {
+    expect(seguidos({ v: { relevo: 'nuevo' }, unidadRelevo: 1 }).llamadas).toEqual([RELEVO, 'curl salud', RELEVO, ...PRUEBA, 'codigo', AGENTE]);
+  });
+
+  it('sin cambios: ni reinicios ni codigo', () => {
+    expect(seguidos()).toEqual({ llamadas: PRUEBA, pendiente: false, codigo: false });
+  });
+
+  it('el codigo se crea, y el agente arranca, si cambio su unidad, si estaba detenido o si el relevo no lo conoce', () => {
+    expect(seguidos({ unidad: 1 }).llamadas).toEqual([...PRUEBA, 'codigo', AGENTE]);
+    expect(seguidos({ probado: false }).llamadas).toEqual([...PRUEBA, 'codigo', AGENTE]);
+    expect(seguidos({ env: { AGENTE_ACTIVO: '0' } }).llamadas).toEqual([...PRUEBA, 'codigo', 'enable santo-agente.service']);
+  });
+
+  it('si el relevo no estaba activo en el paso 3, lo reinicia el 8', () => {
+    const correr8 = (cambios: number, reiniciado: number) => {
+      const c = correr(`CAMBIO_UNIDAD_RELEVO=0; CAMBIOS_AGENTE=${cambios}; RELEVO_REINICIADO=${reiniciado}\n${paso8}`);
+      expect(c.ya().status).toBe(0);
+      return existsSync(c.r('llamadas')) ? readFileSync(c.r('llamadas'), 'utf8').trim() : '';
+    };
+    expect(correr8(1, 0)).toBe(RELEVO);
+    expect(correr8(1, 1)).toBe('');
+    expect(correr8(0, 0)).toBe('');
+    expect(seguidos({ v: { relevo: 'nuevo' }, env: { RELEVO_ACTIVO: '0' } }).llamadas[0]).toBe('enable santo-relevo.service');
+  });
+
+  it('si el relevo aparto datos dañados y arranco vacio, lo dice, reinicia el agente y termina con error', () => {
+    const revisar = trozo('APARTADOS="$(LC_ALL=C comm', 'echo "Falta, con root: el include de Apache') + '\necho "AGENTE=$CAMBIOS_AGENTE"';
+    const con = (nombres: string[], antes = '') => {
+      const c = correr(`CAMBIOS_AGENTE=0\n${revisar}`, { APARTADOS_ANTES: antes });
+      for (const n of nombres) writeFileSync(c.r(n), 'x');
+      return c.ya();
+    };
+    const s = con(['buzones.json.malo-1', 'buzones.json.malo-2'], 'buzones.json.malo-1');
+    expect(s.stdout).toContain('AGENTE=1');
+    expect(s.stderr).toContain('buzones.json.malo-2');
+    expect(s.stderr).not.toContain('malo-1');
+    expect(con(['agentes.json.malo-3']).stderr).toContain('códigos de alta que no se habían usado');
+    for (const r of [con([]), con(['buzones.json.malo-1'], 'buzones.json.malo-1'), con(['enlaces.json.malo-1'])]) {
+      expect(r.stderr).toBe('');
+      expect(r.stdout).toContain('AGENTE=0');
+    }
+    const final = trozo('if [[ "$APARTADOS" == *buzones.json.malo-* ]]; then', '  if [ "$PUERTA_BIEN" -ne 1 ]; then');
+    expect(final).toContain('cierres y abras la app en cada teléfono');
+    expect(correr(final, { APARTADOS: 'buzones.json.malo-2' }).ya().status).toBe(1);
+    expect(correr(final, { APARTADOS: 'agentes.json.malo-3' }).ya().status).toBe(0);
+    expect(pos('APARTADOS_ANTES="$(apartados)"')).toBeLessThan(pos('systemctl restart "$UNIDAD_RELEVO"'));
+  });
+
+  it('avisa que la boveda va a quedar bloqueada antes de cambiar nada, y al cancelar despues dice que quedo a medias', () => {
+    const k = pos('paso "Copiar $STAGING a $DESTINO');
+    expect(i.slice(k, i.indexOf('\n', k))).toContain('TU BÓVEDA QUEDA BLOQUEADA');
+    const preguntar = trozo('N=0\n', '# 0 si el relevo contesta') + '\nSI=0\npaso "x" <<< "n"';
+    expect(correr(preguntar).ya().stdout).not.toContain('a medias');
+    const c = correr(preguntar);
+    writeFileSync(c.r('santo.reiniciar-agente'), '');
+    const s = c.ya();
+    expect(s.status).toBe(1);
+    expect(s.stdout).toContain('La instalación quedó a medias');
+  });
+
+  it('un secreto del relevo con otro dueño o modo detiene todo antes de tocar nada', () => {
+    const revisar = trozo('for f in "$VAPID" "$PROXY_SECRETO"; do', '\n# la carpeta de preparacion:');
+    expect(pos('for f in "$VAPID" "$PROXY_SECRETO"; do')).toBeLessThan(pos('\n# ---------- pasos'));
+    const con = (modo: number | null) => {
+      const dir = mkdtempSync(join(tmpdir(), 'sec-'));
+      const VAPID = join(dir, 'v');
+      if (modo !== null) {
+        writeFileSync(VAPID, 'x');
+        chmodSync(VAPID, modo);
+      }
+      return correr(revisar, { VAPID, PROXY_SECRETO: join(dir, 'p'), USUARIO_RELEVO: userInfo().username }).ya();
+    };
+    expect(con(null).status).toBe(0);
+    expect(con(0o600).status).toBe(0);
+    expect(con(0o644).stderr).toContain('No se cambió nada');
+  });
+
   it('volver a correr el instalador arregla un agente que el relevo no conoce, aunque no haya cambios', () => {
     expect(pos('if ! agente_admitido; then CAMBIOS_AGENTE=1; fi')).toBeLessThan(crearCodigo);
     const admitido = (agentes: unknown, dispositivo: unknown = { buzon: 'yo', ed25519: 'PRIVADA' }) => {
@@ -929,25 +1041,99 @@ describe('la guia: actualizar, codigos de alta y vuelta atras', () => {
     expect(l).not.toContain('paso 8');
   });
 
-  it('la vuelta atras tiene sus ordenes en este orden', () => {
-    const s = seccion('Volver a la versión anterior');
-    let k = 0;
-    for (const t of [
-      'systemctl stop santo-agente santo-relevo',
-      'runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json /var/lib/santo-relevo/buzones.json.v2',
-      'runuser -u santo-relevo -- cp /var/lib/santo-relevo/buzones.json.v1-<fecha> /var/lib/santo-relevo/buzones.json',
-      'mv -T /opt/santo /opt/santo.v2',
-      'cp -a /root/santo-antes/opt-santo /opt/santo',
-      'rm -f /opt/santo.reiniciar-agente',
-      'systemctl start santo-relevo',
-      'curl -fsS http://127.0.0.1:3050/api/salud',
-      'systemctl start santo-agente',
-    ]) {
-      const n = s.indexOf(`\n${t}\n`, k);
-      expect(n, t).toBeGreaterThan(-1);
-      k = n + 1;
+  // los bloques de la guia se corren tal como se pegan, sin set -e, con sus carpetas cambiadas por unas temporales
+  const bloques = (t: string) => [...seccion(t).matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]!);
+  function servidor() {
+    const dir = mkdtempSync(join(tmpdir(), 'vuelta-'));
+    const r = (n: string) => join(dir, n);
+    for (const d of ['opt/santo', 'root/santo-antes/opt-santo', 'root/santo-antes/santo-relevo', 'var/lib/santo-relevo', 'var/lib/santo']) mkdirSync(r(d), { recursive: true });
+    const escribir = (n: string, t: string) => writeFileSync(r(n), t);
+    escribir('opt/santo/v', 'programa nuevo');
+    escribir('opt/santo.reiniciar-agente', '');
+    escribir('root/santo-antes/opt-santo/v', 'programa viejo');
+    escribir('root/santo-antes/santo-relevo/buzones.json', 'datos del respaldo');
+    escribir('var/lib/santo-relevo/buzones.json', 'datos nuevos');
+    const pegar = (texto: string, SALUD_OK = '1') => {
+      const dobles = `
+runuser() { shift 3; "$@"; }
+systemctl() { echo "$*" >> '${r('servicios')}'; }
+curl() { echo "salud" >> '${r('servicios')}'; [ "$SALUD_OK" = 1 ] && printf '{"ok":true}'; }
+sleep() { :; }
+install() { local a=(); while [ "$#" -gt 0 ]; do case "$1" in -o | -g) shift ;; *) a+=("$1") ;; esac; shift; done; command install "\${a[@]}"; }
+`;
+      return spawnSync('/bin/bash', ['-c', dobles + texto.replace(/(?<![\w.])\/(opt|root|var\/lib)\//g, `${dir}/$1/`)], {
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', SALUD_OK }, encoding: 'utf8',
+      });
+    };
+    const ver = (n: string) => (existsSync(r(n)) ? readFileSync(r(n), 'utf8') : null);
+    const estado = () => ({ programa: ver('opt/santo/v'), datos: ver('var/lib/santo-relevo/buzones.json') });
+    return { r, escribir, pegar, ver, estado };
+  }
+  const [parar, respaldo, restaurar, arrancar] = bloques('Volver a la versión anterior');
+  const NUEVO = { programa: 'programa nuevo', datos: 'datos nuevos' };
+
+  it('la vuelta atras restaura el programa y la copia mas antigua, y deja el agente para el final', () => {
+    const t = servidor();
+    t.escribir('var/lib/santo-relevo/buzones.json.v1-20270102T030405Z', 'datos viejos');
+    t.escribir('var/lib/santo-relevo/buzones.json.v1-20270105T030405Z', 'sin alias');
+    const s = t.pegar(`${parar}${restaurar}`);
+    expect(s.stderr).toBe('');
+    expect(s.stdout).toContain('RELEVO BIEN');
+    expect(t.estado()).toEqual({ programa: 'programa viejo', datos: 'datos viejos' });
+    expect(t.ver('opt/santo.v2/v')).toBe('programa nuevo');
+    expect(t.ver('var/lib/santo-relevo/buzones.json.v2')).toBe('datos nuevos');
+    expect(existsSync(t.r('opt/santo.reiniciar-agente'))).toBe(false);
+    expect(t.ver('servicios')).toBe('stop santo-agente santo-relevo\nstart santo-relevo\nsalud\n');
+    expect(arrancar).toBe('systemctl start santo-agente\n');
+  });
+
+  it('sin copia v1 no cambia nada y lo dice; con la del respaldo, sigue', () => {
+    const t = servidor();
+    const s = t.pegar(`${parar}${restaurar}`);
+    expect(s.stdout).toContain('Copia: NO HAY');
+    expect(s.stdout).toContain('SE DETUVO');
+    expect(t.estado()).toEqual(NUEVO);
+    expect(t.ver('servicios')).toBe('stop santo-agente santo-relevo\n');
+    expect(t.pegar(`${respaldo}${parar}${restaurar}`).stdout).toContain('RELEVO BIEN');
+    expect(t.estado()).toEqual({ programa: 'programa viejo', datos: 'datos del respaldo' });
+  });
+
+  it('la vuelta atras se detiene en la primera orden que falla', () => {
+    const copia = 'var/lib/santo-relevo/buzones.json.v1-20270102T030405Z';
+    // otra terminal (sin la variable), restos de otra vuelta atras, o sin la copia del programa
+    const casos: Array<[string, (t: ReturnType<typeof servidor>) => void]> = [
+      [restaurar!, () => {}],
+      [`${parar}${restaurar}`, (t) => mkdirSync(t.r('opt/santo.v2'))],
+      [`${parar}${restaurar}`, (t) => mkdirSync(t.r('opt/santo.vuelta'))],
+      [`${parar}${restaurar}`, (t) => rmSync(t.r('root/santo-antes'), { recursive: true })],
+      [`${parar}\nrunuser() { return 1; }\n${restaurar}`, () => {}],
+    ];
+    for (const [texto, preparar] of casos) {
+      const t = servidor();
+      t.escribir(copia, 'datos viejos');
+      preparar(t);
+      expect(t.pegar(texto).stdout).toContain('SE DETUVO');
+      expect(t.estado()).toEqual(NUEVO);
+      expect(t.ver('servicios') ?? '').not.toContain('start');
     }
-    expect(seccion('Antes de actualizar')).toContain('cp -a /opt/santo /root/santo-antes/opt-santo');
+    const t = servidor();
+    t.escribir(copia, 'datos viejos');
+    const s = t.pegar(`${parar}${restaurar}`, '0');
+    expect(s.stdout).toContain('SE DETUVO');
+    expect(s.stdout).not.toContain('RELEVO BIEN');
+  });
+
+  it('antes de actualizar: la copia aparta las v1 de otra vez y no se mete dentro de una que ya existe', () => {
+    const hacer = bloques('Antes de actualizar')[0]!;
+    const t = servidor();
+    t.escribir('var/lib/santo-relevo/buzones.json.v1-20260101T000000Z', 'de otra vez');
+    expect(t.pegar(hacer).stdout).toContain('NO SE HIZO LA COPIA');
+    expect(existsSync(t.r('root/santo-antes/opt-santo/santo'))).toBe(false);
+    rmSync(t.r('root/santo-antes'), { recursive: true });
+    expect(t.pegar(hacer).stdout).toBe('Copia lista\n');
+    expect(t.ver('root/santo-antes/opt-santo/v')).toBe('programa nuevo');
+    expect(t.ver('root/santo-antes/buzones.json.v1-20260101T000000Z')).toBe('de otra vez');
+    expect(readdirSync(t.r('var/lib/santo-relevo'))).toEqual(['buzones.json']);
   });
 
   it('dice como crear, ver y anular un codigo, y que hacer con alta-cerrada', () => {

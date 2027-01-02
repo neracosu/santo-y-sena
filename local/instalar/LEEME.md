@@ -76,7 +76,8 @@ de la cuenta). Cámbialo por el tuyo; al instalador se le dice con `SANTO_USUARI
       `node_modules`, relativos y sin salir de la copia), queda de root (carpetas `755`, archivos `644`,
       `local/bin/santo.mjs` `755`) y solo entonces reemplaza `/opt/santo`. Si algo falla, `/opt/santo`
       queda como estaba. Si no hay diferencias, no toca nada. La versión de antes queda en `/opt/santo.anterior`. Si el
-      relevo ya corría, lo reinicia ahí mismo, sin preguntar nada en el medio.
+      relevo ya corría, lo reinicia ahí mismo, sin preguntar nada en el medio. **Desde aquí hay que llegar al final**: si
+      hubo cambios, el agente también se reinicia en el paso 11 y la bóveda queda bloqueada.
    4. Instala el lanzador `/usr/local/bin/santo` (de root, `755`; reemplaza el enlace de versiones
       anteriores). Es un script de una línea que limpia el entorno (`env -i`, `PATH=/usr/bin:/bin`) y
       corre `/usr/bin/node /opt/santo/local/bin/santo.mjs`: ni un `node` puesto antes en el `PATH`, ni
@@ -159,14 +160,21 @@ antes de cambiar nada (ver [La puerta](#la-puerta-opcional---puerta-dominio)).
 `/opt/santo.anterior` también guarda el programa de antes, pero la siguiente instalación con cambios la reemplaza.
 
 ```bash
-install -d -m 700 /root/santo-antes
-cp -a /opt/santo /root/santo-antes/opt-santo
-cp -a /var/lib/santo-relevo /root/santo-antes/santo-relevo
-cp -a /var/lib/santo /root/santo-antes/santo
+[ ! -e /root/santo-antes ] &&
+install -d -m 700 /root/santo-antes &&
+cp -a /opt/santo /root/santo-antes/opt-santo &&
+cp -a /var/lib/santo-relevo /root/santo-antes/santo-relevo &&
+cp -a /var/lib/santo /root/santo-antes/santo &&
+find /var/lib/santo-relevo -maxdepth 1 -name 'buzones.json.v1-*' -exec mv -t /root/santo-antes {} + &&
+echo "Copia lista" || echo "NO SE HIZO LA COPIA: no instales todavía"
 ```
 
-Ahí queda también una copia de la bóveda: no la saques de `/root`, y bórrala cuando ya no te haga falta. Si la carpeta ya
-existe de otra vez, usa otro nombre: `cp` metería una copia dentro de la otra.
+La orden `find` aparta las copias `buzones.json.v1-…` que queden de otra actualización, para que después solo haya
+una que restaurar. Si no se hizo la copia porque `/root/santo-antes` ya existe de otra vez, cámbiale el nombre
+(`mv /root/santo-antes "/root/santo-antes-$(date +%F)"`) y repite. **Si una instalación quedó a medias, no repitas esta
+copia**: guardaría el programa nuevo como si fuera el de antes. Termina la instalación.
+
+Ahí queda también una copia de la bóveda: no la saques de `/root`, y bórrala cuando ya no te haga falta.
 
 **2. Mira qué servidores conoce el relevo.** Un servidor que ya tiene su buzón en el relevo entra sin código en cuanto
 demuestra que es él. Por eso conviene saber, **antes de instalar**, que no hay ninguno de más. Esta orden no cambia nada:
@@ -189,6 +197,7 @@ teléfonos tienen que ser los tuyos (puede haber alguno viejo que ya no usas). *
 instales** hasta saber de quién es y resolverlo: después de instalar, ese servidor quedaría admitido.
 
 **Quitar un servidor del relevo:** todavía no hay una orden para sacar a uno que ya entró.
+**[PENDIENTE, completar antes de publicar: la orden que lista y quita servidores admitidos]**
 <!-- PENDIENTE: aqui va el parrafo de la orden que lista y quita servidores admitidos -->
 
 ## Después de instalar
@@ -269,32 +278,64 @@ Los archivos, todos en `600`: `/var/lib/santo-relevo/altas.json` (los códigos, 
 
 ## Volver a la versión anterior
 
-Como root. Hace falta la copia de [Antes de actualizar](#antes-de-actualizar). No basta con cambiar el programa: el relevo
-de antes arranca con los datos nuevos, pero no encuentra los teléfonos y al guardar pierde cómo encontrarlos. Por eso
-se restaura también su archivo, con los servicios detenidos. En lugar de `<fecha>` va la de la copia **más antigua**, la
-primera que muestra `ls`:
+Como root, todo en la misma terminal. Hace falta la copia de [Antes de actualizar](#antes-de-actualizar). No basta con
+cambiar el programa: el relevo de antes arranca con los datos nuevos, pero no encuentra los teléfonos y al guardar pierde
+cómo encontrarlos. Por eso se restaura también su archivo, con los servicios detenidos.
+
+**1. Detén los servicios y busca la copia de los datos.** Si tienes la puerta, detén también `santo-puerta`.
 
 ```bash
-systemctl stop santo-agente santo-relevo
-cd /
-ls -1 /var/lib/santo-relevo/ | grep '^buzones.json.v1-'
-runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json /var/lib/santo-relevo/buzones.json.v2
-runuser -u santo-relevo -- cp /var/lib/santo-relevo/buzones.json.v1-<fecha> /var/lib/santo-relevo/buzones.json
-mv -T /opt/santo /opt/santo.v2
-cp -a /root/santo-antes/opt-santo /opt/santo
-rm -f /opt/santo.reiniciar-agente
-systemctl start santo-relevo
-sleep 2
-curl -fsS http://127.0.0.1:3050/api/salud
+cd / && systemctl stop santo-agente santo-relevo
+V1="$(ls -1 /var/lib/santo-relevo/ | grep '^buzones.json.v1-' | head -n 1)"
+echo "Copia: ${V1:-NO HAY}"
+```
+
+**Si dice «NO HAY»**, usa la que guardaste antes de actualizar: corre esta línea y repite el bloque de arriba.
+
+```bash
+install -o santo-relevo -g santo-relevo -m 600 /root/santo-antes/santo-relevo/buzones.json /var/lib/santo-relevo/buzones.json.v1-respaldo
+```
+
+**2. Restaura.** Cada orden corre solo si la anterior salió bien:
+
+```bash
+[ -n "$V1" ] && [ -f "/var/lib/santo-relevo/$V1" ] && [ -d /root/santo-antes/opt-santo ] &&
+[ ! -e /opt/santo.v2 ] && [ ! -e /opt/santo.vuelta ] &&
+cp -a /root/santo-antes/opt-santo /opt/santo.vuelta &&
+runuser -u santo-relevo -- cp "/var/lib/santo-relevo/$V1" /var/lib/santo-relevo/buzones.json.vuelta &&
+runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json /var/lib/santo-relevo/buzones.json.v2 &&
+runuser -u santo-relevo -- mv /var/lib/santo-relevo/buzones.json.vuelta /var/lib/santo-relevo/buzones.json &&
+mv -T /opt/santo /opt/santo.v2 &&
+mv -T /opt/santo.vuelta /opt/santo &&
+rm -f /opt/santo.reiniciar-agente &&
+systemctl start santo-relevo && sleep 2 &&
+curl -fsS http://127.0.0.1:3050/api/salud && echo " RELEVO BIEN" || echo "SE DETUVO: no arranques el agente"
+```
+
+**3. Solo si terminó en «RELEVO BIEN»**, arranca el agente (y `santo-puerta`, si la tienes):
+
+```bash
 systemctl start santo-agente
 ```
 
-Arranca el agente solo si el relevo respondió `"ok":true`. Si tienes la puerta, detén también `santo-puerta` al principio y
-arráncala al final.
+Si se detuvo:
 
-- **Si `ls` no muestra ninguna copia**, el relevo no llegó a cambiar sus datos: sáltate las dos líneas de `buzones.json`.
-- **Si el relevo de antes ya corrió sin restaurar el archivo**, puede haber varias copias. La más nueva no sirve: usa la
-  primera.
+- **Existe `/opt/santo.v2` o `/opt/santo.vuelta` de otra vez** (`ls -d /opt/santo*`), y no de este intento: bórrala
+  (`rm -rf /opt/santo.v2 /opt/santo.vuelta`) y repite el paso 2.
+- **Falló solo el `curl`**: el relevo puede estar arrancando. Repite `curl -fsS http://127.0.0.1:3050/api/salud`; si no dice
+  `"ok":true`, el motivo está en `journalctl -u santo-relevo -n 50 --no-pager`. No repitas el paso 2: los archivos ya están en
+  su sitio.
+- **No tienes `/root/santo-antes`**: si desde entonces corriste una sola instalación con cambios, el programa de antes
+  está en `/opt/santo.anterior`. Corre esto y repite el paso 2:
+
+  ```bash
+  install -d -m 700 /root/santo-antes && cp -a /opt/santo.anterior /root/santo-antes/opt-santo
+  ```
+
+Ten en cuenta:
+
+- **Si el relevo de antes ya corrió sin restaurar el archivo**, puede haber varias copias. La más nueva no sirve; el paso 1
+  toma la primera, que es la buena.
 - **Qué se pierde:** los mensajes pendientes de ese rato (una solicitud sin responder, por ejemplo); vuelve a pedirla.
 - **Los teléfonos** de antes siguen conectados. Los que emparejaste después de actualizar tienen que abrir la app una
   vez. Quien tenga la app abierta, que la cierre y la abra.
@@ -302,7 +343,7 @@ arráncala al final.
   bloqueada; desbloquéala como siempre.
 
 Cuando todo funcione, borra `/opt/santo.v2`. Para actualizar otra vez, empieza de nuevo por
-[Antes de actualizar](#antes-de-actualizar), con otra carpeta para la copia.
+[Antes de actualizar](#antes-de-actualizar).
 
 ## La puerta (opcional: `--puerta <dominio>`)
 
@@ -843,13 +884,15 @@ Con las credenciales de programa (fase 4):
 - «Falta dar de alta este servidor», o `alta-cerrada` en `journalctl -u santo-agente`: el relevo no conoce a este agente, o
   su código venció antes de usarse. Vuelve a correr `instalar.sh` con la misma carpeta de preparación: crea un
   código nuevo y reinicia el agente (la bóveda queda bloqueada). Mientras tanto, todo sigue con la frase.
-- El relevo no arranca y su diario dice «No se pudo leer el archivo de buzones» o «No se pudo guardar el archivo de buzones
-  en su formato nuevo»: se detuvo para no perder tus teléfonos, y `buzones.json` quedó intacto. Revisa que
+- El relevo no arranca y su diario dice «No se pudo leer el archivo de buzones», «No se pudo hacer la copia del archivo de
+  buzones» o «No se pudo guardar el archivo de buzones en su formato nuevo»: se detuvo para no perder tus teléfonos, y `buzones.json` quedó intacto. Revisa que
   `/var/lib/santo-relevo` y sus archivos sean de `santo-relevo` y que quede espacio en el disco (`df -h`); después,
   `systemctl restart santo-relevo` y vuelve a correr `instalar.sh`.
 - Aparece `buzones.json.malo-…` en `/var/lib/santo-relevo`: el archivo estaba dañado; el relevo lo apartó y empezó vacío.
-  Vuelve a correr `instalar.sh`, y después cierra y abre la app en cada teléfono. Los mensajes pendientes se perdieron.
-- Aparece `agentes.json.malo-…` en la misma carpeta: lo mismo, con la lista de servidores admitidos. Vuelve a correr
+  Corre `systemctl restart santo-agente` (la bóveda queda bloqueada), y después cierra y abre la app en cada teléfono: no
+  hay que emparejarlos de nuevo. Los mensajes pendientes se perdieron. Si pasó al instalar, `instalar.sh` ya reinició el
+  agente: te lo avisa y termina con error para que no olvides abrir la app en los teléfonos.
+- Aparece `agentes.json.malo-…` en la misma carpeta: pasó lo mismo con la lista de servidores admitidos. Vuelve a correr
   `instalar.sh`. Los códigos de alta que no se habían usado ya no sirven: crea otros.
 - Esos archivos `.malo-…` no se borran solos. Bórralos cuando todo funcione.
 - El relevo no arranca y su diario dice «topes de archivos»: el JSON de `RELEVO_TOPES_ARCHIVOS` tiene una clave o

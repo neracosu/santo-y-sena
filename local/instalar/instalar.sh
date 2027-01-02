@@ -452,6 +452,13 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   if getent group "$GRUPO_PUERTA" > /dev/null; then comprobar_grupo "$GRUPO_PUERTA" "$USUARIO_PUERTA" "$USUARIO" "$USUARIO_PUERTA"; fi
 fi
 id "$USUARIO_IA" > /dev/null 2>&1 || falla "no existe el usuario $USUARIO_IA"
+# los dos secretos del relevo que ya existan se revisan antes de tocar nada, no a mitad de la instalacion
+for f in "$VAPID" "$PROXY_SECRETO"; do
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c '%U %a' -- "$f")" = "$USUARIO_RELEVO 600" ] ||
+      falla "$f debe ser un archivo de $USUARIO_RELEVO con modo 600 (es $(stat -c '%U %a' -- "$f")). Revísalo a mano y vuelve a correr este instalador. No se cambió nada."
+  fi
+done
 
 # la carpeta de preparacion: de micuenta (nunca de root); su contenido se revisa despues de copiarlo
 [ -d "$STAGING" ] && [ ! -L "$STAGING" ] || falla "no existe la carpeta $STAGING (o es un enlace)."
@@ -496,7 +503,11 @@ paso() {
     read -r -p "¿Hacerlo? [s/N] " r
     case "$r" in
       s | S | si | sí | SI | Sí) ;;
-      *) echo "Cancelado por la persona en el paso $N. Lo hecho hasta aquí queda; se puede volver a correr."; exit 1 ;;
+      *)
+        echo "Cancelado por la persona en el paso $N. Lo hecho hasta aquí queda; se puede volver a correr."
+        if [ -e "$PENDIENTE" ]; then echo "La instalación quedó a medias: el relevo y el agente pueden ser de versiones distintas. Vuelve a correr este instalador y llega hasta el final."; fi
+        exit 1
+        ;;
     esac
   fi
 }
@@ -508,6 +519,11 @@ esperar_relevo() {
     sleep 0.5
   done
   return 1
+}
+
+# los archivos que el relevo encontro dañados y aparto
+apartados() {
+  find "$HOGAR_RELEVO" -maxdepth 1 \( -name 'buzones.json.malo-*' -o -name 'agentes.json.malo-*' \) -printf '%f\n' 2> /dev/null | LC_ALL=C sort || true
 }
 
 # 0 si el relevo ya tiene a este agente entre los admitidos. Cada archivo lo lee su dueno; por la tuberia solo pasa
@@ -523,6 +539,8 @@ const id = readFileSync(0, "utf8").trim();
 process.exit(JSON.parse(readFileSync(process.argv[1], "utf8")).agentes[id]?.probado === true ? 0 : 1);
 ' "$HOGAR_RELEVO/agentes.json" 2> /dev/null)
 }
+
+APARTADOS_ANTES="$(apartados)"
 
 # ---------- pasos ----------
 
@@ -585,7 +603,7 @@ if [ -n "$PUERTA_DOMINIO" ]; then
   fi
 fi
 
-paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO; si el relevo ya corría, se reinicia en seguida con la versión nueva (lleva nucleo, local, relevo, pwa/dist y librerias)"
+paso "Copiar $STAGING a $DESTINO: se lee como $DUENO, se arma en $NUEVO, se revisa (enlaces, tipos), se deja de root (carpetas 755, archivos 644, local/bin/santo.mjs 755) y reemplaza $DESTINO; si el relevo ya corría, se reinicia en seguida con la versión nueva. Si hay cambios, más adelante también se reinicia el agente y TU BÓVEDA QUEDA BLOQUEADA: si dices que sí aquí, termina la instalación (lleva nucleo, local, relevo, pwa/dist y librerias)"
 rm -rf -- "$NUEVO"
 mkdir -m 700 -- "$NUEVO"
 # root nunca recorre la carpeta de micuenta: la lee micuenta y root solo desempaca el flujo
@@ -858,6 +876,14 @@ fi
 if [ "$RELEVO_BIEN" -ne 1 ]; then
   falla "el relevo no quedó bien, así que el agente no se reinició y tu bóveda sigue como estaba. Mira el motivo con: journalctl -u $UNIDAD_RELEVO -n 50 --no-pager. Corrígelo y vuelve a correr este instalador; si ya usabas Santo y Seña y necesitas los teléfonos ya, sigue «Volver a la versión anterior» de LEEME.md."
 fi
+# un archivo dañado no frena al relevo: lo aparta y arranca vacio, y por fuera todo parece bien
+APARTADOS="$(LC_ALL=C comm -13 <(printf '%s\n' "$APARTADOS_ANTES") <(apartados))"
+if [ -n "$APARTADOS" ]; then
+  # el agente tiene que volver a registrarse y mandar su lista de telefonos
+  CAMBIOS_AGENTE=1
+  echo "AVISO: el relevo encontró datos dañados, los apartó en $HOGAR_RELEVO y siguió sin ellos:" $APARTADOS >&2
+  case "$APARTADOS" in *agentes.json.malo-*) echo "Los códigos de alta que no se habían usado ya no sirven: si tenías alguno para otro servidor, crea otro." >&2 ;; esac
+fi
 echo "Falta, con root: el include de Apache que publica el relevo en https://app.santoysena.app (relevo/instalar/LEEME-apache.md). Este script no toca Apache."
 echo "Mientras ese include no lleve el secreto de $PROXY_SECRETO, el relevo cuenta a todos los clientes como una sola IP."
 
@@ -1105,6 +1131,11 @@ if runuser -u "$USUARIO_IA" -- "$LANZADOR" estado; then
   if [ "$ALTA_BIEN" -ne 1 ]; then
     echo
     echo "Resultado: el agente responde, pero NO quedó dado de alta en el relevo. Espera un minuto y vuelve a correr este instalador: crea otro código. Si sigue igual, el motivo está en: journalctl -u $UNIDAD -n 50 --no-pager"
+    exit 1
+  fi
+  if [[ "$APARTADOS" == *buzones.json.malo-* ]]; then
+    echo
+    echo "Resultado: todo quedó corriendo, pero el relevo perdió los buzones de tus teléfonos (estaban dañados). Falta que cierres y abras la app en cada teléfono para que vuelvan a recibir avisos; no hay que emparejarlos de nuevo."
     exit 1
   fi
   if [ "$PUERTA_BIEN" -ne 1 ]; then
