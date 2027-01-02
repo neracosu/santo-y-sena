@@ -46,7 +46,7 @@ import {
   mensajeTopeSinTelefono,
   respaldoTope,
 } from './politicas.js';
-import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo } from './relevo-cliente.js';
+import { cargarDispositivo, ClienteRelevo, ErrorRelevo, type Dispositivo, type Lectura } from './relevo-cliente.js';
 import { guardarTelefonos, escribirAtomico600, ID_TEL, leerTelefonos, type TelefonoGuardado } from './telefonos.js';
 import {
   abrirEmparejar, codigosIguales, comprobarEmparejar, enlaceEmparejar, infoRelevo, normalizarCodigo, sobreKtel,
@@ -504,6 +504,8 @@ export class Agente {
   private readonly sesiones = new Map<string, SesionEmparejar>();
   private relevoListo: Promise<{ disp: Dispositivo; cliente: ClienteRelevo }> | undefined;
   private escucha: AbortController | undefined;
+  // hasta donde se proceso el buzon, en su epoca: lo que el relevo vuelve a entregar no se procesa dos veces
+  private leido: { epoca: string; hasta: number } | null = null;
   // aprobaciones del telefono (11.5 a 11.8)
   private readonly aprob: Aprobaciones;
   private readonly esperaMs: number;
@@ -1572,10 +1574,11 @@ export class Agente {
         const { cliente } = await this.relevo();
         if (recrear) await cliente.asegurarBuzon();
         recrear = false;
-        const cuerpos = await cliente.recibir(ESPERA_BUZON_S, senal);
+        const { epoca, mensajes } = await cliente.recibir(ESPERA_BUZON_S, senal);
+        // se procesa y se acusa aunque la escucha se haya soltado
+        await this.atenderLectura(cliente, epoca, mensajes);
+        // despues del acuse: si falla una y otra vez, la pausa crece
         pausa = 1000;
-        // lo recibido ya se borro del relevo: se procesa aunque la escucha se haya soltado
-        for (const c of cuerpos) this.despacharBuzon(c);
       } catch (e) {
         if (senal.aborted) return;
         recrear = true;
@@ -1584,6 +1587,24 @@ export class Agente {
         pausa = Math.min(pausa * 2, PAUSA_BUZON_MAX_MS);
       }
     }
+  }
+
+  // Despacha lo nuevo de una lectura y acusa todo el lote, tambien lo que se descarta. No espera a que se termine de
+  // procesar: tras un reinicio nada de lo que hay en el buzon sirve. Sin epoca (relevo anterior, que ya borro al
+  // entregar) no hay repetidos ni acuse.
+  private async atenderLectura(cliente: ClienteRelevo, epoca: string, mensajes: Lectura['mensajes']): Promise<void> {
+    const previo = epoca !== '' && this.leido?.epoca === epoca ? this.leido.hasta : 0;
+    let hasta = previo;
+    for (const { n, cuerpo } of mensajes) {
+      if (epoca !== '') {
+        if (n <= previo) continue;
+        hasta = Math.max(hasta, n);
+      }
+      if (typeof cuerpo === 'object' && cuerpo !== null) this.despacharBuzon(cuerpo);
+    }
+    if (epoca === '' || mensajes.length === 0) return;
+    this.leido = { epoca, hasta };
+    await cliente.acusar(epoca, hasta);
   }
 
   // Fuera del bucle del buzon, pero en orden de llegada y de a uno: abrir y verificar cada mensaje es solo

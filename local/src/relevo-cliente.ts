@@ -149,6 +149,9 @@ const dormir = (ms: number, senal?: AbortSignal): Promise<void> =>
     senal?.addEventListener('abort', alAbortar, { once: true });
   });
 
+/** Lo que entrega una lectura del buzon. `epoca` es '' si el relevo no la dio (anterior, o buzon que desaparecio). */
+export type Lectura = { epoca: string; mensajes: Array<{ n: number; cuerpo: unknown }> };
+
 export class ClienteRelevo {
   private ultimoTs = 0;
   private readonly url: string;
@@ -231,12 +234,15 @@ export class ClienteRelevo {
     }
   }
 
-  /** Sondeo largo del buzon propio: hasta `esperaS` segundos si no hay nada. Devuelve los cuerpos en orden. */
-  async recibir(esperaS: number, senal: AbortSignal): Promise<object[]> {
+  /**
+   * Sondeo largo del buzon propio: hasta `esperaS` segundos si no hay nada. Devuelve lo que hay, en orden. El relevo
+   * no lo borra hasta que se acusa (`acusar`): una lectura cortada se repite.
+   */
+  async recibir(esperaS: number, senal: AbortSignal): Promise<Lectura> {
     const ruta = `/api/buzon/${this.ident.buzon}/mensajes`;
     const firma = this.firmado('GET', ruta, new Uint8Array(0));
     const r = await this.pedido(
-      `${ruta}?espera=${Math.max(0, Math.floor(esperaS))}`,
+      `${ruta}?espera=${Math.max(0, Math.floor(esperaS))}&acuse=1`,
       { method: 'GET', headers: { 'x-santo-firma': firma } },
       esperaS * 1000 + MARGEN_SONDEO_MS,
       senal,
@@ -245,13 +251,35 @@ export class ClienteRelevo {
       await r.body?.cancel();
       throw new ErrorRelevo(r.status);
     }
-    let j: { mensajes?: Array<{ cuerpo?: unknown }> };
+    let j: { epoca?: unknown; mensajes?: Array<{ n?: unknown; cuerpo?: unknown } | null> };
     try {
       j = (await r.json()) as typeof j;
     } catch {
       throw new ErrorRelevo(r.status);
     }
-    if (!Array.isArray(j.mensajes)) return [];
-    return j.mensajes.map((m) => m?.cuerpo).filter((c): c is object => typeof c === 'object' && c !== null);
+    const epoca = typeof j.epoca === 'string' ? j.epoca : '';
+    if (!Array.isArray(j.mensajes)) return { epoca, mensajes: [] };
+    const mensajes = j.mensajes.flatMap((m) => (m && Number.isSafeInteger(m.n) ? [{ n: m.n as number, cuerpo: m.cuerpo }] : []));
+    return { epoca, mensajes };
+  }
+
+  /**
+   * Borra del buzon propio lo recibido hasta `hasta` (incluido). No lleva senal: el acuse sale aunque la escucha se
+   * suelte. 409 (el buzon se creo de nuevo) y 400 no se arreglan repitiendo: se dan por cerrados.
+   */
+  async acusar(epoca: string, hasta: number): Promise<void> {
+    const ruta = `/api/buzon/${this.ident.buzon}/acuse`;
+    const cuerpo = utf8(JSON.stringify({ epoca, hasta }));
+    const r = await this.pedido(
+      ruta,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-santo-firma': this.firmado('POST', ruta, cuerpo) },
+        body: Buffer.from(cuerpo),
+      },
+      LIMITE_PEDIDO_MS,
+    );
+    await r.body?.cancel();
+    if (r.status !== 204 && r.status !== 409 && r.status !== 400) throw new ErrorRelevo(r.status);
   }
 }
